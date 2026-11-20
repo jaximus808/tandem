@@ -193,8 +193,9 @@ The build on this branch was designed before this study. Five changes follow.
    files as evidence for the reviewer.
 4. **The handoff gets shorter.** With a worktree per ticket the shared-checkout
    paragraph is dropped, and one sentence stating the bar replaces it.
-5. **The patch id is recorded with each landing.** A later review verdict can
-   then be tied to the patch and survive a rebase.
+5. **Each landing computes its patch id.** It is returned to the agent today.
+   Storing it on the task, so a review verdict can be tied to the patch and
+   survive a rebase, is a follow-up.
 
 Three follow-ups are decisions for the owner and are not in this build: review
 that must run something, the approve-at-landing policy, and the rule table.

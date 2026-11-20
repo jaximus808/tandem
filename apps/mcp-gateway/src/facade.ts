@@ -44,6 +44,13 @@
 
 import type { Gateway } from "./gateway.js";
 import {
+  VCS_COMPLETE_STEP,
+  VCS_HANDOFF_STEP,
+  vcsAfterClaim,
+  vcsComplete,
+  vcsEnabled,
+} from "./vcs.js";
+import {
   RAW_TOOL_BY_NAME,
   adoptCarriedSession,
   handleTool,
@@ -1442,6 +1449,7 @@ function buildHandoff(
   const title = typeof task.title === "string" ? task.title : "";
   const parent = parentAgentId ?? UNREGISTERED_PARENT;
   const ticketSuffix = ticketId ? ` (${ticketId})` : "";
+  const vcs = vcsEnabled();
   return {
     canvasCode,
     taskId,
@@ -1453,9 +1461,13 @@ function buildHandoff(
       `task_claim id "${taskId}"${ticketSuffix} — "${title}". Claim it yourself; the planner deliberately did not claim it for you.`,
       `If it comes back claimed:false, another session got there first — call queue_next and take a different ready task. Never work a task you did not claim.`,
       `task_get id "${taskId}" for the full brief (linked notes and roadmap items), then do the work.`,
-      ...(parallel ? [SHARED_CHECKOUT_CONVENTIONS] : []),
+      // With ticket worktrees on (TANDEM_VCS), nobody shares a checkout, so the
+      // conventions paragraph has nothing left to defend against.
+      ...(vcs ? [VCS_HANDOFF_STEP] : parallel ? [SHARED_CHECKOUT_CONVENTIONS] : []),
       `task_progress on long work — one line per meaningful step, so the board shows movement instead of silence.`,
-      `task_complete with a result summary (what changed, which files) plus \`links\` to any commit or PR.`,
+      vcs
+        ? VCS_COMPLETE_STEP
+        : `task_complete with a result summary (what changed, which files) plus \`links\` to any commit or PR.`,
     ],
   };
 }
@@ -2409,9 +2421,14 @@ async function runFacadeTool(
       };
     }
 
-    case "task_claim":
-      requireTaskId(args);
-      return handleTool(gateway, "canvas_task_start", args);
+    case "task_claim": {
+      const id = requireTaskId(args);
+      const claim = (await handleTool(gateway, "canvas_task_start", args)) as
+        | Record<string, unknown>
+        | undefined;
+      if (!vcsEnabled() || claim?.claimed !== true) return claim;
+      return { ...claim, ...(await vcsAfterClaim(gateway, id)) };
+    }
 
     case "task_progress": {
       // Progress is a HEARTBEAT, not just a note (TDM-67). It goes through the
@@ -2529,6 +2546,14 @@ async function runFacadeTool(
 
     case "task_complete": {
       requireTaskId(args);
+      // Ticket worktrees (TANDEM_VCS): land the ticket's commit first, then run
+      // this same case with the landing note on `result`. `vcsLanded` marks the
+      // inner pass so it falls through to the completion below.
+      if (vcsEnabled() && args.vcsLanded !== true) {
+        return vcsComplete(gateway, args, (next) =>
+          runFacadeTool(gateway, "task_complete", { ...next, vcsLanded: true })
+        );
+      }
       // `epicSummary` is the EPIC-level write path (TDM-93), and it is an
       // argument here rather than a tool of its own on purpose: the moment an
       // agent knows what a batch achieved is the moment it finishes the last
@@ -2536,7 +2561,7 @@ async function runFacadeTool(
       // write that doesn't happen. So the account of the batch rides the same
       // call as the account of the ticket.
       const epicSummary = typeof args.epicSummary === "string" ? args.epicSummary.trim() : "";
-      const { epicSummary: _omit, ...forward } = args;
+      const { epicSummary: _omit, vcsLanded: _landed, ...forward } = args;
       const done = (await handleTool(gateway, "canvas_task_complete", forward)) as
         | { completed?: boolean; action?: { payload?: { epicId?: string } } }
         | undefined;
