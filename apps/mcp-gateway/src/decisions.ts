@@ -10,6 +10,7 @@
  * read as an empty rulebook.
  *
  * Matching is a pure function of the rules and the change. No model call, no IO.
+ * The built-in detectors at the end (`detectDecisions`) read git, nothing else.
  *
  * File shape:
  *
@@ -30,6 +31,7 @@
  * rule scoped to one path is an exception there and nowhere else, and among
  * equally scoped rules the stricter verdict holds.
  */
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -377,6 +379,15 @@ const specificity = (rule: Rule) => (rule.scope.paths ? 2 : 0) + (rule.scope.rep
 
 const STRENGTH: Record<Verdict, number> = { deny: 3, ask: 2, allow: 1 };
 
+/** The rules that win at one place: the most specific scope, then deny > ask > allow. */
+function winners<T extends { rule: Rule }>(candidates: T[]): T[] {
+  if (!candidates.length) return [];
+  const top = Math.max(...candidates.map((c) => specificity(c.rule)));
+  const level = candidates.filter((c) => specificity(c.rule) === top);
+  const strongest = Math.max(...level.map((c) => STRENGTH[c.rule.verdict]));
+  return level.filter((c) => STRENGTH[c.rule.verdict] === strongest);
+}
+
 /**
  * Match rules against a change. Pure: no IO, no model.
  *
@@ -389,11 +400,7 @@ const STRENGTH: Record<Verdict, number> = { deny: 3, ask: 2, allow: 1 };
 export function matchRules(rules: Rule[], change: Change): Hit[] {
   const hits: Hit[] = [];
   const settle = (candidates: { rule: Rule; hit: Hit }[]) => {
-    if (!candidates.length) return;
-    const top = Math.max(...candidates.map((c) => specificity(c.rule)));
-    const level = candidates.filter((c) => specificity(c.rule) === top);
-    const strongest = Math.max(...level.map((c) => STRENGTH[c.rule.verdict]));
-    for (const c of level) if (STRENGTH[c.rule.verdict] === strongest) hits.push(c.hit);
+    for (const c of winners(candidates)) hits.push(c.hit);
   };
 
   for (const file of change.files) {
@@ -429,8 +436,484 @@ export function matchRules(rules: Rule[], change: Change): Hit[] {
 }
 
 /** The verdict a set of hits adds up to: deny > ask > allow. Undefined when there are none. */
-export function strongestVerdict(hits: Hit[]): Verdict | undefined {
+export function strongestVerdict(hits: { verdict: Verdict }[]): Verdict | undefined {
   let best: Verdict | undefined;
   for (const h of hits) if (!best || STRENGTH[h.verdict] > STRENGTH[best]) best = h.verdict;
   return best;
+}
+
+// ── built-in detectors ──────────────────────────────────────────────────────
+//
+// Three things are new enough to ask about even when no owner rule names them:
+// a new dependency, a new datastore or outside service, a new secret-shaped env
+// var. "New" means absent at the base (parent) revision. These definitions are
+// the tightened ones that measured about one question per ten tickets; adding
+// a detector here moves that number, so measure before you do.
+
+export type Detector = "dependency" | "datastore" | "env";
+
+export type Finding = {
+  detector: Detector;
+  /** The new thing: a dependency, a migration directory, an infra kind, an `apps/*` unit, an env var. */
+  name: string;
+  /** One plain line saying what is new, for the question. */
+  reason: string;
+  file: string;
+  line?: number;
+  text?: string;
+  /** `ask` unless an owner rule names this thing; then that rule's verdict. */
+  verdict: Verdict;
+  ruleId?: string;
+  say?: string;
+};
+
+export type Detection = {
+  change: Change;
+  /** Owner rule hits over the whole change (`matchRules`). */
+  hits: Hit[];
+  /** Built-in detector findings, each settled against the owner's rules. */
+  findings: Finding[];
+  /** Strongest of the hits and findings. `allow` or absent: nothing to stop. */
+  verdict?: Verdict;
+};
+
+type Ran = { code: number; stdout: string; stderr: string };
+
+function gitRun(cwd: string, args: string[]): Promise<Ran> {
+  return new Promise((resolve) => {
+    execFile("git", args, { cwd, encoding: "utf8", maxBuffer: 512 * 1024 * 1024 }, (err, stdout, stderr) => {
+      const errCode = (err as { code?: unknown } | null)?.code;
+      const code = !err ? 0 : typeof errCode === "number" ? errCode : 127;
+      resolve({ code, stdout, stderr: stderr || (err ? String(err) : "") });
+    });
+  });
+}
+
+async function gitText(cwd: string, args: string[]): Promise<string> {
+  const r = await gitRun(cwd, args);
+  if (r.code !== 0) throw new Error(`git ${args.join(" ")} failed: ${(r.stderr || r.stdout).trim()}`);
+  return r.stdout;
+}
+
+/** Does the word occur anywhere in the tree at `rev`? */
+async function presentAt(cwd: string, rev: string, word: string): Promise<boolean> {
+  const r = await gitRun(cwd, ["grep", "-q", "-I", "-w", "-F", "-e", word, rev]);
+  if (r.code === 0) return true;
+  if (r.code === 1) return false;
+  throw new Error(`git grep ${word} ${rev} failed: ${r.stderr.trim()}`);
+}
+
+type Diff = { change: Change; addedFiles: string[] };
+
+async function readDiff(cwd: string, base: string, head: string): Promise<Diff> {
+  const repo = (await gitText(cwd, ["rev-parse", "--show-toplevel"])).trim();
+  const files: string[] = [];
+  const addedFiles: string[] = [];
+  const parts = (await gitText(cwd, ["diff", "--name-status", "-z", "-M", "--no-ext-diff", base, head])).split("\0");
+  for (let i = 0; i < parts.length && parts[i]; ) {
+    const status = parts[i++];
+    if (status.startsWith("R") || status.startsWith("C")) {
+      files.push(parts[i], parts[i + 1]);
+      i += 2;
+    } else {
+      if (status === "A") addedFiles.push(parts[i]);
+      files.push(parts[i++]);
+    }
+  }
+
+  const added: AddedLine[] = [];
+  const patch = await gitText(cwd, [
+    "-c",
+    "core.quotePath=false",
+    "diff",
+    "--unified=0",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    "-M",
+    base,
+    head,
+  ]);
+  let file: string | null = null;
+  let inHunk = false;
+  let next = 0;
+  for (const raw of patch.split("\n")) {
+    if (raw.startsWith("diff --git ")) {
+      file = null;
+      inHunk = false;
+    } else if (!inHunk && raw.startsWith("+++ ")) {
+      file = raw.startsWith("+++ b/") ? raw.slice(6).replace(/\t$/, "") : null;
+    } else if (raw.startsWith("@@")) {
+      const m = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(raw);
+      inHunk = true;
+      next = m ? Number(m[1]) : 0;
+    } else if (inHunk && file !== null) {
+      if (raw.startsWith("+")) added.push({ file, line: next++, text: raw.slice(1) });
+      else if (raw.startsWith(" ")) next++;
+    }
+  }
+  return { change: { repo, files, added }, addedFiles };
+}
+
+/** Read the change between two revisions as the rule matcher sees it. */
+export async function readChange(cwd: string, base: string, head: string): Promise<Change> {
+  return (await readDiff(cwd, base, head)).change;
+}
+
+const LOCKFILE = /(^|\/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|go\.sum|uv\.lock|Cargo\.lock|poetry\.lock|bun\.lockb?)$/;
+const TESTISH =
+  /(_test\.go|\.test\.[cm]?[jt]sx?|\.spec\.[cm]?[jt]sx?|(^|\/)tests?\/|__tests__|(^|\/)e2e\/|test_[^/]*\.py$|_test\.py$|testdata|fixtures?\/|(^|\/)mocks?\/)/;
+const DOCISH = /\.(md|mdx|txt|rst)$|^docs\/|(^|\/)LICENSE$/;
+
+// ── dependency ──
+
+type Dep = { name: string; local?: boolean; indirect?: boolean };
+type Manifest = { deps: Dep[]; names: string[] };
+
+const isManifest = (file: string) =>
+  /(^|\/)(package\.json|go\.mod|pyproject\.toml|Cargo\.toml|requirements[^/]*\.(txt|in))$/.test(file);
+
+/** PEP 503: Python names compare lowercased, with runs of - _ . as one dash. */
+const pyName = (n: string) => n.toLowerCase().replace(/[-_.]+/g, "-");
+
+type TomlEntry = { table: string; key?: string; value: string; strings: string[] };
+
+/** Enough TOML for dependency tables: table headers, `key = value`, string arrays (multi-line). */
+function tomlEntries(text: string): TomlEntry[] {
+  const out: TomlEntry[] = [];
+  const lines = text.split(/\r?\n/);
+  let table = "";
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (!t || t.startsWith("#")) continue;
+    const h = /^\[\[?\s*([^\]]+?)\s*\]\]?\s*(#.*)?$/.exec(t);
+    if (h) {
+      table = h[1].replace(/["'\s]/g, "");
+      out.push({ table, value: "", strings: [] });
+      continue;
+    }
+    const kv = /^("[^"]+"|'[^']+'|[A-Za-z0-9_.-]+)\s*=\s*(.*)$/.exec(t);
+    if (!kv) continue;
+    const key = kv[1].replace(/^["']|["']$/g, "");
+    const value = kv[2];
+    const strings: string[] = [];
+    if (value.startsWith("[")) {
+      let depth = 0;
+      let quote = "";
+      let buf = "";
+      let s = value;
+      for (;;) {
+        let done = false;
+        for (let k = 0; k < s.length; k++) {
+          const c = s[k];
+          if (quote) {
+            if (c === "\\" && quote === '"') buf += s[++k] ?? "";
+            else if (c === quote) {
+              if (depth === 1) strings.push(buf);
+              quote = "";
+            } else buf += c;
+            continue;
+          }
+          if (c === "#") break;
+          if (c === '"' || c === "'") {
+            quote = c;
+            buf = "";
+          } else if (c === "[" || c === "{") depth++;
+          else if (c === "]" || c === "}") {
+            depth--;
+            if (depth === 0) {
+              done = true;
+              break;
+            }
+          }
+        }
+        if (done || i + 1 >= lines.length) break;
+        s = lines[++i];
+      }
+    }
+    out.push({ table, key, value, strings });
+  }
+  return out;
+}
+
+const tomlString = (v: string) => /^["']([^"']+)["']/.exec(v)?.[1];
+
+function parseManifest(file: string, text: string): Manifest {
+  const base = path.posix.basename(file);
+  const deps: Dep[] = [];
+  const names: string[] = [];
+  if (base === "package.json") {
+    let j: Record<string, unknown>;
+    try {
+      j = JSON.parse(text);
+    } catch {
+      return { deps, names };
+    }
+    if (!isObject(j)) return { deps, names };
+    if (typeof j.name === "string") names.push(j.name);
+    for (const section of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) {
+      const s = j[section];
+      if (!isObject(s)) continue;
+      for (const [name, spec] of Object.entries(s)) {
+        deps.push({ name, local: typeof spec === "string" && /^(workspace|link|file|portal):/.test(spec) });
+      }
+    }
+  } else if (base === "go.mod") {
+    let block = "";
+    for (const raw of text.split(/\r?\n/)) {
+      const line = raw.replace(/\/\/(?!\s*indirect).*$/, "").trim();
+      const mod = /^module\s+(\S+)/.exec(line);
+      if (mod) names.push(mod[1].replace(/^"|"$/g, ""));
+      if (/^\)/.test(line)) {
+        block = "";
+        continue;
+      }
+      const open = /^(\w+)\s*\($/.exec(line);
+      if (open) {
+        block = open[1];
+        continue;
+      }
+      const m = /^(?:require\s+)?(\S+)\s+(v\S+)(.*)$/.exec(line);
+      if (m && (block === "require" || line.startsWith("require "))) {
+        deps.push({ name: m[1], indirect: /\/\/\s*indirect/.test(m[3]) });
+      }
+    }
+  } else if (base === "pyproject.toml") {
+    for (const e of tomlEntries(text)) {
+      if ((e.table === "project" || e.table === "tool.poetry") && e.key === "name") {
+        const n = tomlString(e.value);
+        if (n) names.push(pyName(n));
+      }
+      const arrays =
+        (e.table === "project" && e.key === "dependencies") ||
+        e.table === "project.optional-dependencies" ||
+        e.table === "dependency-groups";
+      if (arrays && e.key) {
+        for (const s of e.strings) {
+          const m = /^\s*([A-Za-z0-9][A-Za-z0-9_.-]*)/.exec(s);
+          if (m) deps.push({ name: pyName(m[1]) });
+        }
+      }
+      if (e.key && e.key !== "python" && /^tool\.poetry\.(group\.[^.]+\.)?(dev-)?dependencies$/.test(e.table)) {
+        deps.push({ name: pyName(e.key), local: /\bpath\s*=/.test(e.value) });
+      }
+    }
+  } else if (base === "Cargo.toml") {
+    const table = /^((workspace|target\..+)\.)?(dev-|build-)?dependencies$/;
+    for (const e of tomlEntries(text)) {
+      if (e.table === "package" && e.key === "name") {
+        const n = tomlString(e.value);
+        if (n) names.push(n);
+      }
+      if (e.key && table.test(e.table)) deps.push({ name: e.key, local: /\bpath\s*=/.test(e.value) });
+      const sub = /^(?:(?:workspace|target\..+)\.)?(?:dev-|build-)?dependencies\.([^.]+)$/.exec(e.table);
+      if (sub && !e.key) deps.push({ name: sub[1] });
+    }
+  } else {
+    // requirements*.txt / *.in
+    for (const raw of text.split(/\r?\n/)) {
+      const t = raw.trim();
+      if (!t || t.startsWith("#") || t.startsWith("-")) continue;
+      const m = /^([A-Za-z0-9][A-Za-z0-9_.-]*)\s*([=<>~!\[;@]|$)/.exec(t);
+      if (m) deps.push({ name: pyName(m[1]) });
+    }
+  }
+  return { deps, names };
+}
+
+const sameDep = (file: string, a: string, b: string) =>
+  /pyproject\.toml$|requirements[^/]*$/.test(file) ? pyName(a) === pyName(b) : a === b;
+
+// ── datastore or service ──
+
+/** Paths the datastore detector never asks about: dot-dirs, docs, assets, scripts, and tests. */
+const notAService = (file: string) => /^(\.[^/]*\/|docs\/|assets\/|scripts\/)/.test(file) || TESTISH.test(file);
+
+const MIGRATION =
+  /(^|\/)(migrations?|migrate|schema)\/[^/]+\.(sql|go|ts|js|py)$|\.sql$|(^|\/)schema\.(sql|prisma)$|drizzle\//;
+const isMigration = (file: string) => MIGRATION.test(file) && !/(^|\/)(meta|schema)\//.test(file);
+
+const INFRA =
+  /(^|\/)(docker-compose[^/]*\.ya?ml|compose\.ya?ml|Dockerfile[^/]*|fly[^/]*\.toml|vercel\.json|wrangler\.(toml|jsonc?)|netlify\.toml|render\.ya?ml|railway\.(json|toml)|Procfile|app\.ya?ml|[^/]+\.tf|[^/]+\.tfvars|modal[^/]*\.py|supabase\/config\.toml|\.vercelignore|\.dockerignore)$|(^|\/)(infra|terraform|k8s|helm|deploy|supabase|\.vercel)\//;
+const INFRA_KINDS: [string, RegExp][] = [
+  ["docker", /Dockerfile|docker-compose|compose\.ya?ml|\.dockerignore/],
+  ["vercel", /vercel\.json|\.vercelignore|\.vercel\//],
+  ["supabase", /supabase\//],
+  ["fly", /fly[^/]*\.toml/],
+  ["terraform", /\.tf/],
+];
+function infraKind(file: string): string | undefined {
+  if (!INFRA.test(file)) return undefined;
+  const kind = INFRA_KINDS.find(([, re]) => re.test(file))?.[0];
+  if (kind === "supabase" && /\/migrations\//.test(file)) return undefined; // counted as a migration
+  return kind;
+}
+
+/** `apps/<name>` for a file inside one. */
+const unitOf = (file: string) => {
+  const m = /^apps\/([^/.][^/]*)\/./.exec(file);
+  return m ? `apps/${m[1]}` : undefined;
+};
+
+// ── secret-shaped env var ──
+
+const SECRET_ENV = /(_KEY|_TOKEN|_SECRET|_DSN|CLIENT_ID|PROJECT_ID)$|DATABASE_URL/;
+const ENV_READS = [
+  /process\.env\.([A-Z_][A-Z0-9_]*)/g,
+  /process\.env\[['"]([A-Z_][A-Z0-9_]*)['"]\]/g,
+  /import\.meta\.env\.([A-Z_][A-Z0-9_]*)/g,
+  /os\.(?:Getenv|LookupEnv|Setenv)\(\s*"([A-Z_][A-Z0-9_]*)"/g,
+  /os\.environ(?:\.get)?[[(]\s*['"]([A-Z_][A-Z0-9_]*)['"]/g,
+  /os\.getenv\(\s*['"]([A-Z_][A-Z0-9_]*)['"]/g,
+  /[Ee][Nn][Vv]\w*\(\s*['"]([A-Z][A-Z0-9]*_[A-Z0-9_]+)['"]/g,
+  /\benv\.([A-Z][A-Z0-9]*_[A-Z0-9_]+)\b/g,
+];
+const ENV_FILE_LINE = /^#?\s*(?:export\s+)?([A-Z][A-Z0-9_]{2,})=/;
+
+function envNamesIn(file: string, text: string): string[] {
+  const names = new Set<string>();
+  for (const re of ENV_READS) for (const m of text.matchAll(re)) names.add(m[1]);
+  if (path.posix.basename(file).startsWith(".env")) {
+    const m = ENV_FILE_LINE.exec(text);
+    if (m) names.add(m[1]);
+  }
+  return [...names];
+}
+
+// ── settling a finding against the owner's rules ──
+
+function namesThing(rule: Rule, f: Pick<Finding, "detector" | "name" | "file">): boolean {
+  const m = rule.match;
+  if (f.detector === "dependency") {
+    return (
+      (m.deps ?? []).some((p) => nameRe(p, "i").test(f.name)) ||
+      (m.imports ?? []).some((p) => importMatches(p, f.name))
+    );
+  }
+  if (f.detector === "env") return (m.env ?? []).some((p) => nameRe(p).test(f.name));
+  return (m.paths ?? []).some((p) => pathMatches(p, f.file));
+}
+
+function settleFinding(rules: Rule[], repo: string | undefined, f: Omit<Finding, "verdict">): Finding {
+  const [win] = winners(
+    rules.filter((rule) => inScope(rule, f.file, repo) && namesThing(rule, f)).map((rule) => ({ rule }))
+  );
+  return win ? { ...f, verdict: win.rule.verdict, ruleId: win.rule.id, say: win.rule.say } : { ...f, verdict: "ask" };
+}
+
+/**
+ * Run the owner's rules and the three built-in detectors over the change from
+ * `base` (the parent) to `head` (the candidate) in the repo at `cwd`.
+ *
+ * Reads git only. `rules` defaults to the owner's file (`loadRules`), which
+ * throws on a malformed file rather than reading it as no rules.
+ */
+export async function detectDecisions(input: {
+  cwd: string;
+  base: string;
+  head: string;
+  rules?: Rule[];
+  env?: Env;
+}): Promise<Detection> {
+  const { cwd, base, head } = input;
+  const rules = input.rules ?? loadRules(input.env).rules;
+  const { change, addedFiles } = await readDiff(cwd, base, head);
+  const repo = change.repo;
+  const findings: Finding[] = [];
+  const seen = new Set<string>();
+  const add = (f: Omit<Finding, "verdict">) => {
+    const key = `${f.detector}:${f.name}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    findings.push(settleFinding(rules, repo, f));
+  };
+
+  const baseTree = (await gitText(cwd, ["ls-tree", "-r", "--name-only", "-z", base])).split("\0").filter(Boolean);
+  const changed = new Set(change.files);
+
+  // Dependency: a name absent from every manifest at the base.
+  const changedManifests = change.files.filter((f) => isManifest(f) && !LOCKFILE.test(f));
+  const headManifests: [string, Manifest][] = [];
+  for (const f of changedManifests) {
+    const r = await gitRun(cwd, ["show", `${head}:${f}`]);
+    if (r.code === 0) headManifests.push([f, parseManifest(f, r.stdout)]);
+  }
+  if (headManifests.some(([, m]) => m.deps.length)) {
+    const known = new Set<string>();
+    const local = new Set<string>();
+    for (const f of baseTree.filter(isManifest)) {
+      const m = parseManifest(f, await gitText(cwd, ["show", `${base}:${f}`]));
+      for (const d of m.deps) known.add(d.name);
+      // A manifest the change rewrote declares its names from the head version.
+      if (!changed.has(f)) for (const n of m.names) local.add(n);
+    }
+    for (const [, m] of headManifests) for (const n of m.names) local.add(n);
+
+    const goImports = change.added.filter((l) => l.file.endsWith(".go")).flatMap((l) => importsIn(l.file, l.text));
+    for (const [file, m] of headManifests) {
+      for (const d of m.deps) {
+        if (d.local || local.has(d.name) || known.has(d.name)) continue;
+        if (d.indirect && !goImports.some((s) => s === d.name || s.startsWith(`${d.name}/`))) continue;
+        const at =
+          change.added.find((l) => l.file === file && depsIn(file, l.text).some((x) => sameDep(file, x, d.name))) ??
+          change.added.find((l) => l.file === file && l.text.includes(d.name));
+        add({
+          detector: "dependency",
+          name: d.name,
+          reason: `new dependency ${d.name} in ${file}`,
+          file,
+          ...(at ? { line: at.line, text: at.text } : {}),
+        });
+      }
+    }
+  }
+
+  // Datastore or service: a first migration directory, a first infra kind, a new apps/* unit.
+  const services = addedFiles.filter((f) => !notAService(f));
+  if (services.length) {
+    const baseServices = baseTree.filter((f) => !notAService(f));
+    const migrationDirs = new Set(baseServices.filter(isMigration).map((f) => path.posix.dirname(f)));
+    const kinds = new Set(baseServices.map(infraKind).filter(Boolean));
+    for (const f of services) {
+      if (isMigration(f) && !migrationDirs.has(path.posix.dirname(f))) {
+        const dir = path.posix.dirname(f);
+        add({ detector: "datastore", name: dir, reason: `first migration in ${dir}/: ${f}`, file: f });
+      }
+      const kind = infraKind(f);
+      if (kind && !kinds.has(kind)) {
+        add({ detector: "datastore", name: kind, reason: `first ${kind} file: ${f}`, file: f });
+      }
+    }
+    for (const f of [...services].sort()) {
+      const unit = unitOf(f);
+      if (unit && !baseTree.some((b) => b.startsWith(`${unit}/`))) {
+        add({ detector: "datastore", name: unit, reason: `new unit ${unit}/`, file: f });
+      }
+    }
+  }
+
+  // Env var: an added secret-shaped name, in a non-test file, that the base never mentions.
+  const asked = new Set<string>();
+  for (const l of change.added) {
+    if (TESTISH.test(l.file) || DOCISH.test(l.file) || LOCKFILE.test(l.file)) continue;
+    for (const name of envNamesIn(l.file, l.text)) {
+      if (asked.has(name) || !SECRET_ENV.test(name)) continue;
+      asked.add(name);
+      if (await presentAt(cwd, base, name)) continue;
+      add({
+        detector: "env",
+        name,
+        reason: `new secret-shaped env var ${name} in ${l.file}`,
+        file: l.file,
+        line: l.line,
+        text: l.text,
+      });
+    }
+  }
+
+  const hits = matchRules(rules, change);
+  const verdict = strongestVerdict([...hits, ...findings]);
+  return { change, hits, findings, ...(verdict ? { verdict } : {}) };
 }
