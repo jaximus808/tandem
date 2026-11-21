@@ -9,7 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { landTicket, prepareWorkspace, vcsEnabled } from "../src/vcs.js";
+import { landTicket, prepareWorkspace, questionsPath, readQuestions, vcsEnabled } from "../src/vcs.js";
 
 const sh = (cwd: string, ...args: string[]) =>
   execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -35,8 +35,39 @@ async function claim(cwd: string, n: number) {
   return ws;
 }
 
+/** Each test repo gets its own rules file beside it, so no test reads ~/.tandem. */
+const gateEnv = (cwd: string) => ({
+  ...process.env,
+  TANDEM_DECISIONS: path.join(path.dirname(cwd), "tandem", "decisions.json"),
+});
+
+function writeRules(cwd: string, text: string) {
+  const file = gateEnv(cwd).TANDEM_DECISIONS;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+}
+
 const land = (cwd: string, n: number, title: string, checkCommand?: string) =>
-  landTicket({ cwd, taskId: `task-${n}`, ticketId: `TDM-${n}`, title, result: "why", checkCommand });
+  landTicket({ cwd, taskId: `task-${n}`, ticketId: `TDM-${n}`, title, result: "why", checkCommand, env: gateEnv(cwd) });
+
+const pkg = (deps: Record<string, string>) => JSON.stringify({ name: "app", dependencies: deps }, null, 2) + "\n";
+
+/** A repo whose base already has a package.json, for the decision gate. */
+function makeNodeRepo() {
+  const cwd = makeRepo();
+  fs.writeFileSync(path.join(cwd, "package.json"), pkg({ react: "^18.0.0" }));
+  sh(cwd, "add", "-A");
+  sh(cwd, "commit", "-q", "-m", "package.json");
+  return cwd;
+}
+
+const factoryRule = {
+  id: "factory-sdk",
+  say: "Use the Factory SDK, not the Claude API.",
+  verdict: "deny",
+  match: { deps: ["@anthropic-ai/sdk"], imports: ["@anthropic-ai/sdk"] },
+  example: 'import Anthropic from "@anthropic-ai/sdk";',
+};
 
 test("off unless TANDEM_VCS is set", () => {
   assert.equal(vcsEnabled({}), false);
@@ -112,4 +143,76 @@ test("a failing check keeps the ticket off the branch", async () => {
   fs.writeFileSync(path.join(one.path, "missing.txt"), "now here\n");
   assert.equal((await land(cwd, 1, "Add b", "test -f missing.txt")).status, "landed");
   assert.equal(sh(cwd, "rev-list", "--count", "main..tandem/clean-history"), "1");
+});
+
+test("a deny rule refuses the Claude API dependency, and the ticket lands once it is removed", async () => {
+  const cwd = makeNodeRepo();
+  writeRules(cwd, JSON.stringify({ rules: [factoryRule] }));
+  const one = await claim(cwd, 1);
+  fs.writeFileSync(path.join(one.path, "package.json"), pkg({ react: "^18.0.0", "@anthropic-ai/sdk": "^0.30.0" }));
+  fs.writeFileSync(path.join(one.path, "agent.ts"), "// TODO: retry on 429\nexport const run = () => 1;\n");
+  const before = sh(cwd, "rev-parse", "tandem/clean-history");
+
+  const denied = await land(cwd, 1, "Add the agent", "true");
+  assert.equal(denied.status, "decision_denied");
+  if (denied.status === "decision_denied") {
+    assert.deepEqual(
+      denied.hits.map((h) => `${h.ruleId}:${h.kind}:${h.found}`),
+      ["factory-sdk:deps:@anthropic-ai/sdk"]
+    );
+    assert.equal(denied.hits[0].say, "Use the Factory SDK, not the Claude API.");
+  }
+  assert.equal(sh(cwd, "rev-parse", "tandem/clean-history"), before, "the integration branch did not move");
+
+  fs.writeFileSync(path.join(one.path, "package.json"), pkg({ react: "^18.0.0" }));
+  sh(one.path, "commit", "-qam", "drop the Claude API");
+  const landed = await land(cwd, 1, "Add the agent", "true");
+  assert.equal(landed.status, "landed");
+  if (landed.status === "landed") {
+    assert.deepEqual(landed.notes?.map((n) => `${n.kind}:${n.file}:${n.line}`), ["shortcut:agent.ts:1"]);
+  }
+  assert.equal(sh(cwd, "show", "tandem/clean-history:package.json"), pkg({ react: "^18.0.0" }).trim());
+});
+
+test("a new dependency no rule covers parks once, then lands after an allow rule", async () => {
+  const cwd = makeNodeRepo();
+  const one = await claim(cwd, 1);
+  fs.writeFileSync(path.join(one.path, "package.json"), pkg({ react: "^18.0.0", stripe: "^14.0.0" }));
+  const before = sh(cwd, "rev-parse", "tandem/clean-history");
+
+  const parked = await land(cwd, 1, "Add billing");
+  assert.equal(parked.status, "decision");
+  const again = await land(cwd, 1, "Add billing");
+  assert.equal(again.status, "decision");
+  assert.equal(sh(cwd, "rev-parse", "tandem/clean-history"), before, "a parked ticket does not land");
+
+  const env = gateEnv(cwd);
+  assert.equal(path.dirname(questionsPath(env)), path.dirname(env.TANDEM_DECISIONS));
+  const open = readQuestions(env).questions;
+  assert.equal(open.length, 1, "asked once, not once per task_complete");
+  assert.equal(open[0].status, "open");
+  assert.equal(open[0].about.name, "stripe");
+  assert.match(open[0].question, /TDM-1 "Add billing": new dependency stripe/);
+
+  writeRules(cwd, JSON.stringify({
+    rules: [{ id: "stripe-ok", say: "Stripe is fine.", verdict: "allow", match: { deps: ["stripe"] }, example: '"stripe": "^14.0.0"' }],
+  }));
+  assert.equal((await land(cwd, 1, "Add billing")).status, "landed");
+  assert.equal(readQuestions(env).questions[0].status, "resolved");
+});
+
+test("a malformed rules file refuses the landing and names the bad rule", async () => {
+  const cwd = makeRepo();
+  writeRules(cwd, JSON.stringify({ rules: [{ ...factoryRule, verdict: "nope" }] }));
+  const one = await claim(cwd, 1);
+  fs.writeFileSync(path.join(one.path, "b.txt"), "b\n");
+  const before = sh(cwd, "rev-parse", "tandem/clean-history");
+
+  const refused = await land(cwd, 1, "Add b");
+  assert.equal(refused.status, "decision_error");
+  if (refused.status === "decision_error") {
+    assert.equal(refused.ruleId, "factory-sdk");
+    assert.match(refused.error, /rule "factory-sdk": "verdict" must be deny, ask or allow/);
+  }
+  assert.equal(sh(cwd, "rev-parse", "tandem/clean-history"), before);
 });

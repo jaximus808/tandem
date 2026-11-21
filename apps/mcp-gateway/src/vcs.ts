@@ -13,12 +13,26 @@
  * by compare-and-swap (`git update-ref <new> <old>`). There is no lock. A
  * landing that loses the race recomputes on the new tip.
  *
+ * Landing also runs the owner's decision gate (decisions.ts) on the squashed
+ * commit before the check: a `deny` refuses the landing, an `ask` parks the
+ * ticket with a question for the owner, and notes ride a successful landing.
+ * Parked questions are written beside the rules file, outside every repo.
+ *
  * See docs/VCS.md for how to try it and docs/PSTACK.md for why it has this shape.
  */
+import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
+import {
+  decisionsPath,
+  detectDecisions,
+  RulesFileError,
+  type Detection,
+  type Finding,
+  type Hit,
+} from "./decisions.js";
 import type { Gateway } from "./gateway.js";
 
 type Env = Record<string, string | undefined>;
@@ -195,6 +209,15 @@ export type DiffStat = {
 
 export type CheckRun = { command: string; exitCode: number; output: string };
 
+/** Something worth the owner's eye on a landing. Never blocks it. */
+export type LandingNote = {
+  kind: "host" | "weakened" | "shortcut";
+  /** One plain line saying what was seen. */
+  text: string;
+  file: string;
+  line?: number;
+};
+
 export type Landing =
   | {
       status: "landed";
@@ -204,12 +227,235 @@ export type Landing =
       patchId: string;
       stat: DiffStat;
       check?: CheckRun;
+      /** Present only when there is at least one. */
+      notes?: LandingNote[];
     }
   | { status: "no_changes"; branch: string; path: string }
   | { status: "no_workspace" }
   | { status: "conflict"; branch: string; path: string; files: string[] }
   | { status: "check_failed"; branch: string; path: string; check: CheckRun }
-  | { status: "blocked"; branch: string; reason: string };
+  | { status: "blocked"; branch: string; reason: string }
+  /** An owner rule says no. `hits` and `findings` are the deny ones only. */
+  | { status: "decision_denied"; branch: string; path: string; hits: Hit[]; findings: Finding[] }
+  /** Parked: the owner has questions to answer before this can land. */
+  | { status: "decision"; branch: string; path: string; questions: DecisionQuestion[] }
+  /** The rules file (or the questions file) cannot be used, so nothing lands. */
+  | { status: "decision_error"; branch: string; path: string; file: string; ruleId?: string; error: string };
+
+// ── parked questions ────────────────────────────────────────────────────────
+//
+// An `ask` parks the ticket and writes a question here for the owner. The file
+// sits beside the rules file (`TANDEM_DECISIONS`'s directory, else the Tandem
+// data dir), so it is outside every repo and an agent cannot answer its own
+// question by editing it in its diff. `tandem-mcp decisions` lists and answers
+// them; an answer becomes a rule, and the next landing reads that rule.
+
+export type DecisionQuestion = {
+  id: string;
+  /** Same ticket, same thing: the same question. Used to ask only once. */
+  key: string;
+  /** `answered` is written by `tandem-mcp decisions`. `resolved`: a later landing no longer raised it. */
+  status: "open" | "answered" | "resolved";
+  /** One line for the owner. */
+  question: string;
+  /** The repo's main checkout. */
+  repo: string;
+  /** The integration branch the ticket would land on. */
+  branch: string;
+  ticket: { taskId: string; ticketId?: string; title: string };
+  about: {
+    source: "rule" | "detector";
+    /** A rule's match kind (deps, imports, ...) or a detector (dependency, datastore, env). */
+    kind: string;
+    /** The thing: a dependency, an env var, a host, a path. */
+    name: string;
+    file: string;
+    line?: number;
+    text?: string;
+    ruleId?: string;
+    say?: string;
+  };
+  askedAt: string;
+  resolvedAt?: string;
+};
+
+export type QuestionsFile = { questions: DecisionQuestion[] };
+
+export function questionsPath(env: Env = process.env): string {
+  return path.join(path.dirname(decisionsPath(env)), "decision-questions.json");
+}
+
+/** Read the parked questions. A missing file is none; a malformed one throws. */
+export function readQuestions(env: Env = process.env): QuestionsFile {
+  const file = questionsPath(env);
+  let raw: string;
+  try {
+    raw = fs.readFileSync(file, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { questions: [] };
+    throw new Error(`${file}: cannot read: ${(err as Error).message}`);
+  }
+  let doc: unknown;
+  try {
+    doc = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(`${file}: not valid JSON: ${(err as Error).message}`);
+  }
+  if (typeof doc !== "object" || doc === null || !Array.isArray((doc as QuestionsFile).questions)) {
+    throw new Error(`${file}: expected an object with a "questions" array`);
+  }
+  return doc as QuestionsFile;
+}
+
+/** Write atomically, so a reader never sees half a file. */
+export function writeQuestions(doc: QuestionsFile, env: Env = process.env): void {
+  const file = questionsPath(env);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`);
+  fs.renameSync(tmp, file);
+}
+
+type Ask = Omit<DecisionQuestion, "id" | "status" | "askedAt" | "resolvedAt" | "repo" | "branch" | "ticket">;
+
+/** The `ask` hits and findings of a detection, one per thing. */
+function asksOf(d: Detection, ticket: { taskId: string; ticketId?: string; title: string }): Ask[] {
+  const who = `${ticket.ticketId ?? ticket.taskId.slice(0, 8)} "${ticket.title}"`;
+  const at = (x: { file: string; line?: number }) => (x.line ? `${x.file}:${x.line}` : x.file);
+  const out: Ask[] = [];
+  const keys = new Set<string>();
+  const push = (a: Omit<Ask, "key">) => {
+    const key = `${ticket.taskId}|${a.about.source}:${a.about.kind}:${a.about.name}:${a.about.ruleId ?? ""}`;
+    if (keys.has(key)) return;
+    keys.add(key);
+    out.push({ key, ...a });
+  };
+  for (const f of d.findings) {
+    if (f.verdict !== "ask") continue;
+    push({
+      question: f.say
+        ? `${who}: ${f.reason} (${at(f)}). Your rule ${f.ruleId} says: "${f.say}" Allow it?`
+        : `${who}: ${f.reason} (${at(f)}). Allow it?`,
+      about: {
+        source: "detector",
+        kind: f.detector,
+        name: f.name,
+        file: f.file,
+        ...(f.line ? { line: f.line } : {}),
+        ...(f.text ? { text: f.text } : {}),
+        ...(f.ruleId ? { ruleId: f.ruleId, say: f.say } : {}),
+      },
+    });
+  }
+  for (const h of d.hits) {
+    if (h.verdict !== "ask") continue;
+    // A finding this same rule already settled at this line is the same question.
+    if (d.findings.some((f) => f.ruleId === h.ruleId && f.file === h.file && f.line === h.line)) continue;
+    push({
+      question: `${who}: ${h.kind} ${h.found} (${at(h)}). Your rule ${h.ruleId} says: "${h.say}" Allow it?`,
+      about: {
+        source: "rule",
+        kind: h.kind,
+        name: h.found,
+        file: h.file,
+        ...(h.line ? { line: h.line } : {}),
+        ...(h.text ? { text: h.text } : {}),
+        ruleId: h.ruleId,
+        say: h.say,
+      },
+    });
+  }
+  return out;
+}
+
+/**
+ * Park this ticket's asks: add the ones not already open, and mark this
+ * ticket's open questions that were not raised this time `resolved`. Returns
+ * the open questions for the asks. Writes nothing when nothing changed.
+ */
+function parkQuestions(
+  env: Env,
+  where: { repo: string; branch: string; ticket: { taskId: string; ticketId?: string; title: string } },
+  asks: Ask[]
+): DecisionQuestion[] {
+  let doc: QuestionsFile;
+  try {
+    doc = readQuestions(env);
+  } catch (err) {
+    if (!asks.length) return []; // nothing to write, so nothing to lose
+    throw err;
+  }
+  const now = new Date().toISOString();
+  const raised = new Set(asks.map((a) => a.key));
+  let changed = false;
+  for (const q of doc.questions) {
+    if (q.status === "open" && q.ticket?.taskId === where.ticket.taskId && !raised.has(q.key)) {
+      q.status = "resolved";
+      q.resolvedAt = now;
+      changed = true;
+    }
+  }
+  const open: DecisionQuestion[] = [];
+  for (const a of asks) {
+    let q = doc.questions.find((x) => x.status === "open" && x.key === a.key);
+    if (!q) {
+      q = { id: `q-${randomUUID().slice(0, 8)}`, status: "open", ...a, ...where, askedAt: now };
+      doc.questions.push(q);
+      changed = true;
+    }
+    open.push(q);
+  }
+  if (changed) writeQuestions(doc, env);
+  return open;
+}
+
+// ── notes ───────────────────────────────────────────────────────────────────
+//
+// Seen on a landing and reported, never a block: a new outside host, weakened
+// tests or CI, shortcut markers. Definitions follow the measured reference
+// scripts (docs/reference/decision-detectors*.py).
+
+const NOTE_URL = /https?:\/\/([a-zA-Z0-9][a-zA-Z0-9.-]*\.[a-zA-Z]{2,})/g;
+const RESERVED_HOST =
+  /(\.test|\.example|\.invalid|\.local|\.internal|\.localhost)$|(^|\.)example\.(com|org|net)$|(^|\.)(w3\.org|schema\.org|json-schema\.org|sitemaps\.org)$/;
+const CI_FILE =
+  /^\.github\/(workflows|actions)\/|(^|\/)(lefthook|\.pre-commit-config)\.ya?ml$|^\.husky\/|^\.gitlab-ci|^\.circleci\//;
+const SKIP_MARK =
+  /\b(it|test|describe)\.(skip|todo|only)\(|\bx(it|describe)\(|\bt\.Skip(f|Now)?\(|@pytest\.mark\.(skip|xfail)|pytest\.skip\(|@unittest\.skip/;
+const SHORTCUT = /\b(TODO|FIXME|HACK|XXX)\b/;
+const SHORTCUT_WORDS = /\bfor now\b|\btemporar(y|ily)\b|\bstop-?gap\b|\bworkaround\b|\bquick (fix|hack)\b/i;
+const NOT_CODE = /\.(md|mdx|txt|rst)$|^docs\/|(^|\/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|go\.sum)$/;
+const MAX_NOTES = 20;
+
+async function landingNotes(cwd: string, tip: string, sha: string, d: Detection): Promise<LandingNote[]> {
+  const notes: LandingNote[] = [];
+  const ruled = new Set(d.hits.filter((h) => h.kind === "hosts").map((h) => h.found.toLowerCase()));
+  const seenHosts = new Set<string>();
+  for (const l of d.change.added) {
+    if (notes.length >= MAX_NOTES) break;
+    if (NOT_CODE.test(l.file)) continue;
+    const at = { file: l.file, line: l.line };
+    if (SKIP_MARK.test(l.text)) notes.push({ kind: "weakened", text: `test skipped: ${l.text.trim()}`, ...at });
+    if (TEST_FILE.test(l.file)) continue;
+    if (SHORTCUT.test(l.text) || SHORTCUT_WORDS.test(l.text)) {
+      notes.push({ kind: "shortcut", text: l.text.trim().slice(0, 200), ...at });
+    }
+    for (const m of l.text.matchAll(NOTE_URL)) {
+      const host = m[1].toLowerCase().replace(/\.$/, "");
+      if (seenHosts.has(host) || ruled.has(host) || RESERVED_HOST.test(host)) continue;
+      seenHosts.add(host);
+      const known = await git(cwd, ["grep", "-q", "-I", "-F", "-e", host, tip]);
+      if (known.code === 1) notes.push({ kind: "host", text: `new outside host ${host}`, ...at });
+    }
+  }
+  const status = await gitOut(cwd, ["diff", "--name-status", "--no-renames", tip, sha]);
+  for (const line of status.split("\n").filter(Boolean)) {
+    const [st, file = ""] = line.split("\t");
+    if (st === "D" && TEST_FILE.test(file)) notes.push({ kind: "weakened", text: `test file deleted: ${file}`, file });
+    else if (CI_FILE.test(file)) notes.push({ kind: "weakened", text: `CI config ${st === "D" ? "deleted" : "changed"}: ${file}`, file });
+  }
+  return notes.slice(0, MAX_NOTES);
+}
 
 const TEST_FILE =
   /(^|\/)(tests?|__tests__|specs?)\/|[._-](test|spec)\.[a-z0-9]+$|_test\.(go|py|rb)$|(^|\/)test_[^/]+\.py$/i;
@@ -326,6 +572,47 @@ export async function landTicket(input: {
     // The worktree now holds exactly the tree that would land.
     await gitOut(wt, ["reset", "--hard", "-q", sha]);
 
+    // The decision gate: the owner's rules and the built-in detectors over
+    // exactly what would land. A script decides; the agent's report is not read.
+    let detection: Detection;
+    try {
+      detection = await detectDecisions({ cwd: repo.cwd, base: tip, head: sha, env });
+    } catch (err) {
+      if (!(err instanceof RulesFileError)) throw err;
+      return {
+        status: "decision_error",
+        branch: integration,
+        path: wt,
+        file: err.file,
+        ...(err.ruleId ? { ruleId: err.ruleId } : {}),
+        error: err.message,
+      };
+    }
+    const deniedHits = detection.hits.filter((h) => h.verdict === "deny");
+    const deniedFindings = detection.findings.filter(
+      (f) =>
+        f.verdict === "deny" &&
+        !deniedHits.some((h) => h.ruleId === f.ruleId && h.file === f.file && h.line === f.line)
+    );
+    if (deniedHits.length || deniedFindings.length) {
+      return { status: "decision_denied", branch: integration, path: wt, hits: deniedHits, findings: deniedFindings };
+    }
+    const ticket = { taskId: input.taskId, ...(input.ticketId ? { ticketId: input.ticketId } : {}), title: input.title };
+    let questions: DecisionQuestion[];
+    try {
+      questions = parkQuestions(env, { repo: repo.mainRoot, branch: integration, ticket }, asksOf(detection, ticket));
+    } catch (err) {
+      return {
+        status: "decision_error",
+        branch: integration,
+        path: wt,
+        file: questionsPath(env),
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+    if (questions.length) return { status: "decision", branch: integration, path: wt, questions };
+    const notes = await landingNotes(repo.cwd, tip, sha, detection);
+
     let check: CheckRun | undefined;
     if (command) {
       const ran = await run(command, [], {
@@ -365,6 +652,7 @@ export async function landTicket(input: {
       patchId,
       stat: await diffStat(repo.cwd, tip, sha),
       ...(check ? { check } : {}),
+      ...(notes.length ? { notes } : {}),
     };
   }
   return {
@@ -473,11 +761,50 @@ function describe(l: Extract<Landing, { status: "landed" }>): string {
     ? `; tests +${s.testLinesAdded} lines in ${s.testFiles} file(s), ${s.newTestFiles} new`
     : "";
   const check = l.check ? `; check \`${l.check.command}\` passed` : "";
-  return `Landed ${l.sha.slice(0, 10)} on ${l.branch} (${s.files} file(s), +${s.added} -${s.deleted}${tests}${check}).`;
+  const landed = `Landed ${l.sha.slice(0, 10)} on ${l.branch} (${s.files} file(s), +${s.added} -${s.deleted}${tests}${check}).`;
+  if (!l.notes?.length) return landed;
+  const notes = l.notes.map((n) => `- ${n.kind}: ${n.text} (${n.line ? `${n.file}:${n.line}` : n.file})`);
+  return `${landed}\nNotes for the owner (these did not block):\n${notes.join("\n")}`;
+}
+
+const place = (x: { file: string; line?: number }) => (x.line ? `${x.file}:${x.line}` : x.file);
+
+function denial(l: Extract<Landing, { status: "decision_denied" }>): string {
+  const byRule = new Map<string, { say: string; where: string[] }>();
+  const add = (ruleId: string, say: string, where: string) => {
+    const r = byRule.get(ruleId) ?? { say, where: [] };
+    if (r.where.length < 3) r.where.push(where);
+    byRule.set(ruleId, r);
+  };
+  for (const h of l.hits) add(h.ruleId, h.say, `${h.kind} ${h.found} at ${place(h)}`);
+  for (const f of l.findings) add(f.ruleId ?? f.detector, f.say ?? f.reason, `${f.name} at ${place(f)}`);
+  const rules = [...byRule].map(([id, r]) => `- Rule ${id}: "${r.say}" Found: ${r.where.join("; ")}.`);
+  return (
+    `The owner's rules refuse this landing:\n${rules.join("\n")}\n` +
+    `Do what the rule says instead. ${l.path} now holds the tree that would land: change it there ` +
+    `so the rule no longer matches, commit, then call task_complete again. The rules are the ` +
+    `owner's and live outside the repo; do not edit them or work around them.`
+  );
 }
 
 function refusal(l: Landing): string | undefined {
   switch (l.status) {
+    case "decision_denied":
+      return denial(l);
+    case "decision":
+      return (
+        `Parked: this ticket adds something the owner has not decided on, so it did not land and ` +
+        `stays executing. Question(s) for the owner:\n` +
+        l.questions.map((q) => `- [${q.id}] ${q.question}`).join("\n") +
+        `\nTell the human it is waiting on them; they answer with \`tandem-mcp decisions\`. Once ` +
+        `answered, call task_complete again and the answer decides. Do not try to get around the ` +
+        `question.`
+      );
+    case "decision_error":
+      return (
+        `Nothing landed: an owner's decision file cannot be used: ${l.error}. Do not edit that ` +
+        `file yourself. Tell the human so they can fix it, then call task_complete again.`
+      );
     case "conflict":
       return (
         `Your work conflicts with what already landed on ${l.branch} in: ${l.files.join(", ")}. ` +
