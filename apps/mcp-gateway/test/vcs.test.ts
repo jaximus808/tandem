@@ -15,8 +15,10 @@ import {
   questionsPath,
   readQuestions,
   removeWorkspace,
+  vcsAfterClaim,
   vcsEnabled,
 } from "../src/vcs.js";
+import type { Gateway } from "../src/gateway.js";
 
 const sh = (cwd: string, ...args: string[]) =>
   execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -256,4 +258,36 @@ test("a malformed rules file refuses the landing and names the bad rule", async 
     assert.match(refused.error, /rule "factory-sdk": "verdict" must be deny, ask or allow/);
   }
   assert.equal(sh(cwd, "rev-parse", "tandem/clean-history"), before);
+});
+
+test("the claim answer lists this repo's deny and ask rules, and says when the file is malformed", async () => {
+  const cwd = makeRepo();
+  const env = { ...gateEnv(cwd), TANDEM_VCS_REPO: cwd };
+  const gw = { get: async () => ({ action: { id: "task-1", ticketId: "TDM-1" } }) } as unknown as Gateway;
+  const rule = (id: string, say: string, verdict: string, scope?: object) => ({
+    ...factoryRule, id, verdict, say, ...(scope ? { scope } : {}),
+  });
+
+  assert.equal("_decisions" in (await vcsAfterClaim(gw, "task-1", undefined, env)), false, "no rules file adds nothing");
+
+  writeRules(cwd, JSON.stringify({
+    rules: [
+      rule("ask-db", "Ask before any new database.", "ask"),
+      rule("factory-sdk", factoryRule.say, "deny", { repos: ["repo"], paths: ["src/**"] }),
+      rule("other-repo", "Not here.", "deny", { repos: ["elsewhere"] }),
+      rule("sdk-ok", "Fine in scripts.", "allow", { repos: ["repo"] }),
+    ],
+  }));
+  const shown = await vcsAfterClaim(gw, "task-1", undefined, env);
+  assert.ok((shown.workspace as { path?: string }).path, "the worktree is still made");
+  const lines = String(shown._decisions).split("\n").slice(1);
+  assert.deepEqual(lines, [
+    `- deny (factory-sdk): "${factoryRule.say}" Only in src/**.`,
+    `- ask (ask-db): "Ask before any new database."`,
+  ]);
+
+  writeRules(cwd, "{ not json");
+  const bad = await vcsAfterClaim(gw, "task-1", undefined, env);
+  assert.match(String(bad._decisions), /cannot be used.*not valid JSON/);
+  assert.ok((bad.workspace as { path?: string }).path, "a malformed file never fails the claim");
 });

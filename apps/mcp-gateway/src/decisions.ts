@@ -371,6 +371,12 @@ function repoInScope(rule: Rule, repo: string | undefined): boolean {
   return repos.some((r) => r === repo || nameRe(r).test(name));
 }
 
+/** The deny and ask rules that apply in this repo (unscoped, or scoped to it), deny first. */
+export function rulesForRepo(rules: Rule[], repo: string | undefined): Rule[] {
+  const live = rules.filter((r) => r.verdict !== "allow" && repoInScope(r, repo));
+  return [...live.filter((r) => r.verdict === "deny"), ...live.filter((r) => r.verdict === "ask")];
+}
+
 function inScope(rule: Rule, file: string, repo: string | undefined): boolean {
   const { paths, except } = rule.scope;
   if (!repoInScope(rule, repo)) return false;

@@ -30,6 +30,7 @@ import {
   detectDecisions,
   loadRules,
   matchText,
+  rulesForRepo,
   RulesFileError,
   type Detection,
   type Finding,
@@ -893,21 +894,77 @@ export const VCS_WORKSPACE_PROP = {
     "leaves it and its branch in place afterwards. Omit it to get a fresh worktree.",
 };
 
-/** After a won claim: open (or adopt) the ticket's worktree. Never fails the claim. */
+/**
+ * After a won claim: open (or adopt) the ticket's worktree, and show the
+ * owner's rules for this repo. Never fails the claim.
+ */
 export async function vcsAfterClaim(
   gateway: Gateway,
   id: string,
-  workspace?: string
+  workspace?: string,
+  env: Env = process.env
+): Promise<Record<string, unknown>> {
+  return { ...(await workspaceAfterClaim(gateway, id, workspace, env)), ...(await claimDecisions(env)) };
+}
+
+const CLAIM_RULES_MAX = 20;
+
+/**
+ * The owner's deny and ask rules for this repo as `_decisions`: one line each,
+ * the verdict, the id and the owner's sentence, so a worker knows them before
+ * it writes code. Nothing when there is no rules file or no rule applies here.
+ * A malformed file says so instead. Never throws.
+ */
+export async function claimDecisions(env: Env = process.env): Promise<Record<string, unknown>> {
+  try {
+    const { rules } = loadRules(env);
+    if (!rules.length) return {};
+    // Same repo the landing gate names: the main checkout, not a worktree.
+    const repo = rules.some((r) => r.scope.repos) ? (await findRepo(repoDir(env)))?.mainRoot : undefined;
+    const mine = rulesForRepo(rules, repo);
+    if (!mine.length) return {};
+    const lines = mine.slice(0, CLAIM_RULES_MAX).map((r) => {
+      const where = [
+        ...(r.scope.paths ? [`Only in ${r.scope.paths.join(", ")}.`] : []),
+        ...(r.scope.except ? [`Not in ${r.scope.except.join(", ")}.`] : []),
+      ];
+      return `- ${r.verdict} (${r.id}): "${r.say}"${where.length ? ` ${where.join(" ")}` : ""}`;
+    });
+    if (mine.length > CLAIM_RULES_MAX) {
+      lines.push(`- and ${mine.length - CLAIM_RULES_MAX} more: run \`tandem-mcp rules\` to see them all.`);
+    }
+    return {
+      _decisions:
+        `The owner's rules for this repo. Landing checks your diff against them by script: a deny ` +
+        `refuses the landing, an ask parks the ticket until the owner answers. Build to them from ` +
+        `the start:\n${lines.join("\n")}`,
+    };
+  } catch (err) {
+    return {
+      _decisions:
+        `The owner's rules file cannot be used, so landing will refuse this ticket until it is ` +
+        `fixed: ${err instanceof Error ? err.message : String(err)}. Do not edit that file ` +
+        `yourself; tell the human.`,
+    };
+  }
+}
+
+async function workspaceAfterClaim(
+  gateway: Gateway,
+  id: string,
+  workspace: string | undefined,
+  env: Env
 ): Promise<Record<string, unknown>> {
   try {
     const got = await readTask(gateway, id);
     const ws = await prepareWorkspace({
-      cwd: repoDir(),
+      cwd: repoDir(env),
       taskId: got.action?.id ?? id,
       ticketId: got.action?.ticketId,
       epicId: got.epic?.id ?? got.action?.payload?.epicId,
       epicTitle: got.epic?.title,
       ...(workspace ? { workspace } : {}),
+      env,
     });
     if (!ws) return {};
     if (ws.adopted) {
