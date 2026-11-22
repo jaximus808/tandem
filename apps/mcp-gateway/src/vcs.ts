@@ -164,7 +164,39 @@ export type Workspace = {
   branch: string;
   integrationBranch: string;
   reused: boolean;
+  /** The worker's own worktree, adopted at claim. Tandem never moves its branch or removes it. */
+  adopted?: boolean;
 };
+
+const real = (p: string) => {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+};
+
+/**
+ * A worktree the worker is already in, adopted for its ticket instead of making
+ * a new one. It must be a linked worktree of this same repo: never the main
+ * checkout. Returns its root and the branch checked out there, if any.
+ */
+async function adoptableWorktree(repo: Repo, wanted: string): Promise<{ path: string; branch?: string }> {
+  const top = await git(path.resolve(repo.cwd, wanted), ["rev-parse", "--show-toplevel"]);
+  const root = top.code === 0 ? real(top.stdout.trim()) : "";
+  const listed = await gitOut(repo.cwd, ["worktree", "list", "--porcelain"]);
+  const all: { path: string; branch?: string }[] = [];
+  for (const line of listed.split("\n")) {
+    if (line.startsWith("worktree ")) all.push({ path: line.slice("worktree ".length).trim() });
+    else if (line.startsWith("branch refs/heads/") && all.length) {
+      all[all.length - 1].branch = line.slice("branch refs/heads/".length).trim();
+    }
+  }
+  const at = root ? all.findIndex((w) => real(w.path) === root) : -1;
+  if (at < 0) throw new Error(`${wanted} is not a git worktree of ${repo.mainRoot}`);
+  if (at === 0) throw new Error(`${wanted} is the repo's main checkout, not a linked worktree`);
+  return { path: root, ...(all[at].branch ? { branch: all[at].branch } : {}) };
+}
 
 export async function prepareWorkspace(input: {
   cwd: string;
@@ -172,6 +204,8 @@ export async function prepareWorkspace(input: {
   ticketId?: string;
   epicId?: string;
   epicTitle?: string;
+  /** A linked worktree the worker already works in. Adopted instead of making one. */
+  workspace?: string;
   env?: Env;
 }): Promise<Workspace | null> {
   const repo = await findRepo(input.cwd);
@@ -180,9 +214,29 @@ export async function prepareWorkspace(input: {
   const key = ticketKey(input);
   const branch = `${WIP_PREFIX}${key}`;
   const wtPath = path.join(worktreeRoot(repo, env), key.toUpperCase());
+  // Each claim says afresh where its work is; an earlier claim's adoption does not carry over.
+  await git(repo.cwd, ["config", "--local", "--unset", `tandem.${key}.workspace`]);
+  const wanted = input.workspace?.trim();
+  const adopt = wanted ? await adoptableWorktree(repo, wanted) : undefined;
   const integration = await integrationBranch(repo, { id: input.epicId, title: input.epicTitle });
+  if (adopt && adopt.branch === integration) {
+    throw new Error(
+      `${adopt.path} has ${integration} checked out. Tickets land onto that branch, so it cannot ` +
+        `also be a ticket's worktree.`
+    );
+  }
 
   await git(repo.cwd, ["config", "--local", `tandem.${key}.integration`, integration]);
+  if (adopt) {
+    await gitOut(repo.cwd, ["config", "--local", `tandem.${key}.workspace`, adopt.path]);
+    return {
+      path: adopt.path,
+      branch: adopt.branch ?? "HEAD",
+      integrationBranch: integration,
+      reused: false,
+      adopted: true,
+    };
+  }
   if (fs.existsSync(path.join(wtPath, ".git"))) {
     return { path: wtPath, branch, integrationBranch: integration, reused: true };
   }
@@ -514,6 +568,22 @@ async function checkedOutAt(cwd: string, branch: string): Promise<string | undef
 
 const tail = (s: string, n = 3000) => (s.length > n ? `…${s.slice(-n)}` : s);
 
+/**
+ * Put the tree that would land into an adopted worktree for the check, without
+ * moving its branch. Returns the step that puts the worker's checkout back, or
+ * nothing when its files already are that tree. The worktree is clean here.
+ */
+async function showLandingTree(wt: string, sha: string): Promise<(() => Promise<void>) | undefined> {
+  if ((await gitOut(wt, ["rev-parse", "HEAD^{tree}"])) === (await gitOut(wt, ["rev-parse", `${sha}^{tree}`]))) {
+    return undefined;
+  }
+  const onBranch = await git(wt, ["symbolic-ref", "-q", "--short", "HEAD"]);
+  const back = onBranch.code === 0 ? onBranch.stdout.trim() : await gitOut(wt, ["rev-parse", "HEAD"]);
+  await gitOut(wt, ["checkout", "-q", "--detach", sha]);
+  // -f drops only what the check itself changed: the worktree was clean before.
+  return async () => void (await gitOut(wt, ["checkout", "-q", "-f", back]));
+}
+
 export async function landTicket(input: {
   cwd: string;
   taskId: string;
@@ -528,16 +598,27 @@ export async function landTicket(input: {
   if (!repo) return { status: "no_workspace" };
   const env = input.env ?? process.env;
   const key = ticketKey(input);
-  const branch = `${WIP_PREFIX}${key}`;
-  const wt = path.join(worktreeRoot(repo, env), key.toUpperCase());
+  // An adopted worktree is the worker's own: Tandem lands from it but never
+  // commits in it, moves its branch, or removes it.
+  const adopted = (await git(repo.cwd, ["config", "--local", "--get", `tandem.${key}.workspace`])).stdout.trim();
+  const wt = adopted || path.join(worktreeRoot(repo, env), key.toUpperCase());
   if (!fs.existsSync(path.join(wt, ".git"))) return { status: "no_workspace" };
 
   const mapped = await git(repo.cwd, ["config", "--local", "--get", `tandem.${key}.integration`]);
   const integration = mapped.stdout.trim();
   if (mapped.code !== 0 || !integration) return { status: "no_workspace" };
 
-  // Everything in the worktree belongs to this ticket, so sweep it all in.
   if ((await gitOut(wt, ["status", "--porcelain"])) !== "") {
+    if (adopted) {
+      return {
+        status: "blocked",
+        branch: integration,
+        reason:
+          `${wt} has uncommitted changes. It is your own worktree, so Tandem does not commit there ` +
+          `for you: commit what belongs to this ticket, remove the rest, then call task_complete again.`,
+      };
+    }
+    // Everything in a Tandem worktree belongs to this ticket, so sweep it all in.
     await gitOut(wt, ["add", "-A"]);
     await gitOut(wt, ["commit", "--no-verify", "-q", "-m", "wip"]);
   }
@@ -569,8 +650,9 @@ export async function landTicket(input: {
       ["commit-tree", tree, "-p", tip, "-F", "-"],
       commitMessage(input.title, input.result)
     );
-    // The worktree now holds exactly the tree that would land.
-    await gitOut(wt, ["reset", "--hard", "-q", sha]);
+    // A Tandem worktree now holds exactly the tree that would land. An adopted
+    // one keeps its branch; it is shown that tree only while the check runs.
+    if (!adopted) await gitOut(wt, ["reset", "--hard", "-q", sha]);
 
     // The decision gate: the owner's rules and the built-in detectors over
     // exactly what would land. A script decides; the agent's report is not read.
@@ -615,11 +697,17 @@ export async function landTicket(input: {
 
     let check: CheckRun | undefined;
     if (command) {
-      const ran = await run(command, [], {
-        cwd: wt,
-        shell: true,
-        timeoutMs: input.checkTimeoutMs ?? 300_000,
-      });
+      const putBack = adopted ? await showLandingTree(wt, sha) : undefined;
+      let ran: Ran;
+      try {
+        ran = await run(command, [], {
+          cwd: wt,
+          shell: true,
+          timeoutMs: input.checkTimeoutMs ?? 300_000,
+        });
+      } finally {
+        await putBack?.();
+      }
       check = { command, exitCode: ran.code, output: tail(`${ran.stdout}${ran.stderr}`.trim()) };
       if (ran.code !== 0) return { status: "check_failed", branch: integration, path: wt, check };
     }
@@ -685,14 +773,19 @@ export async function removeWorkspace(
   const repo = await findRepo(cwd);
   if (!repo) return;
   const key = ticketKey(ticket);
-  await git(repo.cwd, [
-    "worktree",
-    "remove",
-    "--force",
-    path.join(worktreeRoot(repo, env), key.toUpperCase()),
-  ]);
-  await git(repo.cwd, ["branch", "-D", `${WIP_PREFIX}${key}`]);
+  // An adopted worktree and its branch are the worker's: only Tandem's record of them goes.
+  const adopted = (await git(repo.cwd, ["config", "--local", "--get", `tandem.${key}.workspace`])).stdout.trim();
+  if (!adopted) {
+    await git(repo.cwd, [
+      "worktree",
+      "remove",
+      "--force",
+      path.join(worktreeRoot(repo, env), key.toUpperCase()),
+    ]);
+    await git(repo.cwd, ["branch", "-D", `${WIP_PREFIX}${key}`]);
+  }
   await git(repo.cwd, ["config", "--local", "--unset", `tandem.${key}.integration`]);
+  await git(repo.cwd, ["config", "--local", "--unset", `tandem.${key}.workspace`]);
 }
 
 // ── the two seams the facade calls ──────────────────────────────────────────
@@ -724,10 +817,20 @@ export const VCS_COMPLETE_STEP =
   "into ONE commit and lands it on the epic's branch; your result becomes the commit body. If it " +
   "answers `completed: false` with a `landing`, do what `_landing` says and call it again.";
 
-/** After a won claim: open the ticket's worktree. Never fails the claim. */
+/** task_claim's `workspace` argument, advertised only with TANDEM_VCS on. */
+export const VCS_WORKSPACE_PROP = {
+  type: "string",
+  description:
+    "Absolute path of a git worktree of this repo that you already work in (not the main " +
+    "checkout). Tandem then lands this ticket from it instead of making a new worktree, and " +
+    "leaves it and its branch in place afterwards. Omit it to get a fresh worktree.",
+};
+
+/** After a won claim: open (or adopt) the ticket's worktree. Never fails the claim. */
 export async function vcsAfterClaim(
   gateway: Gateway,
-  id: string
+  id: string,
+  workspace?: string
 ): Promise<Record<string, unknown>> {
   try {
     const got = await readTask(gateway, id);
@@ -737,8 +840,19 @@ export async function vcsAfterClaim(
       ticketId: got.action?.ticketId,
       epicId: got.epic?.id ?? got.action?.payload?.epicId,
       epicTitle: got.epic?.title,
+      ...(workspace ? { workspace } : {}),
     });
     if (!ws) return {};
+    if (ws.adopted) {
+      return {
+        workspace: ws,
+        _workspace:
+          `Tandem adopted your worktree ${ws.path} (branch ${ws.branch}) for this ticket. Keep ` +
+          `working there and commit everything that belongs to the ticket; do not push or open a ` +
+          `PR. task_complete squashes it into one commit on ${ws.integrationBranch}. Tandem does ` +
+          `not move your branch or remove the worktree.`,
+      };
+    }
     return {
       workspace: ws,
       _workspace:
@@ -749,8 +863,10 @@ export async function vcsAfterClaim(
   } catch (err) {
     return {
       workspace: { error: err instanceof Error ? err.message : String(err) },
-      _workspace:
-        "No worktree could be made for this ticket, so work in the current checkout as usual.",
+      _workspace: workspace
+        ? `${workspace} was not adopted (see workspace.error), so nothing will land from it. Tell ` +
+          `the human, and work in the current checkout as usual.`
+        : "No worktree could be made for this ticket, so work in the current checkout as usual.",
     };
   }
 }
@@ -814,7 +930,7 @@ function refusal(l: Landing): string | undefined {
     case "check_failed":
       return (
         `The check \`${l.check.command}\` failed (exit ${l.check.exitCode}) on the tree that would ` +
-        `land. ${l.path} now holds that tree. Fix it there, commit, then call task_complete again.`
+        `land. Fix it in ${l.path}, commit, then call task_complete again.`
       );
     case "blocked":
       return l.reason;

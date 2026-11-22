@@ -46,6 +46,7 @@ import type { Gateway } from "./gateway.js";
 import {
   VCS_COMPLETE_STEP,
   VCS_HANDOFF_STEP,
+  VCS_WORKSPACE_PROP,
   vcsAfterClaim,
   vcsComplete,
   vcsEnabled,
@@ -133,6 +134,11 @@ function rawOf(name: string): RawTool {
  * the facade composes it: the CRUD tool finishes the task and knows nothing
  * about the batch it belonged to.
  */
+/** task_claim's schema plus the worktree to adopt, for TANDEM_VCS builds only. */
+function withWorkspaceArg(schema: RawTool["inputSchema"]) {
+  return { ...schema, properties: { ...schema.properties, workspace: VCS_WORKSPACE_PROP } };
+}
+
 function withEpicSummaryArg(schema: RawTool["inputSchema"]) {
   return {
     ...schema,
@@ -2427,7 +2433,8 @@ async function runFacadeTool(
         | Record<string, unknown>
         | undefined;
       if (!vcsEnabled() || claim?.claimed !== true) return claim;
-      return { ...claim, ...(await vcsAfterClaim(gateway, id)) };
+      const workspace = typeof args.workspace === "string" ? args.workspace : undefined;
+      return { ...claim, ...(await vcsAfterClaim(gateway, id, workspace)) };
     }
 
     case "task_progress": {
@@ -3638,7 +3645,8 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
       "branch on, and it means STOP TOUCHING THIS TASK, not try again. Asking a second time for a " +
       "task you already lost is refused without even reaching the server. On success you get the task's `ticketId` " +
       "(e.g. 'TDM-142'); put it in your commit messages so the work traces back.",
-    inputSchema: schemaOf("canvas_task_start"),
+    // Ticket worktrees (TANDEM_VCS) add `workspace`; with the flag off the schema is unchanged.
+    inputSchema: vcsEnabled() ? withWorkspaceArg(schemaOf("canvas_task_start")) : schemaOf("canvas_task_start"),
   },
   {
     name: "task_progress",

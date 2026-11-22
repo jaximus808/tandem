@@ -9,7 +9,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { landTicket, prepareWorkspace, questionsPath, readQuestions, vcsEnabled } from "../src/vcs.js";
+import {
+  landTicket,
+  prepareWorkspace,
+  questionsPath,
+  readQuestions,
+  removeWorkspace,
+  vcsEnabled,
+} from "../src/vcs.js";
 
 const sh = (cwd: string, ...args: string[]) =>
   execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -143,6 +150,40 @@ test("a failing check keeps the ticket off the branch", async () => {
   fs.writeFileSync(path.join(one.path, "missing.txt"), "now here\n");
   assert.equal((await land(cwd, 1, "Add b", "test -f missing.txt")).status, "landed");
   assert.equal(sh(cwd, "rev-list", "--count", "main..tandem/clean-history"), "1");
+});
+
+test("a worktree the worker is already in is adopted, landed from, and kept with its branch", async () => {
+  const cwd = makeRepo();
+  await assert.rejects(
+    prepareWorkspace({ cwd, taskId: "task-1", ticketId: "TDM-1", ...EPIC, workspace: cwd }),
+    /main checkout/
+  );
+  const own = path.join(path.dirname(cwd), "own");
+  sh(cwd, "worktree", "add", "-q", "-b", "agent-own", own);
+  fs.writeFileSync(path.join(own, "b.txt"), "b\n");
+  sh(own, "add", "-A");
+  sh(own, "commit", "-q", "-m", "wip");
+  const ownHead = sh(own, "rev-parse", "HEAD");
+
+  const ws = await prepareWorkspace({ cwd, taskId: "task-1", ticketId: "TDM-1", ...EPIC, workspace: own });
+  assert.equal(ws?.path, own);
+  assert.equal(ws?.adopted, true);
+  assert.equal(fs.existsSync(path.join(path.dirname(cwd), "repo-tandem", "TDM-1")), false, "no Tandem worktree made");
+
+  // Another ticket lands first, so the check must run on the merged tree.
+  const two = await claim(cwd, 2);
+  fs.writeFileSync(path.join(two.path, "c.txt"), "c\n");
+  assert.equal((await land(cwd, 2, "Add c")).status, "landed");
+
+  assert.equal((await land(cwd, 1, "Add b", "test -f b.txt && test -f c.txt")).status, "landed");
+  assert.equal(sh(cwd, "log", "--format=%s", "main..tandem/clean-history"), "Add b\nAdd c");
+  assert.equal(sh(cwd, "show", "tandem/clean-history:b.txt"), "b");
+
+  await removeWorkspace(cwd, { taskId: "task-1", ticketId: "TDM-1" });
+  assert.ok(fs.existsSync(path.join(own, "b.txt")), "the adopted worktree is kept");
+  assert.equal(sh(own, "symbolic-ref", "--short", "HEAD"), "agent-own", "still on its own branch");
+  assert.equal(sh(own, "rev-parse", "agent-own"), ownHead, "its branch did not move");
+  assert.equal(sh(own, "status", "--porcelain"), "");
 });
 
 test("a deny rule refuses the Claude API dependency, and the ticket lands once it is removed", async () => {
