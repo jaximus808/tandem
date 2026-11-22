@@ -10,15 +10,30 @@
  * landing gate never reads answers: it re-evaluates from the rules alone on the
  * next task_complete. So the answer is asked once, and holds for every ticket.
  *
- * Only a human at a terminal answers. `answer` refuses when stdin is not a TTY,
- * or when it runs inside a Claude Code session, and there is no flag or env var
- * that turns that off. There is no MCP tool for answering. This is an honesty
- * rail, not a sandbox: a process running as the owner can still edit the files.
+ * `tandem-mcp rule` and `tandem-mcp rules`: the owner writes a rule directly.
+ *
+ *   tandem-mcp rule "<sentence>" --deny|--ask|--allow --dep X --import X --host X
+ *                   --env X --path G --line RE --example "<a line it must catch>"
+ *   tandem-mcp rules                 list the rules, with hit count and last fired
+ *   tandem-mcp rules drop <id>       retire one
+ *
+ * The patterns are the flags, as typed; nothing guesses them. A rule is saved
+ * only when its own patterns catch its example, after a replay over the repo's
+ * history shows which past commits it would have stopped.
+ *
+ * Only a human at a terminal answers or writes. `answer`, `rule` (unless
+ * --dry-run, which writes nothing) and `rules drop` refuse when stdin is not a
+ * TTY, or when they run inside a Claude Code session, and there is no flag or
+ * env var that turns that off: a rule an agent could write is a gate it could
+ * switch off. There is no MCP tool for any of them. This is an honesty rail,
+ * not a sandbox: a process running as the owner can still edit the files.
  */
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import readline from "node:readline/promises";
 
 import {
   decisionsPath,
@@ -28,13 +43,16 @@ import {
   RulesFileError,
   settleFinding,
   strongestVerdict,
+  type Change,
   type Detector,
+  type Hit,
+  type MatchKind,
   type Rule,
   type RuleMatch,
   type RuleScope,
   type Verdict,
 } from "./decisions.js";
-import { questionsPath, readQuestions, writeQuestions, type DecisionQuestion } from "./vcs.js";
+import { questionsPath, readFires, readQuestions, writeQuestions, type DecisionQuestion } from "./vcs.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -73,15 +91,7 @@ export function ruleToJson(rule: Rule): Record<string, unknown> {
  */
 export function appendRule(rule: Rule, env: Env = process.env): { path: string; rule: Rule } {
   const file = decisionsPath(env);
-  const read = (): string | undefined => {
-    try {
-      return fs.readFileSync(file, "utf8");
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-      throw new RulesFileError(`${file}: cannot read: ${(err as Error).message}`, file);
-    }
-  };
-  const before = read();
+  const before = readRulesText(file);
   let doc: Record<string, unknown> & { rules: unknown[] } = { rules: [] };
   if (before !== undefined) {
     const existing = parseRules(before, file); // throws on a malformed file: never clobber it
@@ -93,12 +103,26 @@ export function appendRule(rule: Rule, env: Env = process.env): { path: string; 
   doc.rules = [...doc.rules, ruleToJson(rule)];
   const text = `${JSON.stringify(doc, null, 2)}\n`;
   const written = parseRules(text, file).at(-1)!; // the whole file, re-validated
+  replaceRulesFile(file, before, text);
+  return { path: file, rule: written };
+}
 
+function readRulesText(file: string): string | undefined {
+  try {
+    return fs.readFileSync(file, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new RulesFileError(`${file}: cannot read: ${(err as Error).message}`, file);
+  }
+}
+
+/** A temp file renamed over the original; nothing is written if the file changed since `before` was read. */
+function replaceRulesFile(file: string, before: string | undefined, text: string): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
   fs.writeFileSync(tmp, text, { flag: "wx" });
   try {
-    if (read() !== before) {
+    if (readRulesText(file) !== before) {
       throw new RulesFileError(`${file}: changed while the rule was being written; nothing was written, run it again`, file);
     }
     fs.renameSync(tmp, file);
@@ -106,7 +130,6 @@ export function appendRule(rule: Rule, env: Env = process.env): { path: string; 
     fs.rmSync(tmp, { force: true });
     throw err;
   }
-  return { path: file, rule: written };
 }
 
 // ── listing ─────────────────────────────────────────────────────────────────
@@ -375,6 +398,503 @@ export async function runDecisionsCli(args: string[], env: Env = process.env): P
   } catch (e) {
     err(`tandem decisions: ${e instanceof Error ? e.message : String(e)}\n`);
     if (e instanceof DecisionsUsageError) err(decisionsHelp());
+    return e instanceof DecisionsUsageError ? 2 : 1;
+  }
+}
+
+// ── tandem-mcp rule ─────────────────────────────────────────────────────────
+
+const PATTERN_FLAGS: Record<string, MatchKind> = {
+  "--dep": "deps",
+  "--import": "imports",
+  "--host": "hosts",
+  "--env": "env",
+  "--path": "paths",
+  "--line": "lines",
+};
+const VALUE_FLAGS = new Set([...Object.keys(PATTERN_FLAGS), "--example", "--example-file", "--id", "--repo", "--limit", "-C"]);
+const VERDICT_FLAGS: Record<string, Verdict> = { "--deny": "deny", "--ask": "ask", "--allow": "allow" };
+
+export const REPLAY_LIMIT = 300;
+
+export type RuleDraft = {
+  rule: Rule;
+  /** Check and replay, write nothing. Needs no terminal. */
+  dryRun: boolean;
+  /** At most this many commits are replayed, newest first. */
+  limit: number;
+  /** The repo whose history is replayed. */
+  dir: string;
+};
+
+/** `tandem-mcp rule ...` as a rule. Patterns are exactly the flags given. */
+export async function parseRuleArgs(
+  args: string[],
+  opts: { cwd?: string; existing?: Rule[]; by?: string; now?: Date } = {}
+): Promise<RuleDraft> {
+  const words: string[] = [];
+  const values = new Map<string, string[]>();
+  const verdicts: Verdict[] = [];
+  let dryRun = false;
+  for (let i = 0; i < args.length; i++) {
+    let flag = args[i];
+    let value: string | undefined;
+    const eq = flag.startsWith("--") ? flag.indexOf("=") : -1;
+    if (eq > 0) {
+      value = flag.slice(eq + 1);
+      flag = flag.slice(0, eq);
+    }
+    if (flag in VERDICT_FLAGS) verdicts.push(VERDICT_FLAGS[flag]);
+    else if (flag === "--dry-run") dryRun = true;
+    else if (VALUE_FLAGS.has(flag)) {
+      value ??= args[++i];
+      if (value === undefined || value.trim() === "") throw new DecisionsUsageError(`${flag} needs a value`);
+      values.set(flag, [...(values.get(flag) ?? []), value]);
+    } else if (flag.startsWith("-") && flag !== "-") throw new DecisionsUsageError(`unknown flag ${flag}`);
+    else words.push(args[i]);
+  }
+  const one = (flag: string) => {
+    const v = values.get(flag);
+    if (v && v.length > 1) throw new DecisionsUsageError(`${flag} is given more than once`);
+    return v?.[0];
+  };
+
+  if (words.length !== 1 || !words[0].trim()) {
+    throw new DecisionsUsageError(`give the rule as one quoted sentence, e.g. tandem-mcp rule "Use the Factory SDK, not the Claude API." --deny ...`);
+  }
+  const say = words[0].trim();
+  if (verdicts.length !== 1) throw new DecisionsUsageError(`give exactly one of --deny, --ask, --allow`);
+  const verdict = verdicts[0];
+
+  const match: RuleMatch = {};
+  for (const [flag, kind] of Object.entries(PATTERN_FLAGS)) {
+    const list = values.get(flag);
+    if (list) match[kind] = [...(match[kind] ?? []), ...list.map((s) => s.trim())];
+  }
+  if (!Object.keys(match).length) {
+    throw new DecisionsUsageError(`name what the rule matches: --dep, --import, --host, --env, --path or --line`);
+  }
+  if (verdict === "allow") {
+    for (const kind of ["deps", "imports", "hosts", "env"] as const) {
+      const wide = match[kind]?.find((p) => p.includes("*"));
+      if (wide) throw new DecisionsUsageError(`an allow rule names one thing, so ${kind} cannot be a wildcard (${wide})`);
+    }
+  }
+
+  const exampleText = one("--example");
+  if (!exampleText?.trim()) throw new DecisionsUsageError(`--example "<a line it must catch>" is required`);
+  const exampleFile = one("--example-file");
+
+  const dir = path.resolve(opts.cwd ?? process.cwd(), one("-C") ?? ".");
+  const root = await mainRoot(dir);
+  const repos = (values.get("--repo") ?? []).map((r) => {
+    if (r === "." || r === "here") {
+      if (!root) throw new DecisionsUsageError(`--repo ${r}: ${dir} is not in a git repo`);
+      return root;
+    }
+    return r.includes("/") ? path.resolve(dir, r) : r;
+  });
+  // Allow is for one named thing in one repo: never every repo.
+  if (verdict === "allow" && !repos.length) {
+    if (!root) throw new DecisionsUsageError(`an allow rule is for one repo: give --repo, or run it inside that repo`);
+    repos.push(root);
+  }
+  const scope: RuleScope = repos.length ? { repos } : {};
+
+  const limitText = one("--limit");
+  const limit = limitText === undefined ? REPLAY_LIMIT : Number(limitText);
+  if (!Number.isInteger(limit) || limit < 1) throw new DecisionsUsageError(`--limit must be a whole number of commits`);
+
+  const taken = new Set((opts.existing ?? []).map((r) => r.id));
+  let id = one("--id")?.trim() ?? slug(say);
+  if (one("--id") !== undefined) {
+    if (taken.has(id)) throw new DecisionsUsageError(`a rule with id "${id}" already exists`);
+  } else {
+    for (let n = 2; taken.has(id); n++) id = `${slug(say)}-${n}`;
+  }
+
+  const now = opts.now ?? new Date();
+  const draft: Rule = {
+    id,
+    say,
+    verdict,
+    scope,
+    match,
+    example: exampleFile ? { file: exampleFile, text: exampleText } : { text: exampleText },
+    provenance: { by: opts.by ?? safeUser(), at: now.toISOString().slice(0, 10) },
+  };
+  // The same validation the gate applies when it loads the file (bad regexes and all).
+  const [rule] = parseRules(JSON.stringify({ rules: [ruleToJson(draft)] }), "the new rule");
+  return { rule, dryRun, limit, dir };
+}
+
+const EXAMPLE_CODE_FILES = ["example.ts", "example.go"];
+const EXAMPLE_MANIFESTS = ["package.json", "go.mod", "requirements.txt", "pyproject.toml", "Cargo.toml", "Gemfile"];
+
+/**
+ * Does the rule's own patterns catch its example? The example is tried as an
+ * added line in its `file`; with no file, in a code file and then in each
+ * manifest (a dependency is only read from a manifest), and for a `paths` rule
+ * as a file path. Returns the first hit and the example as it should be saved
+ * (with the file it was caught in, when that file matters), or undefined.
+ */
+export function catchExample(rule: Rule): { hit: Hit; example: Rule["example"]; change: Change } | undefined {
+  const repo = rule.scope.repos?.[0];
+  const { file, text } = rule.example;
+  const tries: { change: Change; example: Rule["example"] }[] = [];
+  if (file) {
+    tries.push({ change: { repo, files: [file], added: [{ file, line: 1, text }] }, example: { file, text } });
+  } else {
+    for (const f of EXAMPLE_CODE_FILES) tries.push({ change: { repo, files: [], added: [{ file: f, line: 1, text }] }, example: { text } });
+    for (const f of EXAMPLE_MANIFESTS) {
+      tries.push({ change: { repo, files: [], added: [{ file: f, line: 1, text }] }, example: { file: f, text } });
+    }
+    if (rule.match.paths) tries.push({ change: { repo, files: [text], added: [] }, example: { file: text, text } });
+  }
+  for (const t of tries) {
+    const [hit] = matchRules([rule], t.change);
+    if (hit) return { hit, ...t };
+  }
+  return undefined;
+}
+
+export class RuleNotCaughtError extends Error {
+  constructor(readonly rule: Rule) {
+    super(
+      `not saved: the example ${JSON.stringify(rule.example.text)} is not caught by the rule's own patterns ` +
+        `(${matchSummary(rule)}). Fix the patterns or the example; --example-file says which file the line is in.`
+    );
+    this.name = "RuleNotCaughtError";
+  }
+}
+
+/**
+ * Save a rule, only if its own patterns catch its example. Nothing is written
+ * otherwise. No TTY check here: `runRuleCli` does that before calling this.
+ */
+export function saveRule(rule: Rule, env: Env = process.env): { path: string; rule: Rule } {
+  const caught = catchExample(rule);
+  if (!caught) throw new RuleNotCaughtError(rule);
+  return appendRule({ ...rule, example: caught.example }, env);
+}
+
+// ── replay ──
+
+export type ReplayHit = { sha: string; date: string; subject: string; hit: Hit };
+export type Replay = {
+  /** The repo's main checkout. */
+  repo: string;
+  /** Commits read (newest first, merges skipped), at most the limit. */
+  scanned: number;
+  /** Non-merge commits on HEAD in all. */
+  total: number;
+  /** The commits the rule would have hit, newest first. */
+  matched: ReplayHit[];
+  /** The rule is scoped to other repos; it was replayed here as if in scope. */
+  outOfScope: boolean;
+};
+
+function gitIn(cwd: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    execFile("git", args, { cwd, encoding: "utf8", maxBuffer: 1024 * 1024 * 1024 }, (err, stdout, stderr) => {
+      const c = (err as { code?: unknown } | null)?.code;
+      resolve({ code: !err ? 0 : typeof c === "number" ? c : 127, stdout, stderr: stderr || (err ? String(err) : "") });
+    });
+  });
+}
+
+/** The main checkout of the repo `dir` is in (not a linked worktree), or undefined outside a repo. */
+async function mainRoot(dir: string): Promise<string | undefined> {
+  if (!fs.existsSync(dir)) return undefined;
+  const common = await gitIn(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  if (common.code === 0 && path.basename(common.stdout.trim()) === ".git") return path.dirname(common.stdout.trim());
+  const top = await gitIn(dir, ["rev-parse", "--show-toplevel"]);
+  return top.code === 0 ? top.stdout.trim() : undefined;
+}
+
+/**
+ * Replay one rule over the newest `limit` non-merge commits of the repo at
+ * `dir`, each commit against its parent, as the landing gate would see it.
+ * One `git log` read, so it stays fast. Only this rule is matched: the point is
+ * what it alone would have stopped.
+ */
+export async function replayRule(rule: Rule, dir: string, opts: { limit?: number } = {}): Promise<Replay> {
+  const limit = opts.limit ?? REPLAY_LIMIT;
+  const repo = await mainRoot(dir);
+  if (!repo) throw new Error(`${dir} is not in a git repo, so there is no history to replay`);
+  const counted = await gitIn(dir, ["rev-list", "--count", "--no-merges", "HEAD"]);
+  if (counted.code !== 0) return { repo, scanned: 0, total: 0, matched: [], outOfScope: false };
+
+  const inScope = !rule.scope.repos || rule.scope.repos.some((r) => r === repo || globName(r, path.basename(repo)));
+  const asRule: Rule = inScope ? rule : { ...rule, scope: { ...rule.scope, repos: undefined } };
+
+  const log = await gitIn(dir, [
+    "-c", "core.quotePath=false",
+    "log", "--no-merges", `-n${limit}`, "-M", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv",
+    "--src-prefix=a/", "--dst-prefix=b/", "--raw", "-p", "--format=%x00%h%x09%cs%x09%s", "HEAD",
+  ]);
+  if (log.code !== 0) throw new Error(`git log failed: ${log.stderr.trim()}`);
+
+  const matched: ReplayHit[] = [];
+  let scanned = 0;
+  for (const chunk of log.stdout.split("\0").slice(1)) {
+    scanned++;
+    const lines = chunk.split("\n");
+    const [sha, date, ...subject] = lines[0].split("\t");
+    const files: string[] = [];
+    const added: Change["added"] = [];
+    let file: string | null = null;
+    let inHunk = false;
+    let inPatch = false;
+    let next = 0;
+    for (const raw of lines.slice(1)) {
+      if (raw.startsWith("diff --git ")) {
+        inPatch = true;
+        file = null;
+        inHunk = false;
+      } else if (!inPatch) {
+        if (raw.startsWith(":")) files.push(...raw.split("\t").slice(1));
+      } else if (!inHunk && raw.startsWith("+++ ")) {
+        file = raw.startsWith("+++ b/") ? raw.slice(6).replace(/\t$/, "") : null;
+      } else if (raw.startsWith("@@")) {
+        const m = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(raw);
+        inHunk = true;
+        next = m ? Number(m[1]) : 0;
+      } else if (inHunk && file !== null) {
+        if (raw.startsWith("+")) added.push({ file, line: next++, text: raw.slice(1) });
+        else if (raw.startsWith(" ")) next++;
+      }
+    }
+    const [hit] = matchRules([asRule], { repo, files, added });
+    if (hit) matched.push({ sha, date, subject: subject.join("\t"), hit });
+  }
+  return { repo, scanned, total: Number(counted.stdout.trim()) || scanned, matched, outOfScope: !inScope };
+}
+
+const globName = (pattern: string, name: string) =>
+  new RegExp(`^${pattern.split("*").map((s) => s.replace(/[.+^${}()|[\]\\?]/g, "\\$&")).join(".*")}$`).test(name);
+
+const VERDICT_DONE: Record<Verdict, string> = { deny: "refused", ask: "parked with a question", allow: "let through by it" };
+const SHOW_SHAS = 5;
+
+export function formatReplay(rule: Rule, r: Replay): string {
+  const name = path.basename(r.repo);
+  const window = r.scanned < r.total ? `the last ${r.scanned} of ${r.total} commits` : `all ${r.scanned} commits`;
+  const lines: string[] = [];
+  if (r.outOfScope) lines.push(`(The rule is scoped to ${rule.scope.repos!.join(", ")}; replayed in ${name} as if it were in scope.)`);
+  if (!r.matched.length) {
+    lines.push(`Replay over ${window} of ${name}: none would have been ${VERDICT_DONE[rule.verdict]}.`);
+  } else {
+    lines.push(
+      `Replay over ${window} of ${name}: ${r.matched.length} would have been ${VERDICT_DONE[rule.verdict]}` +
+        (r.matched.length > SHOW_SHAS ? ` (newest ${SHOW_SHAS} shown):` : ":")
+    );
+    for (const m of r.matched.slice(0, SHOW_SHAS)) {
+      const at = m.hit.line ? `${m.hit.file}:${m.hit.line}` : m.hit.file;
+      lines.push(`  ${m.sha} ${m.date} ${m.subject.slice(0, 60)}  (${m.hit.kind} ${m.hit.found} at ${at})`);
+    }
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+// ── showing rules ──
+
+function matchSummary(rule: Rule): string {
+  return Object.entries(rule.match)
+    .map(([kind, list]) => `${kind} ${(list ?? []).join(", ")}`)
+    .join("; ");
+}
+
+/** The rule on one line: id, verdict, the sentence, where, what it matches, its example. */
+export function formatRule(rule: Rule): string {
+  const where = [
+    rule.scope.repos ? `in ${rule.scope.repos.join(", ")}` : "in every repo",
+    ...(rule.scope.paths ? [`paths ${rule.scope.paths.join(", ")}`] : []),
+    ...(rule.scope.except ? [`except ${rule.scope.except.join(", ")}`] : []),
+  ].join(", ");
+  const ex = rule.example.file ? `${rule.example.file}: ${rule.example.text}` : rule.example.text;
+  return `${rule.id}  ${rule.verdict}  "${rule.say}"  ${where}  match: ${matchSummary(rule)}  example: ${ex}`;
+}
+
+/** `tandem-mcp rules`: each rule with how often landings hit it and when one last did. */
+export function rulesText(env: Env = process.env): string {
+  const { path: file, rules } = loadRules(env);
+  if (!rules.length) return `No rules. (${file})\n`;
+  const fires = readFires(env);
+  const rows = rules.map((r) => {
+    const mine = fires.filter((f) => f.ruleId === r.id);
+    const last = mine.map((f) => f.at).sort().at(-1);
+    const hits = `${mine.length} hit${mine.length === 1 ? "" : "s"}`;
+    return `${r.id}  ${r.verdict}  ${hits}, ${last ? `last fired ${last.slice(0, 10)}` : "never fired"}  "${r.say}"`;
+  });
+  return `${rules.length} rule${rules.length === 1 ? "" : "s"} in ${file}:\n\n${rows.join("\n")}\n`;
+}
+
+/**
+ * Retire a rule: it leaves `rules` (so the gate stops reading it) and is kept
+ * under `retired` with the date, so the file still says what was once decided.
+ */
+export function dropRule(id: string, env: Env = process.env, now: Date = new Date()): { path: string; rule: Rule } {
+  const file = decisionsPath(env);
+  const before = readRulesText(file);
+  if (before === undefined) throw new Error(`no rules file at ${file}`);
+  const rule = parseRules(before, file).find((r) => r.id === id);
+  if (!rule) throw new Error(`no rule "${id}" in ${file} (run \`tandem-mcp rules\` to see them)`);
+  const doc = JSON.parse(before) as Record<string, unknown> & { rules: Record<string, unknown>[] };
+  const i = doc.rules.findIndex((r) => typeof r?.id === "string" && r.id.trim() === id);
+  const [entry] = doc.rules.splice(i, 1);
+  const retired = Array.isArray(doc.retired) ? doc.retired : [];
+  doc.retired = [...retired, { ...entry, retiredAt: now.toISOString().slice(0, 10) }];
+  const text = `${JSON.stringify(doc, null, 2)}\n`;
+  parseRules(text, file); // the whole file, re-validated
+  replaceRulesFile(file, before, text);
+  return { path: file, rule };
+}
+
+// ── the commands ──
+
+function refuseWrite(what: string, dryRunHint: boolean): number | undefined {
+  const refusals = answerRefusals();
+  if (!refusals.length) return undefined;
+  process.stderr.write(
+    `tandem ${what}: refusing to write: ${refusals.join(", and ")}.\n` +
+      `Only the owner changes the rules, by typing this command in their own terminal. An agent ` +
+      `must not write or drop a rule; tell the human what rule you think is needed.\n` +
+      (dryRunHint ? `\`--dry-run\` checks the example and replays history without writing, from anywhere.\n` : "")
+  );
+  return 1;
+}
+
+async function confirm(question: string): Promise<boolean> {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return /^y(es)?$/i.test((await rl.question(question)).trim());
+  } finally {
+    rl.close();
+  }
+}
+
+export function ruleHelp(): string {
+  return (
+    `Usage:\n` +
+    `  tandem-mcp rule "<your sentence>" --deny|--ask|--allow <patterns> --example "<a line it must catch>"\n` +
+    `\n` +
+    `Patterns (each may repeat; * is a wildcard in names):\n` +
+    `  --dep <name>      a dependency added to a manifest (package.json, go.mod, ...)\n` +
+    `  --import <name>   an import of that module or a subpath of it\n` +
+    `  --host <host>     a host name in an added line (*.x.com covers subdomains)\n` +
+    `  --env <NAME>      an env var name in an added line\n` +
+    `  --path <glob>     a changed file\n` +
+    `  --line <regex>    an added line\n` +
+    `\n` +
+    `Options:\n` +
+    `  --example-file <file>  the file the example line is in (default: tried as code, then as each manifest)\n` +
+    `  --repo <name|path|.>   only in that repo (repeatable). An allow rule defaults to this repo.\n` +
+    `  --id <id>              the rule's id (default: from the sentence)\n` +
+    `  --limit <n>            replay at most n commits (default ${REPLAY_LIMIT})\n` +
+    `  -C <dir>               replay the history of the repo at <dir> (default: here)\n` +
+    `  --dry-run              check and replay, write nothing (works without a terminal)\n` +
+    `\n` +
+    `  tandem-mcp rules              List the rules with hit count and last fired.\n` +
+    `  tandem-mcp rules drop <id>    Retire a rule.\n` +
+    `\n` +
+    `A rule is saved to ${decisionsPath()} only when its patterns catch the example,\n` +
+    `and only after you type y. Writing and dropping only work from your own terminal.\n`
+  );
+}
+
+/** `tandem-mcp rule ...`. Returns the exit code. */
+export async function runRuleCli(args: string[], env: Env = process.env): Promise<number> {
+  const out = (s: string) => process.stdout.write(s);
+  const err = (s: string) => process.stderr.write(s);
+  try {
+    if (!args.length || args.includes("--help") || args.includes("-h") || args[0] === "help") {
+      out(ruleHelp());
+      return 0;
+    }
+    // Before anything else, so an agent gets the same answer however it calls this.
+    if (!args.includes("--dry-run")) {
+      const refused = refuseWrite("rule", true);
+      if (refused !== undefined) return refused;
+    }
+    const { rules } = loadRules(env);
+    const draft = await parseRuleArgs(args, { existing: rules });
+    const { rule } = draft;
+    out(`Rule: ${formatRule(rule)}\n`);
+
+    const caught = catchExample(rule);
+    if (!caught) {
+      err(`tandem rule: ${new RuleNotCaughtError(rule).message}\n`);
+      return 1;
+    }
+    const at = caught.example.file ? ` in ${caught.example.file}` : "";
+    out(`Example caught${at}: ${caught.hit.kind} ${caught.hit.found}.\n`);
+    const winners = [...new Set(matchRules([...rules, rule], caught.change).map((h) => h.ruleId))];
+    if (!winners.includes(rule.id)) {
+      out(`Note: at the example, existing rule ${winners.join(", ")} outranks this one, so the gate would apply that instead.\n`);
+    }
+
+    try {
+      out(formatReplay(rule, await replayRule(rule, draft.dir, { limit: draft.limit })));
+    } catch (e) {
+      out(`No replay: ${e instanceof Error ? e.message : String(e)}\n`);
+    }
+
+    if (draft.dryRun) {
+      out(`Dry run: nothing written.\n`);
+      return 0;
+    }
+    if (!(await confirm(`Save this rule to ${decisionsPath(env)}? [y/N] `))) {
+      out(`Not saved.\n`);
+      return 1;
+    }
+    const saved = saveRule(rule, env);
+    out(
+      `Saved rule ${saved.rule.id} to ${saved.path}.\n` +
+        (rule.verdict === "deny"
+          ? `A landing that matches it is refused with: "${rule.say}"\n`
+          : rule.verdict === "ask"
+            ? `A landing that matches it parks with a question for you.\n`
+            : `It lets that one thing in, in ${rule.scope.repos!.join(", ")}.\n`)
+    );
+    return 0;
+  } catch (e) {
+    err(`tandem rule: ${e instanceof Error ? e.message : String(e)}\n`);
+    if (e instanceof DecisionsUsageError) err(ruleHelp());
+    return e instanceof DecisionsUsageError ? 2 : 1;
+  }
+}
+
+/** `tandem-mcp rules [drop <id>]`. Returns the exit code. */
+export async function runRulesCli(args: string[], env: Env = process.env): Promise<number> {
+  const [sub, ...rest] = args;
+  try {
+    if (sub === undefined || sub === "list") {
+      process.stdout.write(rulesText(env));
+      return 0;
+    }
+    if (sub === "help" || sub === "--help" || sub === "-h") {
+      process.stdout.write(ruleHelp());
+      return 0;
+    }
+    if (sub !== "drop") throw new DecisionsUsageError(`unknown subcommand "${sub}"`);
+    const refused = refuseWrite("rules drop", false);
+    if (refused !== undefined) return refused;
+    const [id, ...extra] = rest;
+    if (!id || extra.length) throw new DecisionsUsageError(`drop takes one rule id (run \`tandem-mcp rules\` to see them)`);
+    const rule = loadRules(env).rules.find((r) => r.id === id);
+    if (!rule) throw new Error(`no rule "${id}" in ${decisionsPath(env)} (run \`tandem-mcp rules\` to see them)`);
+    process.stdout.write(`Rule: ${formatRule(rule)}\n`);
+    if (!(await confirm(`Retire this rule? The gate stops applying it. [y/N] `))) {
+      process.stdout.write(`Not changed.\n`);
+      return 1;
+    }
+    const dropped = dropRule(id, env);
+    process.stdout.write(`Retired rule ${dropped.rule.id} in ${dropped.path}.\n`);
+    return 0;
+  } catch (e) {
+    process.stderr.write(`tandem rules: ${e instanceof Error ? e.message : String(e)}\n`);
+    if (e instanceof DecisionsUsageError) process.stderr.write(ruleHelp());
     return e instanceof DecisionsUsageError ? 2 : 1;
   }
 }

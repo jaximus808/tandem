@@ -35,7 +35,7 @@ import {
   runInit,
   type CanvasHandle,
 } from "./init.js";
-import { runDecisionsCli } from "./decisions-cli.js";
+import { runDecisionsCli, runRuleCli, runRulesCli } from "./decisions-cli.js";
 import { ListenUsageError, listenHelp, parseListenArgs, runListen } from "./listen/index.js";
 import { nodeSetupDeps, parseSetupArgs, runSetup } from "./setup.js";
 import {
@@ -76,6 +76,11 @@ function printHelp() {
       `  tandem-mcp decisions       List the decision gate's open questions;\n` +
       `                             \`decisions answer <id> allow|deny|use <text>\`\n` +
       `                             answers one from your terminal as a rule.\n` +
+      `  tandem-mcp rule "<sentence>" --deny|--ask|--allow <patterns> --example "<line>"\n` +
+      `                             Write a rule: checked against its example and\n` +
+      `                             replayed over git history before it is saved.\n` +
+      `                             \`tandem-mcp rules\` lists them, \`rules drop <id>\`\n` +
+      `                             retires one. (\`tandem-mcp rule --help\`)\n` +
       `  tandem-mcp --full-tools   Also advertise the full CRUD tool surface\n` +
       `                             (documents, notes, roadmap items, raw\n` +
       `                             actions, …) alongside\n` +
@@ -126,8 +131,10 @@ const UP_MODE = cliArgs[0] === "up";
 const OPEN_MODE = cliArgs[0] === "open";
 const DOWN_MODE = cliArgs[0] === "down";
 const DECISIONS_MODE = cliArgs[0] === "decisions";
+const RULE_MODE = cliArgs[0] === "rule";
+const RULES_MODE = cliArgs[0] === "rules";
 const LAUNCHER_MODE = UP_MODE || OPEN_MODE || DOWN_MODE;
-const SUBCOMMAND = INIT_MODE || LISTEN_MODE || SETUP_MODE || LAUNCHER_MODE || DECISIONS_MODE;
+const SUBCOMMAND = INIT_MODE || LISTEN_MODE || SETUP_MODE || LAUNCHER_MODE || DECISIONS_MODE || RULE_MODE || RULES_MODE;
 if (!SUBCOMMAND && (cliArgs.includes("--version") || cliArgs.includes("-v"))) {
   process.stdout.write(`@jaximus/tandem-mcp ${VERSION}\n`);
   process.exit(0);
@@ -257,6 +264,8 @@ async function main() {
     // The owner's terminal side of the decision gate. It talks to no API.
     process.exit(await runDecisionsCli(cliArgs.slice(1)));
   }
+  if (RULE_MODE) process.exit(await runRuleCli(cliArgs.slice(1)));
+  if (RULES_MODE) process.exit(await runRulesCli(cliArgs.slice(1)));
   const server = createTandemServer(gateway, VERSION, { fullTools: FULL_TOOLS });
   // MCP_TRACE only: prints the session summary when the client goes away
   // (stdin close) or the process is signalled. No-op — and no signal handlers

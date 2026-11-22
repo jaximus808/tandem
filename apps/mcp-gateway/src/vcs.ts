@@ -377,6 +377,54 @@ export function writeQuestions(doc: QuestionsFile, env: Env = process.env): void
   fs.renameSync(tmp, file);
 }
 
+// ── rule fires ──────────────────────────────────────────────────────────────
+//
+// One line per owner rule that a landing attempt hit, beside the rules file, so
+// `tandem-mcp rules` can show how often each rule fires and when it last did.
+// A record only: it never changes a landing, and a failed write is ignored.
+
+export type RuleFire = { at: string; ruleId: string; verdict: Verdict; repo: string; taskId: string; ticketId?: string };
+
+export function firesPath(env: Env = process.env): string {
+  return path.join(path.dirname(decisionsPath(env)), "decision-fires.jsonl");
+}
+
+function recordFires(env: Env, d: Detection, where: { repo: string; taskId: string; ticketId?: string }): void {
+  const fired = new Map<string, Verdict>();
+  for (const x of [...d.hits, ...d.findings]) if (x.ruleId && !fired.has(x.ruleId)) fired.set(x.ruleId, x.verdict);
+  if (!fired.size) return;
+  const at = new Date().toISOString();
+  const lines = [...fired].map(([ruleId, verdict]) =>
+    JSON.stringify({ at, ruleId, verdict, repo: where.repo, taskId: where.taskId, ...(where.ticketId ? { ticketId: where.ticketId } : {}) })
+  );
+  try {
+    fs.appendFileSync(firesPath(env), `${lines.join("\n")}\n`);
+  } catch {
+    // a record only
+  }
+}
+
+/** Every recorded fire. A missing file is none; a line that does not parse is skipped. */
+export function readFires(env: Env = process.env): RuleFire[] {
+  let raw: string;
+  try {
+    raw = fs.readFileSync(firesPath(env), "utf8");
+  } catch {
+    return [];
+  }
+  const out: RuleFire[] = [];
+  for (const line of raw.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const f = JSON.parse(line);
+      if (f && typeof f.ruleId === "string" && typeof f.at === "string") out.push(f);
+    } catch {
+      // skip
+    }
+  }
+  return out;
+}
+
 type Ask = Omit<DecisionQuestion, "id" | "status" | "askedAt" | "resolvedAt" | "repo" | "branch" | "ticket">;
 
 /** The `ask` hits and findings of a detection, one per thing. */
@@ -680,6 +728,7 @@ export async function landTicket(input: {
         error: err.message,
       };
     }
+    recordFires(env, detection, { repo: repo.mainRoot, taskId: input.taskId, ticketId: input.ticketId });
     const deniedHits = detection.hits.filter((h) => h.verdict === "deny");
     const deniedFindings = detection.findings.filter(
       (f) =>

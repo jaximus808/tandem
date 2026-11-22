@@ -11,7 +11,17 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { answerQuestion, appendRule, listText } from "../src/decisions-cli.js";
+import {
+  answerQuestion,
+  appendRule,
+  dropRule,
+  listText,
+  parseRuleArgs,
+  replayRule,
+  RuleNotCaughtError,
+  rulesText,
+  saveRule,
+} from "../src/decisions-cli.js";
 import { loadRules, RulesFileError } from "../src/decisions.js";
 import { landTicket, prepareWorkspace, questionsPath, readQuestions, writeQuestions } from "../src/vcs.js";
 
@@ -64,6 +74,7 @@ test("a parked ask is listed, and a deny answer becomes a rule that refuses the 
     assert.deepEqual(refused.hits.map((h) => `${h.ruleId}:${h.found}`), [`${done.rule.id}:stripe`]);
     assert.equal(refused.hits[0].say, "Do not add the dependency stripe in shop.");
   }
+  assert.match(rulesText(env), new RegExp(`${done.rule.id}  deny  1 hit, last fired \\d{4}-\\d\\d-\\d\\d`));
 });
 
 test("an allow answer lets the ticket land; a malformed rules file is never overwritten", async () => {
@@ -124,4 +135,68 @@ test("answering refuses without a terminal; listing does not need one", () => {
   const list = cli([]);
   assert.equal(list.status, 0, list.stderr);
   assert.match(list.stdout, /q-0000beef  \[.+\] TDM-1 "Add billing"/);
+});
+
+const FACTORY = ["Use the Factory SDK, not the Claude API.", "--deny", "--dep", "@anthropic-ai/sdk", "--import", "@anthropic-ai/sdk"];
+
+test("rule: a rule its own patterns do not catch is refused and nothing is written", async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tandem-rule-write-")));
+  const env = { ...process.env, TANDEM_DECISIONS: path.join(root, "decisions.json") };
+
+  const miss = await parseRuleArgs([...FACTORY, "--example", 'import OpenAI from "openai";'], { cwd: root });
+  assert.throws(() => saveRule(miss.rule, env), RuleNotCaughtError);
+  assert.equal(fs.existsSync(env.TANDEM_DECISIONS), false, "nothing was written");
+
+  // A manifest line with no file named is caught as a package.json line, and saved with that file.
+  const hit = await parseRuleArgs([...FACTORY, "--example", '"@anthropic-ai/sdk": "^0.30.0"'], { cwd: root });
+  const saved = saveRule(hit.rule, env);
+  assert.deepEqual(saved.rule.example, { file: "package.json", text: '"@anthropic-ai/sdk": "^0.30.0"' });
+  assert.match(rulesText(env), /use-the-factory-sdk-not-the-claude-api  deny  0 hits, never fired/);
+
+  dropRule(saved.rule.id, env);
+  assert.deepEqual(loadRules(env).rules, [], "a retired rule is no longer read");
+  assert.equal(JSON.parse(fs.readFileSync(env.TANDEM_DECISIONS, "utf8")).retired[0].id, saved.rule.id);
+});
+
+test("rule: the replay reports the one commit that added the banned package; only --dry-run runs without a terminal", async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tandem-rule-replay-")));
+  const cwd = path.join(root, "hackathon");
+  fs.mkdirSync(cwd);
+  git(cwd, "init", "-q", "-b", "main");
+  git(cwd, "config", "user.email", "t@example.com");
+  git(cwd, "config", "user.name", "T");
+  const commit = (msg: string, deps: Record<string, string>, extra?: [string, string]) => {
+    fs.writeFileSync(path.join(cwd, "package.json"), manifest(deps));
+    if (extra) fs.writeFileSync(path.join(cwd, extra[0]), extra[1]);
+    git(cwd, "add", "-A");
+    git(cwd, "commit", "-q", "-m", msg);
+    return git(cwd, "rev-parse", "--short", "HEAD");
+  };
+  commit("base", { react: "^18.0.0" });
+  const banned = commit("Add the agent", { react: "^18.0.0", "@anthropic-ai/sdk": "^0.30.0" });
+  commit("Add a readme", { react: "^18.0.0", "@anthropic-ai/sdk": "^0.30.0" }, ["README.md", "Agent demo.\n"]);
+
+  const { rule } = await parseRuleArgs([...FACTORY, "--example", 'import Anthropic from "@anthropic-ai/sdk";'], { cwd });
+  const replay = await replayRule(rule, cwd);
+  assert.equal(replay.scanned, 3);
+  assert.deepEqual(replay.matched.map((m) => `${m.sha}:${m.hit.kind}:${m.hit.found}`), [`${banned}:deps:@anthropic-ai/sdk`]);
+
+  const env: NodeJS.ProcessEnv = { ...process.env, TANDEM_DECISIONS: path.join(root, "tandem", "decisions.json") };
+  delete env.CLAUDECODE;
+  delete env.CLAUDE_CODE_CHILD_SESSION;
+  const cli = (args: string[]) =>
+    spawnSync(path.join(PKG_DIR, "node_modules", ".bin", "tsx"), ["src/index.ts", "rule", ...args], {
+      cwd: PKG_DIR,
+      env,
+      input: "y\n", // piped stdin: not a TTY
+      encoding: "utf8",
+    });
+  const args = [...FACTORY, "--example", 'import Anthropic from "@anthropic-ai/sdk";', "-C", cwd];
+  const dry = cli([...args, "--dry-run"]);
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.match(dry.stdout, new RegExp(`all 3 commits of hackathon: 1 would have been refused:\\n  ${banned} `));
+  const write = cli(args);
+  assert.equal(write.status, 1, write.stderr);
+  assert.match(write.stderr, /refusing to write: stdin is not a terminal/);
+  assert.equal(fs.existsSync(env.TANDEM_DECISIONS!), false, "no rule was written");
 });
