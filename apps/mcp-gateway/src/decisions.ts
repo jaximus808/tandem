@@ -362,13 +362,18 @@ function matchLine(rule: Rule, l: AddedLine): Pick<Hit, "kind" | "pattern" | "fo
 
 // ── matching ────────────────────────────────────────────────────────────────
 
+/** A rule scoped to repos applies only when the change names one of them. */
+function repoInScope(rule: Rule, repo: string | undefined): boolean {
+  const { repos } = rule.scope;
+  if (!repos) return true;
+  if (!repo) return false;
+  const name = path.basename(repo);
+  return repos.some((r) => r === repo || nameRe(r).test(name));
+}
+
 function inScope(rule: Rule, file: string, repo: string | undefined): boolean {
-  const { repos, paths, except } = rule.scope;
-  if (repos) {
-    if (!repo) return false;
-    const name = path.basename(repo);
-    if (!repos.some((r) => r === repo || nameRe(r).test(name))) return false;
-  }
+  const { paths, except } = rule.scope;
+  if (!repoInScope(rule, repo)) return false;
   if (paths && !paths.some((g) => pathMatches(g, file))) return false;
   if (except && except.some((g) => pathMatches(g, file))) return false;
   return true;
@@ -440,6 +445,98 @@ export function strongestVerdict(hits: { verdict: Verdict }[]): Verdict | undefi
   let best: Verdict | undefined;
   for (const h of hits) if (!best || STRENGTH[h.verdict] > STRENGTH[best]) best = h.verdict;
   return best;
+}
+
+// ── ticket text ─────────────────────────────────────────────────────────────
+//
+// The same rules over a ticket's prose at proposal, before any code exists.
+// This is an early warning; the landing gate is the one that holds. Prose has
+// no manifest, no import statement and no file, so each kind reads as a name:
+//
+//   deps, imports  a whole name in the text (`@scope/pkg`, `supabase`,
+//                  `github.com/x/y`), ignoring case and a trailing `@version`
+//   hosts, env     the host or variable name anywhere in the text, as in a diff
+//   lines          the regex, over each line of the text
+//
+// `paths` and `commands` are not read: a path a ticket mentions is not a file
+// the change touches. A ticket has no file either, so a deny or ask rule scoped
+// to paths applies to every ticket in its repo, and an allow scoped to paths
+// silences nothing here. Precedence per line is the same as in a diff.
+
+/** A rule hit in ticket text. `text` is the line of the ticket it was found in. */
+export type TextHit = Omit<Hit, "file" | "line"> & { text: string };
+
+const NAME_TOKEN = /[A-Za-z0-9@][A-Za-z0-9@/._-]*/g;
+
+/** The package-like names in a line of prose. */
+function namesIn(line: string): string[] {
+  return [...line.matchAll(NAME_TOKEN)]
+    .map((m) => m[0].replace(/(?<=.)@[^@/]*$/, "").replace(/[./_-]+$/, ""))
+    .filter(Boolean);
+}
+
+function matchProse(rule: Rule, line: string, names: string[]): Pick<Hit, "kind" | "pattern" | "found"> | undefined {
+  const { match } = rule;
+  for (const pattern of match.deps ?? []) {
+    const found = names.find((n) => nameRe(pattern, "i").test(n));
+    if (found) return { kind: "deps", pattern, found };
+  }
+  for (const pattern of match.imports ?? []) {
+    const found = names.find((n) => importMatches(pattern.toLowerCase(), n.toLowerCase()));
+    if (found) return { kind: "imports", pattern, found };
+  }
+  for (const pattern of match.hosts ?? []) {
+    const m = hostRe(pattern).exec(line);
+    if (m) return { kind: "hosts", pattern, found: m[1] };
+  }
+  for (const pattern of match.env ?? []) {
+    const m = envRe(pattern).exec(line);
+    if (m) return { kind: "env", pattern, found: m[1] };
+  }
+  for (const pattern of match.lines ?? []) {
+    const m = new RegExp(pattern).exec(line);
+    if (m) return { kind: "lines", pattern, found: m[0] };
+  }
+  return undefined;
+}
+
+/** At most `max` characters of the line, centred on what was found. */
+function excerpt(line: string, found: string, max = 200): string {
+  if (line.length <= max) return line;
+  const at = Math.max(0, line.toLowerCase().indexOf(found.toLowerCase()));
+  const start = Math.max(0, Math.min(at - Math.floor(max / 2), line.length - max));
+  return `${start > 0 ? "..." : ""}${line.slice(start, start + max).trim()}${start + max < line.length ? "..." : ""}`;
+}
+
+/**
+ * Match rules against prose (a ticket's title and body). Pure: no IO, no model.
+ * Returns the deny and ask hits only, at most one per rule, in text order.
+ */
+export function matchText(rules: Rule[], input: { repo?: string; text: string }): TextHit[] {
+  const usable = rules.filter((r) => repoInScope(r, input.repo) && !(r.verdict === "allow" && r.scope.paths));
+  const hits: TextHit[] = [];
+  const seen = new Set<string>();
+  for (const raw of input.text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    const names = namesIn(line);
+    const candidates: { rule: Rule; hit: TextHit }[] = [];
+    for (const rule of usable) {
+      const m = matchProse(rule, line, names);
+      if (m) {
+        candidates.push({
+          rule,
+          hit: { ruleId: rule.id, verdict: rule.verdict, say: rule.say, ...m, text: excerpt(line, m.found) },
+        });
+      }
+    }
+    for (const c of winners(candidates)) {
+      if (c.rule.verdict === "allow" || seen.has(c.rule.id)) continue;
+      seen.add(c.rule.id);
+      hits.push(c.hit);
+    }
+  }
+  return hits;
 }
 
 // ── built-in detectors ──────────────────────────────────────────────────────

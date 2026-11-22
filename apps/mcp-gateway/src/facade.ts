@@ -50,6 +50,9 @@ import {
   vcsAfterClaim,
   vcsComplete,
   vcsEnabled,
+  vcsProposalCheck,
+  type ProposalCheck,
+  type ProposalText,
 } from "./vcs.js";
 import {
   RAW_TOOL_BY_NAME,
@@ -1849,6 +1852,68 @@ function taskProposalAsk(
   };
 }
 
+// ── Owner rules over proposed text (TANDEM_VCS only) ─────────────────────────
+//
+// The owner's decision rules, checked against the ticket and epic text before
+// any code exists. With the flag off, or no rules file, or no hit, none of this
+// adds a byte to the answer. A hit never refuses the proposal: it rides back on
+// the answer, a deny ticket is proposed with requiresApproval true, and the
+// landing gate is what actually refuses the code.
+
+async function proposalDecisions(
+  tickets: ProposalText[],
+  epic?: ProposalText
+): Promise<ProposalCheck | undefined> {
+  if (!vcsEnabled()) return undefined;
+  return vcsProposalCheck({ tickets, ...(epic ? { epic } : {}) });
+}
+
+/** A deny hit forces the human gate on that one ticket. */
+const gateDenied = (check: ProposalCheck | undefined, i: number) =>
+  check?.denied.has(i) ? { requiresApproval: true } : {};
+
+/**
+ * The answer's decision fields, with each warning pointed at the ticket the
+ * write created, plus a heads-up appended to `tellHuman` so the human sees it
+ * too. Empty when there is nothing to say.
+ */
+function decisionAnswer(
+  check: ProposalCheck | undefined,
+  rows: Array<{ id?: unknown; ticketId?: unknown }>,
+  tellHuman: string | undefined
+): Record<string, unknown> {
+  if (!check) return {};
+  if (check.error) {
+    return {
+      decisionsError: check.error,
+      _decisionsError:
+        "The owner's rules file is malformed, so no rule was checked against this text. The " +
+        "proposal went through. Tell the human what `decisionsError.error` says: landing refuses " +
+        "every ticket until the file is fixed.",
+    };
+  }
+  for (const w of check.warnings) {
+    const row = w.index === undefined ? undefined : rows[w.index];
+    if (typeof row?.id === "string") w.taskId = row.id;
+    if (typeof row?.ticketId === "string") w.ticketId = row.ticketId;
+  }
+  const named = check.warnings.map((w) => {
+    const who = w.epic ? "the epic" : w.ticketId ?? `"${w.title}"`;
+    return `${who} names ${w.found}, which your rule "${w.ruleId}" ${w.verdict === "deny" ? "denies" : "asks about"} ("${w.say}")`;
+  });
+  return {
+    decisionWarnings: check.warnings,
+    _decisionWarnings:
+      "This text names something the owner's rules cover, matched by a script, not judged. " +
+      "Landing checks the real diff and refuses a deny, so fix the plan now with task_amend " +
+      "rather than build it. A ticket with a deny hit was proposed with requiresApproval true: " +
+      "it needs its own human approval and the epic's does not release it. An ask becomes a " +
+      "question for the owner at landing. A ticket that names the thing only to remove it is " +
+      "flagged too; say so to the human.",
+    ...(tellHuman ? { tellHuman: `${tellHuman} Heads up: ${named.join("; ")}.` } : {}),
+  };
+}
+
 // ── The missed-ask backstop (TDM-187) ────────────────────────────────────────
 //
 // TDM-186 put the ask on the PROPOSE answer, which is where it belongs: the
@@ -2654,24 +2719,32 @@ async function runFacadeTool(
             throw new Error(`tasks[${i}] needs a \`title\` — one line saying what to do`);
           }
         }
+        const check = await proposalDecisions(many as Args[]);
         const batch = (await handleTool(gateway, "canvas_task_add_batch", {
-          tasks: (many as Args[]).map((t) => ({
+          tasks: (many as Args[]).map((t, i) => ({
             ...(args.epicId ? { epicId: args.epicId } : {}),
             ...(args.assignee ? { assignee: args.assignee } : {}),
             ...(args.requiresApproval !== undefined
               ? { requiresApproval: args.requiresApproval }
               : {}),
             ...t,
+            ...gateDenied(check, i),
           })),
         })) as { actions?: ProposedRow[] };
         // The ids stay exactly as they were; what's added is the ask (TDM-186).
-        return { ...batch, ...taskProposalAsk(gateway, batch.actions ?? []) };
+        const ask = taskProposalAsk(gateway, batch.actions ?? []);
+        return { ...batch, ...ask, ...decisionAnswer(check, batch.actions ?? [], ask.tellHuman) };
       }
       if (typeof args.title !== "string" || !args.title.trim()) {
         throw new Error("Pass `title` (one task) or `tasks` (an array of them)");
       }
-      const task = (await handleTool(gateway, "canvas_task_add", args)) as ProposedRow;
-      return { ...task, ...taskProposalAsk(gateway, [task]) };
+      const check = await proposalDecisions([args]);
+      const task = (await handleTool(gateway, "canvas_task_add", {
+        ...args,
+        ...gateDenied(check, 0),
+      })) as ProposedRow;
+      const ask = taskProposalAsk(gateway, [task]);
+      return { ...task, ...ask, ...decisionAnswer(check, [task], ask.tellHuman) };
     }
 
     case "task_amend": {
@@ -3097,6 +3170,7 @@ async function runFacadeTool(
       // promises about approval (below), and it is independent of the writes, so
       // running it alongside them keeps this call the same wall-clock cost it was.
       const peerCanvas = canvasAllowsPeerApproval(gateway);
+      const check = await proposalDecisions(many, { title, body: args.body });
 
       const epic = (await handleTool(gateway, "canvas_epic_add", {
         title,
@@ -3110,7 +3184,7 @@ async function runFacadeTool(
       let tasks: Array<Record<string, unknown>> = [];
       if (many.length > 0) {
         const batch = (await handleTool(gateway, "canvas_task_add_batch", {
-          tasks: many.map((t) => ({ ...t, epicId: epic.id })),
+          tasks: many.map((t, i) => ({ ...t, epicId: epic.id, ...gateDenied(check, i) })),
         })) as { actions?: Array<{ id: string; ticketId?: string; state: string; payload?: { title?: string } }> };
         // Project: ids and titles are what a session needs to refer back to
         // these; the bodies it just wrote are not.
@@ -3175,6 +3249,7 @@ async function runFacadeTool(
           : {}),
         url,
         ...(tellHuman ? { tellHuman } : {}),
+        ...decisionAnswer(check, tasks, tellHuman),
         _next:
           // ASK FIRST, then wait: parking on queue_wait without ever telling the
           // human the gate is open is how a plan sits unread while both sides
