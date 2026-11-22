@@ -35,6 +35,7 @@ import {
   runInit,
   type CanvasHandle,
 } from "./init.js";
+import { runDecisionsCli } from "./decisions-cli.js";
 import { ListenUsageError, listenHelp, parseListenArgs, runListen } from "./listen/index.js";
 import { nodeSetupDeps, parseSetupArgs, runSetup } from "./setup.js";
 import {
@@ -72,7 +73,10 @@ function printHelp() {
       `                             webhook listener that launches your\n` +
       `                             orchestrator. Needs --exec.\n` +
       `                             (\`tandem-mcp listen --help\` for its options.)\n` +
-      `  tandem-mcp --full-tools    Also advertise the full CRUD tool surface\n` +
+      `  tandem-mcp decisions       List the decision gate's open questions;\n` +
+      `                             \`decisions answer <id> allow|deny|use <text>\`\n` +
+      `                             answers one from your terminal as a rule.\n` +
+      `  tandem-mcp --full-tools   Also advertise the full CRUD tool surface\n` +
       `                             (documents, notes, roadmap items, raw\n` +
       `                             actions, …) alongside\n` +
       `                             the default intent facade.\n` +
@@ -121,8 +125,9 @@ const SETUP_MODE = cliArgs[0] === "setup";
 const UP_MODE = cliArgs[0] === "up";
 const OPEN_MODE = cliArgs[0] === "open";
 const DOWN_MODE = cliArgs[0] === "down";
+const DECISIONS_MODE = cliArgs[0] === "decisions";
 const LAUNCHER_MODE = UP_MODE || OPEN_MODE || DOWN_MODE;
-const SUBCOMMAND = INIT_MODE || LISTEN_MODE || SETUP_MODE || LAUNCHER_MODE;
+const SUBCOMMAND = INIT_MODE || LISTEN_MODE || SETUP_MODE || LAUNCHER_MODE || DECISIONS_MODE;
 if (!SUBCOMMAND && (cliArgs.includes("--version") || cliArgs.includes("-v"))) {
   process.stdout.write(`@jaximus/tandem-mcp ${VERSION}\n`);
   process.exit(0);
@@ -247,6 +252,10 @@ async function main() {
   }
   if (LISTEN_MODE) {
     process.exit(await runListenCommand());
+  }
+  if (DECISIONS_MODE) {
+    // The owner's terminal side of the decision gate. It talks to no API.
+    process.exit(await runDecisionsCli(cliArgs.slice(1)));
   }
   const server = createTandemServer(gateway, VERSION, { fullTools: FULL_TOOLS });
   // MCP_TRACE only: prints the session summary when the client goes away

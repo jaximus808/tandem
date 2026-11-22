@@ -461,6 +461,12 @@ export type Finding = {
   file: string;
   line?: number;
   text?: string;
+  /**
+   * What the repo already has of this kind at the base, for the owner's question:
+   * the manifest's dependencies, the datastores and services, the secret-shaped
+   * env vars, the `apps/*` units. At most HAS_MAX names, then "+N more".
+   */
+  has?: string[];
   /** `ask` unless an owner rule names this thing; then that rule's verdict. */
   verdict: Verdict;
   ruleId?: string;
@@ -723,6 +729,14 @@ function parseManifest(file: string, text: string): Manifest {
   return { deps, names };
 }
 
+const HAS_MAX = 12;
+
+/** A short, sorted list of names for a question, with "+N more" past HAS_MAX. */
+function hasList(names: Iterable<string>): string[] {
+  const all = [...new Set(names)].sort();
+  return all.length > HAS_MAX ? [...all.slice(0, HAS_MAX), `+${all.length - HAS_MAX} more`] : all;
+}
+
 const sameDep = (file: string, a: string, b: string) =>
   /pyproject\.toml$|requirements[^/]*$/.test(file) ? pyName(a) === pyName(b) : a === b;
 
@@ -782,6 +796,15 @@ function envNamesIn(file: string, text: string): string[] {
   return [...names];
 }
 
+/** The secret-shaped names the tree at `rev` already mentions. One git grep. */
+async function secretNamesAt(cwd: string, rev: string): Promise<string[]> {
+  const r = await gitRun(cwd, [
+    "grep", "-h", "-o", "-I", "-E", "-e", "[A-Z0-9_]*(_KEY|_TOKEN|_SECRET|_DSN|CLIENT_ID|PROJECT_ID|DATABASE_URL)", rev,
+  ]);
+  if (r.code !== 0) return [];
+  return hasList(r.stdout.split("\n").filter((n) => /^[A-Z][A-Z0-9_]{2,}$/.test(n) && SECRET_ENV.test(n)));
+}
+
 // ── settling a finding against the owner's rules ──
 
 function namesThing(rule: Rule, f: Pick<Finding, "detector" | "name" | "file">): boolean {
@@ -796,7 +819,11 @@ function namesThing(rule: Rule, f: Pick<Finding, "detector" | "name" | "file">):
   return (m.paths ?? []).some((p) => pathMatches(p, f.file));
 }
 
-function settleFinding(rules: Rule[], repo: string | undefined, f: Omit<Finding, "verdict">): Finding {
+/**
+ * The verdict the owner's rules give one built-in finding: the winning rule
+ * that is in scope for its file and names the thing, else `ask`.
+ */
+export function settleFinding(rules: Rule[], repo: string | undefined, f: Omit<Finding, "verdict">): Finding {
   const [win] = winners(
     rules.filter((rule) => inScope(rule, f.file, repo) && namesThing(rule, f)).map((rule) => ({ rule }))
   );
@@ -843,9 +870,11 @@ export async function detectDecisions(input: {
   if (headManifests.some(([, m]) => m.deps.length)) {
     const known = new Set<string>();
     const local = new Set<string>();
+    const baseDeps = new Map<string, string[]>();
     for (const f of baseTree.filter(isManifest)) {
       const m = parseManifest(f, await gitText(cwd, ["show", `${base}:${f}`]));
       for (const d of m.deps) known.add(d.name);
+      baseDeps.set(f, m.deps.filter((d) => !d.local).map((d) => d.name));
       // A manifest the change rewrote declares its names from the head version.
       if (!changed.has(f)) for (const n of m.names) local.add(n);
     }
@@ -865,6 +894,8 @@ export async function detectDecisions(input: {
           reason: `new dependency ${d.name} in ${file}`,
           file,
           ...(at ? { line: at.line, text: at.text } : {}),
+          // This manifest's dependencies at the base; a new manifest shows the repo's.
+          has: hasList(baseDeps.get(file) ?? [...known].filter((n) => !local.has(n))),
         });
       }
     }
@@ -875,34 +906,39 @@ export async function detectDecisions(input: {
   if (services.length) {
     const baseServices = baseTree.filter((f) => !notAService(f));
     const migrationDirs = new Set(baseServices.filter(isMigration).map((f) => path.posix.dirname(f)));
-    const kinds = new Set(baseServices.map(infraKind).filter(Boolean));
+    const kinds = new Set(baseServices.map(infraKind).filter((k): k is string => !!k));
+    const stores = hasList([...migrationDirs, ...kinds]);
     for (const f of services) {
       if (isMigration(f) && !migrationDirs.has(path.posix.dirname(f))) {
         const dir = path.posix.dirname(f);
-        add({ detector: "datastore", name: dir, reason: `first migration in ${dir}/: ${f}`, file: f });
+        add({ detector: "datastore", name: dir, reason: `first migration in ${dir}/: ${f}`, file: f, has: stores });
       }
       const kind = infraKind(f);
       if (kind && !kinds.has(kind)) {
-        add({ detector: "datastore", name: kind, reason: `first ${kind} file: ${f}`, file: f });
+        add({ detector: "datastore", name: kind, reason: `first ${kind} file: ${f}`, file: f, has: stores });
       }
     }
+    const units = hasList(baseServices.map(unitOf).filter((u): u is string => !!u));
     for (const f of [...services].sort()) {
       const unit = unitOf(f);
       if (unit && !baseTree.some((b) => b.startsWith(`${unit}/`))) {
-        add({ detector: "datastore", name: unit, reason: `new unit ${unit}/`, file: f });
+        add({ detector: "datastore", name: unit, reason: `new unit ${unit}/`, file: f, has: units });
       }
     }
   }
 
   // Env var: an added secret-shaped name, in a non-test file, that the base never mentions.
   const asked = new Set<string>();
+  let secrets: string[] | undefined;
   for (const l of change.added) {
     if (TESTISH.test(l.file) || DOCISH.test(l.file) || LOCKFILE.test(l.file)) continue;
     for (const name of envNamesIn(l.file, l.text)) {
       if (asked.has(name) || !SECRET_ENV.test(name)) continue;
       asked.add(name);
       if (await presentAt(cwd, base, name)) continue;
+      secrets ??= await secretNamesAt(cwd, base);
       add({
+        has: secrets,
         detector: "env",
         name,
         reason: `new secret-shaped env var ${name} in ${l.file}`,

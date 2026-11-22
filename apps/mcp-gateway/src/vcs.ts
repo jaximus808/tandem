@@ -32,6 +32,7 @@ import {
   type Detection,
   type Finding,
   type Hit,
+  type Verdict,
 } from "./decisions.js";
 import type { Gateway } from "./gateway.js";
 
@@ -312,6 +313,12 @@ export type DecisionQuestion = {
   status: "open" | "answered" | "resolved";
   /** One line for the owner. */
   question: string;
+  /** The agent's own account of the work: its task_complete result, cut short. */
+  reason?: string;
+  /** What the repo already had of this kind (a built-in finding's `has`). */
+  has?: string[];
+  /** Set by `tandem-mcp decisions answer`: the rule the owner's answer became. */
+  answer?: { verdict: Verdict; ruleId: string; at: string; use?: string };
   /** The repo's main checkout. */
   repo: string;
   /** The integration branch the ticket would land on. */
@@ -390,6 +397,7 @@ function asksOf(d: Detection, ticket: { taskId: string; ticketId?: string; title
       question: f.say
         ? `${who}: ${f.reason} (${at(f)}). Your rule ${f.ruleId} says: "${f.say}" Allow it?`
         : `${who}: ${f.reason} (${at(f)}). Allow it?`,
+      ...(f.has ? { has: f.has } : {}),
       about: {
         source: "detector",
         kind: f.detector,
@@ -429,7 +437,7 @@ function asksOf(d: Detection, ticket: { taskId: string; ticketId?: string; title
  */
 function parkQuestions(
   env: Env,
-  where: { repo: string; branch: string; ticket: { taskId: string; ticketId?: string; title: string } },
+  where: { repo: string; branch: string; ticket: { taskId: string; ticketId?: string; title: string }; reason?: string },
   asks: Ask[]
 ): DecisionQuestion[] {
   let doc: QuestionsFile;
@@ -656,9 +664,11 @@ export async function landTicket(input: {
 
     // The decision gate: the owner's rules and the built-in detectors over
     // exactly what would land. A script decides; the agent's report is not read.
+    // Run from the main checkout so a rule's `scope.repos` names the repo, not
+    // whichever worktree the agent happens to be in.
     let detection: Detection;
     try {
-      detection = await detectDecisions({ cwd: repo.cwd, base: tip, head: sha, env });
+      detection = await detectDecisions({ cwd: repo.mainRoot, base: tip, head: sha, env });
     } catch (err) {
       if (!(err instanceof RulesFileError)) throw err;
       return {
@@ -680,9 +690,14 @@ export async function landTicket(input: {
       return { status: "decision_denied", branch: integration, path: wt, hits: deniedHits, findings: deniedFindings };
     }
     const ticket = { taskId: input.taskId, ...(input.ticketId ? { ticketId: input.ticketId } : {}), title: input.title };
+    const reason = input.result?.replace(/\s+/g, " ").trim().slice(0, 240);
     let questions: DecisionQuestion[];
     try {
-      questions = parkQuestions(env, { repo: repo.mainRoot, branch: integration, ticket }, asksOf(detection, ticket));
+      questions = parkQuestions(
+        env,
+        { repo: repo.mainRoot, branch: integration, ticket, ...(reason ? { reason } : {}) },
+        asksOf(detection, ticket)
+      );
     } catch (err) {
       return {
         status: "decision_error",
