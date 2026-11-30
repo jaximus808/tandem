@@ -19,6 +19,7 @@ import {
   parseAnswer,
   parseRuleArgs,
   replayRule,
+  restoreRule,
   RuleNotCaughtError,
   rulesText,
   saveRule,
@@ -213,4 +214,50 @@ test("rule: the replay reports the one commit that added the banned package; onl
   assert.equal(write.status, 1, write.stderr);
   assert.match(write.stderr, /refusing to write: stdin is not a terminal/);
   assert.equal(fs.existsSync(env.TANDEM_DECISIONS!), false, "no rule was written");
+});
+
+test("rules lists the retired ones after the active ones; drop then restore gives back the same file; rules drop and restore refuse without a terminal", () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tandem-rules-restore-")));
+  const file = path.join(root, "decisions.json");
+  const env: NodeJS.ProcessEnv = { ...process.env, TANDEM_DECISIONS: file };
+  delete env.CLAUDECODE;
+  delete env.CLAUDE_CODE_CHILD_SESSION;
+  const rules = [
+    { id: "factory-sdk", say: "Use the Factory SDK, not the Claude API.", verdict: "deny", match: { deps: ["@anthropic-ai/sdk"] }, example: { file: "package.json", text: '"@anthropic-ai/sdk": "^0.30.0",' } },
+    { id: "allow-resend", say: "Allow the dependency resend in notes-31.", verdict: "allow", scope: { repos: ["notes-31"] }, match: { deps: ["resend"] }, example: { file: "package.json", text: '"resend": "^4.0.0",' }, provenance: { by: "owner", at: "2026-11-29T10:40:00Z", ticket: "TDM-31" } },
+  ];
+  const original = `${JSON.stringify({ rules }, null, 2)}\n`;
+  fs.writeFileSync(file, original);
+  // No retired rules: exactly the listing as it always was.
+  assert.equal(
+    rulesText(env),
+    `2 rules in ${file}:\n\nfactory-sdk  deny  0 hits, never fired  "Use the Factory SDK, not the Claude API."\nallow-resend  allow  0 hits, never fired  "Allow the dependency resend in notes-31."\n`
+  );
+
+  dropRule("allow-resend", env, new Date("2026-11-29T12:00:00Z"));
+  const listed = rulesText(env);
+  assert.equal(
+    listed,
+    `1 rule in ${file}:\n\nfactory-sdk  deny  0 hits, never fired  "Use the Factory SDK, not the Claude API."\n` +
+      `\nRetired, not read by the gate (tandem-mcp rules restore <id> brings one back):\n\nallow-resend  allow  retired 2026-11-29  "Allow the dependency resend in notes-31."\n`
+  );
+
+  const cli = (...args: string[]) =>
+    spawnSync(path.join(PKG_DIR, "node_modules", ".bin", "tsx"), ["src/index.ts", "rules", ...args], { cwd: PKG_DIR, env, input: "y\n", encoding: "utf8" });
+  const list = cli();
+  assert.equal(list.status, 0, list.stderr);
+  assert.equal(list.stdout, listed);
+  const retiredFile = fs.readFileSync(file, "utf8");
+  for (const [sub, id] of [["restore", "allow-resend"], ["drop", "factory-sdk"]]) {
+    const piped = cli(sub, id);
+    assert.equal(piped.status, 1, piped.stderr);
+    assert.match(piped.stderr, new RegExp(`tandem rules ${sub}: refusing to write: stdin is not a terminal`));
+    assert.equal(fs.readFileSync(file, "utf8"), retiredFile, `rules ${sub} changed nothing`);
+  }
+
+  // The retired entry kept the whole rule: bringing it back gives the file it started as.
+  const back = restoreRule("allow-resend", env);
+  assert.deepEqual(back.rule.provenance, { by: "owner", at: "2026-11-29T10:40:00Z", ticket: "TDM-31" });
+  assert.equal(fs.readFileSync(file, "utf8"), original);
+  assert.throws(() => restoreRule("allow-resend", env), /no retired rule "allow-resend"/);
 });

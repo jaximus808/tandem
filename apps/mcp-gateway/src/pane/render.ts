@@ -16,7 +16,8 @@ import { strongestVerdict, type Rule, type Verdict } from "../decisions.js";
 import type { DecisionQuestion, RuleFire } from "../vcs.js";
 import type { PaneMarks } from "./alert.js";
 import { matchWords, previewAnswer, ruleScope, rulesNear, type AnswerPreview } from "./answer.js";
-import { fireKey, type PaneRule, type PaneRules, type PaneState, type PaneWorkingRow } from "./state.js";
+import { filterRules, ruleConsequence, ruleList, type RuleRow } from "./rules.js";
+import { fireKey, type PaneRetiredRule, type PaneRule, type PaneRules, type PaneState, type PaneWorkingRow } from "./state.js";
 
 /** The pane's sections, top to bottom: what `section` can focus. */
 export const PANE_SECTIONS = ["waiting", "working", "recent", "rules"] as const;
@@ -58,6 +59,8 @@ export type RenderOptions = {
    * fullest, the list giving way to a few rows around the selected one.
    */
   ruleFull?: boolean;
+  /** The text "Your rules" is filtered by (the prompt's, while it is typed). Absent or empty: every rule. */
+  ruleFilter?: string;
 };
 
 // ── width and color ─────────────────────────────────────────────────────────
@@ -871,13 +874,23 @@ const VERDICT_STYLE: Record<Verdict, Style> = { deny: "deny", ask: "ask", allow:
 /** "2 hits", "1 hit". */
 const hitsWord = (n: number) => plural(n, "hit");
 
-/** The heading of the rules section: its counts by verdict, then the retired ones, each in its colour. */
-function rulesHeading(state: PaneState, focused: boolean, paint: Paint, width: number): string {
+/**
+ * The heading of the rules section: its counts by verdict, then the retired
+ * ones, each in its colour. With a filter (only with the focus): the filter
+ * and how many rules it leaves of how many, "filter: resend · 2 of 10".
+ */
+function rulesHeading(state: PaneState, focused: boolean, paint: Paint, width: number, filter = ""): string {
   const book = state.rules;
   const mark = focused ? paint("cyan", "▸ ") : "  ";
   const title = `${mark}${paint("bold", "Your rules")}`;
   if (!book) return fit(title, width);
   if (book.error) return fit(`${title}  ${paint("yellow", "cannot be read")}`, width);
+  const f = clean(filter);
+  if (focused && f) {
+    const all = ruleList(book);
+    const left = filterRules(all, f).length;
+    return fit(`${title}  ${paint("cyan", `filter: ${f}`)}${paint("dim", ` · ${left} of ${all.length}`)}`, width);
+  }
   const count = (v: Verdict) => book.active.filter((r) => r.verdict === v).length;
   const parts = (["deny", "ask", "allow"] as const)
     .filter((v) => count(v))
@@ -886,26 +899,39 @@ function rulesHeading(state: PaneState, focused: boolean, paint: Paint, width: n
   return fit(`${title}${parts.length ? `  ${parts.join(paint("dim", " · "))}` : ""}`, width);
 }
 
-/** One rule's row: verdict, the sentence in quotes cut to fit, where it applies, hits. */
-function ruleRows(rules: PaneRule[], all: PaneRule[], selected: number, width: number, paint: Paint): string[] {
-  const where = (r: PaneRule) => clean(r.scope ?? "every repo");
+/** What one row of the list shows, active or retired. */
+type ListRow = { verdict?: Verdict; say: string; scope?: string; hits?: number; retired: boolean };
+
+const listRowOf = (row: RuleRow): ListRow => {
+  if (row.kind === "active") return { verdict: row.rule.verdict, say: row.rule.say, scope: row.rule.scope, hits: row.rule.hits, retired: false };
+  const r = row.retired;
+  return { verdict: r.rule?.verdict ?? r.verdict, say: r.rule?.say ?? r.say ?? r.id, scope: r.rule?.scope ?? r.scope, retired: true };
+};
+
+/**
+ * Rule rows: verdict, the sentence in quotes cut to fit, where it applies, and
+ * hits (an active rule only). The columns line up over `all`. A retired row is
+ * dim throughout.
+ */
+function ruleRows(rows: ListRow[], all: ListRow[], selected: ListRow | undefined, width: number, paint: Paint): string[] {
+  const where = (r: ListRow) => clean(r.scope ?? "every repo");
   const scopeWidth = Math.min(16, Math.max(...all.map((r) => visibleWidth(where(r)))));
-  const hitsWidth = Math.max(...all.map((r) => hitsWord(r.hits).length));
+  const hitsWidth = Math.max(0, ...all.filter((r) => !r.retired).map((r) => hitsWord(r.hits ?? 0).length));
   // As wide as the longest sentence needs, and no wider: the columns after it stay close.
   const longest = Math.max(...all.map((r) => visibleWidth(clean(r.say)) + 2));
   const sayWidth = Math.min(longest, Math.max(8, width - 2 - 5 - 2 - 2 - scopeWidth - 2 - hitsWidth));
-  return rules.map((r) => {
+  return rows.map((r) => {
     const say = clean(r.say);
     const quoted = visibleWidth(say) + 2 <= sayWidth ? `"${say}"` : `"${fit(say, sayWidth - 2)}"`;
     const scope = pad(fit(where(r), scopeWidth), scopeWidth);
-    return fit(
-      rowMark(all.indexOf(r) === selected, paint) +
-        `${paint(VERDICT_STYLE[r.verdict], pad(r.verdict, 5))}  ` +
+    const verdict = pad(r.verdict ?? "?", 5);
+    const line = r.retired
+      ? paint("dim", `${verdict}  ${pad(quoted, sayWidth)}  ${scope}`)
+      : `${paint(VERDICT_STYLE[r.verdict!], verdict)}  ` +
         `${pad(quoted, sayWidth)}  ` +
         `${r.scope ? paint("repo", scope) : paint("dim", scope)}  ` +
-        paint(r.hits ? "bold" : "dim", hitsWord(r.hits)),
-      width
-    );
+        paint(r.hits ? "bold" : "dim", hitsWord(r.hits ?? 0));
+    return fit(`${rowMark(r === selected, paint)}${line}`.trimEnd(), width);
   });
 }
 
@@ -921,12 +947,56 @@ const VERDICT_MEANS: Record<Verdict, string> = {
 };
 const FIRE_DONE: Record<Verdict, string> = { deny: "stopped", ask: "asked about", allow: "let through" };
 
+export type RuleViewOptions = {
+  width: number;
+  color?: boolean;
+  now?: number;
+  level?: number;
+  /** The rule is retired: when (the day), and whether an active rule holds its id. Absent: it is active. */
+  retired?: { retiredAt?: string; clash?: boolean };
+  /** Key hints: false for a snapshot (`--once`), where the last block names the command instead. Default true. */
+  keys?: boolean;
+  /** Why `x` does nothing in this process (the terminal check); the last block says it. */
+  blocked?: string;
+};
+
+/** Plain words for a day: "2026-11-28 (1d ago)", or the day alone when no age can be told. */
+const dayAgo = (at: string, now?: number) => {
+  const age = now !== undefined ? ago(at, now) : "?";
+  return age === "?" ? clean(day(at)) : `${clean(day(at))} (${age})`;
+};
+
+/**
+ * The last block of the rule view: what `x` does to this rule, before he
+ * presses it. Retire an active rule (and what then happens to what it
+ * matches), or bring back a retired one, with the command that does the same
+ * from a terminal. Where the key does nothing, why.
+ */
+function changeBlock(rule: PaneRule, opts: RuleViewOptions, wrap: (text: string, indent: number, max?: number, style?: Style) => string[], paint: Paint): string[] {
+  const restoring = !!opts.retired;
+  const label = paint("dim", restoring ? "TO BRING BACK" : "TO RETIRE");
+  const command = `tandem-mcp rules ${restoring ? "restore" : "drop"} ${clean(rule.id)}`;
+  if (opts.retired?.clash) {
+    return [label, ...wrap(`An active rule has the id ${clean(rule.id)}, so this one cannot come back until that one is retired.`, 2, 4, "yellow")];
+  }
+  const target = { action: restoring ? "restore" : "retire", id: rule.id, verdict: rule.verdict, say: rule.say, ...(rule.scope ? { scope: rule.scope } : {}) } as const;
+  const lines = [label];
+  const keys = opts.keys !== false;
+  if (keys && opts.blocked) lines.push(...wrap(`x is off here: ${clean(opts.blocked)}.`, 2, 3, "yellow"));
+  else if (keys) lines.push(...wrap(`${paint("bold", "x")} ${restoring ? "brings it back" : "retires it"}, after a ${paint("bold", "y")}.`, 2));
+  lines.push(...wrap(ruleConsequence(target), 2, 4));
+  lines.push(...wrap(`${keys && !opts.blocked ? "or in a terminal" : "In your own terminal"}: ${command}`, 2, 3, "dim"));
+  return lines;
+}
+
 /**
  * One rule in full, in labelled blocks like the decision card: the sentence
- * in quotes, the verdict and id, APPLIES, MATCHES, EXAMPLE, WRITTEN, FIRED and
- * TO RETIRE (the command that does it). Every line fits `width`.
+ * in quotes, the verdict (or, for a retired rule, when it was retired and that
+ * it is not enforced), APPLIES, MATCHES, EXAMPLE, WRITTEN, FIRED, and last
+ * TO RETIRE or TO BRING BACK: what `x` does, and the command that does it.
+ * Every line fits `width`.
  */
-export function renderRuleView(rule: PaneRule, opts: { width: number; color?: boolean; now?: number; level?: number }): string[] {
+export function renderRuleView(rule: PaneRule, opts: RuleViewOptions): string[] {
   const paint = painter(opts.color === true);
   const level = clamp(opts.level ?? 0, 0, RULE_VIEW_LEVELS - 1);
   const inner = Math.max(1, opts.width - 4);
@@ -935,13 +1005,20 @@ export function renderRuleView(rule: PaneRule, opts: { width: number; color?: bo
   const label = (text: string) => paint("dim", text);
   const blocks: string[][] = [];
 
-  blocks.push([
-    ...wrap(`"${clean(rule.say)}"`, 0, 6, "bold"),
-    // The verdict in its colour, and what it does to a landing beside it.
-    ...wrapWords(VERDICT_MEANS[rule.verdict], Math.max(1, inner - rule.verdict.length - 2), 3).map((l, i) =>
-      `${i === 0 ? paint(VERDICT_STYLE[rule.verdict], rule.verdict.toUpperCase()) : " ".repeat(rule.verdict.length)}  ${paint("dim", l)}`
-    ),
-  ]);
+  // The verdict in its colour, and what it does to a landing beside it. Retired: what it did, dim.
+  const means = (word: string, style: Style | undefined, text: string) =>
+    wrapWords(text, Math.max(1, inner - word.length - 2), 3).map((l, i) => `${i === 0 ? (style ? paint(style, word) : word) : " ".repeat(word.length)}  ${paint("dim", l)}`);
+  if (opts.retired) {
+    // The file keeps the day only, so the day is all it says.
+    const when = opts.retired.retiredAt ? ` on ${clean(day(opts.retired.retiredAt))}` : "";
+    blocks.push([
+      ...wrap(`"${clean(rule.say)}"`, 0, 6),
+      ...wrap(`${paint("yellow", "RETIRED")}${when}. Not enforced: the gate does not read it.`, 0, 3),
+      ...means(`was ${rule.verdict}`, "dim", VERDICT_MEANS[rule.verdict]),
+    ]);
+  } else {
+    blocks.push([...wrap(`"${clean(rule.say)}"`, 0, 6, "bold"), ...means(rule.verdict.toUpperCase(), VERDICT_STYLE[rule.verdict], VERDICT_MEANS[rule.verdict])]);
+  }
 
   const repos = rule.repos.map((r) => paint("repo", clean(r)));
   const applies = [...wrap(repos.length ? `in ${listJoin(repos)} only, for every agent` : "in every repo, for every agent", 2)];
@@ -960,13 +1037,9 @@ export function renderRuleView(rule: PaneRule, opts: { width: number; color?: bo
 
   const p = rule.provenance;
   const now = opts.now;
-  const when = (at: string) => {
-    const age = now !== undefined ? ago(at, now) : "?";
-    return age === "?" ? clean(day(at)) : `${clean(day(at))} (${age})`;
-  };
   blocks.push([
     label("WRITTEN"),
-    ...wrap(p ? `by ${clean(p.by)} on ${when(p.at)}${p.ticket ? `, answering ${paint("bold", clean(p.ticket))}` : ""}` : "by hand: the file does not say who or when", 2),
+    ...wrap(p ? `by ${clean(p.by)} on ${dayAgo(p.at, now)}${p.ticket ? `, answering ${paint("bold", clean(p.ticket))}` : ""}` : "by hand: the file does not say who or when", 2),
   ]);
 
   const lastWhen = (at: string) => {
@@ -982,72 +1055,140 @@ export function renderRuleView(rule: PaneRule, opts: { width: number; color?: bo
       ];
   blocks.push([label("FIRED"), ...fired.flatMap((t) => wrap(t, 2))]);
 
-  blocks.push([label("TO RETIRE"), ...wrap(`tandem-mcp rules drop ${clean(rule.id)}`, 2, 3)]);
+  blocks.push(changeBlock(rule, opts, wrap, paint));
 
   const body = blocks.flatMap((b, i) => (i > 0 && level < 1 ? ["", ...b] : b));
   return body.map((l, i) => fit(`  ${paint("dim", i === 0 ? "┌ " : i === body.length - 1 ? "└ " : "│ ")}${l}`.trimEnd(), opts.width));
 }
 
 /**
- * The rules section. Without the focus: the heading and the first few rows.
- * With it: every row that fits (a window around the selected one), then the
- * selected rule in full, in `maxLines` lines when given.
+ * A retired entry that no longer parses as a rule (edited by hand): what it
+ * said, as far as it goes, and that it cannot come back from the pane.
+ */
+function retiredEntryView(r: PaneRetiredRule, opts: RuleViewOptions): string[] {
+  const paint = painter(opts.color === true);
+  const inner = Math.max(1, opts.width - 4);
+  const wrap = (text: string, style?: Style) => wrapWords(text, inner, 4).map((l) => (style ? paint(style, l) : l));
+  const when = r.retiredAt ? ` on ${clean(day(r.retiredAt))}` : "";
+  const body = [
+    ...wrap(r.say ? `"${clean(r.say)}"` : clean(r.id)),
+    ...wrap(`${paint("yellow", "RETIRED")}${when}. Not enforced: the gate does not read it.`),
+    ...wrap(`This entry is no longer a valid rule, so it cannot be brought back from here. Edit the rules file by hand.`, "dim"),
+  ];
+  return body.map((l, i) => fit(`  ${paint("dim", i === 0 ? "┌ " : i === body.length - 1 ? "└ " : "│ ")}${l}`.trimEnd(), opts.width));
+}
+
+/** One row of "Your rules" in full: the rule view, for an active rule or a retired one. */
+export function renderRuleRowView(row: RuleRow, opts: Omit<RuleViewOptions, "retired">): string[] {
+  if (row.kind === "active") return renderRuleView(row.rule, opts);
+  const r = row.retired;
+  if (!r.rule) return retiredEntryView(r, opts);
+  return renderRuleView(r.rule, { ...opts, retired: { ...(r.retiredAt ? { retiredAt: r.retiredAt } : {}), clash: row.clash } });
+}
+
+/**
+ * The rules section. Without the focus: the heading and the first few active
+ * rows. With it: the active rules, then the retired ones under their own dim
+ * heading, both narrowed by the filter (a window around the selected row when
+ * they do not fit), then the selected rule in full, in `maxLines` lines when
+ * given. `selected` indexes the rows the filter leaves, active then retired.
  */
 function rulesSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLines = Infinity): string[] {
   const { width } = opts;
   const focused = opts.section === "rules";
-  const lines = [rulesHeading(state, focused, paint, width)];
+  const filter = focused ? clean(opts.ruleFilter) : "";
+  const lines = [rulesHeading(state, focused, paint, width, filter)];
   const book = state.rules;
   if (book?.error) {
     lines.push(...wrapWords("The rules file cannot be read, so every landing is refused until it is fixed. What is wrong is at the top.", Math.max(1, width - 2), 3).map((l) => fit(`  ${paint("yellow", l)}`, width)));
     return lines;
   }
-  const rules = book?.active ?? [];
-  if (!rules.length) {
+  const active = book?.active ?? [];
+  const everyRow = ruleList(book);
+  if (!everyRow.length) {
     lines.push(fit(`  ${paint("dim", "No rules yet. Each question you answer writes one.")}`, width));
     return lines;
   }
   if (!focused) {
-    lines.push(...ruleRows(rules.slice(0, RULES_SUMMARY_ROWS), rules, -1, width, paint));
-    const more = rules.length - RULES_SUMMARY_ROWS;
+    if (!active.length) {
+      lines.push(fit(`  ${paint("dim", `No active rules. ${plural(everyRow.length, "retired rule")}${opts.keys === false ? "" : " · tab here to see them"}`)}`, width));
+      return lines;
+    }
+    const all = active.map((r) => listRowOf({ kind: "active", id: r.id, rule: r }));
+    lines.push(...ruleRows(all.slice(0, RULES_SUMMARY_ROWS), all, undefined, width, paint));
+    const more = active.length - RULES_SUMMARY_ROWS;
     if (more > 0) lines.push(fit(`  ${paint("dim", `and ${more} more${opts.keys === false ? "" : " · tab here to see them all"}`)}`, width));
     return lines;
   }
 
-  const selected = clamp(opts.selected ?? 0, 0, rules.length - 1);
+  const shown = filterRules(everyRow, filter);
+  if (!shown.length) {
+    lines.push(fit(`  ${paint("dim", `No rule mentions "${filter}". Esc clears the filter.`)}`, width));
+    return lines;
+  }
+  const list = shown.map(listRowOf);
+  const allRows = everyRow.map(listRowOf);
+  const selected = clamp(opts.selected ?? 0, 0, shown.length - 1);
+
+  // The list's lines, each with the row it shows (-1: a heading or a note).
+  const display: { line: string; row: number }[] = [];
+  const firstRetired = shown.findIndex((r) => r.kind === "retired");
+  const activeCount = firstRetired < 0 ? shown.length : firstRetired;
+  if (!activeCount && !filter) display.push({ line: fit(`  ${paint("dim", "No active rules.")}`, width), row: -1 });
+  ruleRows(list.slice(0, activeCount), allRows, list[selected], width, paint).forEach((line, i) => display.push({ line, row: i }));
+  if (firstRetired >= 0) {
+    const n = shown.length - firstRetired;
+    display.push({ line: fit(`  ${paint("dim", `Retired  ${n} · not enforced`)}`, width), row: -1 });
+    ruleRows(list.slice(firstRetired), allRows, list[selected], width, paint).forEach((line, i) => display.push({ line, row: firstRetired + i }));
+  }
+
   const now = toMs(opts.now ?? state.readAt);
-  const view = (level: number) => ["", ...renderRuleView(rules[selected], { width, color: opts.color, level, ...(Number.isFinite(now) ? { now } : {}) })];
+  const view = (level: number) => [
+    "",
+    ...renderRuleRowView(shown[selected], {
+      width,
+      color: opts.color,
+      level,
+      keys: opts.keys,
+      ...(opts.answerBlocked ? { blocked: opts.answerBlocked } : {}),
+      ...(Number.isFinite(now) ? { now } : {}),
+    }),
+  ];
   const room = maxLines - lines.length;
-  // A few rows around the selected one are always kept.
-  const fewest = Math.min(rules.length, 3);
+  // A few lines around the selected row are always kept.
+  const fewest = Math.min(display.length, 3);
   // Without `ruleFull`: every row, with the view as spacious as still fits. With it (i):
   // the spacious view, with as many rows as still fit. Either way the tight view and
   // the fewest rows when nothing else does.
   const tries: [number, boolean][] = opts.ruleFull
     ? [[0, true], [0, false], [RULE_VIEW_LEVELS - 1, false]]
     : [[0, true], [RULE_VIEW_LEVELS - 1, true], [RULE_VIEW_LEVELS - 1, false]];
-  let shown = view(0);
-  for (const [level, allRows] of tries) {
-    shown = view(level);
-    if ((allRows ? rules.length : fewest) + shown.length <= room) break;
+  let detail = view(0);
+  for (const [level, allLines] of tries) {
+    detail = view(level);
+    if ((allLines ? display.length : fewest) + detail.length <= room) break;
   }
-  const rowRoom = Math.max(fewest, room - shown.length);
+  const lineRoom = Math.max(fewest, room - detail.length);
   let from = 0;
-  let to = rules.length;
-  if (rules.length > rowRoom) {
+  let to = display.length;
+  if (display.length > lineRoom) {
     // The window holds the selected row; a line each goes to "more above" and "more below" when there are some.
-    let fitRows = Math.max(1, rowRoom - 1);
-    from = clamp(selected - Math.floor(fitRows / 2), 0, rules.length - fitRows);
-    if (from > 0 && from + fitRows < rules.length) {
-      fitRows = Math.max(1, rowRoom - 2);
-      from = clamp(selected - Math.floor(fitRows / 2), 0, rules.length - fitRows);
+    const at = Math.max(0, display.findIndex((d) => d.row === selected));
+    let fitLines = Math.max(1, lineRoom - 1);
+    from = clamp(at - Math.floor(fitLines / 2), 0, display.length - fitLines);
+    if (from > 0 && from + fitLines < display.length) {
+      fitLines = Math.max(1, lineRoom - 2);
+      from = clamp(at - Math.floor(fitLines / 2), 0, display.length - fitLines);
     }
-    to = from + fitRows;
+    to = from + fitLines;
   }
-  if (from > 0) lines.push(fit(`  ${paint("dim", `↑ ${from} more`)}`, width));
-  lines.push(...ruleRows(rules.slice(from, to), rules, selected, width, paint));
-  if (to < rules.length) lines.push(fit(`  ${paint("dim", `↓ ${rules.length - to} more`)}`, width));
-  lines.push(...shown);
+  const rowsIn = (part: { row: number }[]) => part.filter((d) => d.row >= 0).length;
+  const above = rowsIn(display.slice(0, from));
+  const below = rowsIn(display.slice(to));
+  if (above > 0) lines.push(fit(`  ${paint("dim", `↑ ${above} more`)}`, width));
+  lines.push(...display.slice(from, to).map((d) => d.line));
+  if (below > 0) lines.push(fit(`  ${paint("dim", `↓ ${below} more`)}`, width));
+  lines.push(...detail);
   return lines;
 }
 

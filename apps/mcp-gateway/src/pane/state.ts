@@ -19,7 +19,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { openQuestions } from "../decisions-cli.js";
+import { openQuestions, retiredRules, type RetiredRule } from "../decisions-cli.js";
 import { loadRules, VERDICTS, type Provenance, type Rule, type RuleExample, type Verdict } from "../decisions.js";
 import { handleFacadeTool } from "../facade.js";
 import type { Gateway } from "../gateway.js";
@@ -70,6 +70,8 @@ export type PaneRetiredRule = {
   scope?: string;
   /** The day it was retired, as `tandem-mcp rules drop` writes it: "2026-11-29". */
   retiredAt?: string;
+  /** The rule in full, when the entry still parses as one (every entry `dropRule` wrote does), with its hits; `index` is its place in `retired`. */
+  rule?: PaneRule;
 };
 
 export type PaneRules = {
@@ -112,36 +114,41 @@ export function sortRules(rules: PaneRule[]): PaneRule[] {
   });
 }
 
+/** One rule as the pane shows it, with hits and the last fire counted from `fires`. `index` is its place in its list. */
+export function paneRuleOf(r: Rule, index: number, fires: RuleFire[]): PaneRule {
+  const mine = fires.filter((f) => f.ruleId === r.id);
+  // Newest by time; of fires at the same moment, the later line.
+  const lastFire = mine.reduce<RuleFire | undefined>((last, f) => (!last || f.at >= last.at ? f : last), undefined);
+  return {
+    id: r.id,
+    verdict: r.verdict,
+    say: r.say,
+    ...(ruleScope(r) ? { scope: ruleScope(r) } : {}),
+    repos: (r.scope.repos ?? []).map(repoFolder),
+    paths: r.scope.paths ?? [],
+    except: r.scope.except ?? [],
+    matches: ruleMatches(r),
+    example: r.example,
+    ...(r.provenance ? { provenance: r.provenance } : {}),
+    hits: mine.length,
+    ...(lastFire ? { lastFire } : {}),
+    index,
+  };
+}
+
 /** The pane's rows for `rules`, with hits and the last fire counted from `fires` (every fire, not the newest few). */
 export function paneRulesOf(rules: Rule[], fires: RuleFire[]): PaneRule[] {
-  return sortRules(
-    rules.map((r, index) => {
-      const mine = fires.filter((f) => f.ruleId === r.id);
-      // Newest by time; of fires at the same moment, the later line.
-      const lastFire = mine.reduce<RuleFire | undefined>((last, f) => (!last || f.at >= last.at ? f : last), undefined);
-      return {
-        id: r.id,
-        verdict: r.verdict,
-        say: r.say,
-        ...(ruleScope(r) ? { scope: ruleScope(r) } : {}),
-        repos: (r.scope.repos ?? []).map(repoFolder),
-        paths: r.scope.paths ?? [],
-        except: r.scope.except ?? [],
-        matches: ruleMatches(r),
-        example: r.example,
-        ...(r.provenance ? { provenance: r.provenance } : {}),
-        hits: mine.length,
-        ...(lastFire ? { lastFire } : {}),
-        index,
-      };
-    })
-  );
+  return sortRules(rules.map((r, index) => paneRuleOf(r, index, fires)));
 }
 
 const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 
-/** The rules file's `retired` entries, leniently: the gate never reads them, so a bad one is shown as far as it goes. */
-function readRetired(file: string): PaneRetiredRule[] {
+/**
+ * The rules file's `retired` entries, leniently: the gate never reads them, so
+ * a bad one is shown as far as it goes. One that still parses as a rule (any
+ * `dropRule` wrote) carries it in full, with its hits, as `rule`.
+ */
+function readRetired(file: string, env: Env, fires: RuleFire[]): PaneRetiredRule[] {
   let doc: unknown;
   try {
     doc = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -150,18 +157,32 @@ function readRetired(file: string): PaneRetiredRule[] {
   }
   const list = (doc as { retired?: unknown })?.retired;
   if (!Array.isArray(list)) return [];
+  let parsed: RetiredRule[] = [];
+  try {
+    parsed = retiredRules(env);
+  } catch {
+    parsed = [];
+  }
   const out: PaneRetiredRule[] = [];
-  for (const e of list as Record<string, unknown>[]) {
+  (list as Record<string, unknown>[]).forEach((e, index) => {
     const id = str(e?.id);
-    if (!id) continue;
+    if (!id) return;
     const verdict = VERDICTS.find((v) => v === e.verdict);
     const say = str(e.say);
     const scope = e.scope as Rule["scope"] | undefined;
     const repos = scope && Array.isArray(scope.repos) ? scope.repos.filter((r) => typeof r === "string") : [];
     const where = repos.length ? ruleScope({ scope: { repos, ...(Array.isArray(scope?.paths) ? { paths: scope.paths } : {}) } } as Rule) : undefined;
     const retiredAt = str(e.retiredAt);
-    out.push({ id, ...(verdict ? { verdict } : {}), ...(say ? { say } : {}), ...(where ? { scope: where } : {}), ...(retiredAt ? { retiredAt } : {}) });
-  }
+    const rule = parsed.find((p) => p.index === index)?.rule;
+    out.push({
+      id,
+      ...(verdict ? { verdict } : {}),
+      ...(say ? { say } : {}),
+      ...(where ? { scope: where } : {}),
+      ...(retiredAt ? { retiredAt } : {}),
+      ...(rule ? { rule: paneRuleOf(rule, index, fires) } : {}),
+    });
+  });
   return out;
 }
 
@@ -178,7 +199,7 @@ export function loadPaneRules(env: Env, fires: RuleFire[]): PaneRules {
     const file = (err as { file?: string }).file ?? "";
     return { file, active: [], retired: [], rules: [], error: (err as Error).message };
   }
-  return { file: loaded.path, active: paneRulesOf(loaded.rules, fires), retired: readRetired(loaded.path), rules: loaded.rules };
+  return { file: loaded.path, active: paneRulesOf(loaded.rules, fires), retired: readRetired(loaded.path, env, fires), rules: loaded.rules };
 }
 
 export type PaneCanvas = { name: string; code: string; url: string };

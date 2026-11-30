@@ -341,7 +341,8 @@ for (const width of [100, 50]) {
     assert.match(lines[row(says[2])], /notes-31 +1 hit$/);
     // The selected rule in full under the list, without a key.
     assert.match(text, /┌ "Use the Factory SDK, not the Claude API\."\n {2}│ DENY {2}refuses a landing/);
-    assert.match(text, /│ TO RETIRE\n {2}└ {3}tandem-mcp rules drop factory-sdk/);
+    // The last block says what x does to this rule, and the command that does the same.
+    assert.match(text, /│ TO RETIRE\n {2}│ {3}x retires it, after a y\.\n {2}│ {3}What it matches will no longer be refused in any repo, and may be asked about instead\.\n {2}└ {3}or in a terminal: tandem-mcp rules drop factory-sdk/);
     // The other sections shrink to their headings.
     assert.match(text, /\n {2}Waiting on you\n {2}Working {2}1 working · 1 stalled\n {2}Recent {2}5 landings\n/);
   });

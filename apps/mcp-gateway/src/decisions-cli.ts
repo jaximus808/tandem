@@ -16,13 +16,14 @@
  *                   --env X --path G --line RE --example "<a line it must catch>"
  *   tandem-mcp rules                 list the rules, with hit count and last fired
  *   tandem-mcp rules drop <id>       retire one
+ *   tandem-mcp rules restore <id>    bring a retired one back
  *
  * The patterns are the flags, as typed; nothing guesses them. A rule is saved
  * only when its own patterns catch its example, after a replay over the repo's
  * history shows which past commits it would have stopped.
  *
  * Only a human at a terminal answers or writes. `answer`, `rule` (unless
- * --dry-run, which writes nothing) and `rules drop` refuse when stdin is not a
+ * --dry-run, which writes nothing), `rules drop` and `rules restore` refuse when stdin is not a
  * TTY, or when they run inside a Claude Code session, and there is no flag or
  * env var that turns that off: a rule an agent could write is a gate it could
  * switch off. There is no MCP tool for any of them. This is an honesty rail,
@@ -342,8 +343,8 @@ function safeUser(): string {
 
 /**
  * Why this process may not answer or write a rule. Empty: a human at a
- * terminal. The one terminal check: `decisions answer`, `rule`, `rules drop`
- * and the pane's answer keys all ask it.
+ * terminal. The one terminal check: `decisions answer`, `rule`, `rules drop`,
+ * `rules restore`, the pane's answer keys and its retire and restore key all ask it.
  */
 export function answerRefusals(): string[] {
   const why: string[] = [];
@@ -727,18 +728,33 @@ export function formatRule(rule: Rule): string {
   return `${rule.id}  ${rule.verdict}  "${rule.say}"  ${where}  match: ${matchSummary(rule)}  example: ${ex}`;
 }
 
-/** `tandem-mcp rules`: each rule with how often landings hit it and when one last did. */
+/**
+ * `tandem-mcp rules`: each rule with how often landings hit it and when one
+ * last did; then, only when there are some, the retired ones, so `rules
+ * restore <id>` has ids to take.
+ */
 export function rulesText(env: Env = process.env): string {
   const { path: file, rules } = loadRules(env);
-  if (!rules.length) return `No rules. (${file})\n`;
-  const fires = readFires(env);
-  const rows = rules.map((r) => {
-    const mine = fires.filter((f) => f.ruleId === r.id);
-    const last = mine.map((f) => f.at).sort().at(-1);
-    const hits = `${mine.length} hit${mine.length === 1 ? "" : "s"}`;
-    return `${r.id}  ${r.verdict}  ${hits}, ${last ? `last fired ${last.slice(0, 10)}` : "never fired"}  "${r.say}"`;
+  const retired = retiredRules(env);
+  let text: string;
+  if (!rules.length) text = `No rules. (${file})\n`;
+  else {
+    const fires = readFires(env);
+    const rows = rules.map((r) => {
+      const mine = fires.filter((f) => f.ruleId === r.id);
+      const last = mine.map((f) => f.at).sort().at(-1);
+      const hits = `${mine.length} hit${mine.length === 1 ? "" : "s"}`;
+      return `${r.id}  ${r.verdict}  ${hits}, ${last ? `last fired ${last.slice(0, 10)}` : "never fired"}  "${r.say}"`;
+    });
+    text = `${rules.length} rule${rules.length === 1 ? "" : "s"} in ${file}:\n\n${rows.join("\n")}\n`;
+  }
+  if (!retired.length) return text;
+  const rows = retired.map((r) => {
+    const verdict = r.rule?.verdict ?? "?";
+    const say = r.rule ? `"${r.rule.say}"` : "(not a valid rule; it cannot be restored as it is)";
+    return `${r.id}  ${verdict}  retired ${r.retiredAt ?? "(no date)"}  ${say}`;
   });
-  return `${rules.length} rule${rules.length === 1 ? "" : "s"} in ${file}:\n\n${rows.join("\n")}\n`;
+  return `${text}\nRetired, not read by the gate (tandem-mcp rules restore <id> brings one back):\n\n${rows.join("\n")}\n`;
 }
 
 /**
@@ -758,6 +774,85 @@ export function dropRule(id: string, env: Env = process.env, now: Date = new Dat
   doc.retired = [...retired, { ...entry, retiredAt: now.toISOString().slice(0, 10) }];
   const text = `${JSON.stringify(doc, null, 2)}\n`;
   parseRules(text, file); // the whole file, re-validated
+  replaceRulesFile(file, before, text);
+  return { path: file, rule };
+}
+
+/** One entry of the rules file's `retired` list: the rule as it was, when it parses as one, and the day it was retired. */
+export type RetiredRule = {
+  id: string;
+  /** The day `dropRule` wrote: "2026-11-29". */
+  retiredAt?: string;
+  /** The rule, parsed as the gate would parse it; absent when the entry is not a valid rule any more. */
+  rule?: Rule;
+  /** Its place in the `retired` list, from 0. */
+  index: number;
+};
+
+const isEntry = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const entryId = (e: unknown) => (isEntry(e) && typeof e.id === "string" && e.id.trim() ? e.id.trim() : undefined);
+
+/** A retired entry without its `retiredAt`: exactly the rule `dropRule` moved out of `rules`. */
+function unretired(entry: Record<string, unknown>): Record<string, unknown> {
+  const { retiredAt: _retiredAt, ...rule } = entry;
+  return rule;
+}
+
+/**
+ * The rules file's `retired` list, in file order. Reads only: a file that does
+ * not parse throws as `loadRules` does, and an entry with no id is skipped.
+ */
+export function retiredRules(env: Env = process.env): RetiredRule[] {
+  const file = decisionsPath(env);
+  const before = readRulesText(file);
+  if (before === undefined) return [];
+  parseRules(before, file); // a malformed file throws: the same answer `loadRules` gives
+  const list = (JSON.parse(before) as { retired?: unknown }).retired;
+  if (!Array.isArray(list)) return [];
+  const out: RetiredRule[] = [];
+  list.forEach((entry, index) => {
+    const id = entryId(entry);
+    if (!id || !isEntry(entry)) return;
+    let rule: Rule | undefined;
+    try {
+      rule = parseRules(JSON.stringify({ rules: [unretired(entry)] }), file)[0];
+    } catch {
+      rule = undefined;
+    }
+    const at = typeof entry.retiredAt === "string" && entry.retiredAt.trim() ? entry.retiredAt.trim() : undefined;
+    out.push({ id, ...(at ? { retiredAt: at } : {}), ...(rule ? { rule } : {}), index });
+  });
+  return out;
+}
+
+/**
+ * Bring a retired rule back: the newest `retired` entry with this id moves to
+ * the end of `rules`, without its `retiredAt`, so the gate reads it again from
+ * the next landing. The same checked write as `appendRule` and `dropRule`: a
+ * malformed file throws and is left as it is, the new file is re-validated
+ * with `parseRules`, and the write is atomic. Refuses when an active rule
+ * already has that id (two rules cannot share one), and when the retired entry
+ * is no longer a valid rule; either way the file is not touched.
+ */
+export function restoreRule(id: string, env: Env = process.env): { path: string; rule: Rule } {
+  const file = decisionsPath(env);
+  const before = readRulesText(file);
+  if (before === undefined) throw new Error(`no rules file at ${file}`);
+  const active = parseRules(before, file); // throws on a malformed file: never clobber it
+  const doc = JSON.parse(before) as Record<string, unknown> & { rules: unknown[] };
+  const retired = Array.isArray(doc.retired) ? [...doc.retired] : [];
+  let i = -1;
+  for (let j = retired.length - 1; j >= 0 && i < 0; j--) if (entryId(retired[j]) === id) i = j;
+  if (i < 0) throw new Error(`no retired rule "${id}" in ${file} (run \`tandem-mcp rules\` to see them)`);
+  if (active.some((r) => r.id === id)) {
+    throw new RulesFileError(`${file}: an active rule already has the id "${id}"; retire that one first, or edit the file by hand`, file, id);
+  }
+  const [entry] = retired.splice(i, 1) as Record<string, unknown>[];
+  doc.rules = [...doc.rules, unretired(entry)];
+  if (retired.length) doc.retired = retired;
+  else delete doc.retired;
+  const text = `${JSON.stringify(doc, null, 2)}\n`;
+  const rule = parseRules(text, file).at(-1)!; // the whole file, re-validated
   replaceRulesFile(file, before, text);
   return { path: file, rule };
 }
@@ -808,9 +903,10 @@ export function ruleHelp(): string {
     `\n` +
     `  tandem-mcp rules              List the rules with hit count and last fired.\n` +
     `  tandem-mcp rules drop <id>    Retire a rule.\n` +
+    `  tandem-mcp rules restore <id> Bring a retired rule back.\n` +
     `\n` +
     `A rule is saved to ${decisionsPath()} only when its patterns catch the example,\n` +
-    `and only after you type y. Writing and dropping only work from your own terminal.\n`
+    `and only after you type y. Writing, dropping and restoring only work from your own terminal.\n`
   );
 }
 
@@ -888,11 +984,27 @@ export async function runRulesCli(args: string[], env: Env = process.env): Promi
       process.stdout.write(ruleHelp());
       return 0;
     }
-    if (sub !== "drop") throw new DecisionsUsageError(`unknown subcommand "${sub}"`);
-    const refused = refuseWrite("rules drop", false);
+    if (sub !== "drop" && sub !== "restore") throw new DecisionsUsageError(`unknown subcommand "${sub}"`);
+    const refused = refuseWrite(`rules ${sub}`, false);
     if (refused !== undefined) return refused;
     const [id, ...extra] = rest;
-    if (!id || extra.length) throw new DecisionsUsageError(`drop takes one rule id (run \`tandem-mcp rules\` to see them)`);
+    if (!id || extra.length) throw new DecisionsUsageError(`${sub} takes one rule id (run \`tandem-mcp rules\` to see them)`);
+    if (sub === "restore") {
+      const entry = retiredRules(env).filter((r) => r.id === id).at(-1);
+      if (!entry) throw new Error(`no retired rule "${id}" in ${decisionsPath(env)} (run \`tandem-mcp rules\` to see them)`);
+      if (!entry.rule) throw new Error(`retired rule "${id}" is not a valid rule any more; edit ${decisionsPath(env)} by hand`);
+      if (loadRules(env).rules.some((r) => r.id === id)) {
+        throw new Error(`an active rule already has the id "${id}"; retire that one first, or edit ${decisionsPath(env)} by hand`);
+      }
+      process.stdout.write(`Retired rule: ${formatRule(entry.rule)}\n`);
+      if (!(await confirm(`Bring this rule back? The gate applies it again from the next landing. [y/N] `))) {
+        process.stdout.write(`Not changed.\n`);
+        return 1;
+      }
+      const restored = restoreRule(id, env);
+      process.stdout.write(`Restored rule ${restored.rule.id} in ${restored.path}.\n`);
+      return 0;
+    }
     const rule = loadRules(env).rules.find((r) => r.id === id);
     if (!rule) throw new Error(`no rule "${id}" in ${decisionsPath(env)} (run \`tandem-mcp rules\` to see them)`);
     process.stdout.write(`Rule: ${formatRule(rule)}\n`);

@@ -31,6 +31,10 @@
  * The other is an approval, in local mode only: `A` on a proposed epic or
  * ticket under "Waiting on you", then `y`, approves it through pane/approve.ts,
  * behind the same terminal check and a fresh read of /api/config.
+ *
+ * And in "Your rules", `x` then `y` retires the selected rule or brings back
+ * the selected retired one, through pane/rules.ts (so `dropRule` or
+ * `restoreRule`) and the same terminal check.
  */
 import readline from "node:readline";
 
@@ -40,8 +44,9 @@ import { DEFAULT_API_URL } from "../server.js";
 import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, type PaneMarks } from "./alert.js";
 import { applyAnswer, describeOutcome, describeUndo, undoAnswer, type AnswerOutcome } from "./answer.js";
 import { approveFromPane, approveQuestion, describeApproval } from "./approve.js";
-import { initialUi, reduceKey, withState, type PaneIntent, type PaneKey, type PaneUi } from "./keys.js";
-import { fit, OUTCOME_WORD, questionCards, recentRows, renderLine, renderPane, renderRuleView, ruleWords, visibleWidth } from "./render.js";
+import { initialUi, reduceKey, ruleFilterOf, shownRuleRows, withState, type PaneIntent, type PaneKey, type PaneUi } from "./keys.js";
+import { fit, OUTCOME_WORD, questionCards, recentRows, renderLine, renderPane, renderRuleRowView, ruleWords, visibleWidth } from "./render.js";
+import { changeRule, describeRuleChange, ruleQuestion, ruleQuestionKeys } from "./rules.js";
 import { runPaneOpen, selfCommand, spawnExec } from "./open.js";
 import { findCanvasCode, loadPaneState, type PaneState } from "./state.js";
 
@@ -142,8 +147,10 @@ export function paneHelp(): string {
     `\n` +
     `Keys: j/k or up/down move, tab and shift-tab switch section, i shows the\n` +
     `selected row in full (esc hides it), r reloads now, q or Ctrl-C quits.\n` +
-    `Your rules lists every rule you have, deny first, then ask, then allow; tab\n` +
-    `to it and the selected rule shows in full, with the command that retires it.\n` +
+    `Your rules lists every rule you have, deny first, then ask, then allow, then\n` +
+    `the retired ones; tab to it and the selected rule shows in full. / filters\n` +
+    `the list as you type (enter keeps it, esc clears it). x retires the selected\n` +
+    `rule, or brings a retired one back, after a y; any other key cancels.\n` +
     `Open questions show as cards, one ticket's questions to a card. Left/right\n` +
     `(or h/l) flip cards; y allows and n denies everything on the card at once,\n` +
     `or press 1-9 first to answer one line alone. u undoes the last answer.\n` +
@@ -267,10 +274,10 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number): strin
   }
   if (ui.section === "rules") {
     // The rule in full, as the section shows it under the list.
-    const rule = state.rules?.active[i];
-    if (!rule) return [fit("  Nothing selected.", width)];
+    const row = shownRuleRows(ui)[i];
+    if (!row) return [fit("  Nothing selected.", width)];
     const now = Date.parse(state.readAt);
-    return renderRuleView(rule, { width, ...(Number.isFinite(now) ? { now } : {}) });
+    return renderRuleRowView(row, { width, ...(ui.answerBlocked ? { blocked: ui.answerBlocked } : {}), ...(Number.isFinite(now) ? { now } : {}) });
   }
   // One landing, as Recent lists them (newest first): every rule that fired on it.
   const row = recentRows(state.fires)[i];
@@ -288,6 +295,9 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number): strin
 
 /** The browse hint. The answer keys are listed on the question card itself. */
 const KEY_HINT = "j/k move · tab section · i details · r reload · q quit";
+/** The browse hint in Your rules: what `x` does is in the rule's last block. */
+const RULES_HINT = "j/k move · / filter · x retire/restore · tab section · q quit";
+const RULES_FILTERED_HINT = "j/k move · / edit filter · esc all rules · x retire/restore";
 
 /** Above the prompt for an answer in words: which first words decide it. */
 const WORDS_HINT = "yes/ok/fine… allows · no/don't/use… refuses · anything else asks y or n";
@@ -297,7 +307,7 @@ function promptLine(ui: PaneUi, width: number): string {
   const p = ui.prompt;
   if (!p) return "";
   const head = `${p.label}: `;
-  const tail = "█  enter answers · esc cancels";
+  const tail = p.purpose.kind === "filter" ? "█  enter keeps it · esc clears it" : "█  enter answers · esc cancels";
   const room = Math.max(1, width - head.length - tail.length);
   const text = oneLine(p.text);
   return fit(head + (text.length > room ? `…${text.slice(-(room - 1))}` : text) + tail, width);
@@ -317,6 +327,13 @@ function confirmLines(ui: PaneUi, width: number, bold: (s: string) => string): s
 function approveLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
   const asked = ui.approving ? wrap(oneLine(approveQuestion(ui.approving)), width).slice(0, 3) : [];
   return [...asked, fit(`${bold("y approves")}  · any other key cancels`, width)];
+}
+
+/** The retire / bring back footer: the question, one sentence with the rule's own in quotes, then what `y` does. */
+function ruleChangeLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
+  const t = ui.ruleChange;
+  const asked = t ? wrap(oneLine(ruleQuestion(t)), width).slice(0, 4) : [];
+  return [...asked, fit(`${bold(t ? ruleQuestionKeys(t) : "y")}  · any other key cancels`, width)];
 }
 
 /** At most this many footer lines for what the last answer wrote; the rest are counted. */
@@ -355,8 +372,11 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     footer = confirmLines(ui, width, bold);
   } else if (ui.mode === "approve") {
     footer = approveLines(ui, width, bold);
+  } else if (ui.mode === "rule") {
+    footer = ruleChangeLines(ui, width, bold);
   } else {
-    footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), fit(dim(KEY_HINT), width)];
+    const hint = ui.section !== "rules" ? KEY_HINT : ui.ruleFilter ? RULES_FILTERED_HINT : RULES_HINT;
+    footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), fit(dim(hint), width)];
   }
   // The footer never takes more than half the screen; its last line (the question it asks) is kept.
   if (footer.length > Math.max(1, Math.floor(height / 2))) footer = [...footer.slice(0, Math.max(0, Math.floor(height / 2) - 1)), footer[footer.length - 1]];
@@ -377,6 +397,8 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
           rulesError: state.rules?.error,
           // `i` on a rule: its view at its fullest, in place under the list.
           ruleFull: ui.expanded && ui.section === "rules",
+          // As it is typed, in the prompt.
+          ruleFilter: ruleFilterOf(ui),
         })
       : [fit(dim("Tandem  reading the board…"), width)];
   if (height < 3) return ui.mode === "browse" ? pane(height).slice(0, height) : footer.slice(-height);
@@ -517,6 +539,12 @@ function runLive(opts: LiveOptions): Promise<number> {
           const out = undoAnswer(lastAnswer, { check: answerRefusals, env: opts.env });
           if (!out.refused.length) lastAnswer = undefined;
           notice = describeUndo(out);
+          void reload();
+          return;
+        }
+        case "rule": {
+          // Retire or bring back; the reload keeps the selection on the same rule, now in the other list.
+          notice = describeRuleChange(changeRule(intent.target, { check: answerRefusals, env: opts.env }));
           void reload();
           return;
         }

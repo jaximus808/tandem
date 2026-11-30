@@ -130,8 +130,9 @@ for every flag.
 | Command | Does |
 |---|---|
 | `tandem-mcp rule "<sentence>" --deny\|--ask\|--allow <patterns> --example "<line>"` | Writes a rule. Patterns: `--dep`, `--import`, `--host`, `--env`, `--path`, `--line`. Also `--example-file`, `--repo`, `--id`, `--limit`, `-C`, `--dry-run`. |
-| `tandem-mcp rules` | Lists the rules, with hit count and when each last fired. |
-| `tandem-mcp rules drop <id>` | Retires a rule. It moves to a `retired` list in the same file. |
+| `tandem-mcp rules` | Lists the rules, with hit count and when each last fired, then (only when there are some) the retired ones under a `Retired` line, with the day each was retired. |
+| `tandem-mcp rules drop <id>` | Retires a rule. It moves to a `retired` list in the same file, whole, with the day it was retired. |
+| `tandem-mcp rules restore <id>` | Brings a retired rule back. Its newest `retired` entry moves to the end of `rules`, without the day, and the gate reads it again from the next landing. Refuses when an active rule already has that id. |
 | `tandem-mcp decisions` | Lists open questions, one line each, with the repo, what it already has, and what the agent said. |
 | `tandem-mcp decisions answer <id> allow` | Lets that one thing in, in that repo. |
 | `tandem-mcp decisions answer <id> deny` | Refuses it from now on. |
@@ -143,7 +144,7 @@ would have stopped, and you type `y`. `--dry-run` checks and replays without
 writing. An `allow` rule is for one named thing in one repo: no wildcards, and
 it defaults to the repo you run it in.
 
-Answering, writing and dropping refuse unless stdin is a terminal, and refuse
+Answering, writing, dropping and restoring refuse unless stdin is a terminal, and refuse
 inside a Claude Code session, so run them in a separate terminal. There is no
 MCP tool for any of them. This is an honesty rail, not a guarantee: a process
 running as you can fake a terminal or edit the JSON files directly.
@@ -221,5 +222,5 @@ Two weeks after slice 1 runs, stop or rework it if any of these hold:
   secret is not asked about.
 - **Landing is in the gateway.** Agents on other machines are not covered.
 - **Never run at a real terminal.** The interactive save in `rule`, the
-  answer in `decisions answer` and `rules drop` have tests, but nobody has
-  typed them at a terminal yet.
+  answer in `decisions answer`, `rules drop` and `rules restore` have tests,
+  but nobody has typed them at a terminal yet.

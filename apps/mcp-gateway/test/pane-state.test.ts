@@ -202,7 +202,10 @@ test("the rules: each one's sentence, scope words and hits from every fire, deny
   );
   assert.deepEqual(rules[1].matches, ["adding @anthropic-ai/sdk to a manifest"]);
   assert.equal(rules[1].lastFire?.ticketId, "TDM-4", "the newest fire, though it is older than the newest 20");
-  assert.deepEqual(state.rules.retired, [{ id: "allow-key", verdict: "allow", say: "Allow the env var AWS_SECRET_ACCESS_KEY in notes-23.", scope: "notes-23", retiredAt: "2026-11-28" }]);
+  const [{ rule: retiredRule, ...retired }] = state.rules.retired;
+  assert.deepEqual(state.rules.retired.length, 1);
+  assert.deepEqual(retired, { id: "allow-key", verdict: "allow", say: "Allow the env var AWS_SECRET_ACCESS_KEY in notes-23.", scope: "notes-23", retiredAt: "2026-11-28" });
+  assert.deepEqual([retiredRule?.id, retiredRule?.matches], ["allow-key", ["the env var X in any added line"]], "a retired rule keeps all of it, for its full view");
   assert.deepEqual(state.problems, []);
 });
 

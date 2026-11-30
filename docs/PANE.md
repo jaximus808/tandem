@@ -7,8 +7,9 @@ agent, because it reads Tandem, not the agent.
 
 It is a viewer. It never starts the Tandem server: start that with
 `tandem-mcp up`. The only things it writes are your answers to decision
-questions (as rules), the undo of the last one, and, in local mode, an approval
-you confirm. Listing your rules writes nothing.
+questions (as rules), the undo of the last one, a rule you retire or bring back
+from Your rules, and, in local mode, an approval you confirm. Listing and
+filtering your rules writes nothing.
 
 ## What it shows
 
@@ -22,7 +23,7 @@ From the top:
 | Waiting on you | Your open decision questions as cards (below), then the proposed epics and the proposed tickets outside a proposed epic, one row each (8 tickets at most, then `and N more`). |
 | Working | Every claimed ticket: ref, holder, minutes held, title and the newest progress line. A claim past its lease with no heartbeat is marked `stalled`. |
 | Recent | The landings your rules fired on, from the newest 20 rule fires, newest first: one row per landing (below). |
-| Your rules | Every rule the gate reads, deny first, then ask, then allow (below). |
+| Your rules | Every rule the gate reads, deny first, then ask, then allow, then the ones you retired (below). |
 
 When there is nothing at all it says `Nothing waiting on you, nothing in
 flight.` and what it is watching.
@@ -92,19 +93,21 @@ Browse:
 | Enter | Answer in your own words (prompt mode). |
 | `u` | Undo the last answer. |
 | `A` (capital) | Approve the selected epic or ticket, after asking (approve mode). Lowercase `a` does nothing. |
+| `x` | In Your rules: retire the selected rule, or bring back the selected retired one, after asking (rule mode). Elsewhere it does nothing. |
+| `/` | In Your rules: filter the list (prompt mode). Elsewhere it does nothing. |
 | `i` | Show the selected row (or the card) in full. Again to hide it. In Your rules, the selected rule is already in full under the list; `i` gives it its roomiest layout, the list shrinking to a few rows around it. |
-| Esc | Un-pick the picked line and hide the details. |
+| Esc | Un-pick the picked line and hide the details. When neither is showing, in Your rules: clear the filter. So with `i` on and a filter kept, the first Esc closes `i` and the second brings every rule back. |
 | `r` | Reload now. |
 | `q` | Quit. |
 
-Prompt (typing an answer):
+Prompt (typing an answer, or the filter for Your rules):
 
 | Key | What it does |
 |---|---|
-| Any printable key | Types it. 200 characters at most. |
+| Any printable key | Types it. 200 characters at most. The filter narrows the list as you type. |
 | Backspace | Deletes the last character. |
-| Enter | Submits. Empty text submits nothing. |
-| Esc | Cancels. Nothing is written. |
+| Enter | Submits. Empty text submits nothing. For the filter: keeps it (an empty one is no filter). |
+| Esc | Cancels. Nothing is written. For the filter: clears it. |
 
 Confirm (the typed answer did not say allow or refuse):
 
@@ -121,6 +124,13 @@ Approve (after `A`):
 |---|---|
 | `y` | Approves. |
 | Any other key | Cancels. Nothing is approved. |
+
+Rule (after `x` in Your rules):
+
+| Key | What it does |
+|---|---|
+| `y` | Retires the rule, or brings it back. |
+| Any other key | Cancels. Nothing is written. |
 
 ## Recent
 
@@ -157,6 +167,12 @@ then allow; within each, the newest first by the date the rule was written. A
 rule written by hand with no date comes after the dated ones, and rules with the
 same date go by their place in the file, the later one first.
 
+With the focus, the rules you retired follow, under a dim heading of their own
+with a count (`Retired  2 · not enforced`), the most recently retired first,
+dim. `j` and `k` move through the active rules and on into the retired ones:
+one selection covers both lists. A rule retired more than once shows once, as
+its newest retirement.
+
 The heading counts them by verdict, each in its colour, and the retired ones:
 `Your rules  2 deny · 2 allow · 1 retired`. One row per rule: the verdict, the
 sentence in quotes (cut to fit), where it applies (`every repo`, or the repo,
@@ -191,7 +207,10 @@ list without a key, in labelled blocks:
   │   last stopped TDM-29 in notes-29
   │
   │ TO RETIRE
-  └   tandem-mcp rules drop factory-sdk
+  │   x retires it, after a y.
+  │   What it matches will no longer be refused in any repo,
+  │   and may be asked about instead.
+  └   or in a terminal: tandem-mcp rules drop factory-sdk
 ```
 
 | Block | What is in it |
@@ -202,16 +221,68 @@ list without a key, in labelled blocks:
 | Example | The line the rule was tested against, with its file. |
 | Written | Who wrote it, when, and the ticket it answered. A rule written by hand says the file does not say. |
 | Fired | How many times, when last, and the ticket it last stopped, asked about or let through. |
-| To retire | The command that retires it. Run it in your own terminal. |
+| To retire | What `x` does to this rule, in words that fit it, and the command that does the same from a terminal. |
+
+What the last block says `x` will do:
+
+| Rule | It says |
+|---|---|
+| Active allow | `x` retires it, and the next ticket that adds what it matches in that repo will ask you again. |
+| Active deny | `x` retires it, and what it matches will no longer be refused, and may be asked about instead. |
+| Active ask | `x` retires it, and what it matches will no longer stop to ask you. |
+| Retired (TO BRING BACK) | `x` brings it back, and it is enforced again from the next landing. |
+
+A retired rule's view starts with `RETIRED on <day>. Not enforced: the gate
+does not read it.` and what the rule did (`was deny ...`), then the same
+blocks as an active rule. Where `x` does nothing, the block says why instead: a
+retired rule whose id an active rule now has cannot come back until that one is
+retired; a retired entry that is no longer a valid rule (edited by hand) says
+so; where the terminal check refuses (inside a Claude Code session), it says
+`x is off here` and why. In a snapshot (`--once`) it names the command only.
 
 On a short screen the blank lines between blocks go first, then the list
 shrinks to a window of rows around the selected one (`↑ N more`, `↓ N more`).
 
-No key in this section changes a rule: retiring one is `tandem-mcp rules drop`,
-and `u` still only undoes the last answer this pane wrote. When the rules file
-cannot be read, the section says so and that every landing is refused until the
-file is fixed; what is wrong, with the bad rule named, is at the top. The pane
-never rewrites or repairs the file.
+### Filtering
+
+`/` opens the one-line prompt as `Filter:`. The list narrows as you type: a rule
+stays when its sentence, its id, a repo it is limited to or something it
+matches contains the text, ignoring case. It covers the retired rules too. The
+heading shows the filter and what it leaves: `Your rules  filter: resend · 2 of
+7`. Enter keeps the filter, Esc in the prompt clears it, and Esc while browsing
+(after `i` is closed) clears a kept one. The selection stays on the same rule
+when it is still listed.
+
+### Retiring and bringing back
+
+`x` on an active rule asks, one sentence with the rule's own in quotes:
+
+```text
+Retire "Allow the dependency resend in notes-31." so the next
+ticket that adds what it matches in notes-31 asks you again?
+y retires it  · any other key cancels
+```
+
+`y` retires it through `dropRule`, the function `tandem-mcp rules drop` calls;
+any other key cancels and writes nothing. `x` on a retired rule asks the same
+way to bring it back, and `y` restores it through `restoreRule`, the function
+`tandem-mcp rules restore` calls. Both run the terminal check first, as
+answering does, and write nothing when it refuses.
+
+After the write the list is read again, the selection stays on the same rule
+(now in the other list), and the footer says what was done:
+
+```text
+Retired: "Allow the dependency resend in notes-31." It will
+ask again. x on it under Retired brings it back.
+```
+
+`u` is unchanged: it only undoes the last answer this pane wrote, and never a
+retire or a restore.
+
+When the rules file cannot be read, the section says so and that every landing
+is refused until the file is fixed; what is wrong, with the bad rule named, is
+at the top. No key writes then. The pane never rewrites or repairs the file.
 
 ## Answering a question
 
@@ -417,8 +488,8 @@ reads the board (a few local HTTP calls).
 
 ## Limits
 
-- **The terminal check is an honesty rail, not a guarantee.** Answering, undo
-  and approving work only when stdin is a terminal and the process is not
+- **The terminal check is an honesty rail, not a guarantee.** Answering, undo,
+  retiring or bringing back a rule, and approving work only when stdin is a terminal and the process is not
   inside a Claude Code session (`CLAUDECODE` or `CLAUDE_CODE_CHILD_SESSION`
   set). A process running as you can open its own terminal pane, type into one
   (`tmux send-keys`), or edit the rules file directly.

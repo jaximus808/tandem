@@ -20,10 +20,14 @@
  * right flip between cards; j and k still move over the rows of the focused
  * section, and `i` shows the selected one in full.
  *
- * "Your rules" is the fourth section: tab reaches it, j and k select a rule,
- * and the selected rule is shown in full under the list (with `i`, below the
- * board instead). No key here retires a rule: only `u`, which undoes this
- * run's last answer.
+ * "Your rules" is the fourth section: tab reaches it, j and k select a rule
+ * (the active rules, then on into the retired ones: one selection over both
+ * lists), and the selected rule is shown in full under the list. `/` filters
+ * the list as the owner types (the prompt, purpose `filter`); Esc clears it.
+ * `x` asks to retire the selected active rule, or to bring back the selected
+ * retired one (`rule` mode): `y` sends the `rule` intent, which the screen
+ * carries out through pane/rules.ts behind the terminal check; any other key
+ * cancels. `u` still only undoes this run's last answer.
  *
  * Approving is `A` (capital: a stray lowercase key cannot hit it) on a proposed
  * epic or ticket row of the waiting section. It asks first (`approve` mode):
@@ -34,20 +38,23 @@ import type { Answer } from "../decisions-cli.js";
 import { answerSentence, verdictOfWords } from "./answer.js";
 import type { ApproveTarget } from "./approve.js";
 import { approvalRows, PANE_SECTIONS, questionCards, recentRows, waitingRows, type ApprovalRow, type PaneSection } from "./render.js";
+import { filterRules, ruleList, ruleTarget, type RuleRow, type RuleTarget } from "./rules.js";
 import type { PaneState } from "./state.js";
 
 /**
  * What the keys are doing: browsing the board, typing one line of text
  * (`prompt`), asking whether the typed answer allows or refuses (`confirm`),
- * or asking whether to approve the selected epic or ticket (`approve`).
+ * asking whether to approve the selected epic or ticket (`approve`), or asking
+ * whether to retire or bring back the selected rule (`rule`).
  */
-export type PaneMode = "browse" | "prompt" | "confirm" | "approve";
+export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "rule";
 
 /**
  * What a submitted prompt becomes. A new use of the prompt is a new kind here and a case in `submitPrompt`.
  * `say`: the owner's answer in his own words, for the questions in `ids`.
+ * `filter`: the text "Your rules" is filtered by; it filters as it is typed.
  */
-export type PromptPurpose = { kind: "use"; ids: string[] } | { kind: "say"; ids: string[] };
+export type PromptPurpose = { kind: "use"; ids: string[] } | { kind: "say"; ids: string[] } | { kind: "filter" };
 
 /** A one-line text prompt: printable keys type, backspace deletes, enter submits, escape cancels. */
 export type PanePrompt = { label: string; text: string; purpose: PromptPurpose };
@@ -85,6 +92,12 @@ export type PaneUi = {
   approvals: ApprovalRow[];
   /** What `approve` mode asks to approve. */
   approving?: ApproveTarget;
+  /** Every row of "Your rules", active then retired, from the newest state (`withState`); the filter picks from these. */
+  ruleRows: RuleRow[];
+  /** The filter "Your rules" is narrowed by, once Enter kept it; absent: none. */
+  ruleFilter?: string;
+  /** What `rule` mode asks to do. */
+  ruleChange?: RuleTarget;
 };
 
 /** Something the screen must do, beyond drawing the new ui. */
@@ -96,7 +109,9 @@ export type PaneIntent =
   /** Retire the rules the last answer of this run wrote. */
   | { type: "undo" }
   /** Approve this proposed epic or ticket (the owner pressed A, then y). */
-  | { type: "approve"; target: ApproveTarget };
+  | { type: "approve"; target: ApproveTarget }
+  /** Retire this rule, or bring it back (the owner pressed x, then y). */
+  | { type: "rule"; target: RuleTarget };
 
 /** A key as `node:readline`'s keypress event reports it. */
 export type PaneKey = { name?: string; sequence?: string; ctrl?: boolean; meta?: boolean; shift?: boolean };
@@ -116,6 +131,7 @@ export function initialUi(opts: { answerBlocked?: string } = {}): PaneUi {
     cards: [],
     card: 0,
     approvals: [],
+    ruleRows: [],
     ...(opts.answerBlocked ? { answerBlocked: opts.answerBlocked } : {}),
   };
 }
@@ -127,13 +143,31 @@ export function rowsOf(state: PaneState): PaneRows {
     working: state.working.length,
     // One row per landing, as Recent groups the fires.
     recent: recentRows(state.fires).length,
-    // The active rules, in the order the section lists them.
-    rules: state.rules?.active.length ?? 0,
+    // The active rules, then the retired ones, as the section lists them (unfiltered).
+    rules: ruleList(state.rules).length,
   };
 }
 
+/** The filter on "Your rules" right now: the prompt's text while it is being typed, else the one kept. */
+export function ruleFilterOf(ui: PaneUi): string {
+  return ui.mode === "prompt" && ui.prompt?.purpose.kind === "filter" ? ui.prompt.text : (ui.ruleFilter ?? "");
+}
+
+/** The rows of "Your rules" the filter leaves, in the order the section shows them: what `selected` indexes there. */
+export function shownRuleRows(ui: PaneUi): RuleRow[] {
+  return filterRules(ui.ruleRows, ruleFilterOf(ui));
+}
+
+/** The rule row selected in "Your rules"; none in another section. */
+export function selectedRuleRow(ui: PaneUi): RuleRow | undefined {
+  return ui.section === "rules" ? shownRuleRows(ui)[ui.selected] : undefined;
+}
+
+/** Rows the selection moves over in the focused section; in "Your rules", those the filter leaves. */
+const rowCount = (ui: PaneUi): number => (ui.section === "rules" && ruleFilterOf(ui).trim() ? shownRuleRows(ui).length : ui.rows[ui.section]);
+
 const clampSelected = (ui: PaneUi): PaneUi => {
-  const last = Math.max(0, ui.rows[ui.section] - 1);
+  const last = Math.max(0, rowCount(ui) - 1);
   const selected = Math.max(0, Math.min(last, ui.selected));
   return selected === ui.selected ? ui : { ...ui, selected };
 };
@@ -157,10 +191,26 @@ export function withCards(ui: PaneUi, cards: UiCard[]): PaneUi {
   return { ...ui, cards, card, picked: keepPick ? ui.picked : undefined };
 }
 
-/** The ui after a reload: the row counts, the question cards and the approval rows from `state`. */
+/**
+ * `next` (a ui whose rule rows or filter changed) with the selection in "Your
+ * rules" kept on the rule `ui` had selected: the same rule in the same list,
+ * else the same id in the other list (it was just retired or brought back),
+ * else the same place, kept in bounds.
+ */
+function keepRule(ui: PaneUi, next: PaneUi): PaneUi {
+  const was = selectedRuleRow(ui);
+  if (!was || next.section !== "rules") return next;
+  const rows = shownRuleRows(next);
+  let i = rows.findIndex((r) => r.id === was.id && r.kind === was.kind);
+  if (i < 0) i = rows.findIndex((r) => r.id === was.id);
+  return i >= 0 ? { ...next, selected: i } : next;
+}
+
+/** The ui after a reload: the row counts, the question cards, the approval rows and the rule rows from `state`. */
 export function withState(ui: PaneUi, state: PaneState): PaneUi {
   const cards = questionCards(state.waitingOnYou.questions).map((c) => ({ taskId: c.taskId, ids: c.questions.map((q) => q.id) }));
-  return withRows({ ...withCards(ui, cards), approvals: approvalRows(state) }, rowsOf(state));
+  const next = keepRule(ui, { ...withCards(ui, cards), approvals: approvalRows(state), ruleRows: ruleList(state.rules) });
+  return withRows(next, rowsOf(state));
 }
 
 /**
@@ -185,8 +235,17 @@ const switchSection = (by: number): Binding => (ui) => {
 const quit: Binding = (ui) => ({ ui, intent: { type: "quit" } });
 const reload: Binding = (ui) => ({ ui, intent: { type: "reload" } });
 const toggleExpanded: Binding = (ui) => ({ ui: { ...ui, expanded: !ui.expanded } });
-/** Escape: un-pick the picked line and hide the details, whichever are showing. */
-const back: Binding = (ui) => (ui.expanded || ui.picked !== undefined ? { ui: { ...ui, expanded: false, picked: undefined } } : { ui });
+/**
+ * Escape: un-pick the picked line and hide the details, whichever are showing.
+ * When neither is, in "Your rules": clear the filter, the selection staying on
+ * the same rule. So with `i` on and a filter kept, the first Esc closes `i` and
+ * the second brings every rule back.
+ */
+const back: Binding = (ui) => {
+  if (ui.expanded || ui.picked !== undefined) return { ui: { ...ui, expanded: false, picked: undefined } };
+  if (ui.section === "rules" && ui.ruleFilter) return { ui: keepRule(ui, { ...ui, ruleFilter: undefined }) };
+  return { ui };
+};
 
 // ── the cards ──
 
@@ -251,6 +310,32 @@ const confirmApprove: Binding = (ui) =>
 /** Any other key in `approve` mode: nothing is approved. */
 const cancelApprove: Binding = (ui) => ({ ui: endApprove(ui) });
 
+// ── your rules ──
+
+/** `x` in "Your rules": ask whether to retire the selected active rule, or bring back the selected retired one. */
+const askRuleChange: Binding = (ui) => {
+  if (ui.answerBlocked) return { ui };
+  const row = selectedRuleRow(ui);
+  const target = row ? ruleTarget(row) : undefined;
+  return target ? { ui: { ...ui, mode: "rule", ruleChange: target } } : { ui };
+};
+
+const endRuleChange = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", ruleChange: undefined });
+
+/** `y` in `rule` mode: the rule intent for what was asked about. */
+const confirmRuleChange: Binding = (ui) =>
+  ui.ruleChange ? { ui: endRuleChange(ui), intent: { type: "rule", target: ui.ruleChange } } : { ui: endRuleChange(ui) };
+
+/** Any other key in `rule` mode: nothing is written. */
+const cancelRuleChange: Binding = (ui) => ({ ui: endRuleChange(ui) });
+
+/** `/` in "Your rules": the prompt for the filter, holding the one kept so far. Nothing in another section. */
+const openFilter: Binding = (ui) => {
+  if (ui.section !== "rules") return { ui };
+  const open = openPrompt(ui, "Filter", { kind: "filter" });
+  return { ui: { ...open, prompt: { ...open.prompt!, text: ui.ruleFilter ?? "" } } };
+};
+
 // ── the prompt ──
 
 const toBrowse = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", prompt: undefined });
@@ -274,6 +359,8 @@ const sayIntent = (ui: PaneUi, ids: string[], verdict: Answer["verdict"], say: s
 function submitPrompt(ui: PaneUi): KeyResult {
   const p = ui.prompt;
   const text = p?.text.trim() ?? "";
+  // Enter keeps the filter typed so far; an empty one is no filter.
+  if (p?.purpose.kind === "filter") return { ui: { ...toBrowse(ui), ruleFilter: text || undefined } };
   if (!p || !text) return { ui };
   switch (p.purpose.kind) {
     case "use":
@@ -284,6 +371,7 @@ function submitPrompt(ui: PaneUi): KeyResult {
       return verdict ? sayIntent(ui, p.purpose.ids, verdict, say) : { ui: { ...ui, mode: "confirm" } };
     }
   }
+  return { ui };
 }
 
 /** `y` or `n` in `confirm` mode: the typed sentence, with the verdict the owner just gave it. */
@@ -293,8 +381,16 @@ const confirmAs = (verdict: Answer["verdict"]): Binding => (ui) => {
   return sayIntent(ui, p.purpose.ids, verdict, answerSentence(p.text));
 };
 
-/** Escape: drop the prompt (and in `confirm`, the typed text with it). Nothing is written. */
-const cancel: Binding = (ui) => ({ ui: toBrowse(ui) });
+/** Escape: drop the prompt (and in `confirm`, the typed text with it). Nothing is written. In the filter prompt: no filter. */
+const cancel: Binding = (ui) =>
+  ui.prompt?.purpose.kind === "filter" ? { ui: keepRule(ui, { ...toBrowse(ui), ruleFilter: undefined }) } : { ui: toBrowse(ui) };
+
+/** The ui after the prompt's text changed: in the filter prompt, the selection kept on the same rule, else the first. */
+const retyped = (ui: PaneUi, next: PaneUi): PaneUi => {
+  if (next.prompt?.purpose.kind !== "filter") return next;
+  const kept = keepRule(ui, { ...next, selected: -1 });
+  return kept.selected < 0 ? { ...kept, selected: 0 } : kept;
+};
 
 /** A key that types text: one or more printable characters, no ctrl or meta. */
 const printable = (key: PaneKey): string | undefined =>
@@ -303,11 +399,11 @@ const printable = (key: PaneKey): string | undefined =>
 const typeText: Binding = (ui, key) => {
   const text = printable(key);
   if (!ui.prompt || !text) return { ui };
-  return { ui: { ...ui, prompt: { ...ui.prompt, text: (ui.prompt.text + text).slice(0, PROMPT_MAX) } } };
+  return { ui: retyped(ui, { ...ui, prompt: { ...ui.prompt, text: (ui.prompt.text + text).slice(0, PROMPT_MAX) } }) };
 };
 
 const backspace: Binding = (ui) =>
-  ui.prompt?.text ? { ui: { ...ui, prompt: { ...ui.prompt, text: [...ui.prompt.text].slice(0, -1).join("") } } } : { ui };
+  ui.prompt?.text ? { ui: retyped(ui, { ...ui, prompt: { ...ui.prompt, text: [...ui.prompt.text].slice(0, -1).join("") } }) } : { ui };
 
 /** Checked before the mode's own table. */
 const ANY_MODE: Record<string, Binding> = {
@@ -338,6 +434,8 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     n: answerCard({ verdict: "deny" }),
     u: undo,
     A: askApprove,
+    x: askRuleChange,
+    "/": openFilter,
     ...NUMBER_KEYS,
   },
   prompt: {
@@ -354,12 +452,16 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
   approve: {
     y: confirmApprove,
   },
+  rule: {
+    y: confirmRuleChange,
+  },
 };
 
 /** For the keys a mode's table does not name. A mode without one ignores them. */
 const FALLBACK: Partial<Record<PaneMode, Binding>> = {
   prompt: typeText,
   approve: cancelApprove,
+  rule: cancelRuleChange,
 };
 
 /** "A" for a shifted letter key: looked up before the lowercase name, so `A` and `a` can differ. */
