@@ -329,7 +329,8 @@ where it was; a read again that fails keeps the last good one on screen.
 | Heading | The ref, the state in capitals and its colour, `needs its own approval` when it does, the title in bold, the epic. |
 | Came back | Only when it was rejected (`REJECTED`) or sent back for rework (`SENT BACK FOR REWORK`): who and how long ago, and the reason in full, bold. |
 | Held by | While executing: the holder and for how long, `STALLED` when the claim outlived its lease, and what the holder last said. |
-| What it asks | The body, wrapped, its blank lines and list items kept, its `Done when` line in bold. The `Check:` line moves to Check. |
+| What it asks | The body, wrapped, its blank lines and list items kept, its `Done when` line in bold. The `Check:` line moves to Check. A statechart's lines stay here as the agent wrote them, so a problem's `line N` can be found in them. |
+| Statechart | Only when the body carries a statechart (STATECHART.md): each chart drawn, its problems listed under it, `chart error` in yellow on the label when one is an error. |
 | Check | The command the gate runs. |
 | Result | The whole result, when there is one. |
 | Progress | The newest 12 entries, newest first, each with how long ago and who. |
@@ -398,14 +399,19 @@ so you review the plan in one look and approve it once.
 
 | Block | What is in it |
 |---|---|
-| Plan | The epic's title, who proposed it and how long ago, how many tickets and how many of them need their own approval. |
+| Plan | The epic's title, who proposed it and how long ago, how many tickets, how many of them carry a statechart and how many chart problems the plan has (in yellow), and how many need their own approval. A part with nothing to count is left out. |
 | First paragraph | The epic's body up to its first blank line. |
+| How it will behave | Only when the epic's own body carries a statechart: the chart of the whole flow, drawn, with its problems under it. It comes before the decisions, since it is the block read first. |
 | Decisions in this plan | Every hit of your rules in the plan's text: the epic's and each ticket's title and body, read by the same check `epic_propose` runs (DECISIONS.md, Proposal-time matching). Denies first, then asks. Each names the ticket, the verdict in its colour (deny bold red), what was found and the line it was found in, and your rule's sentence in quotes. With no hit (or no rules file): one line saying no rule of yours is touched, and one dim line saying this only reads the words in the tickets, and the gate checks the real change when it lands or is committed. A rules file that cannot be read is said here. |
-| Tickets | Numbered, in ticket order: the ref and title, then `◆ DENY` or `◆ ASK` when the ticket has a hit above, `needs its own approval` when it does; the `Done when` sentence, or `no done condition` in yellow; the check command, or `no check` in yellow. |
+| Tickets | Numbered, in ticket order: the ref and title, then `◆ DENY` or `◆ ASK` when the ticket has a hit above, `chart error` in yellow when its statechart has an error, `needs its own approval` when it does; the `Done when` sentence, or `no done condition` in yellow; the check command, or `no check` in yellow; its statechart drawn, with its problems, at the entry's indent. |
 | If you approve | Said before you press `A`: how many tickets go to agents now, how many still wait for their own approval, and which tickets with a deny hit will be refused when they land unless they are changed. Then the keys. |
 
 The list shows at once from what the board read holds (titles, done
-conditions, checks), with the decisions block saying it is reading. The bodies
+conditions, checks, and how many statecharts each body carries), with the
+decisions block saying it is reading and a charted ticket or epic saying, in
+one dim line, that its chart is being read. The header counts the tickets
+that carry a chart; the chart problems are counted once the bodies are in. A
+plan with no chart shows no chart line at all. The bodies
 come from one read of the epic and one of each ticket, all at once (above), and
 then your rules run over them. While the plan is open the bodies are read again
 (300 ms after the board goes quiet), and when your rules change the decisions
@@ -413,7 +419,10 @@ are worked out again from the bodies already held, with no request.
 
 `j` and `k` move over the tickets, and a long plan scrolls with the selection
 (`↑ N more lines`, `↓ N more lines`), cut between entries; what `A` will do
-stays at the bottom. `i` opens the selected ticket in full (as on the Board)
+stays at the bottom. The selected ticket's whole entry, chart included, is
+brought into view when it fits, and its top when it does not. On the first
+ticket the plan shows from its top, so the title, the first paragraph and the
+epic's chart are what you see when it opens. `i` opens the selected ticket in full (as on the Board)
 and Esc comes back to the plan on the same ticket. Esc closes the plan, back on
 the row you opened it from.
 

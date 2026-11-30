@@ -178,6 +178,36 @@ Plan against built: share
 
 When nothing differs, the second line reads `Built as planned: N kept`.
 
+## Where a chart shows up
+
+In the terminal pane (PANE.md), drawn by `renderStatechart`:
+
+| Where | What |
+|---|---|
+| A plan, under its header | The epic's own chart, labelled `HOW IT WILL BEHAVE`, after the epic's first paragraph and before `DECISIONS IN THIS PLAN`. |
+| A plan, under each ticket | The ticket's chart under its done condition and check, at the entry's indent. A chart with an error puts `chart error` in yellow on the ticket's line. |
+| A plan's header | How many tickets carry a chart, and how many chart problems the plan has. |
+| A ticket in full | A `STATECHART` block after the body. The block's lines also stay in the body text. |
+
+Before the bodies are read, a board row knows only how many charts its body
+carries (state.ts `chartCount`), so the plan says a chart is coming in one dim
+line. A plan with no chart shows nothing about charts.
+
+## What the proposing agent is told
+
+With `TANDEM_VCS=1`, `task_propose` and `epic_propose` parse every body they
+are given, the epic's and each ticket's. Each problem comes back on the answer
+in `statechartWarnings`, one line each:
+
+```text
+TDM-41, chart "retry", line 6 of the body (warning): nothing leads to "archived" from the start state "failed"
+```
+
+The epic's own chart is named `the epic`. At most five lines, then `+N more`.
+The proposal is written all the same: a problem is never a refusal. No rules
+file is needed. With the flag off, with no chart, or with charts that have no
+problem, the answer is exactly what it was without this.
+
 ## For callers
 
 | Export | What it does |

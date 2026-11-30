@@ -43,6 +43,7 @@
  */
 
 import type { Gateway } from "./gateway.js";
+import { parseStatecharts } from "./statechart.js";
 import {
   VCS_COMPLETE_STEP,
   VCS_HANDOFF_STEP,
@@ -1914,6 +1915,36 @@ function decisionAnswer(
   };
 }
 
+// ── Statechart problems in proposed text (TANDEM_VCS only) ───────────────────
+//
+// Each proposed body is parsed (statechart.ts); a chart's structural problems
+// ride back as `statechartWarnings`, one line each, never a refusal. They need
+// no rules file. With the flag off, or no chart, or only clean charts, the
+// answer gets not one byte more.
+
+/** Problem lines a propose answer carries; the rest are counted. */
+const STATECHART_WARNINGS_SHOWN = 5;
+
+/** `who` names the ticket ("TDM-12") or "the epic"; `body` is the text it was proposed with. */
+function statechartAnswer(items: Array<{ who: string; body?: unknown }>): Record<string, unknown> {
+  if (!vcsEnabled()) return {};
+  const lines: string[] = [];
+  for (const { who, body } of items) {
+    if (typeof body !== "string") continue;
+    for (const chart of parseStatecharts(body)) {
+      const name = chart.name ? `"${chart.name}"` : "(unnamed)";
+      for (const p of chart.problems) lines.push(`${who}, chart ${name}, line ${p.line} of the body (${p.level}): ${p.message}`);
+    }
+  }
+  if (!lines.length) return {};
+  const more = lines.length - STATECHART_WARNINGS_SHOWN;
+  return { statechartWarnings: more > 0 ? [...lines.slice(0, STATECHART_WARNINGS_SHOWN), `+${more} more`] : lines };
+}
+
+/** How a statechart warning names a ticket: its ref once written, else its title. */
+const chartWho = (row: { ticketId?: unknown } | undefined, title: unknown) =>
+  typeof row?.ticketId === "string" ? row.ticketId : `"${typeof title === "string" ? title.trim() : ""}"`;
+
 // ── The missed-ask backstop (TDM-187) ────────────────────────────────────────
 //
 // TDM-186 put the ask on the PROPOSE answer, which is where it belongs: the
@@ -2733,7 +2764,12 @@ async function runFacadeTool(
         })) as { actions?: ProposedRow[] };
         // The ids stay exactly as they were; what's added is the ask (TDM-186).
         const ask = taskProposalAsk(gateway, batch.actions ?? []);
-        return { ...batch, ...ask, ...decisionAnswer(check, batch.actions ?? [], ask.tellHuman) };
+        return {
+          ...batch,
+          ...ask,
+          ...decisionAnswer(check, batch.actions ?? [], ask.tellHuman),
+          ...statechartAnswer((many as Args[]).map((t, i) => ({ who: chartWho(batch.actions?.[i], t.title), body: t.body }))),
+        };
       }
       if (typeof args.title !== "string" || !args.title.trim()) {
         throw new Error("Pass `title` (one task) or `tasks` (an array of them)");
@@ -2744,7 +2780,12 @@ async function runFacadeTool(
         ...gateDenied(check, 0),
       })) as ProposedRow;
       const ask = taskProposalAsk(gateway, [task]);
-      return { ...task, ...ask, ...decisionAnswer(check, [task], ask.tellHuman) };
+      return {
+        ...task,
+        ...ask,
+        ...decisionAnswer(check, [task], ask.tellHuman),
+        ...statechartAnswer([{ who: chartWho(task, args.title), body: args.body }]),
+      };
     }
 
     case "task_amend": {
@@ -3247,6 +3288,10 @@ async function runFacadeTool(
         ...(warnings.length > 0
           ? { warnings, _warnings: ticketWarningsNote(warnings, many.length) }
           : {}),
+        ...statechartAnswer([
+          { who: "the epic", body: args.body },
+          ...many.map((t, i) => ({ who: chartWho(tasks[i], t.title), body: t.body })),
+        ]),
         url,
         ...(tellHuman ? { tellHuman } : {}),
         ...decisionAnswer(check, tasks, tellHuman),

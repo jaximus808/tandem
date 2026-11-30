@@ -13,7 +13,7 @@ import path from "node:path";
 import type { Gateway } from "../src/gateway.js";
 import { renderFrame } from "../src/pane/index.js";
 import { initialUi, reduceKey, withState, type PaneKey, type PaneUi } from "../src/pane/keys.js";
-import { renderPane } from "../src/pane/render.js";
+import { renderPane, renderPlanView, renderTicketView } from "../src/pane/render.js";
 import { loadPlan, planDecisions, ticketsOf, type PaneState, type PaneTicket, type PaneTicketRow, type PlanRead } from "../src/pane/state.js";
 
 const visible = (s: string) => [...s.replace(/\x1b\[[0-9;]*m/g, "")].length;
@@ -227,4 +227,97 @@ test("after A then y the plan stays open and shows what the server now says for 
   const reading = renderFrame(after, ui, { width: 62, height: 50, color: false, plan: { epicId: "e-bill", approved: "reading" } }).join("\n");
   assert.match(reading, /Reading what the server now says/);
   assert.equal(lines.length, 50);
+});
+
+// ── statecharts in the plan ──
+
+/** "Share a note": the epic carries a chart of the whole flow; TDM-51 a clean chart, TDM-52 one with an unreadable line and an unreachable state, TDM-53 none. */
+const SHARE_EPIC = "Let a user share a note by email.\n\nStatechart: share a note by email\n  idle -> sending : share [has a recipient]\n  sending -> sent [final] : delivered\n  sending -> failed : bounced\n  failed -> sending : retry\n  failed -> idle : give up";
+const SHARE = [
+  { n: 51, title: "Share button", body: "Add a Share button to apps/web/src/NoteMenu.tsx.\n\nStatechart: the send form\n  closed -> open : click Share\n  open -> closed : cancel\n  open -> sent [final] : send\n\nDone when the form sends the note.\nCheck: `pnpm --filter web test`" },
+  { n: 52, title: "Retry a bounced send", body: "Retry in apps/api/internal/share/retry.go.\n\nStatechart: retry\n  failed -> sending : retry\n  sending -> sent [final] : delivered\n  sending then failed when bounced\n  archived -> failed : restore\n\nDone when a bounced note is retried once.\nCheck: `go test ./internal/share`" },
+  { n: 53, title: "Delivery log", body: "Log every send in apps/api/internal/share/log.go.\nDone when each send writes a line.\nCheck: `go test ./internal/share`" },
+];
+
+/** The lines inside the box on one line, spaces collapsed: what a wrapped sentence says. */
+const flat = (lines: string[]) => lines.map((l) => l.replace(/^ {2}[┌│└] ?/, "").trim()).join(" ").replace(/ +/g, " ");
+
+/** The board state as `ticketsOf` builds it from the list the board read holds (so the rows count their charts), and the plan's read. */
+function shareState(): { state: PaneState; read: PlanRead } {
+  const epics = [{ id: "e-share", title: "Share a note", state: "proposed", counts: { proposed: 3 }, drained: false }];
+  const tasks = SHARE.map((t) => ({ id: `t-${t.n}`, ticketId: `TDM-${t.n}`, ticket: t.n, state: "proposed", payload: { title: t.title, body: t.body, epicId: "e-share" } }));
+  const tickets = ticketsOf(tasks, epics, [], [{ id: "e-share", payload: { title: "Share a note", body: SHARE_EPIC } }]);
+  const state: PaneState = { ...planState(), canvas: { name: "Notes", code: "NOTESCOD", url: "" }, epics, tickets };
+  const read: PlanRead = { epic: { ok: true, id: "e-share", title: "Share a note", state: "proposed", body: SHARE_EPIC }, tickets: {} };
+  for (const t of SHARE) {
+    const check = /^check:\s*`([^`]+)`/im.exec(t.body)?.[1];
+    read.tickets[`t-${t.n}`] = { ok: true, id: `t-${t.n}`, ticketId: `TDM-${t.n}`, title: t.title, state: "proposed", body: t.body, ...(check ? { check } : {}), progress: [], links: [] };
+  }
+  return { state, read };
+}
+
+test("a plan draws the epic's chart above the decisions and each ticket's chart under its check, with its problems; the head marks a chart error; every line fits", () => {
+  const { state, read } = shareState();
+  assert.deepEqual([state.tickets!.epics[0].charts, ...state.tickets!.epics[0].tickets.map((t) => t.charts)], [1, 1, 1, undefined], "the board rows count the charts");
+  for (const width of [100, 50]) {
+    const lines = renderPane(state, { width, section: "board", plan: { epicId: "e-share", read, decisions: { hits: [] } } });
+    for (const l of lines) assert.ok(visible(l) <= width, `over ${width}: ${l}`);
+    const at = (re: RegExp) => lines.findIndex((l) => re.test(l));
+    assert.match(lines.join("\n"), /3 tickets · 2 carry a chart · 2 chart problems/);
+    // The epic's chart: under its label, after the intro, before the decisions.
+    assert.ok(at(/Let a user share/) < at(/HOW IT WILL BEHAVE/) && at(/HOW IT WILL BEHAVE/) < at(/Statechart: share a note by email/));
+    assert.ok(at(/give up +→ idle/) < at(/DECISIONS IN THIS PLAN/));
+    // TDM-51's chart, its states and transitions, under its check and before TDM-52.
+    const t51 = at(/TDM-51/);
+    assert.ok(t51 < at(/check pnpm --filter web/) && at(/check pnpm --filter web/) < at(/Statechart: the send form/) && at(/send +→ sent/) < at(/TDM-52/));
+    const t52 = at(/TDM-52/);
+    for (const re of [/closed {2}\(start\)/, /click Share +→ open/, /cancel +→ closed/, /sent {2}\(final\)/]) {
+      const i = lines.findIndex((l, n) => n > t51 && re.test(l));
+      assert.ok(i > t51 && i < t52, `${re} at ${width}`);
+    }
+    // TDM-52's problems with its drawing, and the mark on its head.
+    assert.match(lines[at(/TDM-52/)], /Retry a bounced send {2}chart error/);
+    assert.ok(at(/archived {2}\(unreachable\)/) > at(/TDM-52/));
+    assert.match(flat(lines), /2 problems line 6 error cannot read "sending then failed when bounced", no arrow .* line 7 warning nothing leads to "archived" from the start state "failed"/);
+    assert.doesNotMatch(lines[at(/TDM-51/)], /chart error/);
+  }
+  // The same chart's problem in TDM-52 opened in full: the drawing in its own block.
+  const full = flat(renderTicketView(state.tickets!.epics[0].tickets[1], read.tickets["t-52"], { width: 62 }));
+  assert.match(full, /STATECHART chart error Statechart: retry failed \(start\)/);
+  assert.match(full, /archived \(unreachable\) restore → failed 2 problems line 6 error cannot read/);
+  assert.match(full, /nothing leads to "archived" from the start state "failed"/);
+  // A chart's names are agent text: no control character reaches the terminal.
+  const dirty = { ...read, tickets: { ...read.tickets, "t-51": { ...(read.tickets["t-51"] as PaneTicket), body: "Statechart: the\x1b[2J form\x07\n  closed -> open\x1b]0;x\x07 : click" } } };
+  assert.doesNotMatch(renderPane(state, { width: 62, section: "board", plan: { epicId: "e-share", read: dirty, decisions: { hits: [] } } }).join("\n"), /[\x00-\x09\x0b-\x1f]/);
+});
+
+test("before the bodies arrive a charted ticket says one dim line and the header counts from the board rows; a plan with no chart has no chart line", () => {
+  const { state } = shareState();
+  const early = renderPane(state, { width: 62, section: "board", plan: { epicId: "e-share" } }).join("\n");
+  assert.match(early, /3 tickets · 2 carry a chart\n/);
+  assert.match(early, /HOW IT WILL BEHAVE\n {2}│ {3}the epic's statechart, reading it…/);
+  assert.equal(early.match(/a statechart, reading it…/g)?.length, 2);
+  assert.doesNotMatch(early, /Statechart:|problem/);
+  const plain = renderPane(planState(), { width: 62, section: "board", plan: { epicId: "e-bill", read: planRead(), decisions: { hits: [] } } }).join("\n");
+  assert.doesNotMatch(plain, /chart|HOW IT WILL BEHAVE/i);
+});
+
+test("taller entries still scroll ticket by ticket: the first ticket shows the plan's top, a later one its whole entry, and the hints count the lines left out", () => {
+  const { state, read } = shareState();
+  const view = (selected: number) => ({ epicId: "e-share", selected, read, decisions: { hits: [] } });
+  const all = renderPlanView(state, view(1), { width: 62 }).body;
+  const ui = { ...withState(initialUi(), state), section: "board" as const, plan: { epicId: "e-share", from: "board" as const, selected: 0 } };
+  for (const selected of [0, 1, 2]) {
+    const lines = renderFrame(state, { ...ui, plan: { ...ui.plan, selected } }, { width: 62, height: 40, color: false, plan: view(selected) });
+    const box = lines.filter((l) => /^ {2}[┌│└]/.test(l)).map((l) => l.replace(/^ {2}[┌│└] ?/, ""));
+    const up = Number(/↑ (\d+) more line/.exec(box[0])?.[1] ?? 0);
+    const downAt = box.findIndex((l) => /↓ \d+ more line/.test(l));
+    const down = downAt < 0 ? 0 : Number(/↓ (\d+)/.exec(box[downAt])![1]);
+    const shown = box.slice(up ? 1 : 0, downAt < 0 ? box.findIndex((l) => /^IF YOU APPROVE/.test(l)) - 1 : downAt);
+    assert.equal(up + shown.length + down, all.length, `the hints count every line left out, ticket ${selected + 1}`);
+    if (selected === 0) assert.match(box[0], /^PLAN {2}Share a note/);
+    const text = box.map((l) => l.trim()).join(" ");
+    if (selected === 1) assert.ok(/› 2 {2}TDM-52/.test(text) && /start state "failed"/.test(text), "the whole entry of TDM-52");
+    if (selected === 2) assert.match(text, /› 3 {2}TDM-53 .*check go test/);
+  }
 });

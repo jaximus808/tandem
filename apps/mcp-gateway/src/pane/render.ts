@@ -13,6 +13,7 @@
 import path from "node:path";
 
 import { strongestVerdict, type Rule, type Verdict } from "../decisions.js";
+import { parseStatecharts, renderStatechart, type Statechart } from "../statechart.js";
 import { checkSubject, fromWords, gateSubject, type DecisionQuestion, type GateFrom, type RuleFire } from "../vcs.js";
 import type { PaneMarks } from "./alert.js";
 import { matchWords, previewAnswer, ruleScope, rulesNear, type AnswerPreview } from "./answer.js";
@@ -1358,6 +1359,8 @@ export type BoardEpic = {
   tickets: PaneTicketRow[];
   /** The first paragraph of its body, who proposed it and when, as the board state has them. */
   intro?: string;
+  /** How many statecharts its body carries, as the board state counted them. */
+  charts?: number;
   proposedBy?: string;
   createdAt?: string;
   /** A proposed epic's decision hits, when the read counted them (the snapshot). */
@@ -1382,6 +1385,7 @@ export function boardModel(state: PaneState): BoardModel {
       drained: rollup.get(e.id)?.drained === true || (e.tickets.length > 0 && e.tickets.every((t) => FINISHED.has(t.state))),
       tickets: e.tickets,
       ...(e.intro ? { intro: e.intro } : {}),
+      ...(e.charts ? { charts: e.charts } : {}),
       ...(e.proposedBy ? { proposedBy: e.proposedBy } : {}),
       ...(e.createdAt ? { createdAt: e.createdAt } : {}),
       ...(e.decisionHits ? { decisionHits: e.decisionHits } : {}),
@@ -1806,6 +1810,37 @@ function bodyLines(body: string, dropCheck: boolean): string[] {
   return out;
 }
 
+// ── statecharts in a body (statechart.ts parses and draws them) ──
+
+/** The charts in a body read in full, parsed once per read (a read is a new object). */
+const chartsRead = new WeakMap<object, Statechart[]>();
+function chartsOf(read: { body: string } | undefined): Statechart[] {
+  if (!read) return [];
+  let charts = chartsRead.get(read);
+  if (!charts) {
+    charts = parseStatecharts(read.body);
+    chartsRead.set(read, charts);
+  }
+  return charts;
+}
+
+const chartErrors = (charts: Statechart[]) => charts.reduce((n, c) => n + c.problems.filter((p) => p.level === "error").length, 0);
+const chartProblems = (charts: Statechart[]) => charts.reduce((n, c) => n + c.problems.length, 0);
+
+/** "chart error", "2 chart errors": the mark that finds a broken chart from a list. */
+const chartErrorWord = (n: number) => (n === 1 ? "chart error" : `${n} chart errors`);
+
+/**
+ * Every chart as `renderStatechart` draws it at `width - indent`, moved `indent`
+ * right. A blank line in the drawing (between charts, before its problems) is
+ * `indent` spaces, not empty, so a plan entry stays one run of lines: the plan
+ * scrolls by cutting at empty lines, between entries.
+ */
+function chartLines(charts: Statechart[], indent: number, width: number, color: boolean): string[] {
+  const lead = " ".repeat(indent);
+  return charts.flatMap((c, i) => [...(i > 0 ? [""] : []), ...renderStatechart(c, { width: Math.max(1, width - indent), color })]).map((l) => lead + l);
+}
+
 /** Progress entries the ticket view lists, newest first; the older ones are counted. */
 export const TICKET_PROGRESS_SHOWN = 12;
 
@@ -1900,6 +1935,18 @@ export function renderTicketView(row: PaneTicketRow | undefined, read: PaneTicke
   }
   blocks.push(asks);
 
+  // 4b. Its statecharts, drawn; the block lines stay in the body text above.
+  const charts = chartsOf(full);
+  if (charts.length) {
+    const errors = chartErrors(charts);
+    blocks.push([
+      `${label("STATECHART")}${charts.length > 1 ? `  ${paint("dim", `${charts.length} charts`)}` : ""}${errors ? `  ${paint("yellow", chartErrorWord(errors))}` : ""}`,
+      ...chartLines(charts, 2, inner, opts.color === true),
+    ]);
+  } else if (!read && row?.charts) {
+    blocks.push([label("STATECHART"), `  ${paint("dim", "…")}`]);
+  }
+
   // 5. The check command the gate runs.
   if (full?.check) blocks.push([label("CHECK"), ...wrap(clean(full.check), 2, 8, "bold")]);
 
@@ -1985,6 +2032,8 @@ type PlanTicketCtx = {
   /** `prefix` kept whole (its spaces too) at `indent`, then `text` wrapped beside it, the next lines under the text. */
   lead: (prefix: string, text: string, indent: number, max?: number, style?: Style) => string[];
   paint: Paint;
+  /** ANSI colour on: what `renderStatechart` is told. */
+  color: boolean;
 };
 
 /** The head: the mark, the number, the ref and the title, wrapped; a ticket with a hit gets the hit's glyph at the end. */
@@ -2010,6 +2059,8 @@ function planMarkParts(c: PlanTicketCtx): string[] {
   const ask = c.hits.length - deny;
   if (deny) parts.push(paint("deny", `◆ ${deny > 1 ? `${deny} DENY` : "DENY"}`));
   if (ask) parts.push(paint("ask", `◆ ${ask > 1 ? `${ask} ASK` : "ASK"}`));
+  const errors = c.read?.ok ? chartErrors(chartsOf(c.read)) : 0;
+  if (errors) parts.push(paint("yellow", chartErrorWord(errors)));
   const own = c.read?.ok ? c.read.requiresApproval : t.requiresApproval;
   const state = clean(c.read?.ok ? c.read.state : t.state) || "?";
   if (own && !FINISHED.has(state)) parts.push(paint("yellow", "needs its own approval"));
@@ -2035,12 +2086,19 @@ function planTicketCheck(c: PlanTicketCtx): string[] {
   return c.wrap(`${c.paint("dim", "check")} ${clean(check)}`, c.indent, PLAN_CHECK_LINES, undefined, 6);
 }
 
+/** Its statecharts, drawn with their problems; before the body is read, one dim line saying they are coming. */
+function planTicketChart(c: PlanTicketCtx): string[] {
+  if (c.read?.ok) return chartLines(chartsOf(c.read), c.indent, c.width, c.color);
+  if (c.read || !c.t.charts) return [];
+  return c.wrap(c.t.charts === 1 ? "a statechart, reading it…" : `${c.t.charts} statecharts, reading them…`, c.indent, 1, "dim");
+}
+
 /**
  * A ticket's entry in the plan, part by part, top to bottom. A part returns
- * its lines (none to leave it out); a new block under each ticket (a chart) is
- * a new part here, and the list around it does not change.
+ * its lines (none to leave it out); a new block under each ticket is a new
+ * part here, and the list around it does not change.
  */
-const PLAN_TICKET_PARTS: ((c: PlanTicketCtx) => string[])[] = [planTicketHead, planTicketUnread, planTicketDone, planTicketCheck];
+const PLAN_TICKET_PARTS: ((c: PlanTicketCtx) => string[])[] = [planTicketHead, planTicketUnread, planTicketDone, planTicketCheck, planTicketChart];
 
 /** The decisions block: one entry per hit, denies first; or the one-line form when no rule is touched. */
 function planDecisionLines(
@@ -2198,7 +2256,23 @@ export function renderPlanView(
   const age = createdAt && Number.isFinite(now) ? ago(createdAt, now) : "?";
   const who = [proposedBy ? `proposed by ${proposedBy}` : "", age !== "?" ? age : ""].filter(Boolean).join(" · ");
   const own = tickets.filter((t) => t.requiresApproval && !FINISHED.has(t.state)).length;
-  const counts = [plural(tickets.length, "ticket"), own ? paint("yellow", `${own} ${own === 1 ? "needs its" : "need their"} own approval`) : ""].filter(Boolean).join(paint("dim", " · "));
+  // Charts: from the bodies once read, from the board rows' counts before; problems only once read.
+  const color = opts.color === true;
+  const epicCharts = chartsOf(epicRead);
+  const ticketCharts = tickets.map((t) => {
+    const r = read?.tickets[t.id];
+    return r?.ok ? chartsOf(r) : undefined;
+  });
+  const charted = tickets.filter((t, i) => (ticketCharts[i]?.length ?? t.charts ?? 0) > 0).length;
+  const problems = chartProblems([...epicCharts, ...ticketCharts.flatMap((c) => c ?? [])]);
+  const counts = [
+    plural(tickets.length, "ticket"),
+    charted ? `${charted} ${charted === 1 ? "carries" : "carry"} a chart` : "",
+    problems ? paint("yellow", plural(problems, "chart problem")) : "",
+    own ? paint("yellow", `${own} ${own === 1 ? "needs its" : "need their"} own approval`) : "",
+  ]
+    .filter(Boolean)
+    .join(paint("dim", " · "));
   const state1 = clean(epic.state) || "?";
   blocks.push([
     ...lead(`${paint("bold", "PLAN")}  `, `${paint("bold", title)}${state1 !== "proposed" ? ` ${paint("dim", "·")} ${paintState(paint, state1)}` : ""}`, 0, 3),
@@ -2211,6 +2285,16 @@ export function renderPlanView(
   if (intro) blocks.push(wrap(clean(intro), 0, PLAN_INTRO_LINES));
   else if (!read) blocks.push(wrap("…", 0, 1, "dim"));
   if (read && !read.epic.ok) blocks.push(wrap(`Could not read the epic itself: ${firstSentence(read.epic.error)}`, 0, 2, "yellow"));
+
+  // 2b. The epic's own statechart: how the whole thing will behave, read first, above the decisions.
+  const behave = paint("bold", "HOW IT WILL BEHAVE");
+  if (epicCharts.length) {
+    const errors = chartErrors(epicCharts);
+    const what = epicCharts.length === 1 ? "the epic's statechart" : `the epic's ${epicCharts.length} statecharts`;
+    blocks.push([`${behave}  ${paint("dim", what)}${errors ? `  ${paint("yellow", chartErrorWord(errors))}` : ""}`, ...chartLines(epicCharts, 2, inner, color)]);
+  } else if (!read && epic.charts) {
+    blocks.push([behave, ...wrap(epic.charts === 1 ? "the epic's statechart, reading it…" : `the epic's ${epic.charts} statecharts, reading them…`, 2, 1, "dim")]);
+  }
 
   // 3. The decisions in it.
   blocks.push(planDecisionLines(view, tickets, wrap, lead, paint));
@@ -2237,6 +2321,7 @@ export function renderPlanView(
       wrap,
       lead,
       paint,
+      color,
     };
     const entry = PLAN_TICKET_PARTS.flatMap((part) => part(ctx));
     if (i > 0) tlist.push("");
@@ -2280,9 +2365,11 @@ function planSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLin
   let shown = body;
   if (body.length > room) {
     // Keep the selected ticket's entry in view, from the top while it fits there.
+    // On the first ticket, always from the top: the title, the intro and the
+    // epic's chart are what is read first, and j moves on down.
     const [from, to] = selected ?? [0, 0];
     const take = Math.max(1, room - 2);
-    let start = to <= take + 1 ? 0 : Math.min(to - take, body.length - take);
+    let start = to <= take + 1 || (view.selected ?? 0) <= 0 ? 0 : Math.min(to - take, body.length - take);
     if (from < start) start = from;
     // Cut between entries, never inside one: start after a blank line, end at one, the selected entry kept whole.
     if (start > 0) {

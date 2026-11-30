@@ -30,6 +30,7 @@ import { loadRules, VERDICTS, type Provenance, type Rule, type RuleExample, type
 import { handleFacadeTool } from "../facade.js";
 import type { Gateway } from "../gateway.js";
 import { MCP_SERVER_KEY, mcpConfigPath, parseMcpConfig, readExistingCode } from "../init.js";
+import { parseStatecharts } from "../statechart.js";
 import { checkFromBody, readFires, vcsProposalCheck, type DecisionQuestion, type RuleFire } from "../vcs.js";
 import { matchWords, ruleScope } from "./answer.js";
 import { ownerGet, plain, serverReason } from "./approve.js";
@@ -271,6 +272,8 @@ export type PaneTicketRow = {
   check?: string;
   /** The body's "Done when" sentence, when it has one. */
   doneWhen?: string;
+  /** How many statecharts its body carries (`chartCount`); absent for none. The plan says one is coming before the body is read. */
+  charts?: number;
   /** When done: the first line of its result. */
   resultLine?: string;
 };
@@ -283,6 +286,8 @@ export type PaneEpicTickets = {
   tickets: PaneTicketRow[];
   /** The first paragraph of the epic's body, clipped, from the epic list board_status read; absent when that list was not read. */
   intro?: string;
+  /** How many statecharts the epic's body carries, from the same list; absent for none, or when the list was not read. */
+  charts?: number;
   /** Who proposed it ("agent:<name>", "human"), and when (ISO), when the epic list says. */
   proposedBy?: string;
   createdAt?: string;
@@ -642,6 +647,15 @@ export function doneWhenOf(body: string | undefined): string | undefined {
   return m ? clip(m[1].trim()) : undefined;
 }
 
+/**
+ * How many statecharts `body` carries (statechart.ts): the one fact a board row
+ * keeps of them, so the plan can say a chart is coming before any body is
+ * read. A body that never says "statechart" is not parsed.
+ */
+export function chartCount(body: string | undefined): number {
+  return body && /state[\s-]?chart/i.test(body) ? parseStatecharts(body).length : 0;
+}
+
 /** The ticket's number, for ordering: `ticket`, else the digits of its ref; none sorts last. */
 function ticketNumber(t: TaskListRow): number {
   if (typeof t.ticket === "number") return t.ticket;
@@ -664,6 +678,7 @@ function ticketRowOf(t: TaskListRow & { id: string }, working: Map<string, PaneW
   const doneWhen = doneWhenOf(t.payload?.body);
   const check = checkFromBody(t.payload?.body);
   const resultLine = state === "done" ? firstLine(t.result) : undefined;
+  const charts = chartCount(t.payload?.body);
   return {
     id: t.id,
     ...(t.ticketId ? { ticketId: t.ticketId } : {}),
@@ -681,6 +696,7 @@ function ticketRowOf(t: TaskListRow & { id: string }, working: Map<string, PaneW
     hasCheck: check !== undefined,
     ...(check ? { check: clip(check) } : {}),
     ...(doneWhen ? { doneWhen } : {}),
+    ...(charts ? { charts } : {}),
     ...(resultLine ? { resultLine } : {}),
   };
 }
@@ -704,6 +720,7 @@ export function ticketsOf(tasks: TaskListRow[], epics: PaneEpicRow[], working: P
     epics: epics.map((e) => {
       const l = listed.get(e.id);
       const intro = firstParagraph(l?.payload?.body);
+      const charts = chartCount(l?.payload?.body);
       const proposedBy = text(l?.authoredBy) ?? text(l?.proposedBy);
       const createdAt = text(l?.createdAt);
       return {
@@ -712,6 +729,7 @@ export function ticketsOf(tasks: TaskListRow[], epics: PaneEpicRow[], working: P
         state: e.state,
         tickets: under.get(e.id) ?? [],
         ...(intro ? { intro } : {}),
+        ...(charts ? { charts } : {}),
         ...(proposedBy ? { proposedBy } : {}),
         ...(createdAt ? { createdAt } : {}),
       };
