@@ -166,6 +166,8 @@ function ago(at: string, now: number): string {
 
 /** Proposed tasks NOT under a proposed epic: those are one approval each. */
 function looseProposedTasks(state: PaneState): number {
+  const listed = state.waitingOnYou.proposedTickets;
+  if (listed) return listed.length;
   const underEpics = state.epics
     .filter((e) => e.state === "proposed")
     .reduce((n, e) => n + (e.counts.proposed ?? 0), 0);
@@ -209,9 +211,37 @@ export function questionCards(questions: DecisionQuestion[]): QuestionCard[] {
   return [...cards.values()];
 }
 
-/** The rows of the waiting section that j/k move over: one per proposed epic, one for loose tasks. */
+/** How many loose proposed tickets get a row of their own; the rest are counted under them. */
+export const PANE_TICKETS_SHOWN = 8;
+
+/**
+ * One row of the waiting section below the cards. A proposed epic and a
+ * proposed ticket can be approved from the pane (`A`); the `count` row stands
+ * for loose tickets whose ids could not be read, and cannot.
+ */
+export type ApprovalRow =
+  | { kind: "epic"; id: string; title: string; /** Its tickets still proposed. */ proposed: number }
+  | { kind: "ticket"; id: string; /** "TDM-7", or the id's start. */ ref: string; title: string }
+  | { kind: "count"; count: number };
+
+/** The rows of the waiting section that j/k move over, top to bottom: the proposed epics, then the loose tickets. */
+export function approvalRows(state: PaneState): ApprovalRow[] {
+  const rows: ApprovalRow[] = state.epics
+    .filter((e) => e.state === "proposed")
+    .map((e) => ({ kind: "epic", id: e.id, title: clean(e.title), proposed: e.counts.proposed ?? 0 }));
+  const listed = state.waitingOnYou.proposedTickets;
+  if (listed) {
+    for (const t of listed.slice(0, PANE_TICKETS_SHOWN)) rows.push({ kind: "ticket", id: t.id, ref: clean(ticketRef({ taskId: t.id, ticketId: t.ticketId })), title: clean(t.title) });
+  } else {
+    const loose = looseProposedTasks(state);
+    if (loose) rows.push({ kind: "count", count: loose });
+  }
+  return rows;
+}
+
+/** The number of rows j/k move over in the waiting section. */
 export function waitingRows(state: PaneState): number {
-  return state.epics.filter((e) => e.state === "proposed").length + (looseProposedTasks(state) ? 1 : 0);
+  return approvalRows(state).length;
 }
 
 /** The words for what a detector found: one, and many. */
@@ -369,6 +399,18 @@ function rowMark(selected: boolean, paint: Paint): string {
   return selected ? paint("cyan", "› ") : "  ";
 }
 
+/**
+ * The line under the approval rows: the key, when a row here can be approved
+ * from the pane; else "Approve on the board.", with the reason when the
+ * terminal check is what refuses.
+ */
+function approveHint(rows: ApprovalRow[], blocked: string | undefined, paint: Paint): string {
+  const approvable = rows.some((r) => r.kind !== "count");
+  if (approvable && blocked) return paint("dim", `Approve on the board. Approving here is off: ${clean(blocked)}.`);
+  if (!approvable) return paint("dim", "Approve on the board.");
+  return `${paint("bold", "A")} ${paint("dim", "approves the selected one, after a y · or approve on the board")}`;
+}
+
 function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint): string[] {
   const { width } = opts;
   const focused = (opts.section ?? "waiting") === "waiting";
@@ -388,14 +430,21 @@ function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint): st
   }
   lines.push(...renderCard(cards, { width, card: opts.card, picked: opts.picked, answerBlocked: opts.answerBlocked, color: opts.color, fresh: opts.fresh?.cards }));
   // The approval rows below the card are what j/k select in this section.
-  const selected = focused ? clamp(opts.selected ?? 0, 0, Math.max(0, waitingRows(state) - 1)) : -1;
-  let row = 0;
-  for (const e of state.epics.filter((x) => x.state === "proposed")) {
-    const n = e.counts.proposed ?? 0;
-    lines.push(fit(`${rowMark(row++ === selected, paint)}${paint("dim", "epic")}  ${clean(e.title) || e.id}${n ? paint("dim", `  ${plural(n, "task")}`) : ""}`, width));
-  }
-  if (loose) lines.push(fit(`${rowMark(row++ === selected, paint)}${paint("dim", "task")}  ${plural(loose, "task")} outside an epic`, width));
-  if (proposedEpics || loose) lines.push(fit(`  ${paint("dim", "Approve on the board.")}`, width));
+  const rows = approvalRows(state);
+  const selected = focused ? clamp(opts.selected ?? 0, 0, Math.max(0, rows.length - 1)) : -1;
+  rows.forEach((r, i) => {
+    const mark = rowMark(i === selected, paint);
+    if (r.kind === "epic") {
+      lines.push(fit(`${mark}${paint("dim", "epic")}  ${r.title || r.id}${r.proposed ? paint("dim", `  ${plural(r.proposed, "task")}`) : ""}`, width));
+    } else if (r.kind === "ticket") {
+      lines.push(fit(`${mark}${paint("dim", "task")}  ${paint("bold", r.ref)}  ${r.title}`, width));
+    } else {
+      lines.push(fit(`${mark}${paint("dim", "task")}  ${plural(r.count, "task")} outside an epic`, width));
+    }
+  });
+  const hidden = (state.waitingOnYou.proposedTickets?.length ?? 0) - PANE_TICKETS_SHOWN;
+  if (hidden > 0) lines.push(fit(`  ${paint("dim", `and ${hidden} more`)}`, width));
+  if (rows.length) lines.push(fit(`  ${approveHint(rows, opts.answerBlocked, paint)}`, width));
   return lines;
 }
 

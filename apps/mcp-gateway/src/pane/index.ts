@@ -27,6 +27,10 @@
  * `u` undoes the last answer through `dropRule` and the same check. Where that
  * check refuses (inside a Claude Code session), the answer keys do nothing and
  * the card says why.
+ *
+ * The other is an approval, in local mode only: `A` on a proposed epic or
+ * ticket under "Waiting on you", then `y`, approves it through pane/approve.ts,
+ * behind the same terminal check and a fresh read of /api/config.
  */
 import readline from "node:readline";
 
@@ -35,6 +39,7 @@ import { Gateway } from "../gateway.js";
 import { DEFAULT_API_URL } from "../server.js";
 import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, type PaneMarks } from "./alert.js";
 import { applyAnswer, describeOutcome, describeUndo, undoAnswer, type AnswerOutcome } from "./answer.js";
+import { approveFromPane, approveQuestion, describeApproval } from "./approve.js";
 import { initialUi, reduceKey, withState, type PaneIntent, type PaneKey, type PaneUi } from "./keys.js";
 import { fit, questionCards, renderLine, renderPane, visibleWidth } from "./render.js";
 import { runPaneOpen, selfCommand, spawnExec } from "./open.js";
@@ -145,6 +150,12 @@ export function paneHelp(): string {
     `or go ahead to allow; no, nope, deny, don't, never, stop, use or instead to\n` +
     `refuse. Anything else asks once, y or n. Esc cancels and writes nothing.\n` +
     `\n` +
+    `A (capital) approves the proposed epic or ticket selected under Waiting on\n` +
+    `you, after asking: y approves, any other key cancels. Only in local mode\n` +
+    `(checked each time) and only from your own terminal; otherwise approve on\n` +
+    `the web page. Approving an epic releases its proposed tickets, except one\n` +
+    `that needs its own approval. Reject is on the web page.\n` +
+    `\n` +
     `A new question, a landing one of your rules refused, or a claim gone stalled\n` +
     `rings the bell and sends a desktop notification (OSC 9), and is marked new\n` +
     `until you have seen it. --quiet turns the bell and notification off. In\n` +
@@ -170,8 +181,7 @@ export function paneHelp(): string {
  * request log goes nowhere, so it never lands on the screen or in a snapshot.
  */
 export function paneGateway(env: Env, cwd: string, code?: string): Gateway {
-  const found = code ? null : findCanvasCode(cwd);
-  const apiUrl = (env.API_URL?.trim() || found?.apiUrl || DEFAULT_API_URL).replace(/\/$/, "");
+  const apiUrl = paneApiUrl(env, cwd, code);
   const webUrl = (env.PUBLIC_URL?.trim() || apiUrl).replace(/\/$/, "");
   const timeout = Number(env.REQUEST_TIMEOUT_MS);
   return new Gateway({
@@ -182,6 +192,12 @@ export function paneGateway(env: Env, cwd: string, code?: string): Gateway {
     requestTimeoutMs: Number.isFinite(timeout) && timeout > 0 ? timeout : 5000,
     log: () => {},
   });
+}
+
+/** The server the pane talks to: API_URL, else the .mcp.json entry's API_URL, else the local default. */
+export function paneApiUrl(env: Env, cwd: string, code?: string): string {
+  const found = code ? null : findCanvasCode(cwd);
+  return (env.API_URL?.trim() || found?.apiUrl || DEFAULT_API_URL).replace(/\/$/, "");
 }
 
 // ── the frame ───────────────────────────────────────────────────────────────
@@ -288,6 +304,12 @@ function confirmLines(ui: PaneUi, width: number, bold: (s: string) => string): s
   return [...shown, fit(`${bold("Allow or refuse? y / n")}  · esc cancels`, width)];
 }
 
+/** The approve footer: what `y` would approve, then the question. */
+function approveLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
+  const asked = ui.approving ? wrap(oneLine(approveQuestion(ui.approving)), width).slice(0, 3) : [];
+  return [...asked, fit(`${bold("y approves")}  · any other key cancels`, width)];
+}
+
 export type FrameOptions = {
   width: number;
   height: number;
@@ -312,6 +334,8 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     footer = [...(ui.prompt?.purpose.kind === "say" ? [fit(dim(WORDS_HINT), width)] : []), promptLine(ui, width)];
   } else if (ui.mode === "confirm") {
     footer = confirmLines(ui, width, bold);
+  } else if (ui.mode === "approve") {
+    footer = approveLines(ui, width, bold);
   } else {
     footer = [...(opts.notice ? wrap(oneLine(opts.notice), width).slice(0, 3).map(bold) : []), fit(dim(KEY_HINT), width)];
   }
@@ -349,7 +373,7 @@ const LEAVE_SCREEN = `${CSI}0m${CSI}?7h${CSI}?25h${CSI}?1049l`; // reset style, 
 const SYNC_ON = `${CSI}?2026h`; // synchronized output: ignored by terminals without it
 const SYNC_OFF = `${CSI}?2026l`;
 
-type LiveOptions = { env: Env; cwd: string; code?: string; intervalMs: number; quiet: boolean; gateway: Gateway };
+type LiveOptions = { env: Env; cwd: string; code?: string; intervalMs: number; quiet: boolean; gateway: Gateway; apiUrl: string };
 
 const SIGNAL_EXIT: Partial<Record<NodeJS.Signals, number>> = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 };
 
@@ -374,6 +398,8 @@ function runLive(opts: LiveOptions): Promise<number> {
   let marks: PaneMarks = NO_MARKS;
   let ended = false;
   let timer: NodeJS.Timeout | undefined;
+  /** An approval is on its way: a second `A`, `y` waits for it. */
+  let approving = false;
 
   // Anything else written to stderr while the screen is up (a runtime warning,
   // say) would land on top of it: hold it, and print it after leaving.
@@ -467,6 +493,38 @@ function runLive(opts: LiveOptions): Promise<number> {
           if (!out.refused.length) lastAnswer = undefined;
           notice = describeUndo(out);
           void reload();
+          return;
+        }
+        case "approve": {
+          const code = state?.canvas?.code || state?.code;
+          if (approving || !code) {
+            notice = approving ? "An approval is already on its way." : "Not approved: no canvas is open here.";
+            return;
+          }
+          approving = true;
+          notice = "Approving…";
+          const gateway = opts.gateway;
+          void approveFromPane(intent.target, {
+            check: answerRefusals,
+            apiUrl: opts.apiUrl,
+            code,
+            canvasToken: async () => {
+              if (!gateway.isConnected() || gateway.getSession().canvasCode.toUpperCase() !== code.toUpperCase()) await gateway.connectWithCode(code);
+              return gateway.getSession().token;
+            },
+          })
+            .then((out) => {
+              notice = describeApproval(out);
+            })
+            .catch(() => {
+              notice = "Not approved: approve it on the web page.";
+            })
+            .finally(() => {
+              approving = false;
+              // What the server now shows, not what the pane assumes.
+              draw();
+              void reload();
+            });
           return;
         }
       }
@@ -578,6 +636,7 @@ export async function runPane(argv: string[], env: Env = process.env, cwd: strin
   }
 
   const gateway = paneGateway(env, cwd, args.code);
+  const apiUrl = paneApiUrl(env, cwd, args.code);
   const load = () => loadPaneState({ gateway, env, cwd, code: args.code });
 
   if (args.line) {
@@ -596,5 +655,5 @@ export async function runPane(argv: string[], env: Env = process.env, cwd: strin
     }
     return 0;
   }
-  return runLive({ env, cwd, code: args.code, intervalMs: args.interval * 1000, quiet: args.quiet, gateway });
+  return runLive({ env, cwd, code: args.code, intervalMs: args.interval * 1000, quiet: args.quiet, gateway, apiUrl });
 }

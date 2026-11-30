@@ -57,6 +57,14 @@ export type PaneEpicRow = {
   drained: boolean;
 };
 
+/** One proposed ticket NOT under a proposed epic: it needs an approval of its own. */
+export type PaneProposedTicket = {
+  id: string;
+  /** Absent only for a task made before ticket numbering. */
+  ticketId?: string;
+  title: string;
+};
+
 export type PaneWaiting = {
   /** Open decision questions, oldest first, as the questions file holds them. */
   questions: DecisionQuestion[];
@@ -64,6 +72,11 @@ export type PaneWaiting = {
   proposedEpics: number;
   /** Tasks still `proposed`. */
   proposedTasks: number;
+  /**
+   * The proposed tickets outside a proposed epic, in the order the board lists
+   * them. Absent when they could not be read: the pane then shows only their count.
+   */
+  proposedTickets?: PaneProposedTicket[];
 };
 
 /** Where the canvas code came from. */
@@ -230,6 +243,22 @@ async function readBoard(gateway: Gateway, code: string): Promise<unknown> {
   }
 }
 
+type ProposedRow = { id?: string; ticketId?: string; state?: string; payload?: { title?: string; epicId?: string } };
+
+/**
+ * The proposed agent tickets that are not under a proposed epic: the same
+ * tasks board_status counts (`assignee=agent`), as id, ref and title. A ticket
+ * under an approved epic that is still proposed (one that needs its own
+ * approval) is one of these. Throws when the read fails.
+ */
+export async function readProposedTickets(gateway: Gateway, epics: PaneEpicRow[]): Promise<PaneProposedTicket[]> {
+  const res = (await gateway.get("/api/canvas/actions?type=task&state=proposed&assignee=agent")) as { actions?: ProposedRow[] };
+  const proposedEpics = new Set(epics.filter((e) => e.state === "proposed").map((e) => e.id));
+  return (res.actions ?? [])
+    .filter((a) => a.state === "proposed" && typeof a.id === "string" && a.id && !proposedEpics.has(a.payload?.epicId ?? ""))
+    .map((a) => ({ id: a.id as string, ...(a.ticketId ? { ticketId: a.ticketId } : {}), title: a.payload?.title ?? "" }));
+}
+
 /**
  * One read of everything the pane shows. Never throws: a board that cannot be
  * read sets `offline`, and a local file that cannot be read is named in
@@ -285,6 +314,13 @@ export async function loadPaneState(opts: LoadPaneStateOptions): Promise<PaneSta
   } catch (err) {
     state.offline = true;
     state.boardError = (err as Error).message;
+    return state;
+  }
+  // Their ids are what lets the pane approve one; without them it shows the count.
+  try {
+    state.waitingOnYou.proposedTickets = await readProposedTickets(opts.gateway, state.epics);
+  } catch {
+    /* the count from the board read stands */
   }
   return state;
 }

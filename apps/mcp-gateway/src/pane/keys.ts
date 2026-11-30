@@ -19,17 +19,24 @@
  * sentence. `u` asks the screen to undo the last answer it wrote. Left and
  * right flip between cards; j and k still move over the rows of the focused
  * section, and `i` shows the selected one in full.
+ *
+ * Approving is `A` (capital: a stray lowercase key cannot hit it) on a proposed
+ * epic or ticket row of the waiting section. It asks first (`approve` mode):
+ * `y` sends the `approve` intent, which the screen carries out through
+ * pane/approve.ts; any other key cancels. Lowercase `a` is unbound.
  */
 import type { Answer } from "../decisions-cli.js";
 import { answerSentence, verdictOfWords } from "./answer.js";
-import { PANE_SECTIONS, questionCards, waitingRows, type PaneSection } from "./render.js";
+import type { ApproveTarget } from "./approve.js";
+import { approvalRows, PANE_SECTIONS, questionCards, waitingRows, type ApprovalRow, type PaneSection } from "./render.js";
 import type { PaneState } from "./state.js";
 
 /**
  * What the keys are doing: browsing the board, typing one line of text
- * (`prompt`), or asking whether the typed answer allows or refuses (`confirm`).
+ * (`prompt`), asking whether the typed answer allows or refuses (`confirm`),
+ * or asking whether to approve the selected epic or ticket (`approve`).
  */
-export type PaneMode = "browse" | "prompt" | "confirm";
+export type PaneMode = "browse" | "prompt" | "confirm" | "approve";
 
 /**
  * What a submitted prompt becomes. A new use of the prompt is a new kind here and a case in `submitPrompt`.
@@ -69,6 +76,10 @@ export type PaneUi = {
   answerBlocked?: string;
   /** The prompt being typed in `prompt` mode, and the text being confirmed in `confirm` mode. */
   prompt?: PanePrompt;
+  /** The waiting section's rows below the cards, from the newest state (`withState`). */
+  approvals: ApprovalRow[];
+  /** What `approve` mode asks to approve. */
+  approving?: ApproveTarget;
 };
 
 /** Something the screen must do, beyond drawing the new ui. */
@@ -78,7 +89,9 @@ export type PaneIntent =
   /** Write this answer for every question in `ids`. */
   | { type: "answer"; ids: string[]; answer: Answer }
   /** Retire the rules the last answer of this run wrote. */
-  | { type: "undo" };
+  | { type: "undo" }
+  /** Approve this proposed epic or ticket (the owner pressed A, then y). */
+  | { type: "approve"; target: ApproveTarget };
 
 /** A key as `node:readline`'s keypress event reports it. */
 export type PaneKey = { name?: string; sequence?: string; ctrl?: boolean; meta?: boolean; shift?: boolean };
@@ -97,6 +110,7 @@ export function initialUi(opts: { answerBlocked?: string } = {}): PaneUi {
     rows: { waiting: 0, working: 0, recent: 0 },
     cards: [],
     card: 0,
+    approvals: [],
     ...(opts.answerBlocked ? { answerBlocked: opts.answerBlocked } : {}),
   };
 }
@@ -135,10 +149,10 @@ export function withCards(ui: PaneUi, cards: UiCard[]): PaneUi {
   return { ...ui, cards, card, picked: keepPick ? ui.picked : undefined };
 }
 
-/** The ui after a reload: the row counts and the question cards from `state`. */
+/** The ui after a reload: the row counts, the question cards and the approval rows from `state`. */
 export function withState(ui: PaneUi, state: PaneState): PaneUi {
   const cards = questionCards(state.waitingOnYou.questions).map((c) => ({ taskId: c.taskId, ids: c.questions.map((q) => q.id) }));
-  return withRows(withCards(ui, cards), rowsOf(state));
+  return withRows({ ...withCards(ui, cards), approvals: approvalRows(state) }, rowsOf(state));
 }
 
 /**
@@ -204,6 +218,30 @@ const answerInWords: Binding = (ui) => {
 };
 
 const undo: Binding = (ui) => (ui.answerBlocked ? { ui } : { ui, intent: { type: "undo" } });
+
+// ── approving ──
+
+/** The row `A` would approve: the selected one in the focused waiting section, when it is an epic or a ticket. */
+export function approveTarget(ui: PaneUi): ApproveTarget | undefined {
+  if (ui.answerBlocked || ui.section !== "waiting") return undefined;
+  const row = ui.approvals[ui.selected];
+  return row && row.kind !== "count" ? row : undefined;
+}
+
+/** `A`: ask whether to approve the selected row. Nothing when there is none to approve here. */
+const askApprove: Binding = (ui) => {
+  const target = approveTarget(ui);
+  return target ? { ui: { ...ui, mode: "approve", approving: target } } : { ui };
+};
+
+const endApprove = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", approving: undefined });
+
+/** `y` in `approve` mode: the approve intent for what was asked about. */
+const confirmApprove: Binding = (ui) =>
+  ui.approving ? { ui: endApprove(ui), intent: { type: "approve", target: ui.approving } } : { ui: endApprove(ui) };
+
+/** Any other key in `approve` mode: nothing is approved. */
+const cancelApprove: Binding = (ui) => ({ ui: endApprove(ui) });
 
 // ── the prompt ──
 
@@ -291,6 +329,7 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     y: answerCard({ verdict: "allow" }),
     n: answerCard({ verdict: "deny" }),
     u: undo,
+    A: askApprove,
     ...NUMBER_KEYS,
   },
   prompt: {
@@ -304,16 +343,25 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     n: confirmAs("deny"),
     escape: cancel,
   },
+  approve: {
+    y: confirmApprove,
+  },
 };
 
 /** For the keys a mode's table does not name. A mode without one ignores them. */
 const FALLBACK: Partial<Record<PaneMode, Binding>> = {
   prompt: typeText,
+  approve: cancelApprove,
 };
+
+/** "A" for a shifted letter key: looked up before the lowercase name, so `A` and `a` can differ. */
+const shiftedLetter = (key: PaneKey): string | undefined =>
+  !key.ctrl && !key.meta && key.sequence && /^[A-Z]$/.test(key.sequence) ? key.sequence : undefined;
 
 /** The next ui for one key. An unbound key changes nothing. */
 export function reduceKey(ui: PaneUi, key: PaneKey): KeyResult {
   const name = keyName(key);
-  const binding = ANY_MODE[name] ?? KEYMAPS[ui.mode][name] ?? FALLBACK[ui.mode];
+  const upper = shiftedLetter(key);
+  const binding = ANY_MODE[name] ?? (upper ? KEYMAPS[ui.mode][upper] : undefined) ?? KEYMAPS[ui.mode][name] ?? FALLBACK[ui.mode];
   return binding ? binding(ui, key) : { ui };
 }
