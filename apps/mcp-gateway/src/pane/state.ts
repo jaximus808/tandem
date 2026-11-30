@@ -30,7 +30,7 @@ import { loadRules, VERDICTS, type Provenance, type Rule, type RuleExample, type
 import { handleFacadeTool } from "../facade.js";
 import type { Gateway } from "../gateway.js";
 import { MCP_SERVER_KEY, mcpConfigPath, parseMcpConfig, readExistingCode } from "../init.js";
-import { parseStatecharts } from "../statechart.js";
+import { builtVerdict, pairStatecharts, parseStatecharts } from "../statechart.js";
 import { checkFromBody, readFires, vcsProposalCheck, type DecisionQuestion, type RuleFire } from "../vcs.js";
 import { matchWords, ruleScope } from "./answer.js";
 import { ownerGet, plain, serverReason } from "./approve.js";
@@ -276,6 +276,10 @@ export type PaneTicketRow = {
   charts?: number;
   /** When done: the first line of its result. */
   resultLine?: string;
+  /** When done and its body plans a chart: the chart its result states is the plan, differs, or is not stated (`builtOf`). */
+  built?: "same" | "differs" | "not_stated";
+  /** No check, though the body has a backticked `Check:` after other text on its line, which the gate does not read (`checkNotOnOwnLine`). */
+  checkNotOwnLine?: true;
 };
 
 /** One epic with its tickets, by ticket number. */
@@ -656,6 +660,21 @@ export function chartCount(body: string | undefined): number {
   return body && /state[\s-]?chart/i.test(body) ? parseStatecharts(body).length : 0;
 }
 
+/**
+ * A finished ticket's planned charts against the ones its result states, in
+ * one word (statechart.ts `builtVerdict`); undefined when the body plans none.
+ * What the result states is the agent's own account: no code is read.
+ */
+export function builtOf(body: string | undefined, result: string | undefined): PaneTicketRow["built"] {
+  const planned = body && /state[\s-]?chart/i.test(body) ? parseStatecharts(body) : [];
+  return planned.length ? builtVerdict(pairStatecharts(planned, parseStatecharts(result))) : undefined;
+}
+
+/** The body has no check the gate reads, but has a backticked `Check:` that does not start its line. */
+export function checkNotOnOwnLine(body: string | undefined): boolean {
+  return checkFromBody(body) === undefined && /\bcheck:\s*`[^`\n]+`/i.test(body ?? "");
+}
+
 /** The ticket's number, for ordering: `ticket`, else the digits of its ref; none sorts last. */
 function ticketNumber(t: TaskListRow): number {
   if (typeof t.ticket === "number") return t.ticket;
@@ -679,6 +698,7 @@ function ticketRowOf(t: TaskListRow & { id: string }, working: Map<string, PaneW
   const check = checkFromBody(t.payload?.body);
   const resultLine = state === "done" ? firstLine(t.result) : undefined;
   const charts = chartCount(t.payload?.body);
+  const built = state === "done" && charts ? builtOf(t.payload?.body, t.result) : undefined;
   return {
     id: t.id,
     ...(t.ticketId ? { ticketId: t.ticketId } : {}),
@@ -698,6 +718,8 @@ function ticketRowOf(t: TaskListRow & { id: string }, working: Map<string, PaneW
     ...(doneWhen ? { doneWhen } : {}),
     ...(charts ? { charts } : {}),
     ...(resultLine ? { resultLine } : {}),
+    ...(built ? { built } : {}),
+    ...(check === undefined && checkNotOnOwnLine(t.payload?.body) ? { checkNotOwnLine: true as const } : {}),
   };
 }
 

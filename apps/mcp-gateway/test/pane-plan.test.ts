@@ -321,3 +321,14 @@ test("taller entries still scroll ticket by ticket: the first ticket shows the p
     if (selected === 2) assert.match(text, /› 3 {2}TDM-53 .*check go test/);
   }
 });
+
+test("a Check: that does not start its line is no check, and the plan and the ticket in full say why", () => {
+  const body = "Make the billing page look nicer. Done when it looks nicer. Check: `pnpm --filter web test`";
+  const read = planRead();
+  read.tickets["t-43"] = { ...(read.tickets["t-43"] as PaneTicket), body };
+  const text = renderPane(planState(), { width: 62, section: "board", plan: { epicId: "e-bill", read, decisions: { hits: [] } } }).join("\n").replace(/\n {2}│ +/g, " ");
+  assert.match(text, /3 {2}TDM-43 {2}Tidy the billing page no done condition no check: a Check: must start its own line, so the gate will not run this one/);
+  assert.match(text, /2 {2}TDM-42 {2}Invoice list Done when the list shows every invoice\. check pnpm --filter web test/, "a check on its own line is unchanged");
+  const full = renderTicketView(undefined, read.tickets["t-43"], { width: 62, color: false }).join("\n").replace(/\n {2}[│└] +/g, " ");
+  assert.match(full, /CHECK no check: a Check: must start its own line, so the gate will not run this one/);
+});

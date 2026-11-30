@@ -39,6 +39,7 @@ import {
   type Verdict,
 } from "./decisions.js";
 import type { Gateway } from "./gateway.js";
+import { pairStatecharts, parseStatecharts, type Statechart, type StatechartTransition } from "./statechart.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -278,6 +279,13 @@ export type LandingNote = {
   line?: number;
 };
 
+/**
+ * The ticket's planned statechart against the one its result states, on a
+ * landing. Never blocks it. The built chart is the agent's own account: no
+ * code is read to make it.
+ */
+export type ChartNote = { kind: "chart"; text: string };
+
 export type Landing =
   | {
       status: "landed";
@@ -288,7 +296,7 @@ export type Landing =
       stat: DiffStat;
       check?: CheckRun;
       /** Present only when there is at least one. */
-      notes?: LandingNote[];
+      notes?: (LandingNote | ChartNote)[];
     }
   | { status: "no_changes"; branch: string; path: string }
   | { status: "no_workspace" }
@@ -661,6 +669,59 @@ async function landingNotes(cwd: string, tip: string, sha: string, d: Detection)
   return notes.slice(0, MAX_NOTES);
 }
 
+/** Chart notes a landing carries; the rest are counted. */
+const CHART_NOTES_SHOWN = 5;
+
+const chartName = (c: Statechart) => (c.name ? `"${c.name}"` : "(unnamed)");
+const transitionText = (t: StatechartTransition) => `${t.from} → ${t.to} : ${t.event}${t.guard ? ` [${t.guard}]` : ""}`;
+
+/**
+ * The ticket's planned statecharts against the ones the result states
+ * (statechart.ts, the same format): the built charts' own problems by line of
+ * the result, each planned transition the built chart lacks, each built one the
+ * plan lacks, a planned chart the result states no chart for, and a built chart
+ * no plan names. Nothing when the body plans no chart, or when what the result
+ * states is the plan. Never a block.
+ */
+export function chartNotes(body: string | undefined, result: string | undefined): ChartNote[] {
+  if (!body || !/state[\s-]?chart/i.test(body)) return [];
+  const planned = parseStatecharts(body);
+  if (!planned.length) return [];
+  const built = parseStatecharts(result);
+  const { pairs, extra } = pairStatecharts(planned, built);
+  const lines: string[] = [];
+  // A built chart's own problems first: they explain a diff that reads oddly.
+  for (const c of built) {
+    for (const q of c.problems) lines.push(`${chartName(c)} in the result, line ${q.line} (${q.level}): ${q.message}`);
+  }
+  for (const { planned: p, diff } of pairs) {
+    if (!diff) {
+      lines.push(`the ticket plans chart ${chartName(p)} and the result states none; a Statechart: block in the result, in the same format, states what was built`);
+      continue;
+    }
+    for (const t of diff.onlyPlanned) lines.push(`${chartName(p)} planned, not in the built chart: ${transitionText(t)}`);
+    for (const t of diff.onlyBuilt) lines.push(`${chartName(p)} built, not planned: ${transitionText(t)}`);
+  }
+  for (const c of extra) lines.push(`the result states chart ${chartName(c)}, which the ticket does not plan`);
+  const more = lines.length - CHART_NOTES_SHOWN;
+  const shown = more > 0 ? [...lines.slice(0, CHART_NOTES_SHOWN), `+${more} more`] : lines;
+  return shown.map((text) => ({ kind: "chart", text }));
+}
+
+/** The claim answer's ask, when the ticket plans a chart: state the chart of what was built in the result. */
+function builtChartAsk(body: string | undefined): Record<string, unknown> {
+  const planned = body && /state[\s-]?chart/i.test(body) ? parseStatecharts(body) : [];
+  if (!planned.length) return {};
+  const names = planned.map(chartName).join(", ");
+  return {
+    _statechart:
+      `This ticket plans ${planned.length === 1 ? `a statechart, ${names}` : `${planned.length} statecharts, ${names}`}. ` +
+      `End your task_complete result with ${planned.length === 1 ? "a Statechart: block" : "one Statechart: block each, with the same names,"} ` +
+      `in the same format, stating what you actually built. The owner reads it against the plan; ` +
+      `a difference is a note on the landing, not a refusal.`,
+  };
+}
+
 const TEST_FILE =
   /(^|\/)(tests?|__tests__|specs?)\/|[._-](test|spec)\.[a-z0-9]+$|_test\.(go|py|rb)$|(^|\/)test_[^/]+\.py$/i;
 
@@ -814,6 +875,8 @@ export async function landTicket(input: {
   ticketId?: string;
   title: string;
   result?: string;
+  /** The ticket's body: a statechart in it is compared with one the result states. */
+  body?: string;
   checkCommand?: string;
   checkTimeoutMs?: number;
   env?: Env;
@@ -906,7 +969,7 @@ export async function landTicket(input: {
       return { status: "decision_denied", branch: integration, path: wt, hits: gate.hits, findings: gate.findings };
     }
     if (gate.status === "asked") return { status: "decision", branch: integration, path: wt, questions: gate.questions };
-    const notes = gate.notes;
+    const notes = [...gate.notes, ...chartNotes(input.body, input.result)];
 
     let check: CheckRun | undefined;
     if (command) {
@@ -1102,6 +1165,7 @@ async function workspaceAfterClaim(
 ): Promise<Record<string, unknown>> {
   try {
     const got = await readTask(gateway, id);
+    const chart = builtChartAsk(got.action?.payload?.body);
     const ws = await prepareWorkspace({
       cwd: repoDir(env),
       taskId: got.action?.id ?? id,
@@ -1111,7 +1175,7 @@ async function workspaceAfterClaim(
       ...(workspace ? { workspace } : {}),
       env,
     });
-    if (!ws) return {};
+    if (!ws) return chart;
     if (ws.adopted) {
       return {
         workspace: ws,
@@ -1120,6 +1184,7 @@ async function workspaceAfterClaim(
           `working there and commit everything that belongs to the ticket; do not push or open a ` +
           `PR. task_complete squashes it into one commit on ${ws.integrationBranch}. Tandem does ` +
           `not move your branch or remove the worktree.`,
+        ...chart,
       };
     }
     return {
@@ -1128,6 +1193,7 @@ async function workspaceAfterClaim(
         `Work ONLY in ${ws.path} (branch ${ws.branch}). It is a git worktree made for this ticket` +
         `${ws.reused ? ", and it already holds earlier work on it" : ""}. Commit there freely; do ` +
         `not push or open a PR. task_complete squashes it into one commit on ${ws.integrationBranch}.`,
+      ...chart,
     };
   } catch (err) {
     return {
@@ -1148,7 +1214,7 @@ function describe(l: Extract<Landing, { status: "landed" }>): string {
   const check = l.check ? `; check \`${l.check.command}\` passed` : "";
   const landed = `Landed ${l.sha.slice(0, 10)} on ${l.branch} (${s.files} file(s), +${s.added} -${s.deleted}${tests}${check}).`;
   if (!l.notes?.length) return landed;
-  const notes = l.notes.map((n) => `- ${n.kind}: ${n.text} (${n.line ? `${n.file}:${n.line}` : n.file})`);
+  const notes = l.notes.map((n) => (n.kind === "chart" ? `- chart: ${n.text}` : `- ${n.kind}: ${n.text} (${place(n)})`));
   return `${landed}\nNotes for the owner (these did not block):\n${notes.join("\n")}`;
 }
 
@@ -1237,6 +1303,7 @@ export async function vcsComplete(
       ...ticket,
       title: a.payload?.title ?? "",
       result: typeof args.result === "string" ? args.result : undefined,
+      body: a.payload?.body,
       checkCommand: checkFromBody(a.payload?.body) ?? process.env.TANDEM_VCS_CHECK,
       ...(Number.isFinite(timeout) && timeout > 0 ? { checkTimeoutMs: timeout } : {}),
     });

@@ -664,6 +664,45 @@ export function diffStatecharts(planned: Statechart, built: Statechart): Statech
   };
 }
 
+/** Nothing differs: no transition and no state only one side has. */
+export function builtAsPlanned(diff: StatechartDiff): boolean {
+  return diff.onlyPlanned.length + diff.onlyBuilt.length + diff.statesOnlyPlanned.length + diff.statesOnlyBuilt.length === 0;
+}
+
+export interface StatechartPairing {
+  /** Each planned chart, in plan order, with the built chart it pairs with and their diff; neither when none pairs. */
+  pairs: { planned: Statechart; built?: Statechart; diff?: StatechartDiff }[];
+  /** Built charts no planned chart pairs with, in built order. */
+  extra: Statechart[];
+}
+
+/**
+ * The planned charts against the built ones. One of each pairs whatever their
+ * names; otherwise a chart pairs with the first unpaired one of the same name,
+ * trimmed, spaces collapsed and case folded.
+ */
+export function pairStatecharts(planned: Statechart[], built: Statechart[]): StatechartPairing {
+  const left = [...built];
+  const pairs = planned.map((p) => {
+    const at = planned.length === 1 && built.length === 1 ? 0 : left.findIndex((b) => fold(b.name) === fold(p.name));
+    if (at < 0) return { planned: p };
+    const [b] = left.splice(at, 1);
+    return { planned: p, built: b, diff: diffStatecharts(p, b) };
+  });
+  return { pairs, extra: left };
+}
+
+/**
+ * One word for a finished ticket: its built charts are the plan (`same`), at
+ * least one differs or is extra (`differs`), or a planned chart has no built
+ * one (`not_stated`). Undefined when nothing was planned.
+ */
+export function builtVerdict(pairing: StatechartPairing): "same" | "differs" | "not_stated" | undefined {
+  if (!pairing.pairs.length) return undefined;
+  if (pairing.extra.length || pairing.pairs.some((p) => p.diff && !builtAsPlanned(p.diff))) return "differs";
+  return pairing.pairs.some((p) => !p.built) ? "not_stated" : "same";
+}
+
 /**
  * A diff as lines for a terminal, `width` visible columns at most: a count,
  * then the missing transitions, the added ones, the kept ones, and states only
@@ -674,7 +713,7 @@ export function renderStatechartDiff(diff: StatechartDiff, opts: StatechartRende
   const paint = painter(opts.color);
   const out = [fit(paint("title", `Plan against built: ${clean(diff.name) || "(unnamed)"}`), width)];
   const counts = [`${diff.both.length} kept`, `${diff.onlyPlanned.length} missing`, `${diff.onlyBuilt.length} added`];
-  const same = diff.onlyPlanned.length + diff.onlyBuilt.length + diff.statesOnlyPlanned.length + diff.statesOnlyBuilt.length === 0;
+  const same = builtAsPlanned(diff);
   out.push(fit(paint("dim", same ? `Built as planned: ${counts[0]}` : counts.join(", ")), width));
 
   const markW = "- missing  ".length;

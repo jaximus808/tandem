@@ -13,12 +13,13 @@
 import path from "node:path";
 
 import { strongestVerdict, type Rule, type Verdict } from "../decisions.js";
-import { parseStatecharts, renderStatechart, type Statechart } from "../statechart.js";
+import { pairStatecharts, parseStatecharts, renderStatechart, renderStatechartDiff, type Statechart, type StatechartPairing } from "../statechart.js";
 import { checkSubject, fromWords, gateSubject, type DecisionQuestion, type GateFrom, type RuleFire } from "../vcs.js";
 import type { PaneMarks } from "./alert.js";
 import { matchWords, previewAnswer, ruleScope, rulesNear, type AnswerPreview } from "./answer.js";
 import { filterRules, ruleConsequence, ruleList, type RuleRow } from "./rules.js";
 import {
+  checkNotOnOwnLine,
   doneWhenOf,
   fireKey,
   firstParagraph,
@@ -1547,6 +1548,9 @@ function epicLines(row: Extract<BoardRow, { kind: "epic" }>, selected: boolean, 
   return out.map((l) => fit(l, width));
 }
 
+/** A done ticket's mark for its planned chart against the one its result states. */
+const BUILT_WORD = { same: "chart as planned", differs: "chart differs", not_stated: "chart not stated" } as const;
+
 /** Column widths shared by the ticket rows on screen. */
 type TicketCols = { ref: number; state: number };
 
@@ -1583,6 +1587,7 @@ function ticketLines(t: PaneTicketRow, selected: boolean, cols: TicketCols, widt
     if (t.stalled) extras.push(paint("ask", "STALLED"));
   }
   if (t.requiresApproval && !finished) extras.push(paint("yellow", "needs its own approval"));
+  if (st === "done" && t.built) extras.push(t.built === "same" ? paint("dim", BUILT_WORD.same) : paint("yellow", BUILT_WORD[t.built]));
   const extra = extras.filter(Boolean).join(paint("dim", " · "));
   if (extra) {
     const last = lines.length - 1;
@@ -1841,6 +1846,38 @@ function chartLines(charts: Statechart[], indent: number, width: number, color: 
   return charts.flatMap((c, i) => [...(i > 0 ? [""] : []), ...renderStatechart(c, { width: Math.max(1, width - indent), color })]).map((l) => lead + l);
 }
 
+/** A finished ticket's planned charts paired with the ones its result states, once per read. */
+const pairingsRead = new WeakMap<object, StatechartPairing>();
+function pairingOf(read: PaneTicket, planned: Statechart[]): StatechartPairing {
+  let p = pairingsRead.get(read);
+  if (!p) {
+    p = pairStatecharts(planned, parseStatecharts(read.result));
+    pairingsRead.set(read, p);
+  }
+  return p;
+}
+
+/**
+ * Each planned chart against its built one as `renderStatechartDiff` draws it
+ * (kept, missing, added), or one line when the result states none for it; then
+ * the built charts no plan names. Indented 2, fitting `width`.
+ */
+function builtLines(pairing: StatechartPairing, width: number, color: boolean, paint: Paint): string[] {
+  const out: string[] = [];
+  const name = (c: Statechart) => (clean(c.name) ? `"${clean(c.name)}"` : "(unnamed)");
+  const say = (text: string) => wrapWords(text, Math.max(1, width - 2), 3).map((l) => `  ${paint("yellow", l)}`);
+  for (const [i, p] of pairing.pairs.entries()) {
+    if (i > 0) out.push("  ");
+    if (p.diff) out.push(...renderStatechartDiff(p.diff, { width: Math.max(1, width - 2), color }).map((l) => `  ${l}`));
+    else out.push(...say(`The result states no chart for ${name(p.planned)}.`));
+  }
+  for (const c of pairing.extra) out.push(...say(`The result also states ${name(c)}, which the ticket does not plan.`));
+  return out;
+}
+
+/** Why a body with a `Check:` in it has no check: it is not at the start of its line. */
+const CHECK_NOT_OWN_LINE = "no check: a Check: must start its own line, so the gate will not run this one";
+
 /** Progress entries the ticket view lists, newest first; the older ones are counted. */
 export const TICKET_PROGRESS_SHOWN = 12;
 
@@ -1947,8 +1984,14 @@ export function renderTicketView(row: PaneTicketRow | undefined, read: PaneTicke
     blocks.push([label("STATECHART"), `  ${paint("dim", "…")}`]);
   }
 
+  // 4c. Done: the plan against the chart the result states, which is the agent's word, not a reading of the code.
+  if (full && state === "done" && charts.length) {
+    blocks.push([`${label("PLAN AGAINST BUILT")}  ${paint("dim", "as the agent states it")}`, ...builtLines(pairingOf(full, charts), inner, opts.color === true, paint)]);
+  }
+
   // 5. The check command the gate runs.
   if (full?.check) blocks.push([label("CHECK"), ...wrap(clean(full.check), 2, 8, "bold")]);
+  else if (full && checkNotOnOwnLine(full.body)) blocks.push([label("CHECK"), ...wrap(CHECK_NOT_OWN_LINE, 2, 3, "yellow")]);
 
   // 6. The result.
   const result = full ? full.result : row?.resultLine;
@@ -2082,7 +2125,8 @@ function planTicketDone(c: PlanTicketCtx): string[] {
 /** Its check command, or `no check` in the warning colour. */
 function planTicketCheck(c: PlanTicketCtx): string[] {
   const check = c.read?.ok ? c.read.check : c.t.check;
-  if (!check) return c.wrap("no check", c.indent, 1, "yellow");
+  const misplaced = c.read?.ok ? checkNotOnOwnLine(c.read.body) : c.t.checkNotOwnLine;
+  if (!check) return misplaced ? c.wrap(CHECK_NOT_OWN_LINE, c.indent, 2, "yellow") : c.wrap("no check", c.indent, 1, "yellow");
   return c.wrap(`${c.paint("dim", "check")} ${clean(check)}`, c.indent, PLAN_CHECK_LINES, undefined, 6);
 }
 

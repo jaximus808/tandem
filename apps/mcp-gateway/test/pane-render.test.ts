@@ -8,8 +8,8 @@ import assert from "node:assert/strict";
 import type { Rule } from "../src/decisions.js";
 import { renderFrame } from "../src/pane/index.js";
 import { initialUi, reduceKey, withState } from "../src/pane/keys.js";
-import { firstSentence, questionCards, renderLine, renderPane, renderRuleView } from "../src/pane/render.js";
-import { paneRulesOf, type PaneState, type PaneTicket, type PaneTicketRow, type PaneWorkingRow } from "../src/pane/state.js";
+import { firstSentence, questionCards, renderLine, renderPane, renderRuleView, renderTicketView } from "../src/pane/render.js";
+import { builtOf, paneRulesOf, type PaneState, type PaneTicket, type PaneTicketRow, type PaneWorkingRow } from "../src/pane/state.js";
 import type { DecisionQuestion, RuleFire } from "../src/vcs.js";
 
 const NOW = "2026-11-29T12:00:00Z";
@@ -644,4 +644,46 @@ test("without the focus the Board is a summary: a line per unfinished epic with 
   }
   assert.match(renderPane(state, { width: 100, color: false, now: NOW }).join("\n"), /1 finished epic · tab here for every ticket/);
   assert.ok(!renderPane(paneRenderState(), { width: 100, color: false, now: NOW }).join("\n").includes("Board"), "a board with no tickets adds nothing");
+});
+
+// ── the plan against the chart the result states ──
+
+const paneRenderPlan = "Share a note.\n\nStatechart: share\n  idle -> sending : share\n  sending -> sent [final] : delivered\n  sending -> failed : bounced\n  failed -> sending : retry";
+const paneRenderBuilt = "Built it.\n\nStatechart: share\n  idle -> sending : share\n  sending -> sent [final] : delivered\n  sending -> failed : bounced\n  failed -> idle : dismiss";
+const paneRenderAsPlanned = paneRenderPlan.replace("Share a note.", "Built it.");
+
+test("a done ticket in full shows its plan against the chart its result states: kept, missing, added; or one line when none is stated", () => {
+  const done = (result: string): PaneTicket => ({ ok: true, id: "t-50", ticketId: "TDM-50", title: "Share a note", state: "done", body: paneRenderPlan, result, progress: [], links: [] });
+  const view = renderTicketView(undefined, done(paneRenderBuilt), { width: 62, color: false }).join("\n");
+  assert.match(
+    view,
+    /│ PLAN AGAINST BUILT {2}as the agent states it\n {2}│ {3}Plan against built: share\n {2}│ {3}3 kept, 1 missing, 1 added\n {2}│ {3}- missing {2}failed → sending : retry\n {2}│ {3}\+ added {4}failed → idle : dismiss\n {2}│ {5}kept {5}idle → sending : share/
+  );
+  const none = renderTicketView(undefined, done("Built it."), { width: 62, color: false }).join("\n");
+  assert.match(none, /│ PLAN AGAINST BUILT {2}as the agent states it\n {2}│ {3}The result states no chart for "share"\.\n/);
+  assert.ok(!/verified|checked|proven/i.test(view + none), "the built chart is the agent's word, and is never called more");
+  const open = renderTicketView(undefined, { ...done("Built it."), state: "executing", result: undefined }, { width: 62, color: false }).join("\n");
+  assert.ok(!open.includes("PLAN AGAINST BUILT"), "only once it is done");
+});
+
+test("a done ticket's row marks a built chart as planned, differing or not stated; no planned chart, no mark", () => {
+  const row = (n: number, result: string, body = paneRenderPlan) =>
+    paneRenderTicket(n, "done", `Share ${n}`, "e-share", { resultLine: "Built it.", ...(builtOf(body, result) ? { built: builtOf(body, result) } : {}) });
+  const tickets = [row(51, paneRenderAsPlanned), row(52, paneRenderBuilt), row(53, "Built it."), row(54, paneRenderBuilt, "Add a file.")];
+  const state = paneRenderState({
+    waitingOnYou: { questions: [], proposedEpics: 0, proposedTasks: 0 },
+    epics: [{ id: "e-share", title: "Sharing", state: "approved", counts: { done: 4 }, drained: false }],
+    tickets: { epics: [{ id: "e-share", title: "Sharing", state: "approved", tickets }], loose: [] },
+    fires: [],
+  });
+  const plain = renderPane(state, { width: 62, section: "board", color: false, now: NOW });
+  const text = plain.join("\n");
+  assert.match(text, /TDM-51 +done +Share 51 {2}chart as planned\n/);
+  assert.match(text, /TDM-52 +done +Share 52 {2}chart differs\n/);
+  assert.match(text, /TDM-53 +done +Share 53 {2}chart not stated\n/);
+  assert.match(text, /TDM-54 +done +Share 54\n/);
+  const colored = renderPane(state, { width: 62, section: "board", color: true, now: NOW }).join("\n");
+  assert.match(colored, /\x1b\[33mchart differs/);
+  assert.match(colored, /\x1b\[33mchart not stated/);
+  assert.match(colored, /\x1b\[2mchart as planned/);
 });

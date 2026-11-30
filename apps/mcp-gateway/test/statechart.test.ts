@@ -6,7 +6,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  builtVerdict,
   diffStatecharts,
+  pairStatecharts,
   parseStatechart,
   parseStatecharts,
   renderStatechart,
@@ -227,4 +229,18 @@ test("a body with no chart gives undefined", () => {
   assert.equal(parseStatechart("Surface: src/x.ts\n\nThe statechart: none here.\nCheck: `pnpm test`"), undefined);
   assert.equal(parseStatechart(undefined), undefined);
   assert.deepEqual(parseStatecharts(""), []);
+});
+
+test("planned and built charts pair by name, folded; one of each pairs whatever the names; the verdict is one word", () => {
+  const chart = (name: string, line = "a -> b [final] : go") => parseStatechart(`Statechart: ${name}\n  ${line}`)!;
+  const two = pairStatecharts([chart("login"), chart("Logout ")], [chart(" logout"), chart("export")]);
+  assert.deepEqual(two.pairs.map((p) => [p.planned.name, p.built?.name]), [["login", undefined], ["Logout", "logout"]]);
+  assert.deepEqual(two.extra.map((c) => c.name), ["export"]);
+  assert.equal(builtVerdict(two), "differs", "an extra built chart is a difference");
+  const one = pairStatecharts([chart("login")], [chart("sign in")]);
+  assert.equal(one.pairs[0].built?.name, "sign in");
+  assert.equal(builtVerdict(one), "same");
+  assert.equal(builtVerdict(pairStatecharts([chart("login")], [chart("login", "a -> c [final] : go")])), "differs");
+  assert.equal(builtVerdict(pairStatecharts([chart("login")], [])), "not_stated");
+  assert.equal(builtVerdict(pairStatecharts([], [chart("login")])), undefined, "nothing planned, nothing to say");
 });

@@ -300,9 +300,12 @@ Recent and Your rules to theirs below it.
   ticket adds its holder and how long it has been held, and `STALLED` when the
   claim outlived its lease. A ticket that needs its own approval under an
   approved epic says `needs its own approval`. On a screen of 100 columns or
-  more a done ticket adds the first line of its result, dim. When the title
-  would have fewer than 16 columns beside the ref and state, it goes on the
-  lines under them.
+  more a done ticket adds the first line of its result, dim. A done ticket
+  whose body plans a statechart says how the chart its result states compares:
+  `chart as planned` (dim), `chart differs` or `chart not stated` (yellow), so
+  the ones to open are found without opening each. A ticket with no planned
+  chart shows nothing about it. When the title would have fewer than 16
+  columns beside the ref and state, it goes on the lines under them.
 - Each state has one colour everywhere in the pane: proposed yellow, approved
   blue, executing bold cyan, done green, rejected magenta, failed bold red. A
   state word the pane does not know is printed as the server sent it, plain.
@@ -331,7 +334,8 @@ where it was; a read again that fails keeps the last good one on screen.
 | Held by | While executing: the holder and for how long, `STALLED` when the claim outlived its lease, and what the holder last said. |
 | What it asks | The body, wrapped, its blank lines and list items kept, its `Done when` line in bold. The `Check:` line moves to Check. A statechart's lines stay here as the agent wrote them, so a problem's `line N` can be found in them. |
 | Statechart | Only when the body carries a statechart (STATECHART.md): each chart drawn, its problems listed under it, `chart error` in yellow on the label when one is an error. |
-| Check | The command the gate runs. |
+| Plan against built | Only when the ticket is done and its body plans a statechart, labelled `as the agent states it`: for each planned chart, the transitions kept, missing and added against the chart its result states, or `The result states no chart for "name".` in yellow; then any chart the result states that the plan does not. It is worked out from the body and the result the read already holds, so it needs no other request and works whether or not `TANDEM_VCS` was on when the ticket landed. The built chart is what the agent says it built: nothing reads the code. |
+| Check | The command the gate runs. When the body has none, but has a backticked `Check:` after other text on its line, it says in yellow that the check must start its own line, so the gate will not run it. |
 | Result | The whole result, when there is one. |
 | Progress | The newest 12 entries, newest first, each with how long ago and who. |
 | Links | The links the work produced. |
@@ -403,7 +407,7 @@ so you review the plan in one look and approve it once.
 | First paragraph | The epic's body up to its first blank line. |
 | How it will behave | Only when the epic's own body carries a statechart: the chart of the whole flow, drawn, with its problems under it. It comes before the decisions, since it is the block read first. |
 | Decisions in this plan | Every hit of your rules in the plan's text: the epic's and each ticket's title and body, read by the same check `epic_propose` runs (DECISIONS.md, Proposal-time matching). Denies first, then asks. Each names the ticket, the verdict in its colour (deny bold red), what was found and the line it was found in, and your rule's sentence in quotes. With no hit (or no rules file): one line saying no rule of yours is touched, and one dim line saying this only reads the words in the tickets, and the gate checks the real change when it lands or is committed. A rules file that cannot be read is said here. |
-| Tickets | Numbered, in ticket order: the ref and title, then `◆ DENY` or `◆ ASK` when the ticket has a hit above, `chart error` in yellow when its statechart has an error, `needs its own approval` when it does; the `Done when` sentence, or `no done condition` in yellow; the check command, or `no check` in yellow; its statechart drawn, with its problems, at the entry's indent. |
+| Tickets | Numbered, in ticket order: the ref and title, then `◆ DENY` or `◆ ASK` when the ticket has a hit above, `chart error` in yellow when its statechart has an error, `needs its own approval` when it does; the `Done when` sentence, or `no done condition` in yellow; the check command, or `no check` in yellow (when the body has a backticked `Check:` that does not start its line, `no check: a Check: must start its own line, so the gate will not run this one`); its statechart drawn, with its problems, at the entry's indent. |
 | If you approve | Said before you press `A`: how many tickets go to agents now, how many still wait for their own approval, and which tickets with a deny hit will be refused when they land unless they are changed. Then the keys. |
 
 The list shows at once from what the board read holds (titles, done

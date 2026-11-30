@@ -7,7 +7,8 @@ After the work, the agent writes the chart of what it built, and the two are
 compared.
 
 This is an experiment with a stop rule. If the charts are not read, or never
-change a decision, the feature is dropped.
+change a decision, the feature is dropped (how to judge it is at the end of
+this page).
 
 This page is the format and what the checks catch. The code is
 `apps/mcp-gateway/src/statechart.ts`: a pure module (no file, network, clock or
@@ -178,6 +179,74 @@ Plan against built: share
 
 When nothing differs, the second line reads `Built as planned: N kept`.
 
+## After the work
+
+The chart of what was built is written by the agent that built it, in the
+`result` of its `task_complete`, as a `Statechart:` block in the format above.
+No new tool or argument. It is the agent's own account of what it did: nothing
+here reads the code, runs the app or checks the chart against either. Treat it
+as a short thing to compare with the plan, not as evidence.
+
+### What the agent is asked
+
+With `TANDEM_VCS=1`, when a claimed ticket's body plans a chart, the
+`task_claim` answer carries `_statechart`, one sentence: the ticket plans a
+statechart named X, so end the result with a `Statechart:` block in the same
+format stating what was built (one block per chart, with the same names, when
+the ticket plans several). A ticket with no chart gets no such line.
+
+### Pairing
+
+A planned chart and a built chart pair by name, trimmed, spaces collapsed and
+case folded. When the ticket plans exactly one chart and the result states
+exactly one, they pair whatever their names. A planned chart with no partner is
+not stated. A built chart with no partner is extra and is named.
+
+### What the landing notes
+
+With `TANDEM_VCS=1`, the landing adds notes of kind `chart` where its other
+notes go: on the answer's `landing.notes`, in `_landing`, and under `Notes for
+the owner (these did not block):` in the result the board keeps. In order:
+
+| Note | When |
+|---|---|
+| `"share" in the result, line 6 (warning): ...` | The built chart has a problem of its own, by line of the result. |
+| `"share" planned, not in the built chart: failed → sending : retry` | One per planned transition the built chart lacks. |
+| `"share" built, not planned: failed → idle : dismiss` | One per built transition the plan lacks. |
+| `the ticket plans chart "share" and the result states none; ...` | A planned chart with no built partner. The note says a `Statechart:` block in the result is how to state it. |
+| `the result states chart "export", which the ticket does not plan` | A built chart with no planned partner. |
+
+At most five, then `+N more`. A note never stops a landing: a difference, a
+missing chart or a broken one lands all the same, and the landing's rules,
+detectors, questions, statuses and check are what they were. When the result
+states the plan exactly, there is no note at all, not even a confirmation. A
+ticket whose body plans no chart lands exactly as before, whatever its result
+says. With the flag off, nothing here runs and `task_complete` answers as it
+always has.
+
+### What the owner sees
+
+In the pane (PANE.md), worked out from the body and the result the board
+already holds, so it needs no storage and no other request, and it works
+whether or not `TANDEM_VCS` was on when the ticket landed:
+
+| Where | What |
+|---|---|
+| A done ticket's row on the Board | `chart as planned` in dim, `chart differs` or `chart not stated` in yellow. Nothing for a ticket that planned no chart. |
+| A done ticket in full | After its `STATECHART` block, a `PLAN AGAINST BUILT  as the agent states it` block: the diff above for each planned chart, or `The result states no chart for "share".`, then any chart the result states that the plan does not. |
+
+The snapshots (`--once`, `--line`) and `tandem-mcp check` are unchanged.
+
+### Judging the experiment
+
+The epic that added this sets the stop rule: use charts on the next two real
+epics. If the owner does not read them, or they do not change a decision (a
+plan rejected or amended for what its chart showed, or a landed ticket opened
+because its row said `chart differs` or `chart not stated`), drop the feature.
+Whether a chart should ever block a proposal or a landing is decided after
+that, and checking a built chart against the running app is a later step only
+if the experiment earns it.
+
 ## Where a chart shows up
 
 In the terminal pane (PANE.md), drawn by `renderStatechart`:
@@ -217,6 +286,9 @@ problem, the answer is exactly what it was without this.
 | `renderStatechart(chart, { width, color })` | Lines for a terminal. |
 | `diffStatecharts(planned, built)` | `{ name, onlyPlanned, onlyBuilt, both, statesOnlyPlanned, statesOnlyBuilt }`. |
 | `renderStatechartDiff(diff, { width, color })` | Lines for a terminal. |
+| `builtAsPlanned(diff)` | True when nothing differs. |
+| `pairStatecharts(planned, built)` | `{ pairs, extra }`: each planned chart with its built partner and their diff, or neither; the built charts with no partner. |
+| `builtVerdict(pairing)` | `"same"`, `"differs"`, `"not_stated"`, or `undefined` when nothing was planned. |
 | `STATECHART_LIMITS` | `{ states: 12, transitions: 30 }`, the `large` thresholds. |
 
 A chart's `problems` are on the chart, ordered by line, each

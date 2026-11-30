@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 
 import {
+  chartNotes,
   landTicket,
   prepareWorkspace,
   questionsPath,
@@ -290,4 +291,71 @@ test("the claim answer lists this repo's deny and ask rules, and says when the f
   const bad = await vcsAfterClaim(gw, "task-1", undefined, env);
   assert.match(String(bad._decisions), /cannot be used.*not valid JSON/);
   assert.ok((bad.workspace as { path?: string }).path, "a malformed file never fails the claim");
+});
+
+// ── the planned statechart against the one the result states ──
+
+const SHARE_PLAN = [
+  "Share a note.",
+  "",
+  "Statechart: share",
+  "  idle -> sending : share",
+  "  sending -> sent [final] : delivered",
+  "  sending -> failed : bounced",
+  "  failed -> sending : retry",
+].join("\n");
+
+const landCharted = (cwd: string, n: number, body: string, result: string) =>
+  landTicket({ cwd, taskId: `task-${n}`, ticketId: `TDM-${n}`, title: `Share ${n}`, body, result, env: gateEnv(cwd) });
+
+test("a landing notes each planned transition the built chart lacks and each it adds, says when none is stated, and adds nothing without a plan", async () => {
+  const cwd = makeRepo();
+  for (const n of [1, 2, 3]) fs.writeFileSync(path.join((await claim(cwd, n)).path, `f${n}.txt`), `${n}\n`);
+  const built = [
+    "Built it.",
+    "",
+    "Statechart: Share",
+    "  idle -> sending : share",
+    "  sending -> sent [final] : delivered",
+    "  sending -> failed : bounced",
+    "  failed -> idle : dismiss",
+  ].join("\n");
+
+  const differs = await landCharted(cwd, 1, SHARE_PLAN, built);
+  assert.equal(differs.status, "landed", "a difference never stops a landing");
+  assert.deepEqual(differs.status === "landed" ? differs.notes : undefined, [
+    { kind: "chart", text: '"share" planned, not in the built chart: failed → sending : retry' },
+    { kind: "chart", text: '"share" built, not planned: failed → idle : dismiss' },
+  ]);
+
+  const none = await landCharted(cwd, 2, SHARE_PLAN, "Built it.");
+  assert.equal(none.status, "landed");
+  assert.deepEqual(none.status === "landed" ? none.notes?.map((n) => n.text) : undefined, [
+    'the ticket plans chart "share" and the result states none; a Statechart: block in the result, in the same format, states what was built',
+  ]);
+
+  const unplanned = await landCharted(cwd, 3, "Add a file.", built);
+  assert.equal(unplanned.status, "landed");
+  assert.equal("notes" in unplanned, false, "no planned chart: the landing is what it was");
+});
+
+test("the claim answer asks for the built chart only when the ticket plans one", async () => {
+  const cwd = makeRepo();
+  const env = { ...gateEnv(cwd), TANDEM_VCS_REPO: cwd };
+  const gw = (body: string) => ({ get: async () => ({ action: { id: "task-1", ticketId: "TDM-1", payload: { body } } }) }) as unknown as Gateway;
+  const asked = await vcsAfterClaim(gw(SHARE_PLAN), "task-1", undefined, env);
+  assert.match(String(asked._statechart), /plans a statechart, "share"\. End your task_complete result with a Statechart: block/);
+  assert.equal("_statechart" in (await vcsAfterClaim(gw("Add a file."), "task-1", undefined, env)), false);
+});
+
+test("chart notes name the built chart's own problems by line of the result, and stop at five", () => {
+  const broken = "Built it.\nStatechart: share\n  idle -> sending : share\n  sending then sent";
+  assert.ok(
+    chartNotes(SHARE_PLAN, broken).some((n) => n.text.startsWith('"share" in the result, line 4 (error): cannot read "sending then sent"')),
+    "a problem in the built chart is told by its line in the result"
+  );
+  const many = chartNotes(SHARE_PLAN, "Statechart: share\n  x -> y [final] : go\n  x -> z [final] : stop");
+  assert.equal(many.length, 6);
+  assert.match(many[5].text, /^\+\d+ more$/);
+  assert.deepEqual(chartNotes(undefined, broken), [], "no plan, nothing");
 });
