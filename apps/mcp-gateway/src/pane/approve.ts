@@ -21,7 +21,9 @@
  * the length of one approval: it is never stored, written, printed, logged or
  * put in a message. Approving several at once is not offered.
  *
- * Reject (pane/reject.ts) takes the same steps through `ownerPost`.
+ * Reject (pane/reject.ts) takes the same steps through `ownerPost`. The board
+ * list (state.ts `loadBoardList`) reads through `ownerGet`: the config and
+ * cookie steps alone, for one GET.
  */
 import type { AnswerCheck } from "./answer.js";
 import type { ApprovalRow } from "./render.js";
@@ -103,6 +105,32 @@ export async function serverReason(res: Response): Promise<string> {
 /** What the shared owner steps came to: the server's answer to the POST, or why no POST was made (or answered). */
 export type OwnerCall = { ok: true; res: Response } | { ok: false; refused: string };
 
+/** Why `/api/config`, read now, does not allow acting as the owner: absent when it says `local: true`. */
+async function localModeRefusal(base: string, timeoutMs: number, onTheWeb: string): Promise<{ refused: string } | undefined> {
+  let config: { local?: unknown } | null = null;
+  try {
+    const res = await request(`${base}/api/config`, { headers: { Accept: "application/json" } }, timeoutMs);
+    if (res.ok) config = (await res.json()) as { local?: unknown } | null;
+  } catch {
+    config = null;
+  }
+  if (!config || typeof config !== "object") return { refused: `the server's config could not be read: ${onTheWeb}` };
+  if (config.local !== true) return { refused: `the server is not in local mode: ${onTheWeb}` };
+  return undefined;
+}
+
+/** Load `page` for the owner cookie the server sets on it; undefined when it sets none. The page's body is not read. */
+async function pageCookie(base: string, page: string, timeoutMs: number): Promise<string | undefined> {
+  try {
+    const res = await request(`${base}${page}`, { headers: { Accept: "text/html" }, redirect: "manual" }, timeoutMs);
+    const cookie = ownerCookie(res);
+    await res.body?.cancel().catch(() => undefined);
+    return cookie;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * The owner steps approve and reject share, in order: the terminal check, a
  * fresh `/api/config` that must say `local: true`, the canvas token, `before`
@@ -129,15 +157,8 @@ export async function ownerPost(
   const timeoutMs = opts.timeoutMs ?? 5000;
 
   // Local mode, asked now: a server restarted with sign-in on must not be acted on through a cookie.
-  let config: { local?: unknown } | null = null;
-  try {
-    const res = await request(`${base}/api/config`, { headers: { Accept: "application/json" } }, timeoutMs);
-    if (res.ok) config = (await res.json()) as { local?: unknown } | null;
-  } catch {
-    config = null;
-  }
-  if (!config || typeof config !== "object") return refuse(`the server's config could not be read: ${opts.onTheWeb}`);
-  if (config.local !== true) return refuse(`the server is not in local mode: ${opts.onTheWeb}`);
+  const notLocal = await localModeRefusal(base, timeoutMs, opts.onTheWeb);
+  if (notLocal) return refuse(notLocal.refused);
 
   let token: string;
   try {
@@ -151,14 +172,7 @@ export async function ownerPost(
     if (stop) return refuse(stop);
   }
 
-  let cookie: string | undefined;
-  try {
-    const res = await request(`${base}/c/${encodeURIComponent(opts.code)}`, { headers: { Accept: "text/html" }, redirect: "manual" }, timeoutMs);
-    cookie = ownerCookie(res);
-    await res.body?.cancel().catch(() => undefined);
-  } catch {
-    cookie = undefined;
-  }
+  let cookie = await pageCookie(base, `/c/${encodeURIComponent(opts.code)}`, timeoutMs);
   if (!cookie) return refuse(`the board page gave no owner cookie: ${opts.onTheWeb}`);
 
   try {
@@ -170,6 +184,38 @@ export async function ownerPost(
   } catch {
     // A timeout is client-side: the call may still have landed. The reload shows which.
     return refuse(`the server did not answer; the board below shows whether it landed`);
+  } finally {
+    cookie = undefined;
+  }
+}
+
+/**
+ * What `ownerGet` came to: the server's answer, or why no GET was made (or
+ * answered). `onTheWeb`: the config did not say local mode, or the page gave
+ * no owner cookie, so the thing is to be done on the web page.
+ */
+export type OwnerRead = { ok: true; res: Response } | { ok: false; refused: string; onTheWeb: boolean };
+
+/**
+ * A read as the local owner, with the same steps as `ownerPost` minus what a
+ * read does not need: a fresh `/api/config` that must say `local: true`, then
+ * `page` (the dashboard, `/`) for the owner cookie, then `GET {path}` with that
+ * cookie alone: no canvas token, no agent header. No terminal check: it writes
+ * nothing. A step that refuses makes no later request. Never throws. The cookie
+ * lives in a local variable for this one call and is dropped after it.
+ */
+export async function ownerGet(path: string, opts: { apiUrl: string; page: string; onTheWeb: string; timeoutMs?: number }): Promise<OwnerRead> {
+  const base = opts.apiUrl.replace(/\/$/, "");
+  const timeoutMs = opts.timeoutMs ?? 5000;
+  const notLocal = await localModeRefusal(base, timeoutMs, opts.onTheWeb);
+  if (notLocal) return { ok: false, refused: notLocal.refused, onTheWeb: true };
+  let cookie = await pageCookie(base, opts.page, timeoutMs);
+  if (!cookie) return { ok: false, refused: `the page gave no owner cookie: ${opts.onTheWeb}`, onTheWeb: true };
+  try {
+    const res = await request(`${base}${path}`, { headers: { Accept: "application/json", Cookie: `${OWNER_COOKIE}=${cookie}` } }, timeoutMs);
+    return { ok: true, res };
+  } catch {
+    return { ok: false, refused: "the server did not answer", onTheWeb: false };
   } finally {
     cookie = undefined;
   }

@@ -1,0 +1,309 @@
+/**
+ * Switching boards from the pane: the board list (`b`) read from a throwaway
+ * HTTP server this test starts on a random free port on 127.0.0.1 (never the
+ * live one on 7891), its keys, and a switch through the live feed with fake
+ * timers and sockets. Nothing here reads or writes ~/.tandem.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+
+import { alertsFor } from "../src/pane/alert.js";
+import { Gateway } from "../src/gateway.js";
+import { renderFrame } from "../src/pane/index.js";
+import { BOARD_LIST_KEYS, initialUi, reduceKey, switchedUi, withBoardList, withState, type PaneKey, type PaneUi } from "../src/pane/keys.js";
+import { createPaneFeed, paneSocketUrl, type PaneSocket, type PaneTimers } from "../src/pane/live.js";
+import { connectForSwitch, loadBoardList, mergePaneState, type PaneBoard, type PaneBoardList, type PaneLocal, type PaneState } from "../src/pane/state.js";
+import type { DecisionQuestion } from "../src/vcs.js";
+
+const COOKIE = "sess-boards-0123456789";
+
+type Seen = { method: string; path: string; headers: http.IncomingHttpHeaders; body: string };
+type Reply = { status: number; body: string; headers?: Record<string, string> };
+const json = (body: unknown, status = 200): Reply => ({ status, body: JSON.stringify(body), headers: { "content-type": "application/json" } });
+
+/** A fake Tandem on a random port: `route` answers each request, every request is recorded. */
+async function fakeServer(route: (s: Seen) => Reply | undefined) {
+  const seen: Seen[] = [];
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      const s = { method: req.method ?? "", path: req.url ?? "", headers: req.headers, body };
+      seen.push(s);
+      const reply = route(s) ?? json({ error: "not found" }, 404);
+      res.writeHead(reply.status, reply.headers ?? {});
+      res.end(reply.body);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  assert.notEqual(port, 7891, "never the live server");
+  return {
+    apiUrl: `http://127.0.0.1:${port}`,
+    seen,
+    paths: () => seen.map((s) => `${s.method} ${s.path}`),
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+const BOARDS = [
+  { id: "c-1", code: "GARD1234", name: "Garden planner", updatedAt: "2026-11-28T12:00:00Z", mode: "board" },
+  { id: "c-2", code: "BIRD5678", name: "Bird\x07survey\x1b", updatedAt: "2026-11-29T09:00:00Z", mode: "board" },
+];
+
+/** A local server: the config says local, `/` hands out the owner cookie, the list wants it. */
+const localRoutes = (config: unknown = { auth: "none", local: true, version: "0.0.0" }) => (s: Seen): Reply | undefined => {
+  if (s.path === "/api/config") return json(config);
+  if (s.method === "GET" && s.path === "/") return { status: 200, body: "<!doctype html>", headers: { "content-type": "text/html", "set-cookie": `tandem_session=${COOKIE}; Path=/; HttpOnly` } };
+  if (s.method === "GET" && s.path === "/api/me/canvases") return s.headers.cookie === `tandem_session=${COOKIE}` ? json(BOARDS) : json({ error: "not signed in" }, 401);
+  return undefined;
+};
+
+const k = (name: string, sequence = name): PaneKey => ({ name, sequence });
+const press = (ui: PaneUi, ...keys: PaneKey[]) => keys.reduce((u, key) => reduceKey(u, key).ui, ui);
+
+const question: DecisionQuestion = {
+  id: "q-boards01",
+  key: "k-q-boards01",
+  status: "open",
+  question: 'TDM-8 "File attachments": new secret-shaped env var AWS_SECRET_ACCESS_KEY in .env.example (.env.example:11). Allow it?',
+  reason: "Wired it up.",
+  repo: "/work/notes-23",
+  branch: "tandem/notes-23",
+  ticket: { taskId: "task-TDM-8", ticketId: "TDM-8", title: "File attachments" },
+  about: { source: "detector", kind: "env", name: "AWS_SECRET_ACCESS_KEY", file: ".env.example", line: 11, text: "AWS_SECRET_ACCESS_KEY=" },
+  askedAt: "2026-11-29T11:00:00Z",
+};
+const local: PaneLocal = { questions: [question], fires: [], rules: { file: "/x/decisions.json", active: [], retired: [], rules: [] }, problems: [], readAt: "2026-11-29T12:00:00.000Z" };
+
+const board = (code: string, name: string, over: Partial<PaneBoard> = {}): PaneBoard => ({
+  canvas: { name, code, url: "" },
+  code,
+  codeSource: { kind: "arg" },
+  offline: false,
+  working: [],
+  epics: [{ id: "e-1", title: "Plan", state: "proposed", counts: { proposed: 1 }, drained: false } as PaneBoard["epics"][number]],
+  tickets: { epics: [{ id: "e-1", title: "Plan", state: "proposed", tickets: [{ id: "t-1", ticketId: "TDM-1", title: "Seed list", state: "proposed" }] } as PaneBoard["tickets"]["epics"][number]], loose: [] },
+  proposedEpics: 1,
+  proposedTasks: 1,
+  problems: [],
+  readAt: "2026-11-29T12:00:00.000Z",
+  ...over,
+});
+
+const frame = (state: PaneState | null, ui: PaneUi, width = 62) => renderFrame(state, ui, { width, height: 24, color: false, feed: "live", now: Date.parse("2026-11-29T12:00:00Z") });
+
+test("b reads the board list as the local owner and renders each board's name and code, made safe", async () => {
+  const srv = await fakeServer(localRoutes());
+  try {
+    const read = await loadBoardList({ apiUrl: srv.apiUrl });
+    assert.equal(read.ok, true);
+    assert.deepEqual(srv.paths(), ["GET /api/config", "GET /", "GET /api/me/canvases"]);
+    const [config, page, list] = srv.seen;
+    assert.equal(list.headers.cookie, `tandem_session=${COOKIE}`);
+    for (const r of srv.seen) {
+      assert.equal(r.headers.authorization, undefined, `${r.path} carries no canvas token`);
+      assert.equal(r.headers["x-tandem-agent"], undefined, `${r.path} carries no agent header`);
+    }
+    for (const r of [config, page]) assert.equal(r.headers.cookie, undefined);
+    assert.ok(!JSON.stringify(read).includes(COOKIE), "the cookie is not kept");
+
+    const state = mergePaneState(local, board("GARD1234", "Garden planner"));
+    const opened = reduceKey(withState(initialUi(), state), k("b"));
+    assert.deepEqual(opened.intent, { type: "boards" });
+    assert.match(frame(state, opened.ui).join("\n"), /reading the boards…/);
+    const ui = withBoardList(opened.ui, read, { current: "GARD1234", folder: "GARD1234" });
+    for (const width of [62, 100, 50]) {
+      const lines = frame(state, ui, width);
+      const text = lines.join("\n");
+      assert.match(text, /Garden planner +GARD1234/);
+      assert.match(text, /Bird survey +BIRD5678/);
+      assert.match(text, /on screen · this folder's board/);
+      assert.ok(!/[\x00-\x08\x0b-\x1f\x7f]/.test(text), "no control character from a board name reaches the terminal");
+      assert.ok(lines.every((l) => [...l].length <= width), `no line over ${width}`);
+      // The board on screen first, though the other changed more recently.
+      assert.ok(text.indexOf("GARD1234", text.indexOf("Boards")) < text.indexOf("BIRD5678"));
+    }
+    // The filter narrows by name or code as it is typed.
+    const typed = press(ui, k("/", "/"), k("b"), k("i"), k("r"));
+    assert.doesNotMatch(frame(state, typed).join("\n"), /GARD1234\n/);
+    assert.match(frame(state, typed).join("\n"), /1 of 2 match "bir"/);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("a config without local: true shows the one-line message and makes no list request", async () => {
+  for (const config of [{ auth: "google", local: false }, { auth: "none" }]) {
+    const srv = await fakeServer(localRoutes(config));
+    try {
+      const read = await loadBoardList({ apiUrl: srv.apiUrl });
+      assert.deepEqual(srv.paths(), ["GET /api/config"]);
+      const state = mergePaneState(local, board("GARD1234", "Garden planner"));
+      const ui = withBoardList(reduceKey(withState(initialUi(), state), k("b")).ui, read);
+      const text = frame(state, ui, 100).join("\n");
+      assert.match(text, /The server is not in local mode: boards are listed on the web page\./);
+      assert.doesNotMatch(text, /Switching saves nothing/);
+      // Nothing to pick, nothing to filter.
+      assert.equal(reduceKey(ui, k("return")).intent, undefined);
+      assert.equal(reduceKey(ui, k("/", "/")).ui.mode, "browse");
+    } finally {
+      await srv.close();
+    }
+  }
+});
+
+test("Esc closes the list and leaves everything as it was; y, n, A and X do nothing while it is open", () => {
+  const state = mergePaneState(local, board("GARD1234", "Garden planner"));
+  // A card on screen and a proposed epic row selected: every answer key would act here.
+  let before = press(withState(initialUi(), state), k("j"));
+  assert.equal(reduceKey(before, k("y")).intent?.type, "answer");
+  assert.equal(reduceKey(before, { name: "a", sequence: "A", shift: true }).ui.mode, "approve");
+  const read: PaneBoardList = { ok: true, boards: [{ code: "GARD1234", name: "Garden planner" }, { code: "BIRD5678", name: "Bird survey" }] };
+  const open = withBoardList(reduceKey(before, k("b")).ui, read, { current: "GARD1234" });
+  for (const key of [k("y"), k("n"), { name: "a", sequence: "A", shift: true }, { name: "x", sequence: "X", shift: true }, k("u"), k("1"), k("i"), k("tab")]) {
+    const out = reduceKey(open, key);
+    assert.equal(out.intent, undefined, `${key.sequence} sends nothing`);
+    assert.deepEqual(out.ui, open, `${key.sequence} changes nothing`);
+  }
+  assert.ok(!("y" in BOARD_LIST_KEYS) && !("A" in BOARD_LIST_KEYS) && !("X" in BOARD_LIST_KEYS) && !("n" in BOARD_LIST_KEYS));
+  const closed = reduceKey(press(open, k("j")), k("escape"));
+  assert.equal(closed.intent, undefined);
+  assert.deepEqual(closed.ui, before);
+  // Enter on the board already on screen only closes the list.
+  before = closed.ui;
+  const same = reduceKey(open, k("return"));
+  assert.equal(same.intent, undefined);
+  assert.deepEqual(same.ui, before);
+});
+
+/** Virtual time for the feed: timers run only when `advance` reaches them. */
+function clock() {
+  let now = 0;
+  let seq = 0;
+  const due = new Map<number, { at: number; fn: () => void }>();
+  const timers: PaneTimers = {
+    setTimeout: (fn, ms) => (due.set(++seq, { at: now + ms, fn }), seq),
+    clearTimeout: (h) => void due.delete(h as number),
+  };
+  const settle = () => new Promise<void>((r) => setImmediate(r));
+  return {
+    timers,
+    settle,
+    async advance(ms: number) {
+      const end = now + ms;
+      for (;;) {
+        const next = [...due.entries()].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at || a[0] - b[0])[0];
+        if (!next) break;
+        due.delete(next[0]);
+        now = next[1].at;
+        next[1].fn();
+        await settle();
+      }
+      now = end;
+      await settle();
+    },
+  };
+}
+
+test("Enter on the second board switches: the next read uses its code, the header names it, the socket follows, the questions stay and nothing rings", async () => {
+  const srv = await fakeServer((s) => {
+    if (s.path !== "/api/mcp/auth") return undefined;
+    const { code } = JSON.parse(s.body) as { code: string };
+    if (code === "GONE0000") return json({ error: "canvas not found" }, 404);
+    const name = code === "BIRD5678" ? "Bird survey" : "Garden planner";
+    return json({ token: `jwt-${code}`, canvasId: `id-${code}`, canvasName: name, canvasCode: code });
+  });
+  try {
+    const gateway = new Gateway({ apiUrl: srv.apiUrl, log: () => {} });
+    await gateway.connectWithCode("GARD1234");
+
+    // The feed, reading whichever board `code` names, as the live screen's does.
+    let code = "GARD1234";
+    const reads: string[] = [];
+    let release: (() => void) | undefined;
+    const c = clock();
+    const sockets: (PaneSocket & { url: string; closed: boolean })[] = [];
+    const states: PaneState[] = [];
+    let localReads = 0;
+    const feed = createPaneFeed({
+      readLocal: () => (localReads++, local),
+      readBoard: async () => {
+        const at = code;
+        reads.push(at);
+        if (at === "GARD1234" && reads.length > 1) await new Promise<void>((r) => (release = r));
+        // A stalled claim on the new board: its first read must not ring.
+        return at === "GARD1234" ? board(at, "Garden planner") : board(at, "Bird survey", { working: [{ taskId: "t-9", ticketId: "TDM-9", title: "Count", holder: "w", stalled: true } as PaneBoard["working"][number]] });
+      },
+      onState: (s) => states.push(s),
+      watchDir: "/x",
+      watchFiles: [],
+      socket: (url) => {
+        const s = { url, closed: false, onopen: null, onmessage: null, onclose: null, onerror: null, close: () => void (s.closed = true) } as PaneSocket & { url: string; closed: boolean };
+        sockets.push(s);
+        return s;
+      },
+      socketUrl: (x) => paneSocketUrl(srv.apiUrl, x),
+      intervalMs: 2000,
+      timers: c.timers,
+    });
+    feed.start();
+    await c.settle();
+    const before = states.at(-1)!;
+    assert.equal(before.canvas?.code, "GARD1234");
+    // A read of the old board is on its way when the switch lands.
+    feed.reloadBoard();
+    await c.advance(200);
+    assert.ok(release, "the old board's read is in flight");
+
+    let ui = withState(initialUi(), before);
+    ui = withBoardList(reduceKey(ui, k("b")).ui, { ok: true, boards: [{ code: "GARD1234", name: "Garden planner" }, { code: "BIRD5678", name: "Bird survey" }] }, { current: "GARD1234" });
+    const enter = reduceKey(press(ui, k("j")), k("return"));
+    assert.deepEqual(enter.intent, { type: "switch", code: "BIRD5678", name: "Bird survey" });
+
+    // A board that is gone: nothing changes, and the footer says why.
+    const gone = await connectForSwitch(gateway, "GONE0000");
+    assert.deepEqual(gone, { ok: false, why: "the server has no board with that code" });
+    assert.equal(gateway.getSession().canvasCode, "GARD1234", "a failed switch leaves the gateway where it was");
+
+    const out = await connectForSwitch(gateway, enter.intent!.type === "switch" ? enter.intent!.code : "");
+    assert.equal(out.ok, true);
+    if (!out.ok) return;
+    assert.equal(gateway.getSession().canvasCode, "BIRD5678");
+    code = "BIRD5678";
+    ui = switchedUi(enter.ui);
+    const n = states.length;
+    feed.switchBoard(out.board);
+    const placeholder = states[n];
+    assert.equal(placeholder.reading, true);
+    assert.equal(placeholder.tickets.epics.length, 0, "none of the old board's tickets under the new name");
+    ui = withState(ui, placeholder);
+    const head = frame(placeholder, ui)[0];
+    assert.match(head, /^Tandem {2}Bird survey · BIRD5678 {2}reading…$/);
+    assert.equal(reads.at(-1), "BIRD5678", "the next read is of the new board");
+    assert.ok(sockets[0].closed, "the old board's socket is closed");
+    assert.equal(sockets.at(-1)!.url, paneSocketUrl(srv.apiUrl, "BIRD5678"));
+
+    // The old read lands late: it is dropped, not shown under the new name.
+    release!();
+    await c.advance(500);
+    // Whatever applies next (here the local half, unchanged) still has the new board.
+    feed.patchLocal((l) => l);
+    const after = states.at(-1)!;
+    assert.equal(after.canvas?.name, "Bird survey");
+    assert.ok(states.slice(n).every((s) => s.canvas?.code === "BIRD5678"));
+    assert.match(frame(after, withState(ui, after))[0], /^Tandem {2}Bird survey · BIRD5678/);
+
+    // The local half: the same questions, not read again, nothing to ring.
+    assert.deepEqual(after.waitingOnYou.questions, before.waitingOnYou.questions);
+    assert.equal(localReads, 1);
+    assert.deepEqual(alertsFor(before, placeholder), []);
+    assert.deepEqual(alertsFor(placeholder, after), []);
+    assert.deepEqual(withState(ui, after).cards, withState(initialUi(), before).cards);
+    feed.stop();
+  } finally {
+    await srv.close();
+  }
+});

@@ -38,8 +38,10 @@ const refOf = (t: { taskId?: string; ticketId?: string; branch?: string }) => ga
  * nothing. Fires are told apart by `fireKey` against the previous read's set,
  * since the list is capped and its length says nothing. When the previous read
  * had no board (offline, or no canvas), the board's claims are a first read
- * too, so a board coming back does not replay its stalled claims; questions
- * and fires are local files and count either way.
+ * too, so a board coming back does not replay its stalled claims. The same
+ * for a board the pane just switched to (`reading`): its first read is a first
+ * read, and rings nothing. Questions and fires are local files and count
+ * either way: a switch leaves them as they were, so it rings nothing either.
  */
 export function alertsFor(previous: PaneState | null, next: PaneState): PaneAlert[] {
   if (!previous) return [];
@@ -61,7 +63,7 @@ export function alertsFor(previous: PaneState | null, next: PaneState): PaneAler
     out.push({ kind: "refused", taskId: key, ref: f.taskId ? refOf(f) : checkSubject(f.repo ?? "", f.branch ?? ""), fire: f });
   }
 
-  const hadBoard = !previous.offline && previous.canvas !== null;
+  const hadBoard = !previous.offline && previous.canvas !== null && !previous.reading;
   if (hadBoard && !next.offline) {
     const wasStalled = new Map(previous.working.map((r) => [r.taskId, r.stalled]));
     for (const r of next.working) {

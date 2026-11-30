@@ -21,6 +21,11 @@
  * writes the questions file and the fires file a few milliseconds apart is one
  * read, one applied state and, in alertsFor, one transition.
  *
+ * Switching boards (`switchBoard`) replaces the board half at once with the new
+ * board's placeholder, closes the old board's socket, drops any read of the old
+ * board still on its way, and reads the new one; the folder watcher and the
+ * local half are not touched.
+ *
  * Every watcher, socket and timer comes from a factory in the options, so the
  * tests drive the feed with fakes and no real sleeps. `stop` closes them all.
  */
@@ -110,6 +115,14 @@ export type PaneFeed = {
   reloadLocal(): void;
   /** Read the board half soon (debounced): after the pane itself changed the board. */
   reloadBoard(): void;
+  /**
+   * The pane switched boards: `board` (the new board, not read yet) replaces
+   * the board half now and is applied; the old board's socket closes, a read
+   * of the old board still on its way is dropped when it lands, the new board
+   * is read at once and its socket opened. The local half and its watcher are
+   * left as they are. `readBoard` must already read the new board.
+   */
+  switchBoard(board: PaneBoard): void;
   /** Change the local half now and apply it, with no read: an answered card leaves the screen at once. */
   patchLocal(fn: (local: PaneLocal) => PaneLocal): void;
   /** The board's feed right now. */
@@ -282,6 +295,8 @@ export function createPaneFeed(o: PaneFeedOptions): PaneFeed {
 
   let boardLoading = false;
   let boardAgain = false;
+  /** Bumped by a switch: a read started before it is of the old board, and is dropped. */
+  let boardGen = 0;
   let socket: PaneSocket | null = null;
   let socketOpen = false;
   let socketCode: string | null = null;
@@ -314,15 +329,17 @@ export function createPaneFeed(o: PaneFeedOptions): PaneFeed {
     clear(boardTimer);
     boardTimer = undefined;
     const wasOffline = board?.offline === true;
+    const gen = boardGen;
     try {
       const next = await o.readBoard();
-      if (!stopped) board = next;
+      if (!stopped && gen === boardGen) board = next;
     } catch {
       /* keep the last half */
     } finally {
-      boardLoading = false;
+      if (gen === boardGen) boardLoading = false;
     }
-    if (stopped) return;
+    // A read of the board switched away from: dropped; the new board's read owns the timers.
+    if (stopped || gen !== boardGen) return;
     apply();
     afterBoard(wasOffline);
     if (boardAgain) reloadBoard();
@@ -440,6 +457,26 @@ export function createPaneFeed(o: PaneFeedOptions): PaneFeed {
     },
     reloadLocal,
     reloadBoard,
+    switchBoard(next) {
+      if (stopped) return;
+      boardGen++;
+      board = next;
+      // A read of the old board in flight is dropped when it lands: the new one starts now.
+      boardLoading = false;
+      boardAgain = false;
+      clear(boardSoon);
+      boardSoon = undefined;
+      if (socket) detach(socket);
+      socket = null;
+      socketOpen = false;
+      failures = 0;
+      clear(reconnectTimer);
+      reconnectTimer = undefined;
+      setWord("polling");
+      apply();
+      void readBoardNow();
+      connect();
+    },
     patchLocal(fn) {
       if (stopped || !local) return;
       local = fn(local);

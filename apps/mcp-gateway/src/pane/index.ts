@@ -57,6 +57,15 @@
  * held, with no request, when the rules change. `A` then `y` approves the epic
  * through the same approve.ts path as its row, and the plan then shows what the
  * server says for each ticket.
+ *
+ * `b` lists the boards on the server, over the whole screen: one read of
+ * `GET /api/me/canvases`, the web dashboard's, as the local owner (state.ts
+ * `loadBoardList`, local mode only). Enter on one switches the pane to it for
+ * this run: the gateway connects to its code (state.ts `connectForSwitch`),
+ * everything tied to the old board is dropped (keys.ts `switchedUi`), and the
+ * feed replaces the board half and reconnects the socket (live.ts
+ * `switchBoard`). The local half is not re-read and nothing rings. Nothing is
+ * written: the next start is on this folder's board (or `--code`) again.
  */
 import readline from "node:readline";
 
@@ -70,6 +79,7 @@ import { describeRejection, reasonPromptLine, rejectConsequence, rejectFromPane,
 import {
   approveTarget,
   boardFilterOf,
+  boardListViewOf,
   boardViewOf,
   initialUi,
   openTicketId,
@@ -80,18 +90,35 @@ import {
   ruleFilterOf,
   selectedBoardRow,
   shownRuleRows,
+  switchedUi,
+  withBoardList,
   withState,
   type PaneIntent,
   type PaneKey,
   type PaneUi,
 } from "./keys.js";
-import { fit, OUTCOME_WORD, questionCards, recentRows, renderLine, renderPane, renderRuleRowView, ruleWords, visibleWidth, type PaneLayout } from "./render.js";
+import {
+  boardListHint,
+  fit,
+  OUTCOME_WORD,
+  questionCards,
+  recentRows,
+  renderBoardList,
+  renderLine,
+  renderPane,
+  renderRuleRowView,
+  ruleWords,
+  visibleWidth,
+  type PaneLayout,
+} from "./render.js";
 import { fromWords } from "../vcs.js";
 import { changeRule, describeRuleChange, ruleQuestion, ruleQuestionKeys } from "./rules.js";
 import { runPaneOpen, selfCommand, spawnExec } from "./open.js";
 import { createPaneFeed, fsWatch, paneSocketUrl, paneWatchTarget, runtimeSocket, withoutQuestions, type FeedWord, type SocketFactory, type WatchFactory } from "./live.js";
 import {
+  connectForSwitch,
   findCanvasCode,
+  loadBoardList,
   loadPaneBoard,
   loadPaneLocal,
   loadPaneState,
@@ -206,6 +233,9 @@ export function paneHelp(): string {
     `\n` +
     `Keys: j/k or up/down move, tab and shift-tab switch section, i shows the\n` +
     `selected row in full (esc hides it), q or Ctrl-C quits.\n` +
+    `b lists the boards on this server (local mode only): j/k move, / filters by\n` +
+    `name or code, enter switches the pane to one, esc goes back. A switch lasts\n` +
+    `for this run and writes nothing: the next start is on this folder's board.\n` +
     `Board lists every epic and its tickets; finished epics fold to one line.\n` +
     `i on a ticket opens it in full (j/k scroll it, esc goes back to the list);\n` +
     `i on an epic folds or unfolds it. / filters the tickets by ref, title or\n` +
@@ -377,8 +407,9 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number, at?: n
   );
 }
 
-/** The browse hint. The answer keys are listed on the question card itself. */
-const KEY_HINT = "j/k move · tab section · i details · q quit";
+/** The browse hint. The answer keys are listed on the question card itself. On a narrow screen `q quit` goes first. */
+const KEY_HINT = "j/k move · tab section · i details · b boards · q quit";
+const keyHint = (width: number) => (visibleWidth(KEY_HINT) > width ? KEY_HINT.replace(" · q quit", "") : KEY_HINT);
 /** The browse hint in Your rules: what `x` does is in the rule's last block. */
 const RULES_HINT = "j/k move · / filter · x retire/restore · tab section · q quit";
 const RULES_FILTERED_HINT = "j/k move · / edit filter · esc all rules · x retire/restore";
@@ -542,8 +573,10 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     footer = rejectLines(ui, width, bold);
   } else if (ui.mode === "rule") {
     footer = ruleChangeLines(ui, width, bold);
+  } else if (ui.boards) {
+    footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), fit(dim(boardListHint(ui.boards, width)), width)];
   } else {
-    const hint = planOpen(ui) ? planHint(ui, width) : ui.section === "board" ? boardHint(ui, width) : ui.section !== "rules" ? KEY_HINT : ui.ruleFilter ? RULES_FILTERED_HINT : RULES_HINT;
+    const hint = planOpen(ui) ? planHint(ui, width) : ui.section === "board" ? boardHint(ui, width) : ui.section !== "rules" ? keyHint(width) : ui.ruleFilter ? RULES_FILTERED_HINT : RULES_HINT;
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), fit(dim(hint), width)];
   }
   // The footer never takes more than half the screen; its last line (the question it asks) is kept.
@@ -591,6 +624,15 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
           ...(opts.now !== undefined ? { now: opts.now } : {}),
         })
       : [fit(dim("Tandem  reading the board…"), width)];
+  // The board list takes the whole screen above the footer.
+  const list = boardListViewOf(ui);
+  if (list) {
+    if (height < 3) return ui.mode === "browse" ? renderBoardList(state, list, { width, height, color }).slice(0, height) : footer.slice(-height);
+    const h = height - footer.length;
+    const body = renderBoardList(state, list, { width, height: h, color, ...(opts.feed ? { feed: opts.feed } : {}), ...(opts.now !== undefined ? { now: opts.now } : {}) });
+    while (body.length < h) body.push("");
+    return [...body.slice(0, h), ...footer];
+  }
   if (height < 3) return ui.mode === "browse" ? pane(height).slice(0, height) : footer.slice(-height);
 
   const room = height - footer.length;
@@ -662,6 +704,14 @@ function runLive(opts: LiveOptions): Promise<number> {
   let planRulesKey = "";
   /** When the plan's epic was approved from here (ms): a board read started before it does not count as the server's answer. */
   let approvedAt = 0;
+  /** The board the feed reads: `--code` (or none, for the folder's) until a switch names another. */
+  let boardCode = opts.code;
+  /** The board recorded for this folder: marked in the board list. */
+  const folderCode = findCanvasCode(opts.cwd)?.code;
+  /** Counts the board list's reads: only the newest one's answer is shown. */
+  let listReads = 0;
+  /** A switch is on its way (connecting): a second one waits for it. */
+  let switching = false;
 
   // Anything else written to stderr while the screen is up (a runtime warning,
   // say) would land on top of it: hold it, and print it after leaving.
@@ -781,6 +831,7 @@ function runLive(opts: LiveOptions): Promise<number> {
       if (rereadTimer) clearTimeout(rereadTimer);
       if (planTimer) clearTimeout(planTimer);
       feed.stop();
+      listReads++;
       stdin.off("keypress", onKey);
       stdout.off("resize", onResize);
       for (const sig of Object.keys(SIGNAL_EXIT) as NodeJS.Signals[]) process.off(sig, onSignal);
@@ -852,8 +903,53 @@ function runLive(opts: LiveOptions): Promise<number> {
           readPlan(intent.epicId);
           return;
         }
+        case "boards": {
+          // One read: the config, the dashboard page for the owner cookie, the list. Its answer fills the list if it is still open.
+          const n = ++listReads;
+          void loadBoardList({ apiUrl: opts.apiUrl }).then((read) => {
+            if (ended || n !== listReads || !ui.boards) return;
+            ui = withBoardList(ui, read, { current: state?.canvas?.code || state?.code || boardCode, folder: folderCode });
+            draw();
+          });
+          return;
+        }
+        case "switch": {
+          const name = intent.name || intent.code;
+          if (ownerCall || switching) {
+            notice = ownerCall ? `Not switched: ${ownerCall === "approve" ? "an approval" : "a rejection"} is on its way. Switch once it has landed.` : "A switch is already on its way.";
+            return;
+          }
+          switching = true;
+          notice = `Switching to ${name}…`;
+          void connectForSwitch(opts.gateway, intent.code).then((out) => {
+            switching = false;
+            if (ended) return;
+            if (!out.ok) {
+              // Still on the board it was on: the gateway did not change, and neither did the screen.
+              notice = `Not switched to ${name}: ${out.why}.`;
+              draw();
+              return;
+            }
+            // Everything tied to the old board goes; the local half stays as it is, unread.
+            boardCode = out.board.code ?? intent.code;
+            ui = switchedUi(ui);
+            opened = undefined;
+            plan = undefined;
+            approvedAt = 0;
+            if (rereadTimer) clearTimeout(rereadTimer);
+            if (planTimer) clearTimeout(planTimer);
+            rereadTimer = planTimer = undefined;
+            notice = `Switched to ${out.board.canvas?.name || name}, for this run.`;
+            feed.switchBoard(out.board);
+          });
+          return;
+        }
         case "approve": {
           const code = state?.canvas?.code || state?.code;
+          if (switching) {
+            notice = "Not approved: the pane is switching boards.";
+            return;
+          }
           if (ownerCall || !code) {
             notice = ownerCall ? busyNotice(ownerCall) : "Not approved: no canvas is open here.";
             return;
@@ -882,6 +978,10 @@ function runLive(opts: LiveOptions): Promise<number> {
         }
         case "reject": {
           const code = state?.canvas?.code || state?.code;
+          if (switching) {
+            notice = "Not rejected: the pane is switching boards.";
+            return;
+          }
           if (ownerCall || !code) {
             notice = ownerCall ? busyNotice(ownerCall) : "Not rejected: no canvas is open here.";
             return;
@@ -948,7 +1048,8 @@ function runLive(opts: LiveOptions): Promise<number> {
     const target = paneWatchTarget(opts.env);
     const feed = createPaneFeed({
       readLocal: () => loadPaneLocal(opts.env),
-      readBoard: () => loadPaneBoard({ gateway: opts.gateway, env: opts.env, cwd: opts.cwd, code: opts.code }),
+      // The board on screen: --code or the folder's at first, the one switched to after a switch.
+      readBoard: () => loadPaneBoard({ gateway: opts.gateway, env: opts.env, cwd: opts.cwd, code: boardCode }),
       onState: (next) => applyState(state, next),
       onFeed: (word) => {
         feedWord = word;

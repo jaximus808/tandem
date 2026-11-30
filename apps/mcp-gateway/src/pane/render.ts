@@ -24,6 +24,8 @@ import {
   type PaneRetiredRule,
   type PaneRule,
   type PaneRules,
+  type PaneBoardEntry,
+  type PaneBoardList,
   type PaneState,
   type PaneTicket,
   type PaneTicketError,
@@ -767,7 +769,7 @@ function workingSection(state: PaneState, opts: RenderOptions, paint: Paint): st
   const detail = [live ? `${live} working` : "", stalled ? `${stalled} stalled` : ""].filter(Boolean).join(" · ");
   const lines = [fit(heading("Working", detail, focused, paint), width)];
   if (!rows.length) {
-    lines.push(fit(`  ${paint("dim", state.offline ? "Unknown: the board is offline." : "Nothing in flight.")}`, width));
+    lines.push(fit(`  ${paint("dim", state.reading ? "Reading the board…" : state.offline ? "Unknown: the board is offline." : "Nothing in flight.")}`, width));
     return lines;
   }
   const selected = focused ? clamp(opts.selected ?? 0, 0, rows.length - 1) : -1;
@@ -1703,7 +1705,13 @@ function boardSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
   if (view.open) return openTicketSection(state, model, opts, paint, maxLines);
   const lines = [boardHeading(model, true, paint, width, filter)];
   if (!model.epics.length && !model.loose.length) {
-    const why = state.offline ? "Unknown: the board is offline." : state.code ? "No tickets on this board yet." : "No canvas for this folder: tandem-mcp init links one.";
+    const why = state.reading
+      ? "Reading the board…"
+      : state.offline
+        ? "Unknown: the board is offline."
+        : state.code
+          ? "No tickets on this board yet."
+          : "No canvas for this folder: tandem-mcp init links one.";
     lines.push(fit(`  ${paint("dim", why)}`, width));
     return lines;
   }
@@ -2298,9 +2306,130 @@ function planSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLin
   return [head, ...all.map((l, i) => fit(`  ${paint("dim", i === 0 ? "┌ " : i === all.length - 1 ? "└ " : "│ ")}${l}`.trimEnd(), width))];
 }
 
+// ── the board list ──────────────────────────────────────────────────────────
+
+/** The board list as the live screen holds it (keys.ts `ui.boards`). */
+export type BoardListView = {
+  /** What reading the list returned; absent while it is being read. */
+  read?: PaneBoardList;
+  /** The board on screen, by code: marked, and listed first. */
+  current?: string;
+  /** The board recorded for this folder (`.mcp.json`), by code: marked. */
+  folder?: string;
+  /** The selected board, by code. */
+  selected?: string;
+  /** Text the list is filtered by (name or code). Absent or empty: every board. */
+  filter?: string;
+};
+
+/** One board in the list, with its marks. */
+export type BoardListRow = { entry: PaneBoardEntry; here: boolean; folder: boolean };
+
+const sameCode = (a: string | undefined, b: string | undefined) => !!a && !!b && a.toUpperCase() === b.toUpperCase();
+
+/** The board's name or code holds `filter`, ignoring case. */
+export function boardListMatches(e: PaneBoardEntry, filter: string | undefined): boolean {
+  const f = clean(filter).toLowerCase();
+  return !f || [clean(e.name), clean(e.code)].some((x) => x.toLowerCase().includes(f));
+}
+
+/**
+ * The boards as the list shows them: the board on screen first, then the most
+ * recently changed (the server's time), then by name; the filter keeps the
+ * boards whose name or code holds it. Nothing while the list is being read or
+ * offers nothing.
+ */
+export function boardListRows(view: BoardListView): BoardListRow[] {
+  if (!view.read?.ok) return [];
+  const rows = view.read.boards
+    .filter((e) => boardListMatches(e, view.filter))
+    .map((entry) => ({ entry, here: sameCode(entry.code, view.current), folder: sameCode(entry.code, view.folder) }));
+  const time = (e: PaneBoardEntry) => (e.updatedAt ? Date.parse(e.updatedAt) : NaN);
+  return rows.sort((a, b) => {
+    if (a.here !== b.here) return a.here ? -1 : 1;
+    const ta = time(a.entry);
+    const tb = time(b.entry);
+    if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return tb - ta;
+    if (Number.isFinite(ta) !== Number.isFinite(tb)) return Number.isFinite(ta) ? -1 : 1;
+    return clean(a.entry.name).localeCompare(clean(b.entry.name)) || a.entry.code.localeCompare(b.entry.code);
+  });
+}
+
+/** The board list's last line: a switch is for this run only. */
+export const BOARD_LIST_NOTE = "Switching saves nothing: the pane starts on this folder's board (or --code) next time.";
+
+/** The browse hint under the board list. */
+export function boardListHint(view: BoardListView, width = Infinity): string {
+  const parts = view.read?.ok ? ["j/k move", "enter switch", clean(view.filter) ? "/ edit filter" : "/ filter", "esc back", "q quit"] : ["esc back", "q quit"];
+  const hint = parts.join(" · ");
+  return visibleWidth(hint) > width ? parts.filter((p) => p !== "q quit").join(" · ") : hint;
+}
+
+export type BoardListOptions = {
+  width: number;
+  /** Rows for the whole screen above the footer. Absent: as many as it needs. */
+  height?: number;
+  color?: boolean;
+  now?: Date | number | string;
+  feed?: "live" | "polling";
+};
+
+/**
+ * The board list, over the whole screen above the footer: the pane's header
+ * (the board on screen), the list's heading, two lines per board (its name and
+ * code; then what it is to the pane, and when it last changed), scrolled to
+ * keep the selected one in view, and BOARD_LIST_NOTE as the last line.
+ * While it is read: "reading the boards…". Where the server does not list
+ * boards to the pane: why, and nothing to pick.
+ */
+export function renderBoardList(state: PaneState | null, view: BoardListView, opts: BoardListOptions): string[] {
+  const width = Math.floor(opts.width);
+  if (width <= 0) return [];
+  const paint = painter(opts.color === true);
+  const head = state ? fit(header(state, paint, opts.feed), width) : fit(`${paint("bold", "Tandem")}  ${paint("dim", "reading the board…")}`, width);
+  // Said only where there is something to switch to.
+  const note = view.read && !view.read.ok ? [] : wrapWords(BOARD_LIST_NOTE, Math.max(1, width - 2), 2).map((l) => fit(`  ${paint("dim", l)}`, width));
+  const filter = clean(view.filter);
+  const rows = boardListRows(view);
+  const all = view.read?.ok ? view.read.boards.length : 0;
+  const detail = !view.read ? "" : !view.read.ok ? "" : filter ? `${rows.length} of ${all} match "${filter}"` : `${plural(all, "board")} on this server`;
+  const top = [head, "", fit(heading("Boards", detail, true, paint), width)];
+  const body: string[] = [];
+  let blocks: { lines: string[]; row: number }[] = [];
+  let at = 0;
+  if (!view.read) body.push(fit(`  ${paint("dim", "reading the boards…")}`, width));
+  else if (!view.read.ok) {
+    const why = clean(view.read.why);
+    const said = why ? `${why[0].toUpperCase()}${why.slice(1)}.` : "Boards are listed on the web page.";
+    const line = view.read.onTheWeb ? said : `Could not read the boards: ${why || "the server did not answer"}.`;
+    body.push(...wrapWords(line, Math.max(1, width - 2), 4).map((l) => fit(`  ${l}`, width)));
+  } else if (!all) body.push(fit(`  ${paint("dim", "No boards on this server yet.")}`, width));
+  else if (!rows.length) body.push(fit(`  ${paint("dim", `No board matches "${filter}". Esc closes the list.`)}`, width));
+  else {
+    const now = toMs(opts.now ?? state?.readAt);
+    const sel = rows.findIndex((r) => r.entry.code === view.selected);
+    at = sel < 0 ? 0 : sel;
+    blocks = rows.map((r, i) => {
+      const code = clean(r.entry.code);
+      const mark = rowMark(i === at, paint);
+      const room = Math.max(1, width - 2 - code.length - 2);
+      const name = fit(clean(r.entry.name) || "(no name)", room);
+      const first = `${mark}${i === at ? paint("bold", name) : name}${" ".repeat(Math.max(2, width - 2 - visibleWidth(name) - code.length))}${paint("dim", code)}`;
+      const marks = [r.here ? "on screen" : "", r.folder ? "this folder's board" : "", r.entry.updatedAt && Number.isFinite(now) ? `changed ${ago(r.entry.updatedAt, now)}` : ""].filter(Boolean);
+      return { lines: [fit(first, width), ...(marks.length ? [fit(`    ${paint("dim", marks.join(" · "))}`, width)] : [])], row: i };
+    });
+  }
+  const h = opts.height === undefined ? undefined : Math.floor(opts.height);
+  const room = h === undefined ? Infinity : Math.max(1, h - top.length - 1 - note.length);
+  const list = blocks.length ? windowBlocks(blocks, at, room, width, paint) : body.slice(0, room);
+  const lines = [...top, ...list, ""];
+  if (h !== undefined) while (lines.length + note.length < h) lines.push("");
+  return [...lines, ...note].slice(0, h ?? Infinity);
+}
+
 function header(state: PaneState, paint: Paint, feed?: "live" | "polling"): string {
-  // With no canvas there is no board feed to name.
-  const word = feed ? paint("dim", `  ${feed}`) : "";
+  // With no canvas there is no board feed to name; a board just switched to is being read.
+  const word = state.reading ? paint("dim", "  reading…") : feed ? paint("dim", `  ${feed}`) : "";
   if (state.canvas) {
     const name = clean(state.canvas.name) || "canvas";
     return `${paint("bold", "Tandem")}  ${name}${state.canvas.code ? paint("dim", ` · ${clean(state.canvas.code)}`) : ""}${word}`;
@@ -2314,7 +2443,7 @@ function isEmpty(state: PaneState): boolean {
   const hasRules = !!rules && (rules.active.length > 0 || rules.retired.length > 0 || !!rules.error);
   const model = boardModel(state);
   const hasBoard = model.epics.length > 0 || model.loose.length > 0;
-  return !state.offline && !waitingCount(state) && !state.working.length && !state.fires.length && !state.problems.length && !hasRules && !hasBoard;
+  return !state.offline && !state.reading && !waitingCount(state) && !state.working.length && !state.fires.length && !state.problems.length && !hasRules && !hasBoard;
 }
 
 // ── the screen ──────────────────────────────────────────────────────────────

@@ -8,9 +8,11 @@ agent, because it reads Tandem, not the agent.
 It is a viewer. It never starts the Tandem server: start that with
 `tandem-mcp up`. The only things it writes are your answers to decision
 questions (as rules), the undo of the last one, a rule you retire or bring back
-from Your rules, and, in local mode, an approval you confirm. Listing and
-filtering your rules writes nothing, and so does the Board: reading tickets,
-opening one in full and filtering them change nothing on the server.
+from Your rules, and, in local mode, an approval or a rejection you confirm.
+Listing and filtering your rules writes nothing, and so does the Board: reading
+tickets, opening one in full and filtering them change nothing on the server.
+Switching to another board (`b`, below) writes nothing either, on the server or
+on disk.
 
 ## What it shows
 
@@ -18,7 +20,7 @@ From the top:
 
 | Part | What is in it |
 |---|---|
-| Header | `Tandem`, the canvas name and code, then one dim word for the board's feed: `live` or `polling` (below). Or `no canvas for this folder`. |
+| Header | `Tandem`, the canvas name and code, then one dim word for the board's feed: `live` or `polling` (below), or `reading…` just after a switch to another board, until its first read is in. Or `no canvas for this folder`. |
 | `OFFLINE` banner | Only when a canvas code was found but the board could not be read. It says why, then `Showing local questions and rule fires only.` The pane keeps polling until the server is back. |
 | Problems | One `!` entry per local file that could not be read (a malformed questions or rules file, a `.mcp.json` that is not JSON), wrapped over up to 4 lines so the bad rule's id is never cut off. |
 | Waiting on you | Your open decision questions as cards (below), then the proposed epics and the proposed tickets outside a proposed epic, one row each (8 tickets at most, then `and N more`). `i` on an epic's row opens its plan (below). |
@@ -81,7 +83,9 @@ user on the web board.
 Which canvas: `--code` if given, else the nearest `.mcp.json` at or above the
 folder you run it in that has `mcpServers.tandem.env.TANDEM_CANVAS_CODE` (the
 entry `tandem-mcp init` writes). The server is `API_URL` if set, else that
-entry's `API_URL`, else `http://127.0.0.1:7891`.
+entry's `API_URL`, else `http://127.0.0.1:7891`. `b` switches the pane to
+another board on the same server for the rest of the run (Switching boards,
+below).
 
 ## Opening it
 
@@ -130,6 +134,7 @@ Browse:
 | `X` (capital) | Reject a proposed epic or ticket, with your reason: the selected row under Waiting on you, the selected epic heading or ticket row on the Board (or the ticket open there in full), and in a plan its epic, or the plan's ticket open in full. It opens the prompt for the reason (prompt mode), then asks (reject mode). On anything not proposed it does nothing. In Your rules it does what `x` does. |
 | `x` | In Your rules: retire the selected rule, or bring back the selected retired one, after asking (rule mode). Elsewhere it does nothing. |
 | `/` | In Your rules or on the Board: filter the list (prompt mode). On the Board an open ticket closes first. Elsewhere it does nothing. |
+| `b` | List the boards on this server, over the whole screen, from any section (Switching boards, below). |
 | `i` | Show the selected row (or the card) in full. Again to hide it. In Your rules, the selected rule is already in full under the list; `i` gives it its roomiest layout, the list shrinking to a few rows around it. On the Board: on a ticket, open it in full in place of the list; on a proposed epic's heading, open its plan; on any other epic heading, fold or unfold it; with a ticket open, back to the list. Under Waiting on you, on a proposed epic's row: open its plan. In a plan: open the selected ticket in full; again, back to the plan. |
 | Esc | Un-pick the picked line and hide the details. When neither is showing, in Your rules: clear the filter. So with `i` on and a filter kept, the first Esc closes `i` and the second brings every rule back. On the Board: close the open ticket, back on the same row; with none open, clear the filter. In a plan: close the ticket opened from it, back on the same ticket; then close the plan, back on the row it was opened from. |
 | `q` | Quit. |
@@ -178,6 +183,84 @@ Rule (after `x` in Your rules):
 |---|---|
 | `y` | Retires the rule, or brings it back. |
 | Any other key | Cancels. Nothing is written. |
+
+## Switching boards
+
+`b` lists the boards on the server the pane reads, over the whole screen above
+the footer, from any section. It reads the list when it opens, showing
+`reading the boards…` until the answer is in. Each board is two lines: its name
+and its code, then what it is to the pane (`on screen`, `this folder's board`,
+the one `.mcp.json` names) and when anything on it last changed. The board on
+screen comes first, then the most recently changed. The server gives no counts
+in that list, so none are shown, and the pane makes no request per board to
+find them. The last line says a switch saves nothing.
+
+```text
+Tandem  Garden planner · GARD1234  live
+
+▸ Boards  4 boards on this server
+› Garden planner                                      GARD1234
+    on screen · this folder's board · changed 1d ago
+  Kitchen remodel                                     KITC3456
+    changed 30m ago
+  Bird survey                                         BIRD5678
+    changed 3h ago
+  Tax return 2026                                     TAXE9012
+    changed 9d ago
+
+  Switching saves nothing: the pane starts on this folder's
+  board (or --code) next time.
+j/k move · enter switch · / filter · esc back · q quit
+```
+
+The list is the one the web dashboard reads, and it is read the same way as
+the owner, in local mode only. In this order:
+
+1. `GET /api/config`. Anything but `local: true`, or a config that cannot be
+   read, ends here with no other request;
+2. `GET /`, the dashboard page, for the owner cookie the server hands to
+   whoever loads a page;
+3. `GET /api/me/canvases` with that cookie alone: no canvas token and no agent
+   marker.
+
+The cookie is held only for that one read. It is never stored, printed or
+logged. Board names are shown with control characters taken out. Where the
+server is not in local mode, or refuses the list, the view says so in one line
+(`The server is not in local mode: boards are listed on the web page.`) and
+offers nothing to pick. Opening the list needs no terminal check: it writes
+nothing.
+
+The list's keys are the only ones while it is open:
+
+| Key | What it does |
+|---|---|
+| `j` / `k`, down / up | Move over the boards. |
+| `/` | Filter by name or code as you type (prompt mode, as for the other filters: Enter keeps it, Esc clears it). |
+| Enter | Switch to the selected board; the list closes. On the board already on screen: just close the list. |
+| Esc, `b` | Close the list. Everything under it is as it was. |
+| `q` | Quit. |
+| Anything else | Nothing. No answer, approve or reject key acts while the list is open. |
+
+A switch connects to the board's code first, through the same canvas handshake
+every board read starts with (`POST /api/mcp/auth` with `{"code": "..."}`). If
+that fails (the board is gone, it is private, the server is down), the pane
+stays on the board it was on and the footer says why. Once it is connected:
+
+- everything tied to the old board goes: an open ticket, an open plan, the
+  Board's selection, folds and filter, and an approval or rejection being asked
+  about;
+- the header shows the new board's name with `reading…`, and none of the old
+  board's tickets, until the first read of the new board is in. A read of the
+  old board still on its way when you switch is dropped;
+- the websocket closes and opens again for the new board's code;
+- the local half (questions, rules, rule fires) is not read again and does not
+  change, and nothing rings: the new board's first read is a first read, so a
+  claim already stalled there is not news.
+
+The pane does not switch while an approval or rejection is on its way, and does
+not approve or reject while a switch is. Nothing is written: `.mcp.json` is not
+touched, and the next time the pane starts it opens this folder's board (or the
+one `--code` names) again. `--once` and `--line` always read that board.
 
 ## Board
 
@@ -859,10 +942,14 @@ reads the board (a few local HTTP calls).
   The same goes for the holder and age on the Board.
 - **Board folds last for the run.** An epic folded or unfolded with `i` stays
   that way until the pane closes; it is not saved.
+- **A switch lasts for the run.** The board chosen with `b` is not saved
+  anywhere; the next start is on this folder's board (or `--code`). The list
+  needs local mode: under `TANDEM_AUTH=google` boards are listed on the web
+  page.
 - **Tested by script only.** As of this writing the live screen, the keys, the
   bell, the notification, both `--open` paths (tmux and Ghostty), the
   session-start hook in Claude Code and Codex, approving and rejecting against a real
   server, the Board and its ticket view against a real board, the plan view
-  against a real board, and the live updates (the folder watch and the websocket against a
+  against a real board, the board list and switching against a real server, and the live updates (the folder watch and the websocket against a
   real server) have been tested only by scripts and unit tests with fakes.
   Nobody has run them at a real terminal yet.

@@ -61,6 +61,16 @@
  * stating what will be rejected, the reason and what rejecting does: `y`
  * sends the `reject` intent, which the screen carries out through
  * pane/reject.ts; any other key cancels. In "Your rules" `X` is `x`.
+ *
+ * `b` opens the list of the boards on the server (`boards`), over the whole
+ * screen, from any section, in browse mode only; the `boards` intent asks the
+ * screen to read it. While it is open its own table (BOARD_LIST_KEYS) is the
+ * only one: j and k move, `/` filters by name or code (the same prompt as the
+ * other filters), Enter on another board sends the `switch` intent and closes
+ * the list, Enter on the board on screen just closes it, and Esc closes it,
+ * leaving everything as it was. Every other key does nothing there: no answer,
+ * approve or reject key can act on what is not on screen. After a switch the
+ * screen calls `switchedUi`, which drops everything tied to the old board.
  */
 import type { Answer } from "../decisions-cli.js";
 import { answerSentence, verdictOfWords } from "./answer.js";
@@ -82,10 +92,13 @@ import {
   type BoardModel,
   type BoardRow,
   type BoardView,
+  boardListRows,
+  type BoardListRow,
+  type BoardListView,
   type PaneSection,
 } from "./render.js";
 import { filterRules, ruleList, ruleTarget, type RuleRow, type RuleTarget } from "./rules.js";
-import type { PaneState, PaneTicketRow } from "./state.js";
+import type { PaneBoardList, PaneState, PaneTicketRow } from "./state.js";
 
 /**
  * What the keys are doing: browsing the board, typing one line of text
@@ -174,6 +187,8 @@ export type PaneUi = {
   boardScroll: number;
   /** A proposed epic's plan; absent: none open. */
   plan?: PanePlan;
+  /** The list of boards on the server, open over the whole screen (`b`); absent: closed. */
+  boards?: BoardListView;
 };
 
 /** Something the screen must do, beyond drawing the new ui. */
@@ -192,7 +207,11 @@ export type PaneIntent =
   /** Read this ticket in full: it was just opened on the Board, or from a plan. */
   | { type: "ticket"; id: string }
   /** Read this epic and its tickets whole: its plan was just opened. */
-  | { type: "plan"; epicId: string };
+  | { type: "plan"; epicId: string }
+  /** Read the list of boards on the server: it was just opened. */
+  | { type: "boards" }
+  /** Switch the pane to this board (Enter on it in the board list). */
+  | { type: "switch"; code: string; name: string };
 
 /** A key as `node:readline`'s keypress event reports it. */
 export type PaneKey = { name?: string; sequence?: string; ctrl?: boolean; meta?: boolean; shift?: boolean };
@@ -234,8 +253,8 @@ export function rowsOf(state: PaneState): PaneRows {
   };
 }
 
-/** The filter prompt is open on `section`. */
-const filtering = (ui: PaneUi, section: PaneSection) => ui.mode === "prompt" && ui.prompt?.purpose.kind === "filter" && ui.section === section;
+/** The filter prompt is open on `section` (not on the board list over it). */
+const filtering = (ui: PaneUi, section: PaneSection) => ui.mode === "prompt" && ui.prompt?.purpose.kind === "filter" && !ui.boards && ui.section === section;
 
 /** The filter on "Your rules" right now: the prompt's text while it is being typed, else the one kept. */
 export function ruleFilterOf(ui: PaneUi): string {
@@ -546,7 +565,7 @@ const pick = (n: number): Binding => (ui) => {
  * A plan open in "Waiting on you" hides the card the same way.
  */
 export function answerIds(ui: PaneUi): string[] {
-  if (ui.answerBlocked || ui.section !== "waiting" || planOpen(ui)) return [];
+  if (ui.answerBlocked || ui.boards || ui.section !== "waiting" || planOpen(ui)) return [];
   const card = ui.cards[ui.card];
   if (!card) return [];
   if (ui.picked !== undefined) return card.ids[ui.picked] ? [card.ids[ui.picked]] : [];
@@ -575,7 +594,7 @@ const undo: Binding = (ui) => (ui.answerBlocked ? { ui } : { ui, intent: { type:
  * section, when it is an epic or a ticket.
  */
 export function approveTarget(ui: PaneUi): ApproveTarget | undefined {
-  if (ui.answerBlocked) return undefined;
+  if (ui.answerBlocked || ui.boards) return undefined;
   const p = planOpen(ui);
   if (p) {
     const e = planEpic(ui);
@@ -622,7 +641,7 @@ function asRejectTarget(ui: PaneUi, t: BoardTarget | undefined): RejectTarget | 
  * when answering is off here, and none in any other section.
  */
 export function rejectTarget(ui: PaneUi): RejectTarget | undefined {
-  if (ui.answerBlocked) return undefined;
+  if (ui.answerBlocked || ui.boards) return undefined;
   if (planOpen(ui)) return asRejectTarget(ui, planTarget(ui));
   if (ui.section === "board") return asRejectTarget(ui, boardTarget(ui));
   if (ui.section !== "waiting") return undefined;
@@ -673,6 +692,133 @@ const openFilter: Binding = (ui) => {
   return { ui: { ...open, prompt: { ...open.prompt!, text: (ui.section === "board" ? ui.boardFilter : ui.ruleFilter) ?? "" } } };
 };
 
+// ── the board list ──
+
+/** The board list's filter right now: the prompt's text while it is being typed, else the one kept. */
+export function boardListFilterOf(ui: PaneUi): string {
+  return ui.boards && ui.mode === "prompt" && ui.prompt?.purpose.kind === "filter" ? ui.prompt.text : (ui.boards?.filter ?? "");
+}
+
+/** The board list as it shows now: the read, its marks and order, and the filter as typed. */
+export function boardListViewOf(ui: PaneUi): BoardListView | undefined {
+  if (!ui.boards) return undefined;
+  const filter = boardListFilterOf(ui);
+  const { filter: _kept, ...rest } = ui.boards;
+  return { ...rest, ...(filter ? { filter } : {}) };
+}
+
+/** The board list's rows as they show now. */
+export function shownBoardListRows(ui: PaneUi): BoardListRow[] {
+  const view = boardListViewOf(ui);
+  return view ? boardListRows(view) : [];
+}
+
+/** The board list's selected row. */
+export function selectedBoardListRow(ui: PaneUi): BoardListRow | undefined {
+  const rows = shownBoardListRows(ui);
+  return rows.find((r) => r.entry.code === ui.boards?.selected) ?? rows[0];
+}
+
+/** The list's selection on a row that is shown: the same board, else the first. */
+function syncBoardList(ui: PaneUi): PaneUi {
+  if (!ui.boards) return ui;
+  const rows = shownBoardListRows(ui);
+  const kept = rows.some((r) => r.entry.code === ui.boards!.selected);
+  const selected = kept ? ui.boards.selected : rows[0]?.entry.code;
+  return { ...ui, boards: { ...ui.boards, selected } };
+}
+
+/** `b`: open the board list over the screen, and ask the screen to read it. What was open under it stays as it was. */
+const openBoards: Binding = (ui) => ({ ui: { ...ui, boards: {} }, intent: { type: "boards" } });
+
+/**
+ * The board list with what reading it returned. `current` is the board on
+ * screen, `folder` the one recorded for this folder: the list marks both and
+ * puts the current one first. The selection starts on it.
+ */
+export function withBoardList(ui: PaneUi, read: PaneBoardList, marks: { current?: string; folder?: string } = {}): PaneUi {
+  if (!ui.boards) return ui;
+  const boards: BoardListView = { ...ui.boards, read, ...(marks.current ? { current: marks.current } : {}), ...(marks.folder ? { folder: marks.folder } : {}) };
+  return syncBoardList({ ...ui, boards });
+}
+
+/** j/k in the board list. */
+const moveInList = (by: number): Binding => (ui) => {
+  const rows = shownBoardListRows(ui);
+  if (!ui.boards || !rows.length) return { ui };
+  const i = Math.max(0, rows.findIndex((r) => r.entry.code === ui.boards!.selected));
+  const to = rows[Math.max(0, Math.min(rows.length - 1, i + by))];
+  return { ui: { ...ui, boards: { ...ui.boards, selected: to.entry.code } } };
+};
+
+/** Esc (or `b` again): close the list. Nothing under it changed. */
+const closeBoards: Binding = (ui) => ({ ui: withoutBoards(ui) });
+
+/** The ui with the board list closed: exactly the ui it was opened over. */
+function withoutBoards(ui: PaneUi): PaneUi {
+  const { boards: _closed, ...rest } = ui;
+  return rest;
+}
+
+/** Enter: switch to the selected board (the list closes); on the board already on screen, only close. */
+const switchToSelected: Binding = (ui) => {
+  const row = selectedBoardListRow(ui);
+  if (!row) return { ui };
+  const closed = withoutBoards(ui);
+  return row.here ? { ui: closed } : { ui: closed, intent: { type: "switch", code: row.entry.code, name: row.entry.name } };
+};
+
+/** `/` in the board list: the filter prompt, holding the one kept so far. Nothing while the list is being read or offers nothing. */
+const filterBoards: Binding = (ui) => {
+  if (!ui.boards?.read?.ok) return { ui };
+  const open = openPrompt(ui, "Filter", { kind: "filter" });
+  return { ui: { ...open, prompt: { ...open.prompt!, text: ui.boards.filter ?? "" } } };
+};
+
+/** The board list's keys: while it is open in browse mode, the only ones. Any key not here does nothing. */
+export const BOARD_LIST_KEYS: Record<string, Binding> = {
+  j: moveInList(1),
+  down: moveInList(1),
+  k: moveInList(-1),
+  up: moveInList(-1),
+  return: switchToSelected,
+  enter: switchToSelected,
+  "/": filterBoards,
+  escape: closeBoards,
+  b: closeBoards,
+  q: quit,
+};
+
+/**
+ * The ui once the pane is on another board: everything tied to the old board
+ * goes (the Board's selection, folds and filter, a ticket open in full, a
+ * plan, an approval or rejection being asked about, the Board's row counts);
+ * the local half (the cards, the picked line, Your rules and its filter) stays.
+ */
+export function switchedUi(ui: PaneUi): PaneUi {
+  const p = ui.prompt?.purpose.kind;
+  // Asking about the old board, or typing for it (a reason, the Board's filter, the board list's filter).
+  const asking = ui.mode === "approve" || ui.mode === "reject" || (ui.mode === "prompt" && (p === "reason" || (p === "filter" && (ui.section === "board" || !!ui.boards))));
+  // The rows of Waiting on you below the card, the Board and Working are the old board's: back to the top there.
+  const local = ui.section === "rules" || ui.section === "recent";
+  return {
+    ...ui,
+    ...(asking ? { mode: "browse" as const, prompt: undefined } : {}),
+    boards: undefined,
+    approving: undefined,
+    rejecting: undefined,
+    approvals: [],
+    board: EMPTY_BOARD,
+    boardKey: undefined,
+    boardFilter: undefined,
+    boardFolds: {},
+    boardOpen: undefined,
+    boardScroll: 0,
+    plan: undefined,
+    ...(local ? {} : { selected: 0, expanded: false }),
+  };
+}
+
 // ── the prompt ──
 
 const toBrowse = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", prompt: undefined });
@@ -697,6 +843,7 @@ function submitPrompt(ui: PaneUi): KeyResult {
   const p = ui.prompt;
   const text = p?.text.trim() ?? "";
   // Enter keeps the filter typed so far; an empty one is no filter.
+  if (p?.purpose.kind === "filter" && ui.boards) return { ui: syncBoardList({ ...toBrowse(ui), boards: { ...ui.boards, filter: text || undefined } }) };
   if (p?.purpose.kind === "filter" && ui.section === "board") return { ui: syncBoard({ ...toBrowse(ui), boardFilter: text || undefined }) };
   if (p?.purpose.kind === "filter") return { ui: { ...toBrowse(ui), ruleFilter: text || undefined } };
   if (!p || !text) return { ui };
@@ -725,6 +872,7 @@ const confirmAs = (verdict: Answer["verdict"]): Binding => (ui) => {
 /** Escape: drop the prompt (and in `confirm`, the typed text with it). Nothing is written. In the filter prompt: no filter. */
 const cancel: Binding = (ui) => {
   if (ui.prompt?.purpose.kind !== "filter") return { ui: toBrowse(ui) };
+  if (ui.boards) return { ui: syncBoardList({ ...toBrowse(ui), boards: { ...ui.boards, filter: undefined } }) };
   if (ui.section === "board") return { ui: syncBoard({ ...toBrowse(ui), boardFilter: undefined }) };
   return { ui: keepRule(ui, { ...toBrowse(ui), ruleFilter: undefined }) };
 };
@@ -732,6 +880,7 @@ const cancel: Binding = (ui) => {
 /** The ui after the prompt's text changed: in the filter prompt, the selection kept on the same rule (or Board row), else the first. */
 const retyped = (ui: PaneUi, next: PaneUi): PaneUi => {
   if (next.prompt?.purpose.kind !== "filter") return next;
+  if (next.boards) return syncBoardList(next);
   if (next.section === "board") return syncBoard(next);
   const kept = keepRule(ui, { ...next, selected: -1 });
   return kept.selected < 0 ? { ...kept, selected: 0 } : kept;
@@ -781,6 +930,7 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     X: askReject,
     x: askRuleChange,
     "/": openFilter,
+    b: openBoards,
     ...NUMBER_KEYS,
   },
   prompt: {
@@ -821,6 +971,9 @@ const shiftedLetter = (key: PaneKey): string | undefined =>
 export function reduceKey(ui: PaneUi, key: PaneKey): KeyResult {
   const name = keyName(key);
   const upper = shiftedLetter(key);
-  const binding = ANY_MODE[name] ?? (upper ? KEYMAPS[ui.mode][upper] : undefined) ?? KEYMAPS[ui.mode][name] ?? FALLBACK[ui.mode];
+  // The board list, open over the screen, has its own table and no fallback.
+  const table = ui.mode === "browse" && ui.boards ? BOARD_LIST_KEYS : KEYMAPS[ui.mode];
+  const fallback = ui.mode === "browse" && ui.boards ? undefined : FALLBACK[ui.mode];
+  const binding = ANY_MODE[name] ?? (upper ? table[upper] : undefined) ?? table[name] ?? fallback;
   return binding ? binding(ui, key) : { ui };
 }

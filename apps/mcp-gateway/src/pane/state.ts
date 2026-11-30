@@ -32,6 +32,7 @@ import type { Gateway } from "../gateway.js";
 import { MCP_SERVER_KEY, mcpConfigPath, parseMcpConfig, readExistingCode } from "../init.js";
 import { checkFromBody, readFires, vcsProposalCheck, type DecisionQuestion, type RuleFire } from "../vcs.js";
 import { matchWords, ruleScope } from "./answer.js";
+import { ownerGet, plain, serverReason } from "./approve.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -364,6 +365,8 @@ export type PaneState = {
   offline: boolean;
   /** Why the board read failed, when `offline`. */
   boardError?: string;
+  /** The pane just switched to this board and its first read is on its way: nothing from the board yet. */
+  reading?: boolean;
   waitingOnYou: PaneWaiting;
   working: PaneWorkingRow[];
   epics: PaneEpicRow[];
@@ -904,6 +907,8 @@ export type PaneBoard = {
   codeSource: PaneCodeSource;
   offline: boolean;
   boardError?: string;
+  /** Switched to and not read yet (`switchedBoard`). */
+  reading?: boolean;
   working: PaneWorkingRow[];
   epics: PaneEpicRow[];
   tickets: PaneTickets;
@@ -994,6 +999,7 @@ export function mergePaneState(local: PaneLocal, board: PaneBoard): PaneState {
     codeSource: board.codeSource,
     offline: board.offline,
     ...(board.boardError !== undefined ? { boardError: board.boardError } : {}),
+    ...(board.reading ? { reading: true } : {}),
     waitingOnYou: {
       questions: local.questions,
       proposedEpics: board.proposedEpics,
@@ -1018,4 +1024,92 @@ export function mergePaneState(local: PaneLocal, board: PaneBoard): PaneState {
 export async function loadPaneState(opts: LoadPaneStateOptions): Promise<PaneState> {
   const local = loadPaneLocal(opts.env ?? process.env);
   return mergePaneState(local, await loadPaneBoard(opts));
+}
+
+// ── the boards on this server ──────────────────────────────────────────────
+
+/** One board as the server lists it to its owner: what the board list shows. */
+export type PaneBoardEntry = {
+  code: string;
+  name: string;
+  /** When anything on it last changed (ISO), when the server says. */
+  updatedAt?: string;
+};
+
+/**
+ * What reading the board list came to. `onTheWeb`: the server is not in local
+ * mode, or refused the list: the boards are on the web page, and the pane
+ * offers nothing.
+ */
+export type PaneBoardList = { ok: true; boards: PaneBoardEntry[] } | { ok: false; onTheWeb: boolean; why: string };
+
+/** The web dashboard's read (apps/web/src/lib/api.ts `listMyCanvases`): the owner's boards, newest-changed first. */
+export const BOARD_LIST_PATH = "/api/me/canvases";
+/** The page loaded for the owner cookie: the dashboard, the page that lists boards on the web. */
+export const BOARD_LIST_PAGE = "/";
+
+/**
+ * The boards on the server, as its local owner: `/api/config` read now (it
+ * must say `local: true`, else no other request), the dashboard page for the
+ * owner cookie, then `GET /api/me/canvases` with that cookie alone. No canvas
+ * token, no agent header, no request per board. The cookie is held for this
+ * one call (approve.ts `ownerGet`). Names and codes come back with control
+ * characters taken out. Never throws.
+ */
+export async function loadBoardList(opts: { apiUrl: string; timeoutMs?: number }): Promise<PaneBoardList> {
+  const call = await ownerGet(BOARD_LIST_PATH, { apiUrl: opts.apiUrl, page: BOARD_LIST_PAGE, onTheWeb: "boards are listed on the web page", ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}) });
+  if (!call.ok) return { ok: false, onTheWeb: call.onTheWeb, why: call.refused };
+  if (!call.res.ok) return { ok: false, onTheWeb: true, why: `the server refused the list (${await serverReason(call.res)}): boards are listed on the web page` };
+  let body: unknown;
+  try {
+    body = await call.res.json();
+  } catch {
+    return { ok: false, onTheWeb: false, why: "the server's answer was not a list of boards" };
+  }
+  if (!Array.isArray(body)) return { ok: false, onTheWeb: false, why: "the server's answer was not a list of boards" };
+  const boards: PaneBoardEntry[] = [];
+  for (const raw of body) {
+    const c = raw as { code?: unknown; name?: unknown; updatedAt?: unknown } | null;
+    const code = typeof c?.code === "string" ? plain(c.code) : "";
+    if (!code) continue;
+    const updated = typeof c?.updatedAt === "string" && Number.isFinite(Date.parse(c.updatedAt)) ? c.updatedAt : undefined;
+    boards.push({ code, name: typeof c?.name === "string" ? plain(c.name) : "", ...(updated ? { updatedAt: updated } : {}) });
+  }
+  return { ok: true, boards };
+}
+
+/**
+ * The board half right after a switch to `canvas`, before its first read:
+ * its name and code, nothing from the board, `reading`. What was on the
+ * board before is not carried over.
+ */
+export function switchedBoard(canvas: PaneCanvas): PaneBoard {
+  return { ...emptyPaneBoard({ code: canvas.code, codeSource: { kind: "arg" }, problems: [] }), canvas, reading: true };
+}
+
+/** Why connecting to a board for a switch failed, in plain words for the footer. */
+function switchRefusal(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/^This canvas is private/.test(msg)) return "the board is private";
+  const m = /^Auth failed \((\d+)\)/.exec(msg);
+  if (m && m[1] === "404") return "the server has no board with that code";
+  if (m) return `the server refused it (HTTP ${m[1]})`;
+  if (/fetch failed|ECONNREFUSED|timed out|aborted/i.test(msg)) return "the server did not answer";
+  return plain(msg.split(/(?<=\.)\s/)[0] ?? msg);
+}
+
+/**
+ * Connect the gateway to `code` for a switch: one `POST /api/mcp/auth`, the
+ * call every board read starts with. On success, the new board's placeholder
+ * (`switchedBoard`, named as the server names it); on failure, why, and the
+ * gateway is still on the board it was on (a failed connect changes nothing).
+ * Writes nothing: `.mcp.json` is not touched. Never throws.
+ */
+export async function connectForSwitch(gateway: Gateway, code: string): Promise<{ ok: true; board: PaneBoard } | { ok: false; why: string }> {
+  try {
+    const s = await gateway.connectWithCode(code);
+    return { ok: true, board: switchedBoard({ name: s.canvasName, code: s.canvasCode, url: "" }) };
+  } catch (err) {
+    return { ok: false, why: switchRefusal(err) };
+  }
 }
