@@ -1,0 +1,451 @@
+/**
+ * The live screen's feed: what makes the pane change the moment something
+ * happens, with no reload key.
+ *
+ * The pane's state has two halves (state.ts), and each reloads on its own
+ * trigger, then the two are merged into one state:
+ *
+ *   - the local half (the rules, the questions, the rule fires) when anything
+ *     changes in the folder that holds them. The files are replaced by rename,
+ *     so the folder is watched, not the files. A folder that does not exist yet
+ *     (it appears with the first rule or question) or a watch that fails falls
+ *     back to the `--interval` timer, which tries to watch again each time.
+ *   - the board half when the server's websocket says the canvas changed. The
+ *     pane only listens: it sends nothing. While the socket is down it polls
+ *     every 2 seconds and reconnects with a growing, capped, jittered delay;
+ *     while it is up a slow safety read runs every 15 seconds. A runtime with no
+ *     `WebSocket` (Node before 22) polls on `--interval`.
+ *
+ * Bursts are coalesced: the first event schedules one read `debounceMs` later
+ * and the events after it, until that read, add nothing. So a landing that
+ * writes the questions file and the fires file a few milliseconds apart is one
+ * read, one applied state and, in alertsFor, one transition.
+ *
+ * Every watcher, socket and timer comes from a factory in the options, so the
+ * tests drive the feed with fakes and no real sleeps. `stop` closes them all.
+ */
+import fs from "node:fs";
+import path from "node:path";
+
+import { decisionsPath } from "../decisions.js";
+import { firesPath, questionsPath } from "../vcs.js";
+import { mergePaneState, type PaneBoard, type PaneLocal, type PaneState } from "./state.js";
+
+type Env = Record<string, string | undefined>;
+
+/** The header's word for the board's feed. */
+export type FeedWord = "live" | "polling";
+
+/** setTimeout and clearTimeout, injectable. */
+export type PaneTimers = {
+  setTimeout(fn: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+};
+
+export type PaneWatcher = { close(): void };
+
+/**
+ * Watch the folder `dir`. `onChange` gets each event's file name, or null when
+ * the platform gives none; `onError` means the watcher is dead. Throws when the
+ * folder cannot be watched (it does not exist).
+ */
+export type WatchFactory = (dir: string, onChange: (file: string | null) => void, onError: (err: unknown) => void) => PaneWatcher;
+
+/** The part of a WebSocket the pane uses: four handlers and `close`. It never sends. */
+export type PaneSocket = {
+  onopen: ((ev: unknown) => void) | null;
+  onmessage: ((ev: { data: unknown }) => void) | null;
+  onclose: ((ev: unknown) => void) | null;
+  onerror: ((ev: unknown) => void) | null;
+  close(): void;
+};
+
+/** Open a socket to `url`. */
+export type SocketFactory = (url: string) => PaneSocket;
+
+export type PaneFeedOptions = {
+  /** One read of the local half. Synchronous. */
+  readLocal: () => PaneLocal;
+  /** One read of the board half. Never rejects in practice (loadPaneBoard); a rejection keeps the last half. */
+  readBoard: () => Promise<PaneBoard>;
+  /** Each merged state, once per read. Never before both halves were read once. */
+  onState: (state: PaneState) => void;
+  /** The board's feed changed: `live` when the socket is open, `polling` otherwise. */
+  onFeed?: (word: FeedWord) => void;
+  /** The slow clock, for relative times ("2m ago") to advance with no event. */
+  onTick?: () => void;
+  /** The folder the local files live in, and their names: events for other names are ignored. */
+  watchDir: string;
+  watchFiles: string[];
+  /** Null or absent: no watching, the local half is read on `intervalMs`. */
+  watch?: WatchFactory | null;
+  /** Null or absent: no socket (a runtime without WebSocket), the board is read on `intervalMs`. */
+  socket?: SocketFactory | null;
+  /** The socket's URL for a canvas code (paneSocketUrl). */
+  socketUrl: (code: string) => string;
+  timers?: PaneTimers;
+  /** For the reconnect jitter. Default Math.random. */
+  random?: () => number;
+  /** `--interval`: the fallback timer. */
+  intervalMs: number;
+  /** Default 100. */
+  debounceMs?: number;
+  /** How often the board is read while the socket is down. Default 2000. */
+  downPollMs?: number;
+  /** The safety read while the socket is up, and of the watched local files. Default 15000. */
+  safetyMs?: number;
+  /** Default 10000. */
+  tickMs?: number;
+  /** The first reconnect delay, doubled each failure up to `reconnectMaxMs`. Defaults 1000 and 30000. */
+  reconnectBaseMs?: number;
+  reconnectMaxMs?: number;
+};
+
+export type PaneFeed = {
+  /** Watch, read both halves, connect once the board half names a canvas. */
+  start(): void;
+  /** Close the socket and the watcher and clear every timer. Nothing is applied after it. */
+  stop(): void;
+  /** Read the local half soon (debounced): after the pane itself wrote a local file. */
+  reloadLocal(): void;
+  /** Read the board half soon (debounced): after the pane itself changed the board. */
+  reloadBoard(): void;
+  /** Change the local half now and apply it, with no read: an answered card leaves the screen at once. */
+  patchLocal(fn: (local: PaneLocal) => PaneLocal): void;
+  /** The board's feed right now. */
+  feed(): FeedWord;
+  /** The local folder is being watched. */
+  watching(): boolean;
+};
+
+export const PANE_DEBOUNCE_MS = 100;
+export const PANE_DOWN_POLL_MS = 2000;
+export const PANE_SAFETY_MS = 15000;
+export const PANE_TICK_MS = 10000;
+export const PANE_RECONNECT_BASE_MS = 1000;
+export const PANE_RECONNECT_MAX_MS = 30000;
+
+export const realTimers: PaneTimers = {
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (h) => clearTimeout(h as NodeJS.Timeout),
+};
+
+/** `fs.watch` on a folder. It does not keep the process alive. */
+export const fsWatch: WatchFactory = (dir, onChange, onError) => {
+  const w = fs.watch(dir, { persistent: false }, (_event, file) => onChange(file === null || file === undefined ? null : String(file)));
+  w.on("error", onError);
+  return { close: () => w.close() };
+};
+
+/** The runtime's own WebSocket, or null where there is none (Node before 22). No dependency, no polyfill. */
+export function runtimeSocket(g: object = globalThis): SocketFactory | null {
+  const Ctor = (g as { WebSocket?: new (url: string) => PaneSocket }).WebSocket;
+  return typeof Ctor === "function" ? (url) => new Ctor(url) : null;
+}
+
+/** The server's websocket for a canvas, as the web board opens it: `/ws?code=CODE`, ws for http, wss for https. */
+export function paneSocketUrl(apiUrl: string, code: string): string {
+  const base = apiUrl.replace(/\/$/, "").replace(/^http(s?):\/\//i, (_m, s: string) => `ws${s}://`);
+  return `${base}/ws?code=${encodeURIComponent(code)}`;
+}
+
+/** The folder the three local files live in, and their names. */
+export function paneWatchTarget(env: Env): { dir: string; files: string[] } {
+  const rules = decisionsPath(env);
+  return { dir: path.dirname(rules), files: [rules, questionsPath(env), firesPath(env)].map((f) => path.basename(f)) };
+}
+
+/**
+ * Whether a socket message means the board changed: a `state` push (every
+ * mutation sends one) or a lifecycle `activity` fact (it carries `actionId`).
+ * The bare `activity` pulse is not: the server sends `{"type":"activity",
+ * "action":"read"}` on every agent read, the pane's own board reads included,
+ * so reloading on it would loop. `fleet.waiting` and `access` are not either.
+ */
+export function boardChanged(data: unknown): boolean {
+  if (typeof data !== "string") return false;
+  // A state push is the whole canvas: tell it by its first field instead of parsing it all.
+  const head = /^\s*\{\s*"type"\s*:\s*"([^"]*)"/.exec(data.slice(0, 80));
+  if (head && head[1] === "state") return true;
+  if (head && head[1] !== "activity") return false;
+  let msg: { type?: unknown; actionId?: unknown } | null;
+  try {
+    msg = JSON.parse(data);
+  } catch {
+    return false;
+  }
+  if (msg?.type === "state") return true;
+  return msg?.type === "activity" && typeof msg.actionId === "string" && msg.actionId !== "";
+}
+
+/** The local half without the questions in `ids`: what an answer just closed. */
+export function withoutQuestions(local: PaneLocal, ids: Iterable<string>): PaneLocal {
+  const gone = new Set(ids);
+  return gone.size ? { ...local, questions: local.questions.filter((q) => !gone.has(q.id)) } : local;
+}
+
+export function createPaneFeed(o: PaneFeedOptions): PaneFeed {
+  const t = o.timers ?? realTimers;
+  const random = o.random ?? Math.random;
+  const debounceMs = o.debounceMs ?? PANE_DEBOUNCE_MS;
+  const downPollMs = o.downPollMs ?? PANE_DOWN_POLL_MS;
+  const safetyMs = o.safetyMs ?? PANE_SAFETY_MS;
+  const tickMs = o.tickMs ?? PANE_TICK_MS;
+  const baseMs = o.reconnectBaseMs ?? PANE_RECONNECT_BASE_MS;
+  const maxMs = o.reconnectMaxMs ?? PANE_RECONNECT_MAX_MS;
+  const files = new Set(o.watchFiles);
+
+  let started = false;
+  let stopped = false;
+  let local: PaneLocal | null = null;
+  let board: PaneBoard | null = null;
+  let word: FeedWord = "polling";
+
+  let localSoon: unknown;
+  let localTimer: unknown;
+  let boardSoon: unknown;
+  let boardTimer: unknown;
+  let reconnectTimer: unknown;
+  let tickTimer: unknown;
+  const clear = (h: unknown) => {
+    if (h !== undefined) t.clearTimeout(h);
+  };
+
+  const apply = () => {
+    if (!stopped && local && board) o.onState(mergePaneState(local, board));
+  };
+  const setWord = (w: FeedWord) => {
+    if (w === word) return;
+    word = w;
+    if (!stopped) o.onFeed?.(w);
+  };
+
+  // ── the local half ──
+
+  let watcher: PaneWatcher | null = null;
+  const dropWatcher = () => {
+    const w = watcher;
+    watcher = null;
+    try {
+      w?.close();
+    } catch {
+      /* already closed */
+    }
+  };
+  const startWatching = () => {
+    if (!o.watch || watcher || stopped) return;
+    try {
+      const w = o.watch(
+        o.watchDir,
+        (file) => {
+          if (watcher === w && (file === null || files.has(path.basename(file)))) reloadLocal();
+        },
+        () => {
+          if (watcher !== w) return;
+          dropWatcher();
+          scheduleLocalTimer();
+        }
+      );
+      watcher = w;
+    } catch {
+      watcher = null;
+    }
+  };
+  const scheduleLocalTimer = () => {
+    if (stopped) return;
+    clear(localTimer);
+    // Watched: a slow safety read. Not: the fallback timer, which tries to watch again first.
+    localTimer = t.setTimeout(() => {
+      localTimer = undefined;
+      startWatching();
+      readLocalNow();
+    }, watcher ? safetyMs : o.intervalMs);
+  };
+  const readLocalNow = () => {
+    if (stopped) return;
+    clear(localSoon);
+    localSoon = undefined;
+    try {
+      local = o.readLocal();
+    } catch {
+      /* keep the last half */
+    }
+    apply();
+    scheduleLocalTimer();
+  };
+  function reloadLocal() {
+    if (stopped || localSoon !== undefined) return;
+    localSoon = t.setTimeout(readLocalNow, debounceMs);
+  }
+
+  // ── the board half ──
+
+  let boardLoading = false;
+  let boardAgain = false;
+  let socket: PaneSocket | null = null;
+  let socketOpen = false;
+  let socketCode: string | null = null;
+  let failures = 0;
+
+  const scheduleBoardTimer = () => {
+    if (stopped) return;
+    clear(boardTimer);
+    const ms = socketOpen ? safetyMs : o.socket && board?.code ? downPollMs : o.intervalMs;
+    boardTimer = t.setTimeout(() => {
+      boardTimer = undefined;
+      void readBoardNow();
+    }, ms);
+  };
+  function reloadBoard() {
+    if (stopped || boardSoon !== undefined) return;
+    boardSoon = t.setTimeout(() => void readBoardNow(), debounceMs);
+  }
+  const readBoardNow = async () => {
+    if (stopped) return;
+    clear(boardSoon);
+    boardSoon = undefined;
+    // A read in flight may predate the change that asked for this one: read once more after it.
+    if (boardLoading) {
+      boardAgain = true;
+      return;
+    }
+    boardLoading = true;
+    boardAgain = false;
+    clear(boardTimer);
+    boardTimer = undefined;
+    const wasOffline = board?.offline === true;
+    try {
+      const next = await o.readBoard();
+      if (!stopped) board = next;
+    } catch {
+      /* keep the last half */
+    } finally {
+      boardLoading = false;
+    }
+    if (stopped) return;
+    apply();
+    afterBoard(wasOffline);
+    if (boardAgain) reloadBoard();
+    scheduleBoardTimer();
+  };
+
+  const detach = (s: PaneSocket) => {
+    s.onopen = null;
+    s.onmessage = null;
+    s.onclose = null;
+    s.onerror = null;
+    try {
+      s.close();
+    } catch {
+      /* already closed */
+    }
+  };
+  /** The socket closed, failed, or never opened: poll every 2 seconds and reconnect later, each time later. */
+  const down = (s: PaneSocket | null) => {
+    if (s) detach(s);
+    socket = null;
+    socketOpen = false;
+    setWord("polling");
+    if (stopped) return;
+    failures++;
+    const raw = Math.min(maxMs, baseMs * 2 ** (failures - 1));
+    clear(reconnectTimer);
+    reconnectTimer = t.setTimeout(() => {
+      reconnectTimer = undefined;
+      connect();
+    }, Math.round(raw * (1 + 0.25 * random())));
+    scheduleBoardTimer();
+  };
+  const connect = () => {
+    clear(reconnectTimer);
+    reconnectTimer = undefined;
+    const code = board?.code;
+    if (stopped || !o.socket || !code) return;
+    let s: PaneSocket;
+    try {
+      s = o.socket(o.socketUrl(code));
+    } catch {
+      down(null);
+      return;
+    }
+    socket = s;
+    socketCode = code;
+    socketOpen = false;
+    s.onopen = () => {
+      if (socket !== s) return;
+      socketOpen = true;
+      failures = 0;
+      setWord("live");
+      // Whatever changed while it was down: one read, through the gateway, which renews its canvas token when it must.
+      reloadBoard();
+    };
+    s.onmessage = (ev) => {
+      if (socket === s && boardChanged(ev?.data)) reloadBoard();
+    };
+    s.onerror = () => {
+      if (socket === s) down(s);
+    };
+    s.onclose = () => {
+      if (socket === s) down(s);
+    };
+  };
+  /** After a board read: connect when there is a canvas and no socket, and at once when the server just came back. */
+  const afterBoard = (wasOffline: boolean) => {
+    const code = board?.code ?? null;
+    if (!o.socket || !code) return;
+    if (socket && socketCode !== code) {
+      detach(socket);
+      socket = null;
+      socketOpen = false;
+      setWord("polling");
+    }
+    if (socket) return;
+    if (reconnectTimer === undefined) connect();
+    else if (wasOffline && !board?.offline) {
+      failures = 0;
+      connect();
+    }
+  };
+
+  // ── the clock ──
+
+  const scheduleTick = () => {
+    if (stopped || !o.onTick) return;
+    tickTimer = t.setTimeout(() => {
+      tickTimer = undefined;
+      if (stopped) return;
+      o.onTick?.();
+      scheduleTick();
+    }, tickMs);
+  };
+
+  return {
+    start() {
+      if (started || stopped) return;
+      started = true;
+      startWatching();
+      readLocalNow();
+      void readBoardNow();
+      scheduleTick();
+    },
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      for (const h of [localSoon, localTimer, boardSoon, boardTimer, reconnectTimer, tickTimer]) clear(h);
+      localSoon = localTimer = boardSoon = boardTimer = reconnectTimer = tickTimer = undefined;
+      dropWatcher();
+      if (socket) detach(socket);
+      socket = null;
+      socketOpen = false;
+    },
+    reloadLocal,
+    reloadBoard,
+    patchLocal(fn) {
+      if (stopped || !local) return;
+      local = fn(local);
+      apply();
+    },
+    feed: () => word,
+    watching: () => watcher !== null,
+  };
+}

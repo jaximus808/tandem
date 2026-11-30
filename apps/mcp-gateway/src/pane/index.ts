@@ -9,16 +9,21 @@
  *   tandem-mcp pane --open       open the pane beside this one (tmux or Ghostty), see open.ts
  *
  * The live screen takes the alternate screen, reads raw keys through the
- * reducer in keys.ts, reloads the state every `--interval` seconds and redraws
- * when the frame changed or the terminal was resized. A reload that brings a
- * new question, a refused landing or a newly stalled claim rings the bell and
- * sends a desktop notification (pane/alert.ts), and marks it "new" on screen.
- * However it ends (q,
- * Ctrl-C, a signal, an uncaught error) it leaves the alternate screen, shows the
- * cursor and turns raw mode off.
+ * reducer in keys.ts, and changes the moment something happens (pane/live.ts):
+ * the local decision files' folder is watched, and the board is re-read when
+ * the server's websocket says the canvas changed (polled every 2 seconds while
+ * the socket is down, on `--interval` where the runtime has no WebSocket). It
+ * redraws when the frame changed, the terminal was resized, or the slow clock
+ * moved a relative time. A new state that brings a new question, a refused
+ * landing or a newly stalled claim rings the bell and sends a desktop
+ * notification (pane/alert.ts), and marks it "new" on screen. However it ends
+ * (q, Ctrl-C, a signal, an uncaught error) it closes the socket and the
+ * watcher, clears its timers, leaves the alternate screen, shows the cursor and
+ * turns raw mode off.
  *
- * It is a viewer of the board: it never starts a Tandem server. A server that
- * is down reads as `offline`, and the screen keeps polling until it is back.
+ * It is a viewer of the board: it never starts a Tandem server, and on the
+ * websocket it only listens. A server that is down reads as `offline`, and the
+ * screen keeps polling until it is back.
  *
  * The one thing it writes is the owner's answer to a decision question: `y`
  * or `n` on the question card, or Enter and a sentence in his own words that
@@ -48,7 +53,8 @@ import { initialUi, reduceKey, ruleFilterOf, shownRuleRows, withState, type Pane
 import { fit, OUTCOME_WORD, questionCards, recentRows, renderLine, renderPane, renderRuleRowView, ruleWords, visibleWidth } from "./render.js";
 import { changeRule, describeRuleChange, ruleQuestion, ruleQuestionKeys } from "./rules.js";
 import { runPaneOpen, selfCommand, spawnExec } from "./open.js";
-import { findCanvasCode, loadPaneState, type PaneState } from "./state.js";
+import { createPaneFeed, fsWatch, paneSocketUrl, paneWatchTarget, runtimeSocket, withoutQuestions, type FeedWord, type SocketFactory, type WatchFactory } from "./live.js";
+import { findCanvasCode, loadPaneBoard, loadPaneLocal, loadPaneState, type PaneState } from "./state.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -63,7 +69,7 @@ export class PaneUsageError extends Error {
 
 export type PaneArgs = {
   code?: string;
-  /** Seconds between reloads of the live screen. */
+  /** The fallback timer, in seconds: how often the live screen re-reads what it cannot follow live. */
   interval: number;
   once: boolean;
   line: boolean;
@@ -93,7 +99,7 @@ const FLAGS: Record<string, FlagSpec> = {
   },
   "--interval": {
     value: "SECONDS",
-    help: "Seconds between reloads of the live screen. Default: 2.",
+    help: "The fallback timer: re-reads what cannot be followed live. Default: 2.",
     set: (a, v) => {
       const n = Number(v);
       if (!Number.isFinite(n) || n < 0.5) throw new PaneUsageError(`--interval must be a number of seconds, at least 0.5 (got "${v}")`);
@@ -145,8 +151,12 @@ export function paneHelp(): string {
     `\n` +
     rows.map(([f, h]) => `  ${f.padEnd(w)}  ${h}\n`).join("") +
     `\n` +
+    `It changes the moment something happens: the decision files' folder is\n` +
+    `watched, and the board follows the server's websocket (the header says\n` +
+    `live), or is read every 2 seconds while the socket is down (polling).\n` +
+    `\n` +
     `Keys: j/k or up/down move, tab and shift-tab switch section, i shows the\n` +
-    `selected row in full (esc hides it), r reloads now, q or Ctrl-C quits.\n` +
+    `selected row in full (esc hides it), q or Ctrl-C quits.\n` +
     `Your rules lists every rule you have, deny first, then ask, then allow, then\n` +
     `the retired ones; tab to it and the selected rule shows in full. / filters\n` +
     `the list as you type (enter keeps it, esc clears it). x retires the selected\n` +
@@ -238,7 +248,7 @@ function fields(pairs: [string, string | undefined][], width: number): string[] 
 }
 
 /** The selected row of the focused section, every field in full. */
-export function renderDetail(state: PaneState, ui: PaneUi, width: number): string[] {
+export function renderDetail(state: PaneState, ui: PaneUi, width: number, at?: number): string[] {
   const i = ui.selected;
   if (ui.section === "waiting") {
     // The card on screen, every question on it in full.
@@ -276,7 +286,7 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number): strin
     // The rule in full, as the section shows it under the list.
     const row = shownRuleRows(ui)[i];
     if (!row) return [fit("  Nothing selected.", width)];
-    const now = Date.parse(state.readAt);
+    const now = at ?? Date.parse(state.readAt);
     return renderRuleRowView(row, { width, ...(ui.answerBlocked ? { blocked: ui.answerBlocked } : {}), ...(Number.isFinite(now) ? { now } : {}) });
   }
   // One landing, as Recent lists them (newest first): every rule that fired on it.
@@ -294,7 +304,7 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number): strin
 }
 
 /** The browse hint. The answer keys are listed on the question card itself. */
-const KEY_HINT = "j/k move · tab section · i details · r reload · q quit";
+const KEY_HINT = "j/k move · tab section · i details · q quit";
 /** The browse hint in Your rules: what `x` does is in the rule's last block. */
 const RULES_HINT = "j/k move · / filter · x retire/restore · tab section · q quit";
 const RULES_FILTERED_HINT = "j/k move · / edit filter · esc all rules · x retire/restore";
@@ -354,6 +364,10 @@ export type FrameOptions = {
   notice?: string;
   /** What is marked "new". */
   fresh?: PaneMarks;
+  /** The header's word for the board's feed. */
+  feed?: "live" | "polling";
+  /** What relative times are measured from (ms). Default: the state's read time. */
+  now?: number;
 };
 
 /**
@@ -399,13 +413,15 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
           ruleFull: ui.expanded && ui.section === "rules",
           // As it is typed, in the prompt.
           ruleFilter: ruleFilterOf(ui),
+          ...(opts.feed ? { feed: opts.feed } : {}),
+          ...(opts.now !== undefined ? { now: opts.now } : {}),
         })
       : [fit(dim("Tandem  reading the board…"), width)];
   if (height < 3) return ui.mode === "browse" ? pane(height).slice(0, height) : footer.slice(-height);
 
   const room = height - footer.length;
   // A rule is already shown in full in its own section: `i` there makes room for it in place.
-  const detail = state && ui.expanded && ui.section !== "rules" ? [fit(dim("─".repeat(width)), width), ...renderDetail(state, ui, width)].slice(0, Math.floor(room / 2)) : [];
+  const detail = state && ui.expanded && ui.section !== "rules" ? [fit(dim("─".repeat(width)), width), ...renderDetail(state, ui, width, opts.now)].slice(0, Math.floor(room / 2)) : [];
   const bodyHeight = room - detail.length;
   const body = pane(bodyHeight).slice(0, bodyHeight);
   while (body.length < bodyHeight) body.push("");
@@ -420,7 +436,18 @@ const LEAVE_SCREEN = `${CSI}0m${CSI}?7h${CSI}?25h${CSI}?1049l`; // reset style, 
 const SYNC_ON = `${CSI}?2026h`; // synchronized output: ignored by terminals without it
 const SYNC_OFF = `${CSI}?2026l`;
 
-type LiveOptions = { env: Env; cwd: string; code?: string; intervalMs: number; quiet: boolean; gateway: Gateway; apiUrl: string };
+export type LiveOptions = {
+  env: Env;
+  cwd: string;
+  code?: string;
+  intervalMs: number;
+  quiet: boolean;
+  gateway: Gateway;
+  apiUrl: string;
+  /** The folder watcher and the socket. Defaults: `fs.watch`, and the runtime's WebSocket (none before Node 22). */
+  watch?: WatchFactory | null;
+  socket?: SocketFactory | null;
+};
 
 const SIGNAL_EXIT: Partial<Record<NodeJS.Signals, number>> = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 };
 
@@ -435,8 +462,8 @@ function runLive(opts: LiveOptions): Promise<number> {
   let ui: PaneUi = initialUi({ answerBlocked: blocked.length ? blocked.join(", and ") : undefined });
   let state: PaneState | null = null;
   let lastFrame = "";
-  let loading = false;
-  let loadAgain = false;
+  /** The board's feed, for the header. */
+  let feedWord: FeedWord = "polling";
   /** What the last answer or undo wrote, until the next key. */
   let notice: string | undefined;
   /** The newest answer of this run that wrote a rule: what `u` undoes. */
@@ -444,7 +471,6 @@ function runLive(opts: LiveOptions): Promise<number> {
   /** What is marked "new" on screen, until the owner has seen it. */
   let marks: PaneMarks = NO_MARKS;
   let ended = false;
-  let timer: NodeJS.Timeout | undefined;
   /** An approval is on its way: a second `A`, `y` waits for it. */
   let approving = false;
 
@@ -492,6 +518,9 @@ function runLive(opts: LiveOptions): Promise<number> {
       color,
       notice,
       fresh: marks,
+      feed: feedWord,
+      // Relative times advance with the clock, not only with a new state.
+      now: Date.now(),
     });
     const frame = lines.map((l, i) => `${CSI}${i + 1};1H${l}${CSI}0m${CSI}K`).join("");
     if (frame === lastFrame) return;
@@ -503,7 +532,7 @@ function runLive(opts: LiveOptions): Promise<number> {
     const finish = (code: number) => {
       if (ended) return;
       ended = true;
-      clearTimeout(timer);
+      feed.stop();
       stdin.off("keypress", onKey);
       stdout.off("resize", onResize);
       for (const sig of Object.keys(SIGNAL_EXIT) as NodeJS.Signals[]) process.off(sig, onSignal);
@@ -521,14 +550,14 @@ function runLive(opts: LiveOptions): Promise<number> {
         case "quit":
           finish(0);
           return;
-        case "reload":
-          void reload();
-          return;
         case "answer": {
           const out = applyAnswer(intent.ids, intent.answer, { check: answerRefusals, env: opts.env });
           if (out.ruleIds.length) lastAnswer = out;
           notice = describeOutcome(out);
-          void reload();
+          // What the write closed leaves the screen in this frame, with the footer,
+          // before any read. A refused or failed line was not closed, so it stays.
+          feed.patchLocal((local) => withoutQuestions(local, out.closed));
+          feed.reloadLocal();
           return;
         }
         case "undo": {
@@ -539,13 +568,13 @@ function runLive(opts: LiveOptions): Promise<number> {
           const out = undoAnswer(lastAnswer, { check: answerRefusals, env: opts.env });
           if (!out.refused.length) lastAnswer = undefined;
           notice = describeUndo(out);
-          void reload();
+          feed.reloadLocal();
           return;
         }
         case "rule": {
           // Retire or bring back; the reload keeps the selection on the same rule, now in the other list.
           notice = describeRuleChange(changeRule(intent.target, { check: answerRefusals, env: opts.env }));
-          void reload();
+          feed.reloadLocal();
           return;
         }
         case "approve": {
@@ -576,7 +605,7 @@ function runLive(opts: LiveOptions): Promise<number> {
               approving = false;
               // What the server now shows, not what the pane assumes.
               draw();
-              void reload();
+              feed.reloadBoard();
             });
           return;
         }
@@ -598,26 +627,24 @@ function runLive(opts: LiveOptions): Promise<number> {
       if (bytes && !ended) stdout.write(bytes);
     };
 
-    const reload = async () => {
-      if (ended) return;
-      // A read already in flight may predate a write just made: read once more after it.
-      if (loading) {
-        loadAgain = true;
-        return;
-      }
-      loading = true;
-      loadAgain = false;
-      clearTimeout(timer);
-      try {
-        const next = await loadPaneState({ gateway: opts.gateway, env: opts.env, cwd: opts.cwd, code: opts.code });
-        if (!ended) applyState(state, next);
-      } catch {
-        // loadPaneState does not throw; if it ever does, keep the last screen and try again.
-      } finally {
-        loading = false;
-        if (!ended) timer = setTimeout(() => void reload(), loadAgain ? 0 : opts.intervalMs);
-      }
-    };
+    // The local files and the board, each reloaded on its own trigger (pane/live.ts).
+    const target = paneWatchTarget(opts.env);
+    const feed = createPaneFeed({
+      readLocal: () => loadPaneLocal(opts.env),
+      readBoard: () => loadPaneBoard({ gateway: opts.gateway, env: opts.env, cwd: opts.cwd, code: opts.code }),
+      onState: (next) => applyState(state, next),
+      onFeed: (word) => {
+        feedWord = word;
+        draw();
+      },
+      onTick: () => draw(),
+      watchDir: target.dir,
+      watchFiles: target.files,
+      watch: opts.watch === undefined ? fsWatch : opts.watch,
+      socket: opts.socket === undefined ? runtimeSocket() : opts.socket,
+      socketUrl: (code) => paneSocketUrl(opts.apiUrl, code),
+      intervalMs: opts.intervalMs,
+    });
 
     function onKey(_str: string | undefined, key: PaneKey | undefined) {
       if (!key) return;
@@ -637,6 +664,11 @@ function runLive(opts: LiveOptions): Promise<number> {
       finish(SIGNAL_EXIT[sig] ?? 1);
     }
     function onCrash(err: unknown) {
+      try {
+        feed.stop();
+      } catch {
+        /* exiting anyway */
+      }
       restore();
       process.stderr.write(`tandem pane: ${err instanceof Error ? err.stack ?? err.message : String(err)}\n`);
       process.exit(1);
@@ -657,7 +689,7 @@ function runLive(opts: LiveOptions): Promise<number> {
     stdin.on("keypress", onKey);
     stdout.on("resize", onResize);
     draw();
-    void reload();
+    feed.start();
   });
 }
 

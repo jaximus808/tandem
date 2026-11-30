@@ -13,6 +13,10 @@
  * local files, so they are read whatever happens to the board: a pane with the
  * server down still shows the questions waiting on the owner.
  *
+ * The read comes in two halves, `loadPaneLocal` (the files) and `loadPaneBoard`
+ * (the server), merged by `mergePaneState`: the live screen reloads each on its
+ * own trigger (pane/live.ts). `loadPaneState` reads both once.
+ *
  * Nothing here writes anything, and nothing here renders: this returns a plain
  * object for the rendering and the live screen to draw.
  */
@@ -433,15 +437,45 @@ export async function readProposedTickets(gateway: Gateway, epics: PaneEpicRow[]
     .map((a) => ({ id: a.id as string, ...(a.ticketId ? { ticketId: a.ticketId } : {}), title: a.payload?.title ?? "" }));
 }
 
-/**
- * One read of everything the pane shows. Never throws: a board that cannot be
- * read sets `offline`, and a local file that cannot be read is named in
- * `problems`, so the pane always has something to draw.
- */
-export async function loadPaneState(opts: LoadPaneStateOptions): Promise<PaneState> {
-  const env = opts.env ?? process.env;
-  const problems: string[] = [];
+// ── the two halves ──────────────────────────────────────────────────────────
+//
+// The live screen reloads each half on its own trigger (a change in the local
+// files' folder, a message on the board's websocket) and merges them, so a
+// board message never re-reads the rules file and a new question never waits
+// on the server. `loadPaneState` is both halves, read once.
 
+/** The local half: the decision files. Read synchronously, never throws. */
+export type PaneLocal = {
+  /** Open decision questions, oldest first. */
+  questions: DecisionQuestion[];
+  /** The newest rule fires, oldest first, at most PANE_FIRES_SHOWN. */
+  fires: RuleFire[];
+  rules: PaneRules;
+  /** A malformed questions or rules file. */
+  problems: string[];
+  readAt: string;
+};
+
+/** The board half: the canvas code and what the server says about it. Never throws. */
+export type PaneBoard = {
+  canvas: PaneCanvas | null;
+  code: string | null;
+  codeSource: PaneCodeSource;
+  offline: boolean;
+  boardError?: string;
+  working: PaneWorkingRow[];
+  epics: PaneEpicRow[];
+  proposedEpics: number;
+  proposedTasks: number;
+  proposedTickets?: PaneProposedTicket[];
+  /** A `.mcp.json` that is not JSON. */
+  problems: string[];
+  readAt: string;
+};
+
+/** The local decision files, as the pane shows them. */
+export function loadPaneLocal(env: Env = process.env): PaneLocal {
+  const problems: string[] = [];
   let questions: DecisionQuestion[] = [];
   try {
     questions = openQuestions(env);
@@ -452,53 +486,77 @@ export async function loadPaneState(opts: LoadPaneStateOptions): Promise<PaneSta
   const fires = allFires.slice(-PANE_FIRES_SHOWN);
   const rules = loadPaneRules(env, allFires);
   if (rules.error) problems.push(`${rules.error}. Every landing is refused until the rules file is fixed.`);
+  return { questions, fires, rules, problems, readAt: new Date().toISOString() };
+}
 
+/** Which canvas: `code` if given, else the nearest `.mcp.json`'s. Synchronous, reads no server. */
+export function resolvePaneCode(opts: { code?: string; cwd?: string }): { code: string | null; codeSource: PaneCodeSource; problems: string[] } {
+  const problems: string[] = [];
   const given = opts.code?.trim();
-  let code: string | null = null;
-  let codeSource: PaneCodeSource = { kind: "none" };
-  if (given) {
-    code = given.toUpperCase();
-    codeSource = { kind: "arg" };
-  } else {
-    const found = findCanvasCode(opts.cwd ?? process.cwd(), problems);
-    if (found) {
-      code = found.code;
-      codeSource = { kind: "mcp.json", file: found.file };
-    }
-  }
+  if (given) return { code: given.toUpperCase(), codeSource: { kind: "arg" }, problems };
+  const found = findCanvasCode(opts.cwd ?? process.cwd(), problems);
+  return found ? { code: found.code, codeSource: { kind: "mcp.json", file: found.file }, problems } : { code: null, codeSource: { kind: "none" }, problems };
+}
 
-  const state: PaneState = {
-    canvas: null,
-    code,
-    codeSource,
-    offline: false,
-    waitingOnYou: { questions, proposedEpics: 0, proposedTasks: 0 },
-    working: [],
-    epics: [],
-    fires,
-    rules,
-    problems,
-    readAt: new Date().toISOString(),
-  };
-  if (!code) return state;
+/** The board half before (or without) any server read: the code, nothing from the board. */
+export function emptyPaneBoard(resolved: { code: string | null; codeSource: PaneCodeSource; problems: string[] }): PaneBoard {
+  return { ...resolved, canvas: null, offline: false, working: [], epics: [], proposedEpics: 0, proposedTasks: 0, readAt: new Date().toISOString() };
+}
 
+/** One read of the board half. Never throws: a board that cannot be read sets `offline`. */
+export async function loadPaneBoard(opts: LoadPaneStateOptions): Promise<PaneBoard> {
+  const out = emptyPaneBoard(resolvePaneCode(opts));
+  if (!out.code) return out;
   try {
-    const board = mapBoardAnswer(await readBoard(opts.gateway, code));
-    state.canvas = board.canvas;
-    state.working = board.working;
-    state.epics = board.epics;
-    state.waitingOnYou.proposedEpics = board.proposedEpics;
-    state.waitingOnYou.proposedTasks = board.proposedTasks;
+    const board = mapBoardAnswer(await readBoard(opts.gateway, out.code));
+    out.canvas = board.canvas;
+    out.working = board.working;
+    out.epics = board.epics;
+    out.proposedEpics = board.proposedEpics;
+    out.proposedTasks = board.proposedTasks;
   } catch (err) {
-    state.offline = true;
-    state.boardError = (err as Error).message;
-    return state;
+    out.offline = true;
+    out.boardError = (err as Error).message;
+    return out;
   }
   // Their ids are what lets the pane approve one; without them it shows the count.
   try {
-    state.waitingOnYou.proposedTickets = await readProposedTickets(opts.gateway, state.epics);
+    out.proposedTickets = await readProposedTickets(opts.gateway, out.epics);
   } catch {
     /* the count from the board read stands */
   }
-  return state;
+  return out;
+}
+
+/** The two halves as one state. `readAt` is the newer of the two reads. */
+export function mergePaneState(local: PaneLocal, board: PaneBoard): PaneState {
+  return {
+    canvas: board.canvas,
+    code: board.code,
+    codeSource: board.codeSource,
+    offline: board.offline,
+    ...(board.boardError !== undefined ? { boardError: board.boardError } : {}),
+    waitingOnYou: {
+      questions: local.questions,
+      proposedEpics: board.proposedEpics,
+      proposedTasks: board.proposedTasks,
+      ...(board.proposedTickets ? { proposedTickets: board.proposedTickets } : {}),
+    },
+    working: board.working,
+    epics: board.epics,
+    fires: local.fires,
+    rules: local.rules,
+    problems: [...local.problems, ...board.problems],
+    readAt: local.readAt > board.readAt ? local.readAt : board.readAt,
+  };
+}
+
+/**
+ * One read of everything the pane shows. Never throws: a board that cannot be
+ * read sets `offline`, and a local file that cannot be read is named in
+ * `problems`, so the pane always has something to draw.
+ */
+export async function loadPaneState(opts: LoadPaneStateOptions): Promise<PaneState> {
+  const local = loadPaneLocal(opts.env ?? process.env);
+  return mergePaneState(local, await loadPaneBoard(opts));
 }

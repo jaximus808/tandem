@@ -17,7 +17,7 @@ From the top:
 
 | Part | What is in it |
 |---|---|
-| Header | `Tandem`, the canvas name and code, or `no canvas for this folder`. |
+| Header | `Tandem`, the canvas name and code, then one dim word for the board's feed: `live` or `polling` (below). Or `no canvas for this folder`. |
 | `OFFLINE` banner | Only when a canvas code was found but the board could not be read. It says why, then `Showing local questions and rule fires only.` The pane keeps polling until the server is back. |
 | Problems | One `!` entry per local file that could not be read (a malformed questions or rules file, a `.mcp.json` that is not JSON), wrapped over up to 4 lines so the bad rule's id is never cut off. |
 | Waiting on you | Your open decision questions as cards (below), then the proposed epics and the proposed tickets outside a proposed epic, one row each (8 tickets at most, then `and N more`). |
@@ -39,10 +39,33 @@ line. The heading, what is new and the choices always stay.
 Without a card on screen, Your rules gives way to its heading line before
 Recent loses rows.
 
-The board is read every 2 seconds (`--interval`) through the same computation
-as the `board_status` tool. The questions, rule fires and rules are local files
-(see [DECISIONS.md](DECISIONS.md)), so they show even with the server down
-and even with no canvas.
+The board is read through the same computation as the `board_status` tool.
+The questions, rule fires and rules are local files (see
+[DECISIONS.md](DECISIONS.md)), so they show even with the server down and even
+with no canvas.
+
+## Live updates
+
+The pane changes the moment something happens. There is no reload key.
+
+| What | How it follows it |
+|---|---|
+| The local files (rules, questions, rule fires) | The folder that holds them is watched (`fs.watch`), since they are replaced by rename. A change is read 100 ms after the first event, so a landing that writes the questions file and the fires file a few milliseconds apart is one read and rings once. A safety read runs every 15 seconds. If the folder does not exist yet (it appears with the first rule or question) or watching fails, they are read every `--interval` seconds, and each time the pane tries to watch again. |
+| The board, socket up (`live`) | The pane opens the server's websocket the way the web board does, `ws://<server>/ws?code=<CODE>`, and only listens: it sends nothing. A `state` push (every change to the canvas sends one) or a lifecycle `activity` fact (claimed, completed, approved and so on) reads the board 100 ms later. The bare `activity` read pulse is ignored, since the pane's own reads cause it. A safety read runs every 15 seconds. |
+| The board, socket down (`polling`) | Read every 2 seconds, and the socket is retried after 1 second, then 2, 4 and so on up to 30, with some jitter. It is retried at once when the server comes back from offline. On open the board is read once, through the gateway, which renews its canvas token when it must. |
+| The board, no `WebSocket` in the runtime (Node before 22) | Read every `--interval` seconds (`polling`). |
+
+A local change never reads the board, and a board message never reads the
+local files. Relative times (`2m ago`, `asked 4m ago`) advance by themselves:
+the screen redraws every 10 seconds, and writes nothing when the frame did not
+change. When you answer a card, the questions the answer closed leave the
+screen in the same frame as the footer line, before any read; a refused or
+failed line stays. The watcher's report of your own answer does not ring.
+
+The websocket is the one the web board uses. Connecting announces nothing:
+the server adds the pane to the canvas's list of sockets and sends the
+current state to it alone, so the pane does not show as a viewer, a cursor or a
+user on the web board.
 
 Which canvas: `--code` if given, else the nearest `.mcp.json` at or above the
 folder you run it in that has `mcpServers.tandem.env.TANDEM_CANVAS_CODE` (the
@@ -66,7 +89,7 @@ command it runs has a short timeout (1 second in all for tmux, 1.5 for Ghostty).
 | Flag | What it does |
 |---|---|
 | `--code CODE` | The canvas code. Default: the one in the nearest `.mcp.json`. |
-| `--interval SECONDS` | Seconds between reloads. Default 2, at least 0.5. |
+| `--interval SECONDS` | The fallback timer: how often to read what cannot be followed live (the board with no `WebSocket` in the runtime, the local files when their folder cannot be watched). Default 2, at least 0.5. |
 | `--once` | Print one plain snapshot and exit. Works without a terminal. It has every block of the card but no key hints, since no key works there. |
 | `--line` | Print one summary line and exit, for a status bar. |
 | `--quiet` | No bell and no desktop notification. New things are still marked. |
@@ -97,7 +120,6 @@ Browse:
 | `/` | In Your rules: filter the list (prompt mode). Elsewhere it does nothing. |
 | `i` | Show the selected row (or the card) in full. Again to hide it. In Your rules, the selected rule is already in full under the list; `i` gives it its roomiest layout, the list shrinking to a few rows around it. |
 | Esc | Un-pick the picked line and hide the details. When neither is showing, in Your rules: clear the filter. So with `i` on and a filter kept, the first Esc closes `i` and the second brings every rule back. |
-| `r` | Reload now. |
 | `q` | Quit. |
 
 Prompt (typing an answer, or the filter for Your rules):
@@ -407,7 +429,7 @@ It works only in local mode. After `y` the pane, in this order:
 
 The cookie is held only for that one call. It is never stored, printed or
 logged. The server's answer, or its refusal, is the footer line, and the board
-is reloaded to show what the server now has.
+is read again to show what the server now has.
 
 The trade-off: in local mode any process on this machine can already get that
 cookie by loading the board page, and so approve. This does not add that power.
@@ -415,14 +437,14 @@ It gives it a terminal command, behind the terminal check and a confirm.
 
 ## Alerts
 
-Each reload compares with the one before. Three things ring:
+Each new state is compared with the one before. Three things ring:
 
 - a new open question (an agent's landing parked with it);
 - a new rule fire with verdict `deny` (one of your rules refused a landing);
 - a claim that has just gone stalled.
 
-The first read is not an alert, and nothing you do yourself is one. A reload
-with any of these rings the bell once, however many there are, and sends a
+The first read is not an alert, and nothing you do yourself is one. A new
+state with any of these rings the bell once, however many there are, and sends a
 desktop notification (OSC 9) per ticket: 3 at most, the last one counting the
 rest. Each starts `Tandem:`, has control characters removed and is cut to 120
 characters. Ghostty, iTerm2, WezTerm and kitty show OSC 9. What rang is marked
@@ -505,8 +527,20 @@ reads the board (a few local HTTP calls).
 - **A pasted newline submits a typed answer early**: the pane reads it as Enter.
 - **Status line and hook paths go stale.** They name the program path at the
   time of `init --pane`. Run it again after moving Node or the package.
+- **A private canvas is not followed live.** The websocket is authorized by the
+  web page's session cookie, not by the canvas token, and the pane has no
+  cookie. On a private canvas the server refuses the socket, so the header
+  stays `polling` and the board is read every 2 seconds, retrying the socket
+  every 30 seconds or so. Local canvases are public by default.
+- **Each board read pulses on the web board.** The server tells viewers that an
+  agent read the canvas on every `board_status`, the pane's reads included.
+  With the socket up that is once every 15 seconds and after each change; while
+  polling, every 2 seconds.
+- **Working minutes come from the board.** A claim's minutes held move on the
+  next board read (a change, or the 15-second safety read), not with the clock.
 - **Tested by script only.** As of this writing the live screen, the keys, the
   bell, the notification, both `--open` paths (tmux and Ghostty), the
-  session-start hook in Claude Code and Codex, and approving against a real
-  server have been tested only by scripts and unit tests. Nobody has run them
-  at a real terminal yet.
+  session-start hook in Claude Code and Codex, approving against a real
+  server, and the live updates (the folder watch and the websocket against a
+  real server) have been tested only by scripts and unit tests with fakes.
+  Nobody has run them at a real terminal yet.

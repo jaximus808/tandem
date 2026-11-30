@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { initialUi, reduceKey, withRows, type PaneKey, type PaneUi } from "../src/pane/keys.js";
+import { initialUi, KEYMAPS, reduceKey, withRows, type PaneKey, type PaneUi } from "../src/pane/keys.js";
 import { parsePaneArgs, PaneUsageError } from "../src/pane/index.js";
 import { writeQuestions } from "../src/vcs.js";
 
@@ -92,6 +92,14 @@ test("q and Ctrl-C quit; a plain c or an unbound key does nothing", () => {
   const x = press(ui, "x");
   assert.equal(x.intent, undefined);
   assert.equal(x.ui, ui, "an unbound key returns the same ui");
+});
+
+test("r is bound in no mode: the pane changes by itself, there is nothing to reload", () => {
+  for (const [mode, table] of Object.entries(KEYMAPS)) assert.ok(!("r" in table), `r is not in the ${mode} table`);
+  const ui = paneKeysUi();
+  const r = press(ui, { name: "r", sequence: "r" });
+  assert.equal(r.intent, undefined);
+  assert.equal(r.ui, ui, "r in browse changes nothing");
 });
 
 test("flags: unknown ones and bad values are usage errors", () => {

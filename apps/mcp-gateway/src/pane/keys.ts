@@ -1,6 +1,7 @@
 /**
  * The pane's keys: a pure reducer from (ui, key) to the next ui and, when a key
- * asks for something the screen must do (quit, reload, answer, undo), an intent.
+ * asks for something the screen must do (quit, answer, undo), an intent. There
+ * is no reload key: the screen changes by itself (pane/live.ts).
  *
  * Nothing here touches the terminal. The live screen (index.ts) feeds it the
  * keys `node:readline` reports and handles the intents.
@@ -103,7 +104,6 @@ export type PaneUi = {
 /** Something the screen must do, beyond drawing the new ui. */
 export type PaneIntent =
   | { type: "quit" }
-  | { type: "reload" }
   /** Write this answer for every question in `ids`. */
   | { type: "answer"; ids: string[]; answer: Answer }
   /** Retire the rules the last answer of this run wrote. */
@@ -172,7 +172,7 @@ const clampSelected = (ui: PaneUi): PaneUi => {
   return selected === ui.selected ? ui : { ...ui, selected };
 };
 
-/** The ui with new row counts (after a reload), the selection kept in bounds. */
+/** The ui with new row counts (after a new state), the selection kept in bounds. */
 export function withRows(ui: PaneUi, rows: PaneRows): PaneUi {
   return clampSelected({ ...ui, rows });
 }
@@ -206,7 +206,7 @@ function keepRule(ui: PaneUi, next: PaneUi): PaneUi {
   return i >= 0 ? { ...next, selected: i } : next;
 }
 
-/** The ui after a reload: the row counts, the question cards, the approval rows and the rule rows from `state`. */
+/** The ui after a new state: the row counts, the question cards, the approval rows and the rule rows from `state`. */
 export function withState(ui: PaneUi, state: PaneState): PaneUi {
   const cards = questionCards(state.waitingOnYou.questions).map((c) => ({ taskId: c.taskId, ids: c.questions.map((q) => q.id) }));
   const next = keepRule(ui, { ...withCards(ui, cards), approvals: approvalRows(state), ruleRows: ruleList(state.rules) });
@@ -233,7 +233,6 @@ const switchSection = (by: number): Binding => (ui) => {
 };
 
 const quit: Binding = (ui) => ({ ui, intent: { type: "quit" } });
-const reload: Binding = (ui) => ({ ui, intent: { type: "reload" } });
 const toggleExpanded: Binding = (ui) => ({ ui: { ...ui, expanded: !ui.expanded } });
 /**
  * Escape: un-pick the picked line and hide the details, whichever are showing.
@@ -424,7 +423,6 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     enter: answerInWords,
     i: toggleExpanded,
     escape: back,
-    r: reload,
     q: quit,
     left: flip(-1),
     h: flip(-1),

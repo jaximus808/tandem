@@ -61,6 +61,8 @@ export type RenderOptions = {
   ruleFull?: boolean;
   /** The text "Your rules" is filtered by (the prompt's, while it is typed). Absent or empty: every rule. */
   ruleFilter?: string;
+  /** The live screen's board feed, one dim word after the board name: `live` or `polling`. Absent (a snapshot): none. */
+  feed?: "live" | "polling";
 };
 
 // ── width and color ─────────────────────────────────────────────────────────
@@ -1192,12 +1194,14 @@ function rulesSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
   return lines;
 }
 
-function header(state: PaneState, paint: Paint): string {
+function header(state: PaneState, paint: Paint, feed?: "live" | "polling"): string {
+  // With no canvas there is no board feed to name.
+  const word = feed ? paint("dim", `  ${feed}`) : "";
   if (state.canvas) {
     const name = clean(state.canvas.name) || "canvas";
-    return `${paint("bold", "Tandem")}  ${name}${state.canvas.code ? paint("dim", ` · ${clean(state.canvas.code)}`) : ""}`;
+    return `${paint("bold", "Tandem")}  ${name}${state.canvas.code ? paint("dim", ` · ${clean(state.canvas.code)}`) : ""}${word}`;
   }
-  if (state.code) return `${paint("bold", "Tandem")}  ${paint("dim", clean(state.code))}`;
+  if (state.code) return `${paint("bold", "Tandem")}  ${paint("dim", clean(state.code))}${word}`;
   return `${paint("bold", "Tandem")}  ${paint("dim", "no canvas for this folder")}`;
 }
 
@@ -1220,7 +1224,7 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
   const width = Math.floor(opts.width);
   if (width <= 0) return [];
   const paint = painter(opts.color === true);
-  const lines: string[] = [fit(header(state, paint), width)];
+  const lines: string[] = [fit(header(state, paint, opts.feed), width)];
 
   if (state.offline) {
     const why = clean(state.boardError) || "the board could not be read";
