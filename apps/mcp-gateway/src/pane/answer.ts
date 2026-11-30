@@ -12,6 +12,10 @@
  *
  * `applyAnswer` takes a LIST of question ids, so one key answers every
  * question on a card through the same write path as one question.
+ *
+ * An answer typed in the owner's own words is the same write: `Answer.say`
+ * carries his sentence into the rule, and `verdictOfWords` reads the verdict
+ * off its first words.
  */
 import path from "node:path";
 
@@ -84,19 +88,66 @@ export function applyAnswer(
   return out;
 }
 
+// ── an answer in the owner's own words ──
+
+/**
+ * The words that decide a typed answer, and nothing else does: no model call,
+ * no fuzzy match. An answer whose first word (or first two, for the two-word
+ * entries) is one of these takes that verdict; any other answer is asked once,
+ * y or n. Matched as whole words, case and leading punctuation ignored.
+ */
+export const ALLOW_WORDS = ["yes", "yeah", "yep", "ok", "okay", "sure", "fine", "allow", "go ahead"] as const;
+export const DENY_WORDS = ["no", "nope", "deny", "don't", "do not", "never", "stop", "use", "instead"] as const;
+
+/** The words of `text`, lowercased: runs of letters, digits and apostrophes, apostrophes at the edges dropped. */
+function words(text: string): string[] {
+  return (text.toLowerCase().replace(/[‘’]/g, "'").match(/[\p{L}\p{N}']+/gu) ?? [])
+    .map((w) => w.replace(/^'+|'+$/g, ""))
+    .filter(Boolean);
+}
+
+/** The verdict a typed answer's first words give, from ALLOW_WORDS and DENY_WORDS; undefined: ask. */
+export function verdictOfWords(text: string): Answer["verdict"] | undefined {
+  const head = words(text);
+  const starts = (entry: string) => entry.split(" ").every((w, i) => head[i] === w);
+  if (ALLOW_WORDS.some(starts)) return "allow";
+  if (DENY_WORDS.some(starts)) return "deny";
+  return undefined;
+}
+
+/**
+ * The typed answer as the rule's sentence: exactly what was typed, on one line,
+ * with control characters gone and the ends trimmed. Nothing is reworded, and
+ * the leading yes or no stays.
+ */
+export function answerSentence(text: string): string {
+  return text.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").trim();
+}
+
 const oneLine = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\s+/g, " ").trim();
 const listJoin = (parts: string[]) =>
   parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
 const unique = (xs: string[]) => [...new Set(xs)];
+/** The longest stretch of the owner's sentence the footer quotes. */
+const QUOTE_MAX = 120;
+const quote = (s: string) => {
+  const t = oneLine(s);
+  return `"${t.length > QUOTE_MAX ? `${t.slice(0, QUOTE_MAX - 1)}…` : t}"`;
+};
 
-/** One line for the pane's footer: what was written ("Allowed STRIPE_SECRET_KEY in notes-21."), or why not. */
+/**
+ * One line for the pane's footer: what was written ("Allowed STRIPE_SECRET_KEY
+ * in notes-21."), with the owner's sentence in quotes when he typed one, or why
+ * nothing was.
+ */
 export function describeOutcome(o: AnswerOutcome): string {
   if (o.refused.length) return `Not answered: ${o.refused.join(", and ")}.`;
   const verb = o.answer.use ? "Denied" : o.answer.verdict === "allow" ? "Allowed" : "Denied";
+  const said = o.answer.say?.trim() ? `: ${quote(o.answer.say)}` : o.answer.use ? `: use ${oneLine(o.answer.use)} instead` : "";
   const parts: string[] = [];
   for (const repo of unique(o.written.map((w) => w.repo))) {
     const names = o.written.filter((w) => w.repo === repo).map((w) => oneLine(w.name));
-    parts.push(`${verb} ${listJoin(names)} in ${oneLine(repo)}${o.answer.use ? `: use ${oneLine(o.answer.use)} instead` : ""}.`);
+    parts.push(`${verb} ${listJoin(names)} in ${oneLine(repo)}${said}.`);
   }
   if (o.written.length) parts.push("u undoes it.");
   for (const f of o.failed) parts.push(`${f.questionId}: ${f.error}`);

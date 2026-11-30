@@ -284,11 +284,13 @@ function cardKeys(card: QuestionCard, cards: number, opts: CardOptions, paint: P
   if (opts.answerBlocked) return [paint("yellow", `answering off: ${clean(opts.answerBlocked)}`), ...flip];
   const n = card.questions.length;
   const picked = opts.picked !== undefined ? card.questions[opts.picked] : undefined;
+  // Enter opens the prompt for an answer in the owner's own words, on the same lines y and n act on.
+  const words = key("enter", "answer in words");
   const keys = picked
-    ? [key("y", `allow ${clean(picked.about.name)}`), key("n", "deny it"), key("esc", n === 2 ? "back to both" : `back to all ${n}`)]
+    ? [key("y", `allow ${clean(picked.about.name)}`), key("n", "deny it"), words, key("esc", n === 2 ? "back to both" : `back to all ${n}`)]
     : n === 1
-      ? [key("y", "allow"), key("n", "deny")]
-      : [key("y", n === 2 ? "allow both" : `allow all ${n}`), key("n", n === 2 ? "deny both" : `deny all ${n}`), key(`1-${Math.min(9, n)}`, "pick one")];
+      ? [key("y", "allow"), key("n", "deny"), words]
+      : [key("y", n === 2 ? "allow both" : `allow all ${n}`), key("n", n === 2 ? "deny both" : `deny all ${n}`), words, key(`1-${Math.min(9, n)}`, "pick one")];
   return [...keys, ...flip];
 }
 

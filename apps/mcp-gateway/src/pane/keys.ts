@@ -12,19 +12,30 @@
  *
  * Answering is one key on a question card: `y` allows and `n` denies every line
  * on the card (or the one line a number key picked), and the screen writes that
- * `answer` intent through pane/answer.ts at once. `u` asks the screen to undo
- * the last answer it wrote. Left and right flip between cards; j and k still
- * move over the rows of the focused section.
+ * `answer` intent through pane/answer.ts at once. Enter opens a one-line
+ * prompt instead, for an answer in the owner's own words: its first words pick
+ * the verdict (ALLOW_WORDS, DENY_WORDS), and when they name none the pane asks
+ * once, y or n (`confirm` mode). Either way the typed text is the rule's
+ * sentence. `u` asks the screen to undo the last answer it wrote. Left and
+ * right flip between cards; j and k still move over the rows of the focused
+ * section, and `i` shows the selected one in full.
  */
 import type { Answer } from "../decisions-cli.js";
+import { answerSentence, verdictOfWords } from "./answer.js";
 import { PANE_SECTIONS, questionCards, waitingRows, type PaneSection } from "./render.js";
 import type { PaneState } from "./state.js";
 
-/** What the keys are doing: browsing the board, or typing one line of text (`prompt`). */
-export type PaneMode = "browse" | "prompt";
+/**
+ * What the keys are doing: browsing the board, typing one line of text
+ * (`prompt`), or asking whether the typed answer allows or refuses (`confirm`).
+ */
+export type PaneMode = "browse" | "prompt" | "confirm";
 
-/** What a submitted prompt becomes. A new use of the prompt is a new kind here and a case in `submitPrompt`. */
-export type PromptPurpose = { kind: "use"; ids: string[] };
+/**
+ * What a submitted prompt becomes. A new use of the prompt is a new kind here and a case in `submitPrompt`.
+ * `say`: the owner's answer in his own words, for the questions in `ids`.
+ */
+export type PromptPurpose = { kind: "use"; ids: string[] } | { kind: "say"; ids: string[] };
 
 /** A one-line text prompt: printable keys type, backspace deletes, enter submits, escape cancels. */
 export type PanePrompt = { label: string; text: string; purpose: PromptPurpose };
@@ -56,7 +67,7 @@ export type PaneUi = {
   picked?: number;
   /** Why the answer keys do nothing in this process; absent when they work. */
   answerBlocked?: string;
-  /** The prompt being typed in `prompt` mode. */
+  /** The prompt being typed in `prompt` mode, and the text being confirmed in `confirm` mode. */
   prompt?: PanePrompt;
 };
 
@@ -185,6 +196,13 @@ const answerCard = (answer: Answer): Binding => (ui) => {
   return ids.length ? { ui: { ...ui, picked: undefined }, intent: { type: "answer", ids, answer } } : { ui };
 };
 
+/** Enter on a card: the prompt for an answer in the owner's own words. Nothing when there is nothing to answer. */
+const answerInWords: Binding = (ui) => {
+  const ids = answerIds(ui);
+  if (!ids.length) return { ui };
+  return { ui: openPrompt(ui, ids.length === 1 ? "Your answer" : `Your answer, for all ${ids.length}`, { kind: "say", ids }) };
+};
+
 const undo: Binding = (ui) => (ui.answerBlocked ? { ui } : { ui, intent: { type: "undo" } });
 
 // ── the prompt ──
@@ -196,7 +214,17 @@ export function openPrompt(ui: PaneUi, label: string, purpose: PromptPurpose): P
   return { ...ui, mode: "prompt", prompt: { label, text: "", purpose } };
 }
 
-/** Where a submitted prompt's text goes. Empty text submits nothing. */
+/** The answer intent for the owner's typed sentence; back to browsing, the pick dropped as `y`/`n` drop it. */
+const sayIntent = (ui: PaneUi, ids: string[], verdict: Answer["verdict"], say: string): KeyResult => ({
+  ui: { ...toBrowse(ui), picked: undefined },
+  intent: { type: "answer", ids, answer: { verdict, say } },
+});
+
+/**
+ * Where a submitted prompt's text goes. Empty text submits nothing. A `say`
+ * answer whose first words give a verdict is answered at once; one whose words
+ * give none keeps its text and asks, y or n.
+ */
 function submitPrompt(ui: PaneUi): KeyResult {
   const p = ui.prompt;
   const text = p?.text.trim() ?? "";
@@ -204,9 +232,22 @@ function submitPrompt(ui: PaneUi): KeyResult {
   switch (p.purpose.kind) {
     case "use":
       return { ui: toBrowse(ui), intent: { type: "answer", ids: p.purpose.ids, answer: { verdict: "deny", use: text } } };
+    case "say": {
+      const say = answerSentence(p.text);
+      const verdict = verdictOfWords(say);
+      return verdict ? sayIntent(ui, p.purpose.ids, verdict, say) : { ui: { ...ui, mode: "confirm" } };
+    }
   }
 }
 
+/** `y` or `n` in `confirm` mode: the typed sentence, with the verdict the owner just gave it. */
+const confirmAs = (verdict: Answer["verdict"]): Binding => (ui) => {
+  const p = ui.prompt;
+  if (!p || p.purpose.kind !== "say") return { ui: toBrowse(ui) };
+  return sayIntent(ui, p.purpose.ids, verdict, answerSentence(p.text));
+};
+
+/** Escape: drop the prompt (and in `confirm`, the typed text with it). Nothing is written. */
 const cancel: Binding = (ui) => ({ ui: toBrowse(ui) });
 
 /** A key that types text: one or more printable characters, no ctrl or meta. */
@@ -237,8 +278,9 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     up: move(-1),
     tab: switchSection(1),
     "shift-tab": switchSection(-1),
-    return: toggleExpanded,
-    enter: toggleExpanded,
+    return: answerInWords,
+    enter: answerInWords,
+    i: toggleExpanded,
     escape: back,
     r: reload,
     q: quit,
@@ -256,6 +298,11 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     enter: submitPrompt,
     escape: cancel,
     backspace,
+  },
+  confirm: {
+    y: confirmAs("allow"),
+    n: confirmAs("deny"),
+    escape: cancel,
   },
 };
 

@@ -98,7 +98,7 @@ for (const width of [100, 50]) {
     assert.ok(!text.includes("POSTMARK_TOKEN"), "the other ticket is not on screen");
     assert.ok(!/Repo (already )?has/.test(text), "what the repo has is not on the card");
     const keys = plain.slice(plain.findIndex((l) => l.includes("y allow both")), plain.findIndex((l) => l.startsWith("  └ ")) + 1);
-    assert.match(keys.join(" ").replace(/ +[│└] +/g, " · "), /y allow both · n deny both · 1-2 pick one · ←\/→ flip$/, "the card ends with its keys, none cut");
+    assert.match(keys.join(" ").replace(/ +[│└] +/g, " · "), /y allow both · n deny both · enter answer in words · 1-2 pick one · ←\/→ flip$/, "the card ends with its keys, none cut");
     const stalledRow = plain.find((l) => l.includes("TDM-12"));
     assert.match(stalledRow ?? "", /stalled/);
     assert.ok(!/stalled/.test(plain.find((l) => l.includes("TDM-11")) ?? ""), "the live claim is not marked");
@@ -108,7 +108,8 @@ for (const width of [100, 50]) {
     assert.match(second, /Send receipts wants a new secret\./);
     assert.match(second, /POSTMARK_TOKEN +src\/mail\.ts:12/);
     assert.ok(!second.includes("STRIPE_SECRET_KEY") && !second.includes("Wired the checkout"));
-    assert.match(second, /y allow · n deny · ←\/→ flip/, "one line: no number keys");
+    // At a narrow width the keys go on as many lines as they need; read them as one.
+    assert.match(second.replace(/\n {2}[│└] /g, " · "), /y allow · n deny · enter answer in words · ←\/→ flip/, "one line: no number keys");
   });
 
   test(`at width ${width}: offline shows the banner and keeps the questions`, () => {
@@ -153,7 +154,7 @@ test("the reason: its first sentence, else cut back to a whole word when the lan
 test("a picked line, and a pane where answering is off, say so on the key line", () => {
   const picked = renderPane(paneRenderState(), { width: 100, picked: 1, color: false, now: NOW });
   assert.match(picked.find((l) => l.includes("STRIPE_SECRET_KEY")) ?? "", /› 2/);
-  assert.ok(picked.some((l) => l.includes("y allow STRIPE_SECRET_KEY · n deny it · esc back to both")));
+  assert.ok(picked.some((l) => l.includes("y allow STRIPE_SECRET_KEY · n deny it · enter answer in words · esc back to both")));
   const off = renderPane(paneRenderState(), { width: 100, answerBlocked: "stdin is not a terminal", color: false, now: NOW }).join("\n");
   assert.match(off, /answering off: stdin is not a terminal · ←\/→ flip/);
   assert.ok(!off.includes("y allow"));

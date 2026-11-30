@@ -16,6 +16,7 @@ import {
   appendRule,
   dropRule,
   listText,
+  parseAnswer,
   parseRuleArgs,
   replayRule,
   RuleNotCaughtError,
@@ -75,6 +76,19 @@ test("a parked ask is listed, and a deny answer becomes a rule that refuses the 
     assert.equal(refused.hits[0].say, "Do not add the dependency stripe in shop.");
   }
   assert.match(rulesText(env), new RegExp(`${done.rule.id}  deny  1 hit, last fired \\d{4}-\\d\\d-\\d\\d`));
+});
+
+test("an answer with `say` makes the owner's words what the refused agent reads; the command line never sets it", async () => {
+  const { env, ws, land } = await parkedStripe();
+  const [q] = readQuestions(env).questions;
+  const said = "no, we bill through Paddle";
+  const done = answerQuestion(q.id, { verdict: "deny", say: said }, env, { by: "owner" });
+  assert.deepEqual([done.rule.id, done.rule.say], ["deny-stripe", said], "the id is generated as before; only the sentence changes");
+  const refused = await land(ws.path);
+  assert.equal(refused.status, "decision_denied");
+  if (refused.status === "decision_denied") assert.equal(refused.hits[0].say, said);
+
+  for (const words of [["allow"], ["deny"], ["use", "the", "Factory", "SDK"]]) assert.equal(parseAnswer(words).say, undefined, words.join(" "));
 });
 
 test("an allow answer lets the ticket land; a malformed rules file is never overwritten", async () => {

@@ -160,7 +160,12 @@ export function listText(env: Env = process.env): string {
 
 // ── answering ───────────────────────────────────────────────────────────────
 
-export type Answer = { verdict: "allow" | "deny"; use?: string };
+/**
+ * The owner's answer. `say`, when set, is the rule's sentence word for word
+ * (the pane's typed answer); unset, the rule gets a generated one. The command
+ * line never sets it.
+ */
+export type Answer = { verdict: "allow" | "deny"; use?: string; say?: string };
 
 /** `allow`, `deny`, or `use <text...>`. */
 export function parseAnswer(words: string[]): Answer {
@@ -251,11 +256,13 @@ export function ruleForAnswer(
   provenance: { by: string; at: string }
 ): Rule | undefined {
   const match = matchFor(q);
-  const say = answer.use
+  // The owner's own words, when he typed some, are what an agent the rule refuses reads.
+  const generated = answer.use
     ? `Use ${answer.use} instead of ${thing(q)} in ${repoName(q)}.`
     : answer.verdict === "allow"
       ? `Allow ${thing(q)} in ${repoName(q)}.`
       : `Do not add ${thing(q)} in ${repoName(q)}.`;
+  const say = answer.say?.trim() || generated;
   const taken = new Set(rules.map((r) => r.id));
   let id = `${answer.use ? "use" : answer.verdict}-${slug(q.about.name)}`;
   if (taken.has(id)) id = `${id}-${q.id.replace(/^q-/, "")}`;

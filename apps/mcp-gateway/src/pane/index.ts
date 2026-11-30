@@ -16,9 +16,10 @@
  * is down reads as `offline`, and the screen keeps polling until it is back.
  *
  * The one thing it writes is the owner's answer to a decision question: `y`
- * or `n` on the question card, through pane/answer.ts and so through the same
- * `answerQuestion` and terminal check as `tandem-mcp decisions answer`; `u`
- * undoes the last answer through `dropRule` and the same check. Where that
+ * or `n` on the question card, or Enter and a sentence in his own words that
+ * becomes the rule's sentence, all through pane/answer.ts and so through the
+ * same `answerQuestion` and terminal check as `tandem-mcp decisions answer`;
+ * `u` undoes the last answer through `dropRule` and the same check. Where that
  * check refuses (inside a Claude Code session), the answer keys do nothing and
  * the card says why.
  */
@@ -117,11 +118,15 @@ export function paneHelp(): string {
     `\n` +
     rows.map(([f, h]) => `  ${f.padEnd(w)}  ${h}\n`).join("") +
     `\n` +
-    `Keys: j/k or up/down move, tab and shift-tab switch section, enter shows\n` +
-    `the selected row in full (esc hides it), r reloads now, q or Ctrl-C quits.\n` +
+    `Keys: j/k or up/down move, tab and shift-tab switch section, i shows the\n` +
+    `selected row in full (esc hides it), r reloads now, q or Ctrl-C quits.\n` +
     `Open questions show as cards, one ticket's questions to a card. Left/right\n` +
     `(or h/l) flip cards; y allows and n denies everything on the card at once,\n` +
-    `or press 1-9 first to answer one line alone. u undoes the last answer.\n`
+    `or press 1-9 first to answer one line alone. u undoes the last answer.\n` +
+    `Enter answers in your own words instead: what you type is the sentence an\n` +
+    `agent reads when the rule refuses it. Start with yes, ok, sure, fine, allow\n` +
+    `or go ahead to allow; no, nope, deny, don't, never, stop, use or instead to\n` +
+    `refuse. Anything else asks once, y or n. Esc cancels and writes nothing.\n`
   );
 }
 
@@ -226,17 +231,30 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number): strin
 }
 
 /** The browse hint. The answer keys are listed on the question card itself. */
-const KEY_HINT = "j/k move · tab section · enter details · r reload · q quit";
+const KEY_HINT = "j/k move · tab section · i details · r reload · q quit";
+
+/** Above the prompt for an answer in words: which first words decide it. */
+const WORDS_HINT = "yes/ok/fine… allows · no/don't/use… refuses · anything else asks y or n";
 
 /** The prompt's line: its label, the end of the text typed so far, a cursor. */
 function promptLine(ui: PaneUi, width: number): string {
   const p = ui.prompt;
   if (!p) return "";
   const head = `${p.label}: `;
-  const tail = "█  enter saves · esc cancels";
+  const tail = "█  enter answers · esc cancels";
   const room = Math.max(1, width - head.length - tail.length);
   const text = oneLine(p.text);
   return fit(head + (text.length > room ? `…${text.slice(-(room - 1))}` : text) + tail, width);
+}
+
+/**
+ * The ask-once footer: the sentence being confirmed, in quotes (two lines at
+ * most, cut with an ellipsis), then the question.
+ */
+function confirmLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
+  const said = wrap(`Your answer: "${oneLine(ui.prompt?.text)}"`, width);
+  const shown = said.length > 2 ? [said[0], fit(`${said[1]} …`, width)] : said;
+  return [...shown, fit(`${bold("Allow or refuse? y / n")}  · esc cancels`, width)];
 }
 
 export type FrameOptions = {
@@ -258,7 +276,9 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
   const bold = (s: string) => (color ? `\x1b[1m${s}\x1b[0m` : s);
   let footer: string[];
   if (ui.mode === "prompt") {
-    footer = [promptLine(ui, width)];
+    footer = [...(ui.prompt?.purpose.kind === "say" ? [fit(dim(WORDS_HINT), width)] : []), promptLine(ui, width)];
+  } else if (ui.mode === "confirm") {
+    footer = confirmLines(ui, width, bold);
   } else {
     footer = [...(opts.notice ? wrap(oneLine(opts.notice), width).slice(0, 3).map(bold) : []), fit(dim(KEY_HINT), width)];
   }

@@ -4,7 +4,9 @@
  * answerQuestion when the terminal check passes, `u` retires those rules
  * through dropRule, and nothing is written or retired when the check fails.
  * TANDEM_DECISIONS points at a temp dir, so ~/.tandem is never read, and the
- * pane state is read with no canvas code, so no server is called.
+ * pane state is read with no canvas code, so no server is called. Enter and a
+ * typed sentence answer too: the first words pick the verdict, and the
+ * sentence is the rule's `say`, word for word.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -13,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { loadRules } from "../src/decisions.js";
-import { applyAnswer, describeOutcome, describeUndo, undoAnswer } from "../src/pane/answer.js";
+import { applyAnswer, describeOutcome, describeUndo, undoAnswer, verdictOfWords } from "../src/pane/answer.js";
 import { paneGateway } from "../src/pane/index.js";
 import { initialUi, openPrompt, reduceKey, withState, type KeyResult, type PaneKey, type PaneUi } from "../src/pane/keys.js";
 import { renderPane } from "../src/pane/render.js";
@@ -161,4 +163,92 @@ test("the one-line prompt still types, deletes, cancels and submits a `use` answ
   const sent = press(typing.ui, "return");
   assert.deepEqual(sent.intent, { type: "answer", ids: ["q-cards003"], answer: { verdict: "deny", use: "Factory SDK" } });
   assert.equal(sent.ui.mode, "browse");
+});
+
+/** Enter on the card, the text typed key by key (a space is readline's "space" key), then Enter again. */
+const paneSayType = (ui: PaneUi, text: string) =>
+  press(ui, "return", ...[...text].map((ch): PaneKey => ({ name: ch === " " ? "space" : ch, sequence: ch })), "return");
+
+test("Enter and 'no, we send mail through Resend' writes a deny rule whose say is that exact text; u undoes it", async () => {
+  const { env, load } = paneCardsEnv();
+  const ui = withState(initialUi(), await load());
+  const picked = press(ui, "2").ui;
+  const open = press(picked, "return").ui;
+  assert.equal(open.mode, "prompt");
+  assert.equal(open.picked, 1, "the picked line stays marked while typing");
+
+  const typed = paneSayType(picked, "no, we send mail through Resend");
+  assert.deepEqual(typed.intent, {
+    type: "answer",
+    ids: ["q-cards002"],
+    answer: { verdict: "deny", say: "no, we send mail through Resend" },
+  });
+  assert.equal(typed.ui.mode, "browse");
+  assert.ok(typed.intent?.type === "answer");
+  const out = applyAnswer(typed.intent.ids, typed.intent.answer, { check: ok, env, by: "owner" });
+  const [rule] = loadRules(env).rules;
+  assert.deepEqual([rule.id, rule.verdict, rule.say, rule.match.env], ["deny-aws-session-token", "deny", "no, we send mail through Resend", ["AWS_SESSION_TOKEN"]]);
+  assert.equal(describeOutcome(out), `Denied AWS_SESSION_TOKEN in notes-23: "no, we send mail through Resend". u undoes it.`);
+
+  assert.deepEqual(press(typed.ui, "u").intent, { type: "undo" });
+  undoAnswer(out, { check: ok, env });
+  assert.deepEqual(loadRules(env).rules, []);
+});
+
+test("'yeah fine for the demo' allows every line on the card, each rule saying it", async () => {
+  const { env, load } = paneCardsEnv();
+  const { intent } = paneSayType(withState(initialUi(), await load()), "yeah fine for the demo");
+  assert.ok(intent?.type === "answer");
+  assert.deepEqual(intent.answer, { verdict: "allow", say: "yeah fine for the demo" });
+  applyAnswer(intent.ids, intent.answer, { check: ok, env });
+  assert.deepEqual(loadRules(env).rules.map((r) => [r.verdict, r.say]), [
+    ["allow", "yeah fine for the demo"],
+    ["allow", "yeah fine for the demo"],
+  ]);
+});
+
+test("'only on the billing page' writes nothing until y or n; Esc writes nothing; Enter opens nothing with nothing to answer", async () => {
+  const { env, load } = paneCardsEnv();
+  const ui = withState(initialUi(), await load());
+  const asked = paneSayType(ui, "only on the billing page");
+  assert.equal(asked.intent, undefined);
+  assert.equal(asked.ui.mode, "confirm");
+  assert.equal(asked.ui.prompt?.text, "only on the billing page", "the text is kept for the question");
+  assert.equal(press(asked.ui, "return").intent, undefined, "only y or n answers it");
+
+  assert.deepEqual(press(asked.ui, "y").intent, {
+    type: "answer",
+    ids: ["q-cards001", "q-cards002"],
+    answer: { verdict: "allow", say: "only on the billing page" },
+  });
+  assert.deepEqual((press(asked.ui, "n").intent as { answer?: unknown })?.answer, { verdict: "deny", say: "only on the billing page" });
+
+  for (const escaped of [press(asked.ui, "escape"), press(ui, "return", "n", "o", "escape")]) {
+    assert.equal(escaped.intent, undefined);
+    assert.equal(escaped.ui.mode, "browse");
+    assert.equal(escaped.ui.prompt, undefined);
+  }
+  assert.equal(fs.existsSync(env.TANDEM_DECISIONS), false, "no rules file: nothing was written");
+
+  assert.equal(press(ui, "return", "return").ui.mode, "prompt", "an empty line submits nothing");
+  assert.equal(press({ ...ui, answerBlocked: "stdin is not a terminal" }, "return").ui.mode, "browse", "answering off: no prompt");
+  assert.equal(press(initialUi(), "return").ui.mode, "browse", "no card: no prompt");
+});
+
+test("the word list decides on whole first words only", () => {
+  const cases: [string, "allow" | "deny" | undefined][] = [
+    ["no, we send mail through Resend", "deny"],
+    ["Nope.", "deny"],
+    ["  don't  ", "deny"],
+    ["Do not add it", "deny"],
+    ["use the Factory SDK", "deny"],
+    ["Instead: Postmark", "deny"],
+    ["OK", "allow"],
+    ["go ahead", "allow"],
+    ["notify me first", undefined],
+    ["yesterday's key, fine", undefined],
+    ["go home", undefined],
+    ["only on the billing page", undefined],
+  ];
+  for (const [text, verdict] of cases) assert.equal(verdictOfWords(text), verdict, text);
 });

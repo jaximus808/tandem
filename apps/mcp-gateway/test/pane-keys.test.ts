@@ -48,8 +48,9 @@ test("tab and shift-tab switch section, wrapping, and start at the first row", (
   assert.deepEqual([next.section, next.selected], ["working", 0]);
   assert.equal(press(ui, "tab", "tab", "tab").ui.section, "waiting", "tab wraps");
   assert.equal(press(ui, { name: "tab", shift: true }).ui.section, "recent", "shift-tab goes back, wrapping");
-  assert.equal(press(ui, "return").ui.expanded, true, "enter expands the row");
-  assert.equal(press(ui, "return", "return").ui.expanded, false, "and again collapses it");
+  assert.equal(press(ui, "i").ui.expanded, true, "i expands the row");
+  assert.equal(press(ui, "i", "i").ui.expanded, false, "and again collapses it");
+  assert.equal(press(ui, "return").ui.expanded, false, "enter no longer does: it answers a card in words");
 });
 
 test("left/right and h/l flip cards, wrapping; a number picks one line; esc un-picks", () => {
