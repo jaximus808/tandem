@@ -51,6 +51,7 @@ import { applyAnswer, describeOutcome, describeUndo, undoAnswer, type AnswerOutc
 import { approveFromPane, approveQuestion, describeApproval } from "./approve.js";
 import { initialUi, reduceKey, ruleFilterOf, shownRuleRows, withState, type PaneIntent, type PaneKey, type PaneUi } from "./keys.js";
 import { fit, OUTCOME_WORD, questionCards, recentRows, renderLine, renderPane, renderRuleRowView, ruleWords, visibleWidth } from "./render.js";
+import { fromWords } from "../vcs.js";
 import { changeRule, describeRuleChange, ruleQuestion, ruleQuestionKeys } from "./rules.js";
 import { runPaneOpen, selfCommand, spawnExec } from "./open.js";
 import { createPaneFeed, fsWatch, paneSocketUrl, paneWatchTarget, runtimeSocket, withoutQuestions, type FeedWord, type SocketFactory, type WatchFactory } from "./live.js";
@@ -161,9 +162,11 @@ export function paneHelp(): string {
     `the retired ones; tab to it and the selected rule shows in full. / filters\n` +
     `the list as you type (enter keeps it, esc clears it). x retires the selected\n` +
     `rule, or brings a retired one back, after a y; any other key cancels.\n` +
-    `Open questions show as cards, one ticket's questions to a card. Left/right\n` +
-    `(or h/l) flip cards; y allows and n denies everything on the card at once,\n` +
-    `or press 1-9 first to answer one line alone. u undoes the last answer.\n` +
+    `Open questions show as cards, one ticket's questions to a card; questions\n` +
+    `from \`tandem-mcp check\` have no ticket, so one repo and branch's go on a\n` +
+    `card. Left/right (or h/l) flip cards; y allows and n denies everything on\n` +
+    `the card at once, or press 1-9 first to answer one line alone. u undoes the\n` +
+    `last answer.\n` +
     `Enter answers in your own words instead: what you type is the sentence an\n` +
     `agent reads when the rule refuses it. Start with yes, ok, sure, fine, allow\n` +
     `or go ahead to allow; no, nope, deny, don't, never, stop, use or instead to\n` +
@@ -175,11 +178,11 @@ export function paneHelp(): string {
     `the web page. Approving an epic releases its proposed tickets, except one\n` +
     `that needs its own approval. Reject is on the web page.\n` +
     `\n` +
-    `A new question, a landing one of your rules refused, or a claim gone stalled\n` +
-    `rings the bell and sends a desktop notification (OSC 9), and is marked new\n` +
-    `until you have seen it. --quiet turns the bell and notification off. In\n` +
-    `tmux the notification needs \`set -g allow-passthrough on\`; the bell works\n` +
-    `anyway.\n` +
+    `A new question, a landing or a check one of your rules refused, or a claim\n` +
+    `gone stalled rings the bell and sends a desktop notification (OSC 9), and is\n` +
+    `marked new until you have seen it. --quiet turns the bell and notification\n` +
+    `off. In tmux the notification needs \`set -g allow-passthrough on\`; the bell\n` +
+    `works anyway.\n` +
     `\n` +
     `--open is for a session-start hook. In tmux it splits the agent's pane, 38%\n` +
     `wide on the right, and keeps the focus where it was; in Ghostty (1.3 or\n` +
@@ -257,9 +260,12 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number, at?: n
     const first = card.questions[0];
     return fields(
       [
-        ["Ticket", first.ticket ? `${first.ticket.ticketId ?? first.ticket.taskId} ${first.ticket.title}` : `none (from ${first.from?.kind ?? "a check"} on ${first.branch})`],
+        // A ticket card names its ticket; a card from `tandem-mcp check` what was checked, and has no agent's account.
+        first.ticket
+          ? ["Ticket", `${first.ticket.ticketId ?? first.ticket.taskId} ${first.ticket.title}`]
+          : ["Checked", `${[...new Set(card.questions.map((q) => fromWords(q.from ?? {})))].join(", ")} (tandem-mcp check)`],
         ["Repo", `${first.repo} (${first.branch})`],
-        ["Agent", first.reason],
+        ["Agent", first.ticket ? first.reason : undefined],
         ...card.questions.flatMap((q): [string, string | undefined][] => [
           ["Question", `${q.id}  ${q.question}`],
           ["Found", `${q.about.kind} ${q.about.name} in ${q.about.file}${q.about.line ? `:${q.about.line}` : ""}`],
@@ -294,8 +300,9 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number, at?: n
   if (!row) return [fit("  Nothing selected.", width)];
   return fields(
     [
-      ["Landing", `${OUTCOME_WORD[row.outcome]}, ${row.at}`],
-      ["Ticket", row.ticketId ?? row.taskId],
+      // A landing names its ticket; a check what it compared, on which branch.
+      [row.taskId ? "Landing" : "Check", `${OUTCOME_WORD[row.outcome]}, ${row.at}`],
+      row.taskId ? ["Ticket", row.ticketId ?? row.taskId] : ["Checked", `${fromWords({ kind: row.from, range: row.range })}${row.branch ? ` on ${row.branch}` : ""}`],
       ["Repo", row.repo],
       ...row.fires.map((f): [string, string] => ["Rule", `${f.verdict} ${f.ruleId}: ${ruleWords(state.rules, f.ruleId)}`]),
     ],

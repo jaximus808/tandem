@@ -357,6 +357,25 @@ export type GateFrom = {
   range?: string;
 };
 
+/** A repo and a branch as the owner says them: "shop on main", "shop at a detached HEAD". */
+export function checkSubject(repo: string, branch: string): string {
+  const name = path.basename(repo || "") || repo || "?";
+  return branch === "HEAD" ? `${name} at a detached HEAD` : branch ? `${name} on ${branch}` : name;
+}
+
+/**
+ * What a ticketless check compared, in plain words. `long` for a question and
+ * a card: "a commit being made", "uncommitted work", "the commits in
+ * main..feature". Short, for a row or a notification where it is the thing
+ * refused: "commit", "uncommitted work", "range main..feature".
+ */
+export function fromWords(from: { kind?: GateFrom["kind"]; range?: string }, long = true): string {
+  if (from.kind === "staged") return long ? "a commit being made" : "commit";
+  if (from.kind === "worktree") return "uncommitted work";
+  if (from.kind === "range") return long ? (from.range ? `the commits in ${from.range}` : "a range of commits") : from.range ? `range ${from.range}` : "range";
+  return long ? "a check" : "check";
+}
+
 /** Who a question or a fire is about, in a few words: the ticket, else the branch. */
 export function gateSubject(x: { ticket?: { taskId?: string; ticketId?: string }; taskId?: string; ticketId?: string; branch?: string }): string {
   const ticketId = x.ticket?.ticketId ?? x.ticketId;
@@ -421,6 +440,8 @@ export type RuleFire = {
   ticketId?: string;
   branch?: string;
   from?: GateFrom["kind"];
+  /** For a `range` check: the range as given. */
+  range?: string;
 };
 
 export function firesPath(env: Env = process.env): string {
@@ -436,7 +457,7 @@ function recordFires(env: Env, d: Detection, where: FireWhere): void {
   const at = new Date().toISOString();
   const who = (): Record<string, string> =>
     "from" in where
-      ? { branch: where.from.branch, from: where.from.kind }
+      ? { branch: where.from.branch, from: where.from.kind, ...(where.from.range ? { range: where.from.range } : {}) }
       : { taskId: where.taskId, ...(where.ticketId ? { ticketId: where.ticketId } : {}) };
   const lines = [...fired].map(([ruleId, verdict]) => JSON.stringify({ at, ruleId, verdict, repo: where.repo, ...who() }));
   try {
@@ -492,7 +513,8 @@ function asksOf(d: Detection, source: GateSource, repo: string): Ask[] {
     scope = ticket.taskId;
   } else {
     const { from } = source;
-    who = `${from.branch} (${from.kind === "range" && from.range ? from.range : from.kind})`;
+    // "shop on main, uncommitted work": the subject a card heads with, and what was checked.
+    who = `${checkSubject(repo, from.branch)}, ${fromWords(from)}`;
     scope = `${repo}|${from.branch}`;
   }
   const at = (x: { file: string; line?: number }) => (x.line ? `${x.file}:${x.line}` : x.file);

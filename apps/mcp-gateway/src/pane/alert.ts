@@ -3,8 +3,9 @@
  * hear about, and the bytes that tell him while he is looking at another pane.
  *
  * Three things are an alert: an open question that was not there before (an
- * agent's landing parked with it), a rule fire with verdict `deny` that was not
- * there before (one of his rules refused a landing), and a claim that has just
+ * agent's landing or a `tandem-mcp check` parked with it), a rule fire with
+ * verdict `deny` that was not there before (one of his rules refused a landing,
+ * or a check: a commit, uncommitted work, a range), and a claim that has just
  * gone stalled. The first read of a run is none of them, and nothing the owner
  * does himself is one: answering a question only removes it from the list.
  *
@@ -13,13 +14,17 @@
  * unless `--quiet`, and keeps `PaneMarks` for the "new" marks on screen.
  * `--once` and `--line` never come here.
  */
-import { cardWants, fit, questionCards } from "./render.js";
+import { cardKey, cardWants, fit, questionCards } from "./render.js";
 import { fireKey, type PaneState, type PaneWorkingRow } from "./state.js";
-import { gateSubject, type DecisionQuestion, type RuleFire } from "../vcs.js";
+import { checkSubject, fromWords, gateSubject, type DecisionQuestion, type RuleFire } from "../vcs.js";
 
 type Env = Record<string, string | undefined>;
 
-/** One thing that happened between two reads. `ref` is the ticket ("TDM-7", else the task id's start). */
+/**
+ * One thing that happened between two reads. `ref` is the ticket ("TDM-7", else
+ * the task id's start), or for a check the repo and branch ("shop on main").
+ * `taskId` is what alerts are grouped and marked by: a card's key (cardKey).
+ */
 export type PaneAlert =
   | { kind: "question"; taskId: string; ref: string; question: DecisionQuestion }
   | { kind: "refused"; taskId: string; ref: string; fire: RuleFire }
@@ -44,13 +49,16 @@ export function alertsFor(previous: PaneState | null, next: PaneState): PaneAler
   for (const q of next.waitingOnYou.questions) {
     if (asked.has(q.id)) continue;
     // Keyed as questionCards keys its cards, so a mark finds its card.
-    const taskId = q.ticket?.taskId || q.id;
-    out.push({ kind: "question", taskId, ref: q.ticket ? refOf({ taskId, ticketId: q.ticket.ticketId }) : refOf({ branch: q.branch }), question: q });
+    const taskId = cardKey(q);
+    out.push({ kind: "question", taskId, ref: q.ticket ? refOf({ taskId: q.ticket.taskId, ticketId: q.ticket.ticketId }) : checkSubject(q.repo, q.branch), question: q });
   }
 
   const fired = new Set(previous.fires.map(fireKey));
   for (const f of next.fires) {
-    if (f.verdict === "deny" && !fired.has(fireKey(f))) out.push({ kind: "refused", taskId: f.taskId ?? `branch:${f.branch ?? ""}`, ref: refOf(f), fire: f });
+    if (f.verdict !== "deny" || fired.has(fireKey(f))) continue;
+    // A refused check: one per repo, branch and what it checked, named by the repo and branch.
+    const key = f.taskId ?? `check:${f.repo}|${f.branch ?? ""}|${f.from ?? ""}|${f.range ?? ""}`;
+    out.push({ kind: "refused", taskId: key, ref: f.taskId ? refOf(f) : checkSubject(f.repo ?? "", f.branch ?? ""), fire: f });
   }
 
   const hadBoard = !previous.offline && previous.canvas !== null;
@@ -104,8 +112,12 @@ export function notifications(alerts: PaneAlert[]): string[] {
   for (const a of alerts) if (a.kind === "refused") refused.set(a.taskId, [...(refused.get(a.taskId) ?? []), a.fire]);
   for (const fires of refused.values()) {
     const rules = [...new Set(fires.map((f) => f.ruleId))];
-    const repo = repoName(fires[0].repo ?? "");
-    lines.push(`${refOf(fires[0])} landing refused by your ${rules.length === 1 ? "rule" : "rules"} ${listJoin(rules)}${repo ? ` in ${repo}` : ""}.`);
+    const f = fires[0];
+    const repo = repoName(f.repo ?? "");
+    const by = `refused by your ${rules.length === 1 ? "rule" : "rules"} ${listJoin(rules)}`;
+    // A landing names its ticket; a check its repo and branch, and what it refused: a commit, uncommitted work, a range.
+    if (f.taskId) lines.push(`${refOf(f)} landing ${by}${repo ? ` in ${repo}` : ""}.`);
+    else lines.push(`${checkSubject(f.repo ?? "", f.branch ?? "")}: ${fromWords({ kind: f.from, range: f.range }, false)} ${by}.`);
   }
 
   for (const a of alerts) {

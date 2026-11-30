@@ -21,7 +21,7 @@ import path from "node:path";
 
 import { answerQuestion, dropRule, ruleForAnswer, type Answer } from "../decisions-cli.js";
 import { matchRules, settleFinding, type Detector, type Rule, type RuleMatch } from "../decisions.js";
-import type { DecisionQuestion } from "../vcs.js";
+import { checkSubject, type DecisionQuestion } from "../vcs.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -94,8 +94,10 @@ export type AnswerWritten = {
   name: string;
   /** The repo's folder name. */
   repo: string;
-  /** The ticket's title (else its ref), which asks again if the answer is undone. */
+  /** The ticket's title (else its ref), which asks again if the answer is undone; for a ticketless question, its repo and branch. */
   ticket: string;
+  /** Set for a question from `tandem-mcp check`: no ticket asks again, the next check does. */
+  fromCheck?: true;
   /** The rule's verdict and sentence, as the rules file now holds them. */
   verdict: Rule["verdict"];
   say: string;
@@ -141,7 +143,8 @@ export function applyAnswer(
         path: done.path,
         name: q.about.name,
         repo: path.basename(q.repo || "") || q.repo,
-        ticket: q.ticket?.title || q.ticket?.ticketId || q.ticket?.taskId || q.id,
+        ticket: q.ticket ? q.ticket.title || q.ticket.ticketId || q.ticket.taskId : checkSubject(q.repo, q.branch),
+        ...(q.ticket ? {} : { fromCheck: true as const }),
         verdict: done.rule.verdict,
         say: done.rule.say,
         scope: ruleScope(done.rule),
@@ -229,6 +232,8 @@ export type UndoOutcome = {
   failed: { ruleId: string; error: string }[];
   /** The tickets whose answer was undone: each asks again the next time it tries to land. */
   tickets: string[];
+  /** The repos and branches ("shop on main") of undone ticketless answers: the next check there asks again. */
+  checks: string[];
 };
 
 /**
@@ -238,7 +243,7 @@ export type UndoOutcome = {
  * next landing parks with a fresh question.
  */
 export function undoAnswer(last: AnswerOutcome, opts: { check: AnswerCheck; env?: Env; now?: Date }): UndoOutcome {
-  const out: UndoOutcome = { refused: opts.check(), retired: [], failed: [], tickets: [] };
+  const out: UndoOutcome = { refused: opts.check(), retired: [], failed: [], tickets: [], checks: [] };
   if (out.refused.length) return out;
   const env = opts.env ?? process.env;
   for (const ruleId of last.ruleIds) {
@@ -246,7 +251,8 @@ export function undoAnswer(last: AnswerOutcome, opts: { check: AnswerCheck; env?
       dropRule(ruleId, env, opts.now);
       out.retired.push(ruleId);
       const w = last.written.find((x) => x.ruleId === ruleId);
-      if (w && !out.tickets.includes(w.ticket)) out.tickets.push(w.ticket);
+      const list = w?.fromCheck ? out.checks : out.tickets;
+      if (w && !list.includes(w.ticket)) list.push(w.ticket);
     } catch (err) {
       out.failed.push({ ruleId, error: (err as Error).message });
     }
@@ -260,8 +266,11 @@ export function describeUndo(o: UndoOutcome): string {
   const parts: string[] = [];
   if (o.retired.length) {
     parts.push(`Undone: retired ${o.retired.length === 1 ? "rule" : "rules"} ${listJoin(o.retired)}.`);
-    const who = listJoin(o.tickets.map((t) => `"${oneLine(t)}"`)) || "The ticket";
-    parts.push(`${who} will ask again the next time ${o.tickets.length > 1 ? "they try" : "it tries"} to land.`);
+    if (o.tickets.length || !o.checks.length) {
+      const who = listJoin(o.tickets.map((t) => `"${oneLine(t)}"`)) || "The ticket";
+      parts.push(`${who} will ask again the next time ${o.tickets.length > 1 ? "they try" : "it tries"} to land.`);
+    }
+    if (o.checks.length) parts.push(`The next check in ${listJoin(o.checks.map(oneLine))} asks again.`);
   }
   for (const f of o.failed) parts.push(`${f.ruleId}: ${f.error}`);
   return parts.join(" ") || "Nothing to undo.";

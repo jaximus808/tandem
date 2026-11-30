@@ -53,7 +53,7 @@ import {
   type RuleScope,
   type Verdict,
 } from "./decisions.js";
-import { questionsPath, readFires, readQuestions, writeQuestions, type DecisionQuestion } from "./vcs.js";
+import { checkSubject, questionsPath, readFires, readQuestions, writeQuestions, type DecisionQuestion } from "./vcs.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -141,9 +141,15 @@ export function openQuestions(env: Env = process.env): DecisionQuestion[] {
 
 const repoName = (q: DecisionQuestion) => path.basename(q.repo || "") || q.repo;
 
-/** One line: id, repo, the question, what the repo already has, and what the agent said. */
+/**
+ * One line: id, repo, the question, what the repo already has, and what the
+ * agent said. A question from `tandem-mcp check` opens with its repo and branch
+ * ("shop on main, uncommitted work: ..."), where a ticket's names the ticket
+ * after the repo, so the repo is not said twice.
+ */
 export function formatQuestion(q: DecisionQuestion): string {
-  const parts = [`${q.id}  [${repoName(q)}] ${q.question}`];
+  const named = !q.ticket && q.question.startsWith(`${repoName(q)} `);
+  const parts = [named ? `${q.id}  ${q.question}` : `${q.id}  [${repoName(q)}] ${q.question}`];
   if (q.has) parts.push(`Repo already has: ${q.has.length ? q.has.join(", ") : "none"}.`);
   if (q.reason) parts.push(`Agent said: "${q.reason}"`);
   return parts.join("  ");
@@ -268,6 +274,8 @@ export function ruleForAnswer(
   let id = `${answer.use ? "use" : answer.verdict}-${slug(q.about.name)}`;
   if (taken.has(id)) id = `${id}-${q.id.replace(/^q-/, "")}`;
   const ticket = q.ticket?.ticketId ?? q.ticket?.taskId;
+  // A ticketless question (from `tandem-mcp check`): the branch it was asked on, and what was checked.
+  const where = ticket ? { ticket } : q.from ? { branch: q.branch, from: q.from.kind } : {};
 
   const scopes: RuleScope[] = [{ repos: [q.repo] }, { repos: [q.repo], paths: [q.about.file] }];
   for (const scope of scopes) {
@@ -278,7 +286,7 @@ export function ruleForAnswer(
       scope,
       match,
       example: exampleFor(q, match),
-      provenance: { ...provenance, ...(ticket ? { ticket } : {}) },
+      provenance: { ...provenance, ...where },
     };
     if (verdictFor([...rules, rule], q) === answer.verdict) return rule;
   }
@@ -402,9 +410,13 @@ export async function runDecisionsCli(args: string[], env: Env = process.env): P
     out(
       `Wrote rule ${done.rule.id} to ${done.path}:\n${JSON.stringify(ruleToJson(done.rule), null, 2)}\n\n` +
         `Closed ${[done.question.id, ...done.alsoClosed].join(", ")}. ` +
-        (answer.verdict === "allow"
-          ? `The ticket lands on its next task_complete.\n`
-          : `The next task_complete is refused with: "${done.rule.say}"\n`)
+        (done.question.ticket
+          ? answer.verdict === "allow"
+            ? `The ticket lands on its next task_complete.\n`
+            : `The next task_complete is refused with: "${done.rule.say}"\n`
+          : answer.verdict === "allow"
+            ? `The next check in ${checkSubject(done.question.repo, done.question.branch)} passes.\n`
+            : `The next check in ${checkSubject(done.question.repo, done.question.branch)} is refused with: "${done.rule.say}"\n`)
     );
     return 0;
   } catch (e) {

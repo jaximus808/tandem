@@ -22,7 +22,7 @@ From the top:
 | Problems | One `!` entry per local file that could not be read (a malformed questions or rules file, a `.mcp.json` that is not JSON), wrapped over up to 4 lines so the bad rule's id is never cut off. |
 | Waiting on you | Your open decision questions as cards (below), then the proposed epics and the proposed tickets outside a proposed epic, one row each (8 tickets at most, then `and N more`). |
 | Working | Every claimed ticket: ref, holder, minutes held, title and the newest progress line. A claim past its lease with no heartbeat is marked `stalled`. |
-| Recent | The landings your rules fired on, from the newest 20 rule fires, newest first: one row per landing (below). |
+| Recent | The landings and checks your rules fired on, from the newest 20 rule fires, newest first: one row per landing or check (below). |
 | Your rules | Every rule the gate reads, deny first, then ask, then allow, then the ones you retired (below). |
 
 When there is nothing at all it says `Nothing waiting on you, nothing in
@@ -156,15 +156,22 @@ Rule (after `x` in Your rules):
 
 ## Recent
 
-One row per landing: the fires one ticket's landing made at one moment are one
-row. Each row reads as what happened to the landing, then the ticket, the repo,
-and the rule's sentence in quotes:
+One row per landing or check: the fires one ticket's landing (or one
+`tandem-mcp check`) made at one moment are one row. Each row reads as what
+happened, then the ticket, the repo, and the rule's sentence in quotes. A check
+has no ticket: where the ticket would be, the row says what the check refused or
+asked about, and on which branch: `commit on main` (a staged check),
+`uncommitted work on main` (a working-tree check) or `range main..feature`.
 
 ```text
-  8m ago   allowed  TDM-31  notes-31  by 2 of your rules
-  40m ago  refused  TDM-29  notes-29  "Use the Factory SDK, not the Claude API."
-  1h ago   asked    TDM-27  notes-27  (gone) ask-new-host
+  2m ago   refused  commit on main            shop      "Use the Factory SDK, not the Claude API."
+  8m ago   allowed  TDM-31                    notes-31  by 2 of your rules
+  40m ago  refused  TDM-29                    notes-29  "Use the Factory SDK, not the Claude API."
+  1h ago   asked    TDM-27                    notes-27  (gone) ask-new-host
 ```
+
+Shrunk to its heading, the section counts them: `Recent  3 landings`, or
+`1 landing · 2 checks` once checks have fired.
 
 - The word is the landing's outcome, from the strongest verdict among its fires:
   `refused` (a deny rule), `asked` (an ask rule), `allowed`.
@@ -179,8 +186,8 @@ and the rule's sentence in quotes:
   and dim.
 - Below 80 columns the sentence goes on a second line, under the rest.
 
-`i` on a row lists every rule that fired on that landing, with its verdict, id
-and sentence. A row is marked `new` while any of its fires is (see Alerts).
+`i` on a row lists every rule that fired on that landing or check, with its
+verdict, id and sentence; for a check it says what was checked, on which branch. A row is marked `new` while any of its fires is (see Alerts).
 
 ## Your rules
 
@@ -241,8 +248,8 @@ list without a key, in labelled blocks:
 | Applies | Every repo, or the repos by folder name, plus any paths it is limited to (`only to`) or kept off (`never to`). |
 | Matches | Everything it catches, in plain words, one line each. |
 | Example | The line the rule was tested against, with its file. |
-| Written | Who wrote it, when, and the ticket it answered. A rule written by hand says the file does not say. |
-| Fired | How many times, when last, and the ticket it last stopped, asked about or let through. |
+| Written | Who wrote it, when, and the ticket it answered, or for an answer to a check what was checked, on which branch, in which repo (`answering a commit check on main in shop`). A rule written by hand says the file does not say. |
+| Fired | How many times, when last, and the ticket it last stopped, asked about or let through, or the check (`last stopped a commit on main in shop`). |
 | To retire | What `x` does to this rule, in words that fit it, and the command that does the same from a terminal. |
 
 What the last block says `x` will do:
@@ -309,7 +316,8 @@ at the top. No key writes then. The pane never rewrites or repairs the file.
 ## Answering a question
 
 Questions are grouped into cards, one ticket per card, in the order each ticket
-first asked. A card is built downward in blocks, each with an upper-case label:
+first asked. A question from `tandem-mcp check` has no ticket: those form one
+card per repo and branch (see Questions from a check, below). A card is built downward in blocks, each with an upper-case label:
 
 ```text
   ┌ DECISION 1 of 1  TDM-31 Welcome email
@@ -405,8 +413,59 @@ sentence. The leading yes or no stays in the sentence.
 
 `u` undoes the last answer written since the pane opened, one level: it retires
 the rules that answer wrote (as `tandem-mcp rules drop` does) and leaves the
-questions file alone. The ticket asks again the next time it tries to land.
+questions file alone. The ticket asks again the next time it tries to land; for
+a card from a check, the next check in that repo and branch asks again.
 A second `u` says there is nothing to undo.
+
+### Questions from a check
+
+`tandem-mcp check` runs the same gate over a diff with no ticket (a commit being
+made, uncommitted work, or a range of commits; see DECISIONS.md). Its questions
+are asked once per repo, branch and thing, and the open ones of one repo and one
+branch are one card. Two repos with a branch of the same name are two cards.
+The card has the same blocks, the same choices and the same keys as a ticket's,
+with three differences:
+
+- The heading names the repo and branch where a ticket card names the ticket,
+  and says what was checked where a ticket card says the repo.
+- There is no agent's reason block: a diff carries no account of the work.
+- Allow and Deny say what happens to the next check, since no ticket lands. The
+  rules they quote are the same `ruleForAnswer` rules, scoped to the repo.
+
+```text
+  ┌ DECISION 1 of 2  shop on main
+  │ uncommitted work · asked 4m ago
+  │
+  │ WHAT IS NEW  2 things
+  │   1  package  stripe             package.json:4
+  │               + "stripe": "^14.0.0",
+  │   2  secret   STRIPE_SECRET_KEY  .env.example:1
+  │               + STRIPE_SECRET_KEY=
+  │
+  │ ...
+  │
+  │ y  ALLOW
+  │   Saves 2 rules:
+  │     "Allow the dependency stripe in shop."
+  │     "Allow the env var STRIPE_SECRET_KEY in shop."
+  │   Applies in shop only, for every agent and every later
+  │   check and ticket.
+  │   ...
+  │   The next check passes: the commit goes through, or the
+  │   agent's turn can end.
+  │
+  │ n  DENY
+  │   ...
+  │   The check refuses it until stripe and STRIPE_SECRET_KEY
+  │   are taken out, and whoever runs it is shown these
+  │   sentences.
+```
+
+What was checked reads `uncommitted work`, `a commit being made (staged)` or
+`the commits in main..feature`; a card whose questions came from more than one
+kind of check names each. For a card from range checks only, Allow says the
+next check of that range passes. The rule an answer writes records the branch
+and the kind of check in its provenance where a ticket's records the ticket.
 
 ## Approving from the pane
 
@@ -439,14 +498,20 @@ It gives it a terminal command, behind the terminal check and a confirm.
 
 Each new state is compared with the one before. Three things ring:
 
-- a new open question (an agent's landing parked with it);
-- a new rule fire with verdict `deny` (one of your rules refused a landing);
+- a new open question (an agent's landing, or a `tandem-mcp check`, parked
+  with it);
+- a new rule fire with verdict `deny` (one of your rules refused a landing, or
+  a check);
 - a claim that has just gone stalled.
 
 The first read is not an alert, and nothing you do yourself is one. A new
 state with any of these rings the bell once, however many there are, and sends a
-desktop notification (OSC 9) per ticket: 3 at most, the last one counting the
-rest. Each starts `Tandem:`, has control characters removed and is cut to 120
+desktop notification (OSC 9) per ticket, or per repo and branch for a check: 3
+at most, the last one counting the rest. A check's question reads `Tandem: shop
+on main wants a new dependency and a new secret.`; a refused check names what it
+refused, never a landing: `Tandem: shop on main: commit refused by your rule
+factory-sdk.` (`uncommitted work` for a working-tree check, `range
+main..feature` for a range). Each starts `Tandem:`, has control characters removed and is cut to 120
 characters. Ghostty, iTerm2, WezTerm and kitty show OSC 9. What rang is marked
 `new` on screen until you have seen it: a key press clears the marks on rows,
 and a card's mark clears when you press a key while that card is on screen.

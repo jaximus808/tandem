@@ -58,6 +58,7 @@ does not parse is an error, never an empty rulebook.
 | `scope.paths`, `scope.except` | Path globs the rule is limited to, or never applies to. |
 | `match` | What a script looks for in added lines: `deps` (a manifest entry), `imports`, `hosts`, `env` (a variable name), `lines` (a regex), `paths` (a changed file). `commands` is accepted but not matched yet. |
 | `example` | One line the rule must catch. Checked when the rule is written. |
+| `provenance` | Optional: `by` and `at`, who wrote it and when. An answer to a ticket's question adds `ticket`; an answer to a question from `tandem-mcp check` adds `branch` and `from` (`staged`, `worktree` or `range`) instead. |
 
 Every pattern comes from what you typed. Nothing is derived from the sentence.
 
@@ -133,7 +134,7 @@ for every flag.
 | `tandem-mcp rules` | Lists the rules, with hit count and when each last fired, then (only when there are some) the retired ones under a `Retired` line, with the day each was retired. |
 | `tandem-mcp rules drop <id>` | Retires a rule. It moves to a `retired` list in the same file, whole, with the day it was retired. |
 | `tandem-mcp rules restore <id>` | Brings a retired rule back. Its newest `retired` entry moves to the end of `rules`, without the day, and the gate reads it again from the next landing. Refuses when an active rule already has that id. |
-| `tandem-mcp decisions` | Lists open questions, one line each, with the repo, what it already has, and what the agent said. |
+| `tandem-mcp decisions` | Lists open questions, one line each, with the repo, what it already has, and what the agent said. A question from `tandem-mcp check` opens with its repo and branch and what was checked where a ticket's names the ticket. |
 | `tandem-mcp decisions answer <id> allow` | Lets that one thing in, in that repo. |
 | `tandem-mcp decisions answer <id> deny` | Refuses it from now on. |
 | `tandem-mcp decisions answer <id> use <text>` | Refuses it, with your text as what to use instead. |
@@ -152,7 +153,25 @@ file, not a git repo), 64 on a usage error. Notes go to stderr and never
 change the exit code. It builds the trees in a scratch index outside the repo,
 so the index, working tree, HEAD, refs and config are not changed. Its
 questions carry `from` (the kind and branch) instead of `ticket`, and its
-fires carry `branch` and `from` instead of `taskId`.
+fires carry `branch` and `from` (and `range`, for a range) instead of
+`taskId`.
+
+Such a question reads with its repo and branch where a ticket question names
+the ticket:
+
+```text
+q-4deb39bb  shop on main, uncommitted work: new dependency stripe in package.json (package.json:4). Allow it?
+```
+
+`a commit being made` for a staged check, `the commits in main..feature` for a
+range. `tandem-mcp decisions answer <id> ...` answers it exactly as it answers a
+ticket's: the rule is scoped to the repo, and its provenance records the branch
+and the kind of check where a ticket's records the ticket. After an allow the
+next check there passes; after a deny the next check is refused with your
+sentence. As for any answer, every other open question about the same thing in
+the same repo that the new rule settles the same way is closed with it: the same
+thing asked from another branch, or by a ticket, in that repo. The pane shows
+these questions as one card per repo and branch (PANE.md).
 
 `rule` saves only if its own patterns catch the example, and only after it
 replays the rule over the repo's last 300 non-merge commits, prints how many it

@@ -13,8 +13,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { runCheckCli } from "../src/check-cli.js";
-import { answerQuestion, formatQuestion } from "../src/decisions-cli.js";
-import { questionCards, recentRows } from "../src/pane/render.js";
+import { answerQuestion, formatQuestion, listText } from "../src/decisions-cli.js";
+import { loadRules } from "../src/decisions.js";
+import { applyAnswer, describeOutcome, describeUndo, undoAnswer } from "../src/pane/answer.js";
+import { questionCards, recentRows, renderPane } from "../src/pane/render.js";
+import type { PaneState } from "../src/pane/state.js";
 import { firesPath, questionsPath, readFires, readQuestions, writeQuestions, type DecisionQuestion } from "../src/vcs.js";
 
 const PKG_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -104,7 +107,7 @@ test("an unknown staged dependency asks once, resolves when it goes, and an allo
   const second = await check(env, "--staged", "-C", cwd);
   assert.equal(first.code, 2);
   assert.equal(second.code, 2);
-  assert.match(first.stdout, /\] main \(staged\): new dependency left-pad in package\.json/);
+  assert.match(first.stdout, /\] shop on main, a commit being made: new dependency left-pad in package\.json/);
   assert.match(first.stdout, /The owner has been asked .*tandem-mcp pane.*tandem-mcp decisions.*Run the check again/s);
   const open = readQuestions(env).questions.filter((q) => q.status === "open" && !q.ticket);
   assert.equal(open.length, 1, "asked once, however often it runs");
@@ -116,7 +119,7 @@ test("an unknown staged dependency asks once, resolves when it goes, and an allo
   assert.deepEqual(json.questions.map((q: DecisionQuestion) => q.id), [open[0].id]);
 
   // Readers of a ticketless question: no crash, no "undefined".
-  assert.equal(questionCards([open[0]])[0].ref, "main");
+  assert.equal(questionCards([open[0]])[0].ref, "shop on main");
   assert.doesNotMatch(formatQuestion(open[0]), /undefined/);
 
   // The dependency leaves the staged diff: its question is resolved, the ticket's is not.
@@ -170,7 +173,7 @@ test("--worktree sees an untracked .env.example secret and leaves the repo exact
   assert.equal(staged.code, 0, "the untracked file is not staged");
   const r = await check(env, "--worktree", "-C", cwd);
   assert.equal(r.code, 2);
-  assert.match(r.stdout, /main \(worktree\): new secret-shaped env var STRIPE_SECRET_KEY in \.env\.example/);
+  assert.match(r.stdout, /shop on main, uncommitted work: new secret-shaped env var STRIPE_SECRET_KEY in \.env\.example/);
 
   assert.deepEqual(
     { index: indexHash(), status: status(), files: listing(), head: git(cwd, "rev-parse", "HEAD") },
@@ -210,4 +213,41 @@ test("exit codes from the command: malformed rules 3, not a repo 3, unknown flag
   assert.match(usage.stderr, /unknown flag --bogus/);
   assert.equal(run("--staged", "--worktree").status, 64);
   assert.equal(fs.existsSync(firesPath(env)), false);
+});
+
+test("a check's questions: one card headed by repo and branch, listed by `decisions`, and an allow from the pane makes the next check exit 0", async () => {
+  const { cwd, env } = makeShop();
+  fs.writeFileSync(path.join(cwd, "package.json"), manifest({ react: "^18.0.0", stripe: "^14.0.0" }));
+  fs.writeFileSync(path.join(cwd, ".env.example"), "STRIPE_SECRET_KEY=\n");
+  assert.equal((await check(env, "--worktree", "-C", cwd)).code, 2);
+  const open = readQuestions(env).questions.filter((q) => q.status === "open");
+  assert.equal(open.length, 2);
+  assert.match(open[0].question, /^shop on main, uncommitted work: new dependency stripe in package\.json \(package\.json:5\)\. Allow it\?$/);
+
+  const [card, ...rest] = questionCards(open);
+  assert.equal(rest.length, 0, "one card for the repo and branch");
+  const state = {
+    canvas: null, code: null, codeSource: { kind: "none" }, offline: false, working: [], epics: [], fires: [], problems: [], readAt: new Date().toISOString(),
+    waitingOnYou: { questions: open, proposedEpics: 0, proposedTasks: 0 },
+  } as unknown as PaneState;
+  for (const width of [100, 50]) {
+    const text = renderPane(state, { width, color: false }).join("\n");
+    assert.match(text, /DECISION 1 of 1 +shop on main\n {2}│ uncommitted work/);
+    assert.doesNotMatch(text, /undefined|THE AGENT'S REASON/);
+  }
+
+  const listed = listText(env);
+  assert.match(listed, new RegExp(`^${open[0].id}  shop on main, uncommitted work: new dependency stripe`, "m"));
+  assert.match(listed, /Answer one from your terminal: tandem-mcp decisions answer <id> allow \| deny \| use <what to use instead>\n$/);
+
+  const out = applyAnswer(card.questions.map((q) => q.id), { verdict: "allow" }, { check: () => [], env, by: "owner" });
+  assert.deepEqual(out.failed, []);
+  assert.match(describeOutcome(out), /^Allowed in shop only: "Allow the dependency stripe in shop\."\nAllowed in shop only: "Allow the env var STRIPE_SECRET_KEY in shop\." u undoes both\.$/);
+  const rules = loadRules(env).rules;
+  assert.deepEqual(rules.map((r) => [r.scope.repos, r.provenance?.branch, r.provenance?.from, r.provenance?.ticket]), [
+    [[cwd], "main", "worktree", undefined],
+    [[cwd], "main", "worktree", undefined],
+  ]);
+  assert.equal((await check(env, "--worktree", "-C", cwd)).code, 0, "the next check passes");
+  assert.match(describeUndo(undoAnswer(out, { check: () => [], env })), /The next check in shop on main asks again\.$/);
 });

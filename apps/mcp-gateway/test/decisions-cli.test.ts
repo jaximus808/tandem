@@ -261,3 +261,38 @@ test("rules lists the retired ones after the active ones; drop then restore give
   assert.equal(fs.readFileSync(file, "utf8"), original);
   assert.throws(() => restoreRule("allow-resend", env), /no retired rule "allow-resend"/);
 });
+
+test("a check's question: listed with its repo and branch; answering it closes the same thing asked on another branch; provenance names the branch", () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tandem-decisions-cli-check-")));
+  const repo = path.join(root, "shop");
+  const env = { ...process.env, TANDEM_DECISIONS: path.join(root, "tandem", "decisions.json") };
+  const about = { source: "detector" as const, kind: "dependency", name: "stripe", file: "package.json", line: 4, text: '"stripe": "^14.0.0",' };
+  const asked = (id: string, branch: string, kind: "staged" | "worktree") => ({
+    id,
+    key: `${repo}|${branch}|detector:dependency:stripe:`,
+    status: "open" as const,
+    question: `shop on ${branch}, ${kind === "staged" ? "a commit being made" : "uncommitted work"}: new dependency stripe in package.json (package.json:4). Allow it?`,
+    repo,
+    branch,
+    from: { kind, branch },
+    about,
+    askedAt: "2026-11-29T11:00:00Z",
+  });
+  const ticket = { ...asked("q-ticket01", "main", "staged"), key: "task-9|x", question: 'TDM-9 "Billing": new dependency stripe. Allow it?', from: undefined, ticket: { taskId: "task-9", ticketId: "TDM-9", title: "Billing" } };
+  writeQuestions({ questions: [asked("q-main0001", "main", "staged"), asked("q-feat0001", "feature", "worktree"), ticket] }, env);
+
+  const listed = listText(env);
+  assert.match(listed, /^q-main0001  shop on main, a commit being made: new dependency stripe in package\.json \(package\.json:4\)\. Allow it\?$/m);
+  assert.match(listed, /^q-ticket01  \[shop\] TDM-9 "Billing"/m, "a ticket question still names its repo in brackets");
+
+  const done = answerQuestion("q-main0001", { verdict: "allow" }, env, { by: "owner", now: new Date("2026-11-29T12:00:00Z") });
+  assert.deepEqual(done.rule.provenance, { by: "owner", at: "2026-11-29", branch: "main", from: "staged" });
+  assert.deepEqual(done.alsoClosed.sort(), ["q-feat0001", "q-ticket01"], "the rule is scoped to the repo, so every branch's question about stripe there is settled");
+  assert.deepEqual(readQuestions(env).questions.map((q) => q.status), ["answered", "answered", "answered"]);
+  // Read back through the strict validator: the new fields survive, a bad one is refused.
+  assert.deepEqual(loadRules(env).rules[0].provenance, done.rule.provenance);
+  const bad = JSON.parse(fs.readFileSync(env.TANDEM_DECISIONS, "utf8"));
+  bad.rules[0].provenance.from = "elsewhere";
+  fs.writeFileSync(env.TANDEM_DECISIONS, JSON.stringify(bad));
+  assert.throws(() => loadRules(env), /"provenance\.from" must be staged, worktree or range/);
+});

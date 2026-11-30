@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import type { Rule } from "../src/decisions.js";
 import { renderFrame } from "../src/pane/index.js";
 import { initialUi, reduceKey, withState } from "../src/pane/keys.js";
-import { firstSentence, renderLine, renderPane } from "../src/pane/render.js";
+import { firstSentence, questionCards, renderLine, renderPane, renderRuleView } from "../src/pane/render.js";
 import { paneRulesOf, type PaneState, type PaneWorkingRow } from "../src/pane/state.js";
 import type { DecisionQuestion, RuleFire } from "../src/vcs.js";
 
@@ -382,4 +382,87 @@ test("without the focus, Your rules is its heading and the first three rows; i o
   assert.match(frame, /by owner on 2026-11-28 \(1d ago\), answering TDM-2/);
   assert.match(frame, /1 time, last 40m ago \(2026-11-29\)\n.*last stopped TDM-29 in notes-23/);
   assert.match(frame, /tandem-mcp rules drop deny-token/);
+});
+
+// ── questions from `tandem-mcp check`: no ticket ──
+
+/** Two questions `tandem-mcp check --worktree` parked in shop on main: the package stripe and the secret STRIPE_SECRET_KEY. */
+function paneRenderCheckQuestions(repo = "/Users/owner/work/shop", branch = "main"): DecisionQuestion[] {
+  const q = (id: string, about: DecisionQuestion["about"]): DecisionQuestion => ({
+    id,
+    key: `${repo}|${branch}|detector:${about.kind}:${about.name}:`,
+    status: "open",
+    question: `shop on ${branch}, uncommitted work: ${about.name}. Allow it?`,
+    repo,
+    branch,
+    from: { kind: "worktree", branch },
+    has: [],
+    about,
+    askedAt: "2026-11-29T11:56:00Z",
+  });
+  return [
+    q("q-stripe01", { source: "detector", kind: "dependency", name: "stripe", file: "package.json", line: 4, text: '"stripe": "^14.0.0",' }),
+    q("q-stkey001", { source: "detector", kind: "env", name: "STRIPE_SECRET_KEY", file: ".env.example", line: 1, text: "STRIPE_SECRET_KEY=" }),
+  ];
+}
+
+for (const width of [100, 50]) {
+  test(`at width ${width}: a check's questions are one card headed by the repo and branch, with no reason block and consequences for a diff`, () => {
+    const questions = [...paneRenderCheckQuestions(), paneRenderResend().waitingOnYou.questions[0]];
+    const state = paneRenderState({ waitingOnYou: { questions, proposedEpics: 0, proposedTasks: 0 } });
+    for (const card of [0, 1]) {
+      for (const color of [false, true]) {
+        for (const l of renderPane(state, { width, card, color, now: NOW })) assert.ok(visible(l) <= width, `too wide (${visible(l)}): ${JSON.stringify(l)}`);
+      }
+    }
+    const lines = renderPane(state, { width, color: false, now: NOW });
+    const text = lines.join("\n");
+    assert.match(text, /DECISION 1 of 2 +shop on main\n {2}│ uncommitted work · asked 4m ago/);
+    const card = text.slice(0, text.indexOf("  Working"));
+    assert.doesNotMatch(card, /undefined|THE AGENT'S REASON|this ticket|ticket lands|TDM-|\bnone\b(?! yet)/i, "no empty or missing ticket text, no reason block");
+    assert.match(text, /package +stripe/);
+    const allow = paneRenderBlock(lines, /│ y {2}ALLOW$/);
+    const deny = paneRenderBlock(lines, /│ n {2}DENY$/);
+    assert.match(allow, /"Allow the dependency stripe in shop\." "Allow the env var STRIPE_SECRET_KEY in shop\."/, "the rules ruleForAnswer writes");
+    assert.match(allow, /The next check passes: the commit goes through, or the agent's turn can end\.$/);
+    assert.match(deny, /The check refuses it until stripe and STRIPE_SECRET_KEY are taken out, and whoever runs it is shown these sentences\.$/);
+
+    // The ticket card behind it is unchanged.
+    const second = renderPane(state, { width, card: 1, color: false, now: NOW }).join("\n");
+    assert.match(second, /DECISION 2 of 2 +TDM-31 Welcome email\n {2}│ in notes-31/);
+    assert.match(second.replace(/\n {2}│ +/g, " "), /This ticket lands on its next try\./);
+  });
+}
+
+test("one card per repo and branch, keyed the same on every read; the same branch name in two repos is two cards", () => {
+  const cards = questionCards([...paneRenderCheckQuestions(), ...paneRenderCheckQuestions("/Users/owner/work/notes"), ...paneRenderCheckQuestions("/Users/owner/work/shop", "feature")]);
+  assert.deepEqual(cards.map((c) => [c.ref, c.questions.length]), [["shop on main", 2], ["notes on main", 2], ["shop on feature", 2]]);
+  assert.equal(cards[0].taskId, questionCards(paneRenderCheckQuestions().reverse())[0].taskId, "the key does not depend on the order or the ids");
+});
+
+test("Recent words a refused check by what it refused, the repo and branch where a ticket would be", () => {
+  const repo = "/Users/owner/work/shop";
+  const fires: RuleFire[] = [
+    paneRenderFire("11:20", "deny-token", "deny", 29),
+    { at: "2026-11-29T11:40:00Z", ruleId: "factory-sdk", verdict: "deny", repo, branch: "main", from: "worktree" },
+    { at: "2026-11-29T11:55:00Z", ruleId: "factory-sdk", verdict: "deny", repo, branch: "main", from: "staged" },
+    { at: "2026-11-29T11:58:00Z", ruleId: "factory-sdk", verdict: "deny", repo, branch: "feature", from: "range", range: "main..feature" },
+  ];
+  const state = { ...paneRenderRules(), fires };
+  const text = renderPane(state, { width: 100, section: "recent", color: false, now: NOW }).join("\n");
+  assert.match(text, /2m ago +refused +range main\.\.feature +shop +"Use the Factory SDK, not the Claude API\."/);
+  assert.match(text, /5m ago +refused +commit on main +shop +"Use the Factory SDK/);
+  assert.match(text, /20m ago +refused +uncommitted work on main +shop +"Use the Factory SDK/);
+  assert.match(text, /40m ago +refused +TDM-29 +notes-23 +"Do not add the env var AWS_SESSION_TOKEN/);
+  assert.match(renderPane(state, { width: 100, section: "rules", color: false, now: NOW }).join("\n"), /\n {2}Recent {2}1 landing · 3 checks\n/);
+  for (const l of renderPane(state, { width: 50, section: "recent", color: false, now: NOW })) assert.ok(visible(l) <= 50, JSON.stringify(l));
+});
+
+test("a rule written answering a check names the branch and what was checked where a ticket's names the ticket", () => {
+  const rule: Rule = { ...paneRenderRule("allow-stripe", "allow", "Allow the dependency stripe in shop.", ["/Users/owner/work/shop"], { deps: ["stripe"] }, "2026-11-29"), provenance: { by: "owner", at: "2026-11-29", branch: "main", from: "staged" } };
+  const fire: RuleFire = { at: "2026-11-29T11:55:00Z", ruleId: "allow-stripe", verdict: "allow", repo: "/Users/owner/work/shop", branch: "main", from: "staged" };
+  const [pane] = paneRulesOf([rule], [fire]);
+  const view = renderRuleView(pane, { width: 62, now: Date.parse(NOW) }).join("\n").replace(/\n {2}│ +/g, " ");
+  assert.match(view, /by owner on 2026-11-29 \(12h ago\), answering a commit check on main in shop/);
+  assert.match(view, /last let through a commit on main in shop/);
 });

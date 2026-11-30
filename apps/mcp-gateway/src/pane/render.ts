@@ -13,7 +13,7 @@
 import path from "node:path";
 
 import { strongestVerdict, type Rule, type Verdict } from "../decisions.js";
-import { gateSubject, type DecisionQuestion, type RuleFire } from "../vcs.js";
+import { checkSubject, fromWords, gateSubject, type DecisionQuestion, type GateFrom, type RuleFire } from "../vcs.js";
 import type { PaneMarks } from "./alert.js";
 import { matchWords, previewAnswer, ruleScope, rulesNear, type AnswerPreview } from "./answer.js";
 import { filterRules, ruleConsequence, ruleList, type RuleRow } from "./rules.js";
@@ -212,31 +212,55 @@ function waitingCount(state: PaneState): number {
 const repoName = (q: DecisionQuestion) => path.basename(q.repo || "") || q.repo || "?";
 const ticketRef = (t: { taskId: string; ticketId?: string }) => t.ticketId ?? t.taskId.slice(0, 8);
 
-/** One ticket's open questions, answered together: what the pane shows one at a time. */
+/**
+ * One ticket's open questions, answered together: what the pane shows one at a
+ * time. A question from `tandem-mcp check` has no ticket: its card is the open
+ * questions of one repo and one branch.
+ */
 export type QuestionCard = {
+  /** The card's identity (cardKey): the task id, or for a ticketless card "check:<repo>|<branch>". */
   taskId: string;
-  /** "TDM-8", or the task id's start for a ticket without a number. */
+  /** "TDM-8", or the task id's start for a ticket without a number; ticketless: "shop on main". */
   ref: string;
+  /** The ticket's title; "" for a ticketless card. */
   title: string;
   /** The repo's folder name, not its path. */
   repo: string;
+  /** Ticketless only: the branch, and what the checks that asked compared, in the order first asked. */
+  check?: { branch: string; from: GateFrom[] };
   /** In the order the questions file holds them. */
   questions: DecisionQuestion[];
 };
 
-/** The open questions grouped by ticket, in the order each ticket first asked. */
+/**
+ * Which card a question is on: its ticket's, else its repo and branch's. The
+ * same key across reloads, so the selection and the "new" mark stay with it.
+ */
+export const cardKey = (q: DecisionQuestion): string => q.ticket?.taskId || `check:${q.repo}|${q.branch}`;
+
+/** The open questions grouped by ticket (or repo and branch), in the order each first asked. */
 export function questionCards(questions: DecisionQuestion[]): QuestionCard[] {
   const cards = new Map<string, QuestionCard>();
   for (const q of questions) {
-    const key = q.ticket?.taskId || q.id;
+    const key = cardKey(q);
     let card = cards.get(key);
     if (!card) {
-      card = { taskId: key, ref: clean(q.ticket ? ticketRef(q.ticket) : q.branch), title: clean(q.ticket?.title), repo: clean(repoName(q)), questions: [] };
+      card = q.ticket
+        ? { taskId: key, ref: clean(ticketRef(q.ticket)), title: clean(q.ticket.title), repo: clean(repoName(q)), questions: [] }
+        : { taskId: key, ref: clean(checkSubject(q.repo, q.branch)), title: "", repo: clean(repoName(q)), check: { branch: clean(q.branch), from: [] }, questions: [] };
       cards.set(key, card);
     }
+    if (card.check && q.from && !card.check.from.some((f) => f.kind === q.from!.kind && f.range === q.from!.range)) card.check.from.push(q.from);
     card.questions.push(q);
   }
   return [...cards.values()];
+}
+
+/** What the checks behind a ticketless card compared: "uncommitted work", "a commit being made (staged)". */
+function checkedWords(card: QuestionCard): string {
+  const from = card.check?.from ?? [];
+  if (!from.length) return "from a check";
+  return listJoin(from.map((f) => clean(f.kind === "staged" ? `${fromWords(f)} (staged)` : fromWords(f))));
 }
 
 /** How many loose proposed tickets get a row of their own; the rest are counted under them. */
@@ -395,9 +419,12 @@ function choiceBlock(
   others: DecisionQuestion[],
   rules: Rule[],
   wrap: (text: string, indent: number, max?: number, style?: Style) => string[],
-  paint: Paint
+  paint: Paint,
+  card: QuestionCard
 ): string[] {
   const previews = previewAnswer(targets, { verdict }, rules);
+  // A ticketless card: no ticket lands or is refused, the next check passes or is refused.
+  const check = card.check;
   const saved = previews.filter((p): p is AnswerPreview & { rule: Rule } => !!p.rule);
   const stuck = previews.filter((p) => !p.rule).map((p) => clean(p.question.about.name));
   const out: string[] = [];
@@ -419,20 +446,29 @@ function choiceBlock(
     scopes.size === 1
       ? where([...scopes.keys()][0])
       : listJoin([...scopes].map(([s, names]) => `${where(s)} (${listJoin(names)})`));
-  out.push(...wrap(`${paint("dim", "Applies")} ${applies}, for every agent and every later ticket.`, 2));
+  out.push(...wrap(`${paint("dim", "Applies")} ${applies}, for every agent and every later ${check ? "check and ticket" : "ticket"}.`, 2));
 
   const names = saved.map((p) => clean(p.question.about.name));
+  // Only range checks: no commit and no turn waits on it, the range is checked again.
+  const rangesOnly = !!check?.from.length && check.from.every((f) => f.kind === "range");
+  const nextCheck = rangesOnly
+    ? `The next check of ${listJoin(check!.from.map((f) => clean(f.range ?? "the range")))} passes.`
+    : "The next check passes: the commit goes through, or the agent's turn can end.";
   if (verdict === "allow") {
     out.push(...wrap(`${paint("dim", "Matches")} ${saved.flatMap((p) => matchWords(p.rule.match)).map(clean).join("; ")}.`, 2));
     if (stuck.length) out.push(...wrap(outranked(stuck), 2));
     else if (others.length) {
       const rest = others.map((q) => clean(q.about.name));
-      out.push(...wrap(`${listJoin(rest)} still ${rest.length === 1 ? "waits" : "wait"} on you; this ticket lands once ${rest.length === 1 ? "it is" : "they are"} answered.`, 2));
-    } else out.push(...wrap("This ticket lands on its next try.", 2));
+      const then = check ? "the next check passes" : "this ticket lands";
+      out.push(...wrap(`${listJoin(rest)} still ${rest.length === 1 ? "waits" : "wait"} on you; ${then} once ${rest.length === 1 ? "it is" : "they are"} answered.`, 2));
+    } else out.push(...wrap(check ? nextCheck : "This ticket lands on its next try.", 2));
   } else {
+    const sentence = saved.length === 1 ? "this sentence" : "these sentences";
     out.push(
       ...wrap(
-        `This ticket is refused until the agent takes ${listJoin(names)} out, and the agent is shown ${saved.length === 1 ? "this sentence" : "these sentences"}.`,
+        check
+          ? `The check refuses it until ${listJoin(names)} ${names.length === 1 ? "is" : "are"} taken out, and whoever runs it is shown ${sentence}.`
+          : `This ticket is refused until the agent takes ${listJoin(names)} out, and the agent is shown ${sentence}.`,
         2
       )
     );
@@ -473,9 +509,16 @@ export function renderCard(cards: QuestionCard[], opts: CardOptions): string[] {
   const news = [fresh.has(card.taskId) ? paint("magenta", "new") : "", behind ? paint("magenta", `+${behind} new`) : ""].filter(Boolean);
   const asked = card.questions.map((q) => q.askedAt).sort()[0];
   const age = opts.now !== undefined && asked ? ago(asked, opts.now) : "";
+  const waited = age && age !== "?" ? paint("dim", ` · asked ${age}`) : "";
+  // A ticket card: the ticket, then its repo. A ticketless card: the repo and branch, then what was checked.
+  const subject = card.check
+    ? card.check.branch === "HEAD" || !card.check.branch
+      ? paint("bold", card.ref)
+      : `${paint("repo", card.repo)} on ${paint("bold", card.check.branch)}`
+    : `${paint("bold", card.ref)}${card.title ? ` ${card.title}` : ""}`;
   blocks.push([
-    `${paint("bold", "DECISION")} ${paint("cyan", `${at + 1} of ${cards.length}`)}  ${news.map((n) => `${n}  `).join("")}${paint("bold", card.ref)}${card.title ? ` ${card.title}` : ""}`,
-    `in ${paint("repo", card.repo)}${age && age !== "?" ? paint("dim", ` · asked ${age}`) : ""}`,
+    `${paint("bold", "DECISION")} ${paint("cyan", `${at + 1} of ${cards.length}`)}  ${news.map((n) => `${n}  `).join("")}${subject}`,
+    card.check ? `${checkedWords(card)}${waited}` : `in ${paint("repo", card.repo)}${waited}`,
   ]);
 
   // 2. What is new: kind, name and file:line in aligned columns, the added line under each.
@@ -504,8 +547,8 @@ export function renderCard(cards: QuestionCard[], opts: CardOptions): string[] {
   });
   blocks.push(what);
 
-  // 3. The agent's reason: all of it, or its first sentence on a short screen.
-  const rawReason = card.questions.find((q) => clean(q.reason))?.reason;
+  // 3. The agent's reason: all of it, or its first sentence on a short screen. A diff from a check has none: no block.
+  const rawReason = card.check ? undefined : card.questions.find((q) => clean(q.reason))?.reason;
   if (rawReason && level < 4) {
     const reason = level < 3 ? wholeReason(rawReason) : firstSentence(rawReason);
     blocks.push([label("THE AGENT'S REASON"), ...wrap(reason, 2, level < 3 ? 10 : 3)]);
@@ -559,8 +602,8 @@ export function renderCard(cards: QuestionCard[], opts: CardOptions): string[] {
   } else if (opts.rulesError) {
     blocks.push(wrap(`No answer can be saved: the rules file cannot be read. ${clean(opts.rulesError)}`, 0, 4, "yellow"));
   } else {
-    blocks.push([`${key("y")}${label("ALLOW", "allow")}${only}`, ...choiceBlock("allow", targets, others, rules, wrap, paint)]);
-    blocks.push([`${key("n")}${label("DENY", "deny")}${only}`, ...choiceBlock("deny", targets, others, rules, wrap, paint)]);
+    blocks.push([`${key("y")}${label("ALLOW", "allow")}${only}`, ...choiceBlock("allow", targets, others, rules, wrap, paint, card)]);
+    blocks.push([`${key("n")}${label("DENY", "deny")}${only}`, ...choiceBlock("deny", targets, others, rules, wrap, paint, card)]);
     blocks.push([`${key("enter")}${label("YOUR WORDS", "bold")}`, ...wrap("What you type becomes the rule's sentence, word for word.", 2)]);
   }
 
@@ -718,6 +761,9 @@ export type RecentRow = {
   taskId?: string;
   ticketId?: string;
   branch?: string;
+  /** A ticketless check's: what it compared, and the range for a range check. */
+  from?: GateFrom["kind"];
+  range?: string;
   repo: string;
   /** What happened to the landing: the strongest verdict among its fires (deny refused it, ask parked it). */
   outcome: Verdict;
@@ -736,9 +782,11 @@ export const OUTCOME_WORD: Record<Verdict, string> = { deny: "refused", ask: "as
  */
 export function recentRows(fires: RuleFire[]): RecentRow[] {
   const groups: RuleFire[][] = [];
+  const same = (a: RuleFire, b: RuleFire) =>
+    a.at === b.at && a.taskId === b.taskId && (a.taskId ? true : a.branch === b.branch && a.repo === b.repo && a.from === b.from && a.range === b.range);
   for (const f of fires) {
     const last = groups.at(-1);
-    if (last && last[0].taskId === f.taskId && last[0].branch === f.branch && last[0].at === f.at) last.push(f);
+    if (last && same(last[0], f)) last.push(f);
     else groups.push([f]);
   }
   return groups
@@ -751,6 +799,8 @@ export function recentRows(fires: RuleFire[]): RecentRow[] {
         ...(g[0].taskId ? { taskId: g[0].taskId } : {}),
         ...(g[0].ticketId ? { ticketId: g[0].ticketId } : {}),
         ...(g[0].branch && !g[0].taskId ? { branch: g[0].branch } : {}),
+        ...(g[0].from && !g[0].taskId ? { from: g[0].from } : {}),
+        ...(g[0].range && !g[0].taskId ? { range: g[0].range } : {}),
         repo: g[0].repo,
         outcome,
         deciding: ids((f) => f.verdict === outcome),
@@ -758,6 +808,24 @@ export function recentRows(fires: RuleFire[]): RecentRow[] {
       };
     })
     .reverse();
+}
+
+/**
+ * What a row or a fire is about, where a ticket ref goes: the ticket, else
+ * what the check refused or asked about and on which branch ("commit on main",
+ * "uncommitted work on main", "range main..feature").
+ */
+export function fireSubject(x: { taskId?: string; ticketId?: string; branch?: string; from?: GateFrom["kind"]; range?: string }): string {
+  if (x.taskId || x.ticketId) return gateSubject(x);
+  const what = fromWords({ kind: x.from, range: x.range }, false);
+  return x.from === "range" && x.range ? what : x.branch ? `${what} on ${x.branch}` : what;
+}
+
+/** What Recent counts: "3 landings", "2 checks", "1 landing · 2 checks". */
+function recentCount(rows: RecentRow[]): string {
+  const checks = rows.filter((r) => !r.taskId).length;
+  const landings = rows.length - checks;
+  return [landings ? plural(landings, "landing") : "", checks ? plural(checks, "check") : ""].filter(Boolean).join(" · ");
 }
 
 /** What the pane knows of a rule id: its sentence while active, its sentence or nothing once retired, nothing once gone. */
@@ -809,8 +877,7 @@ const outcomeStyle = (v: Verdict): Style => (v === "deny" ? "deny" : v === "ask"
 
 /** The heading line of Recent, alone: what a section without the focus shrinks to. */
 function recentHeading(state: PaneState, opts: RenderOptions, paint: Paint): string {
-  const n = recentRows(state.fires).length;
-  return fit(heading("Recent", n ? plural(n, "landing") : "", opts.section === "recent", paint), opts.width);
+  return fit(heading("Recent", recentCount(recentRows(state.fires)), opts.section === "recent", paint), opts.width);
 }
 
 function recentSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLines: number): string[] {
@@ -830,7 +897,7 @@ function recentSection(state: PaneState, opts: RenderOptions, paint: Paint, maxL
   const selected = focused ? clamp(opts.selected ?? 0, 0, rows.length - 1) : -1;
   const ages = rows.map((r) => ago(r.at, now));
   const ageWidth = Math.max(0, ...ages.map((a) => a.length));
-  const refs = rows.map((r) => clean(gateSubject(r)));
+  const refs = rows.map((r) => clean(fireSubject(r)));
   const refWidth = Math.max(0, ...refs.map(visibleWidth));
   const repos = rows.map((r) => (r.repo ? clean(path.basename(r.repo)) : ""));
   const repoWidth = Math.min(16, Math.max(0, ...repos.map(visibleWidth)));
@@ -971,6 +1038,17 @@ const dayAgo = (at: string, now?: number) => {
   return age === "?" ? clean(day(at)) : `${clean(day(at))} (${age})`;
 };
 
+/** What answer wrote the rule: ", answering TDM-8", or ", answering a commit check on main in shop"; "" when unknown. */
+function writtenFor(rule: PaneRule, paint: Paint): string {
+  const p = rule.provenance;
+  if (!p) return "";
+  if (p.ticket) return `, answering ${paint("bold", clean(p.ticket))}`;
+  if (!p.branch) return "";
+  const what = p.from === "staged" ? "a commit check" : p.from === "worktree" ? "an uncommitted-work check" : p.from === "range" ? "a range check" : "a check";
+  const repo = rule.repos.length === 1 ? ` in ${paint("repo", clean(rule.repos[0]))}` : "";
+  return `, answering ${what} on ${paint("bold", clean(p.branch))}${repo}`;
+}
+
 /**
  * The last block of the rule view: what `x` does to this rule, before he
  * presses it. Retire an active rule (and what then happens to what it
@@ -1044,7 +1122,7 @@ export function renderRuleView(rule: PaneRule, opts: RuleViewOptions): string[] 
   const now = opts.now;
   blocks.push([
     label("WRITTEN"),
-    ...wrap(p ? `by ${clean(p.by)} on ${dayAgo(p.at, now)}${p.ticket ? `, answering ${paint("bold", clean(p.ticket))}` : ""}` : "by hand: the file does not say who or when", 2),
+    ...wrap(p ? `by ${clean(p.by)} on ${dayAgo(p.at, now)}${writtenFor(rule, paint)}` : "by hand: the file does not say who or when", 2),
   ]);
 
   const lastWhen = (at: string) => {
@@ -1056,7 +1134,7 @@ export function renderRuleView(rule: PaneRule, opts: RuleViewOptions): string[] 
     ? ["never yet"]
     : [
         `${plural(rule.hits, "time")}, last ${lastWhen(f.at)}`,
-        `last ${FIRE_DONE[f.verdict]} ${paint("bold", clean(gateSubject(f)))}${f.repo ? ` in ${paint("repo", clean(path.basename(f.repo)))}` : ""}`,
+        `last ${FIRE_DONE[f.verdict]} ${f.taskId ? "" : f.from === "worktree" ? "" : f.from === "range" ? "the " : "a "}${paint("bold", clean(fireSubject(f)))}${f.repo ? ` in ${paint("repo", clean(path.basename(f.repo)))}` : ""}`,
       ];
   blocks.push([label("FIRED"), ...fired.flatMap((t) => wrap(t, 2))]);
 

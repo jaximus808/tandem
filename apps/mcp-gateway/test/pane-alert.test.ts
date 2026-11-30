@@ -188,3 +188,31 @@ test("new things are marked on screen: a card until it has been on screen, rows 
   assert.match(seen, /2 of 2 +TDM-9/);
   assert.doesNotMatch(seen, /\+\d+ new|\bnew +(stalled|refused)/);
 });
+
+test("a check's new question rings with its repo and branch; a refused check says what it refused, never a landing; the mark finds its card", () => {
+  const checkQ = (id: string, kind: string, name: string): DecisionQuestion => ({
+    ...paneAlertQuestion(id, "x", "x", kind, name),
+    ticket: undefined,
+    branch: "main",
+    from: { kind: "worktree", branch: "main" },
+    question: `shop on main, uncommitted work: new ${kind} ${name}. Allow it?`,
+  });
+  const qs = [checkQ("q-chk00001", "dependency", "stripe"), checkQ("q-chk00002", "env", "STRIPE_SECRET_KEY")];
+  const asked = alertsFor(paneAlertState(), paneAlertState({}, qs));
+  assert.deepEqual(notifications(asked), ["Tandem: shop on main wants a new dependency and a new secret."]);
+  const marks = markAlerts(NO_MARKS, asked);
+  assert.match(renderPane(paneAlertState({}, qs), { width: 80, fresh: marks, now: NOW }).join("\n"), /DECISION 1 of 1 {2}new {2}shop on main/);
+
+  const fire = (minute: number, from: RuleFire["from"], range?: string): RuleFire => ({
+    at: `2026-11-29T11:${minute}:00Z`, ruleId: "factory-sdk", verdict: "deny", repo: "/Users/owner/work/shop", branch: "main", from, ...(range ? { range } : {}),
+  });
+  const fires = [fire(50, "staged"), fire(51, "worktree"), fire(52, "range", "main..feature"), paneAlertFire(53, "factory-sdk", "deny")];
+  const lines = notifications(alertsFor(paneAlertState(), paneAlertState({ fires })));
+  assert.deepEqual(lines, [
+    "Tandem: shop on main: commit refused by your rule factory-sdk.",
+    "Tandem: shop on main: uncommitted work refused by your rule factory-sdk.",
+    "Tandem: 2 more things need you.",
+  ]);
+  assert.deepEqual(notifications(alertsFor(paneAlertState(), paneAlertState({ fires: [fires[2]] }))), ["Tandem: shop on main: range main..feature refused by your rule factory-sdk."]);
+  assert.deepEqual(notifications(alertsFor(paneAlertState(), paneAlertState({ fires: [fires[3]] }))), ["Tandem: TDM-3 landing refused by your rule factory-sdk in shop."]);
+});

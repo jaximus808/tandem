@@ -64,7 +64,14 @@ export type RuleScope = {
 /** The one line the rule must catch. `file` matters for deps (a manifest) and paths. */
 export type RuleExample = { file?: string; text: string };
 
-export type Provenance = { by: string; at: string; ticket?: string };
+/**
+ * Who wrote a rule and when. An answer to a ticket's question names the
+ * `ticket`; an answer to a question from `tandem-mcp check` names the `branch`
+ * it was asked on and `from`, what that check compared, instead.
+ */
+export type Provenance = { by: string; at: string; ticket?: string; branch?: string; from?: "staged" | "worktree" | "range" };
+
+const PROVENANCE_FROM: readonly string[] = ["staged", "worktree", "range"];
 
 export type Rule = {
   id: string;
@@ -223,7 +230,15 @@ export function parseRules(text: string, file = "decisions.json"): Rule[] {
       if (!isObject(p) || !nonEmpty(p.by) || !nonEmpty(p.at)) bad(`"provenance" needs "by" and "at"`);
       const pv = p as Record<string, unknown>;
       if (pv.ticket !== undefined && !nonEmpty(pv.ticket)) bad(`"provenance.ticket" must be a string`);
-      provenance = { by: pv.by as string, at: pv.at as string, ...(pv.ticket ? { ticket: pv.ticket as string } : {}) };
+      if (pv.branch !== undefined && !nonEmpty(pv.branch)) bad(`"provenance.branch" must be a string`);
+      if (pv.from !== undefined && !PROVENANCE_FROM.includes(pv.from as string)) bad(`"provenance.from" must be staged, worktree or range`);
+      provenance = {
+        by: pv.by as string,
+        at: pv.at as string,
+        ...(pv.ticket ? { ticket: pv.ticket as string } : {}),
+        ...(pv.branch ? { branch: pv.branch as string } : {}),
+        ...(pv.from ? { from: pv.from as Provenance["from"] } : {}),
+      };
     }
 
     return {
