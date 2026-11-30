@@ -34,11 +34,37 @@
  * epic or ticket row of the waiting section. It asks first (`approve` mode):
  * `y` sends the `approve` intent, which the screen carries out through
  * pane/approve.ts; any other key cancels. Lowercase `a` is unbound.
+ *
+ * "Board" is the second section: every epic and its tickets. j and k move over
+ * epic headings and ticket rows as one list, the selection held by the row's
+ * key (`boardKey`) so it stays on the same epic or ticket when the board
+ * changes. `i` on a ticket opens it in full in place of the list (the
+ * `ticket` intent asks the screen to read it); j and k then scroll it, and Esc
+ * (or `i`) returns to the list on the same row. `i` on an epic heading folds or
+ * unfolds it (`epicAction`). `/` filters the tickets as the owner types, the
+ * same prompt as the rules filter; Esc closes an open ticket first, then clears
+ * the filter. The answer keys do nothing there: the card is not on screen.
  */
 import type { Answer } from "../decisions-cli.js";
 import { answerSentence, verdictOfWords } from "./answer.js";
 import type { ApproveTarget } from "./approve.js";
-import { approvalRows, PANE_SECTIONS, questionCards, recentRows, waitingRows, type ApprovalRow, type PaneSection } from "./render.js";
+import {
+  approvalRows,
+  boardModel,
+  boardRowKey,
+  boardRows,
+  defaultBoardKey,
+  EMPTY_BOARD,
+  PANE_SECTIONS,
+  questionCards,
+  recentRows,
+  waitingRows,
+  type ApprovalRow,
+  type BoardModel,
+  type BoardRow,
+  type BoardView,
+  type PaneSection,
+} from "./render.js";
 import { filterRules, ruleList, ruleTarget, type RuleRow, type RuleTarget } from "./rules.js";
 import type { PaneState } from "./state.js";
 
@@ -53,7 +79,7 @@ export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "rule";
 /**
  * What a submitted prompt becomes. A new use of the prompt is a new kind here and a case in `submitPrompt`.
  * `say`: the owner's answer in his own words, for the questions in `ids`.
- * `filter`: the text "Your rules" is filtered by; it filters as it is typed.
+ * `filter`: the text the focused section ("Your rules" or "Board") is filtered by; it filters as it is typed.
  */
 export type PromptPurpose = { kind: "use"; ids: string[] } | { kind: "say"; ids: string[] } | { kind: "filter" };
 
@@ -99,6 +125,18 @@ export type PaneUi = {
   ruleFilter?: string;
   /** What `rule` mode asks to do. */
   ruleChange?: RuleTarget;
+  /** The Board's epics and tickets, from the newest state (`withState`). */
+  board: BoardModel;
+  /** The Board's selected row, by `boardRowKey`; while Board has the focus, `selected` is its index. */
+  boardKey?: string;
+  /** The filter the Board is narrowed by, once Enter kept it; absent: none. */
+  boardFilter?: string;
+  /** Epics folded (true) or unfolded (false) by hand with `i`, by epic id. */
+  boardFolds: Record<string, boolean>;
+  /** The ticket opened in full on the Board, by id; absent: the list. */
+  boardOpen?: string;
+  /** How many lines the open ticket is scrolled (the screen keeps it within the view). */
+  boardScroll: number;
 };
 
 /** Something the screen must do, beyond drawing the new ui. */
@@ -111,7 +149,9 @@ export type PaneIntent =
   /** Approve this proposed epic or ticket (the owner pressed A, then y). */
   | { type: "approve"; target: ApproveTarget }
   /** Retire this rule, or bring it back (the owner pressed x, then y). */
-  | { type: "rule"; target: RuleTarget };
+  | { type: "rule"; target: RuleTarget }
+  /** Read this ticket in full: it was just opened on the Board. */
+  | { type: "ticket"; id: string };
 
 /** A key as `node:readline`'s keypress event reports it. */
 export type PaneKey = { name?: string; sequence?: string; ctrl?: boolean; meta?: boolean; shift?: boolean };
@@ -127,11 +167,14 @@ export function initialUi(opts: { answerBlocked?: string } = {}): PaneUi {
     section: "waiting",
     selected: 0,
     expanded: false,
-    rows: { waiting: 0, working: 0, recent: 0, rules: 0 },
+    rows: { waiting: 0, board: 0, working: 0, recent: 0, rules: 0 },
     cards: [],
     card: 0,
     approvals: [],
     ruleRows: [],
+    board: EMPTY_BOARD,
+    boardFolds: {},
+    boardScroll: 0,
     ...(opts.answerBlocked ? { answerBlocked: opts.answerBlocked } : {}),
   };
 }
@@ -140,6 +183,8 @@ export function initialUi(opts: { answerBlocked?: string } = {}): PaneUi {
 export function rowsOf(state: PaneState): PaneRows {
   return {
     waiting: waitingRows(state),
+    // Unfiltered, with nothing selected or folded by hand: the list as it first shows.
+    board: boardRows(boardModel(state)).length,
     working: state.working.length,
     // One row per landing, as Recent groups the fires.
     recent: recentRows(state.fires).length,
@@ -148,9 +193,74 @@ export function rowsOf(state: PaneState): PaneRows {
   };
 }
 
+/** The filter prompt is open on `section`. */
+const filtering = (ui: PaneUi, section: PaneSection) => ui.mode === "prompt" && ui.prompt?.purpose.kind === "filter" && ui.section === section;
+
 /** The filter on "Your rules" right now: the prompt's text while it is being typed, else the one kept. */
 export function ruleFilterOf(ui: PaneUi): string {
-  return ui.mode === "prompt" && ui.prompt?.purpose.kind === "filter" ? ui.prompt.text : (ui.ruleFilter ?? "");
+  return filtering(ui, "rules") ? ui.prompt!.text : (ui.ruleFilter ?? "");
+}
+
+/** The filter on the Board right now: the prompt's text while it is being typed, else the one kept. */
+export function boardFilterOf(ui: PaneUi): string {
+  return filtering(ui, "board") ? ui.prompt!.text : (ui.boardFilter ?? "");
+}
+
+/** How the Board is looked at right now: what `boardRows` and the renderer take. */
+export function boardViewOf(ui: PaneUi): BoardView {
+  const filter = boardFilterOf(ui);
+  return { ...(filter ? { filter } : {}), folds: ui.boardFolds, ...(ui.boardKey ? { selected: ui.boardKey } : {}) };
+}
+
+/** The Board's rows as they show now: what `selected` indexes there. */
+export function shownBoardRows(ui: PaneUi): BoardRow[] {
+  return boardRows(ui.board, boardViewOf(ui));
+}
+
+/** The Board's selected row; none in another section. */
+export function selectedBoardRow(ui: PaneUi): BoardRow | undefined {
+  if (ui.section !== "board" || !ui.boardKey) return undefined;
+  return shownBoardRows(ui).find((r) => boardRowKey(r) === ui.boardKey);
+}
+
+/**
+ * What the selected Board row is, as an action on it needs it: an epic or a
+ * ticket, its id, its state, its ref and title. With a ticket open: that
+ * ticket. None outside the Board.
+ */
+export type BoardTarget = { kind: "epic" | "ticket"; id: string; state: string; ref?: string; title: string };
+
+export function boardTarget(ui: PaneUi): BoardTarget | undefined {
+  if (ui.section !== "board") return undefined;
+  if (ui.boardOpen) {
+    const t = [...ui.board.epics.flatMap((e) => e.tickets), ...ui.board.loose].find((x) => x.id === ui.boardOpen);
+    return t ? { kind: "ticket", id: t.id, state: t.state, ...(t.ticketId ? { ref: t.ticketId } : {}), title: t.title } : undefined;
+  }
+  const row = selectedBoardRow(ui);
+  if (!row) return undefined;
+  if (row.kind === "epic") return { kind: "epic", id: row.id, state: row.epic.state, title: row.epic.title };
+  const t = row.ticket;
+  return { kind: "ticket", id: t.id, state: t.state, ...(t.ticketId ? { ref: t.ticketId } : {}), title: t.title };
+}
+
+/**
+ * The ui with the Board's selection made whole: `boardKey` names a row that is
+ * on screen, and while Board has the focus `selected` is its index. A key that
+ * is gone (the ticket left, or the filter hides it) moves to the row now at
+ * `near` (the old index), else to where the Board starts.
+ */
+function syncBoard(ui: PaneUi, near?: number): PaneUi {
+  const view = boardViewOf(ui);
+  let rows = boardRows(ui.board, view);
+  let key = ui.boardKey;
+  let i = key ? rows.findIndex((r) => boardRowKey(r) === key) : -1;
+  if (i < 0) {
+    key = rows.length ? (near !== undefined && key ? boardRowKey(rows[Math.max(0, Math.min(rows.length - 1, near))]) : defaultBoardKey(ui.board, view)) : undefined;
+    rows = boardRows(ui.board, { ...view, selected: key });
+    i = key ? rows.findIndex((r) => boardRowKey(r) === key) : -1;
+  }
+  const next = { ...ui, boardKey: key };
+  return ui.section === "board" ? { ...next, selected: Math.max(0, i) } : next;
 }
 
 /** The rows of "Your rules" the filter leaves, in the order the section shows them: what `selected` indexes there. */
@@ -164,7 +274,8 @@ export function selectedRuleRow(ui: PaneUi): RuleRow | undefined {
 }
 
 /** Rows the selection moves over in the focused section; in "Your rules", those the filter leaves. */
-const rowCount = (ui: PaneUi): number => (ui.section === "rules" && ruleFilterOf(ui).trim() ? shownRuleRows(ui).length : ui.rows[ui.section]);
+const rowCount = (ui: PaneUi): number =>
+  ui.section === "board" ? shownBoardRows(ui).length : ui.section === "rules" && ruleFilterOf(ui).trim() ? shownRuleRows(ui).length : (ui.rows[ui.section] ?? 0);
 
 const clampSelected = (ui: PaneUi): PaneUi => {
   const last = Math.max(0, rowCount(ui) - 1);
@@ -206,11 +317,16 @@ function keepRule(ui: PaneUi, next: PaneUi): PaneUi {
   return i >= 0 ? { ...next, selected: i } : next;
 }
 
-/** The ui after a new state: the row counts, the question cards, the approval rows and the rule rows from `state`. */
+/**
+ * The ui after a new state: the row counts, the question cards, the approval
+ * rows, the rule rows and the Board from `state`. The Board's selection stays
+ * on the same epic or ticket, else moves to the nearest row; an open ticket
+ * stays open, scrolled where it was.
+ */
 export function withState(ui: PaneUi, state: PaneState): PaneUi {
   const cards = questionCards(state.waitingOnYou.questions).map((c) => ({ taskId: c.taskId, ids: c.questions.map((q) => q.id) }));
-  const next = keepRule(ui, { ...withCards(ui, cards), approvals: approvalRows(state), ruleRows: ruleList(state.rules) });
-  return withRows(next, rowsOf(state));
+  const next = keepRule(ui, { ...withCards(ui, cards), approvals: approvalRows(state), ruleRows: ruleList(state.rules), board: boardModel(state) });
+  return syncBoard(withRows(next, rowsOf(state)), ui.section === "board" ? ui.selected : undefined);
 }
 
 /**
@@ -224,16 +340,48 @@ export function keyName(key: PaneKey): string {
   return `${mods}${key.shift && base === "tab" ? "shift-" : ""}${base}`;
 }
 
-const move = (by: number): Binding => (ui) => ({ ui: clampSelected({ ...ui, selected: ui.selected + by }) });
+/** j/k: the next or previous row; on the Board, by row key; with a ticket open, a line of its view. */
+const move = (by: number): Binding => (ui) => {
+  if (ui.section !== "board") return { ui: clampSelected({ ...ui, selected: ui.selected + by }) };
+  if (ui.boardOpen) return { ui: { ...ui, boardScroll: Math.max(0, ui.boardScroll + by) } };
+  const rows = shownBoardRows(ui);
+  const i = rows.findIndex((r) => boardRowKey(r) === ui.boardKey);
+  const to = rows[Math.max(0, Math.min(rows.length - 1, (i < 0 ? 0 : i) + by))];
+  return to ? { ui: syncBoard({ ...ui, boardKey: boardRowKey(to) }) } : { ui };
+};
 
+/** Tab and shift-tab. The Board keeps its selected row (and an open ticket) between visits. */
 const switchSection = (by: number): Binding => (ui) => {
   const i = PANE_SECTIONS.indexOf(ui.section);
   const section = PANE_SECTIONS[(i + by + PANE_SECTIONS.length) % PANE_SECTIONS.length];
-  return { ui: { ...ui, section, selected: 0 } };
+  const next = { ...ui, section, selected: 0 };
+  return { ui: section === "board" ? syncBoard(next) : next };
 };
 
 const quit: Binding = (ui) => ({ ui, intent: { type: "quit" } });
-const toggleExpanded: Binding = (ui) => ({ ui: { ...ui, expanded: !ui.expanded } });
+
+/**
+ * `i` on an epic heading: what it does lives here, in one place. For now it
+ * folds an open epic and unfolds a folded one, the selection staying on it.
+ */
+export function epicAction(ui: PaneUi, row: Extract<BoardRow, { kind: "epic" }>): KeyResult {
+  return { ui: syncBoard({ ...ui, boardFolds: { ...ui.boardFolds, [row.id]: !row.folded } }) };
+}
+
+/** Close the open ticket: back to the list, on the same row. */
+const closeTicket = (ui: PaneUi): PaneUi => ({ ...ui, boardOpen: undefined, boardScroll: 0 });
+
+/** `i` on the Board: open the selected ticket in full (and ask the screen to read it), or act on the epic heading. Again: back to the list. */
+const boardInfo: Binding = (ui) => {
+  if (ui.boardOpen) return { ui: closeTicket(ui) };
+  const row = selectedBoardRow(ui);
+  if (!row) return { ui };
+  if (row.kind === "epic") return epicAction(ui, row);
+  return { ui: { ...ui, boardOpen: row.id, boardScroll: 0 }, intent: { type: "ticket", id: row.id } };
+};
+
+/** `i`: on the Board, boardInfo; elsewhere, show the selected row in full, or hide it. */
+const toggleExpanded: Binding = (ui, key) => (ui.section === "board" ? boardInfo(ui, key) : { ui: { ...ui, expanded: !ui.expanded } });
 /**
  * Escape: un-pick the picked line and hide the details, whichever are showing.
  * When neither is, in "Your rules": clear the filter, the selection staying on
@@ -241,6 +389,9 @@ const toggleExpanded: Binding = (ui) => ({ ui: { ...ui, expanded: !ui.expanded }
  * the second brings every rule back.
  */
 const back: Binding = (ui) => {
+  // On the Board: close the open ticket, else clear the filter.
+  if (ui.section === "board" && ui.boardOpen) return { ui: closeTicket(ui) };
+  if (ui.section === "board" && ui.boardFilter) return { ui: syncBoard({ ...ui, boardFilter: undefined }) };
   if (ui.expanded || ui.picked !== undefined) return { ui: { ...ui, expanded: false, picked: undefined } };
   if (ui.section === "rules" && ui.ruleFilter) return { ui: keepRule(ui, { ...ui, ruleFilter: undefined }) };
   return { ui };
@@ -257,14 +408,15 @@ const flip = (by: number): Binding => (ui) => {
 
 /** Number key `n`: the answer keys act on line n alone; again, on the whole card. Only on a card with several lines. */
 const pick = (n: number): Binding => (ui) => {
+  if (ui.section === "board") return { ui };
   const card = ui.cards[ui.card];
   if (!card || card.ids.length < 2 || n > card.ids.length) return { ui };
   return { ui: { ...ui, picked: ui.picked === n - 1 ? undefined : n - 1 } };
 };
 
-/** The questions the answer keys act on: the picked line, else the whole card. None when answering is off here. */
+/** The questions the answer keys act on: the picked line, else the whole card. None when answering is off here, or on the Board, where no card is on screen. */
 export function answerIds(ui: PaneUi): string[] {
-  if (ui.answerBlocked) return [];
+  if (ui.answerBlocked || ui.section === "board") return [];
   const card = ui.cards[ui.card];
   if (!card) return [];
   if (ui.picked !== undefined) return card.ids[ui.picked] ? [card.ids[ui.picked]] : [];
@@ -328,11 +480,12 @@ const confirmRuleChange: Binding = (ui) =>
 /** Any other key in `rule` mode: nothing is written. */
 const cancelRuleChange: Binding = (ui) => ({ ui: endRuleChange(ui) });
 
-/** `/` in "Your rules": the prompt for the filter, holding the one kept so far. Nothing in another section. */
+/** `/` in "Your rules" or on the Board: the prompt for the filter, holding the one kept so far (an open ticket closes). Nothing in another section. */
 const openFilter: Binding = (ui) => {
-  if (ui.section !== "rules") return { ui };
-  const open = openPrompt(ui, "Filter", { kind: "filter" });
-  return { ui: { ...open, prompt: { ...open.prompt!, text: ui.ruleFilter ?? "" } } };
+  if (ui.section !== "rules" && ui.section !== "board") return { ui };
+  const from = ui.section === "board" ? closeTicket(ui) : ui;
+  const open = openPrompt(from, "Filter", { kind: "filter" });
+  return { ui: { ...open, prompt: { ...open.prompt!, text: (ui.section === "board" ? ui.boardFilter : ui.ruleFilter) ?? "" } } };
 };
 
 // ── the prompt ──
@@ -359,6 +512,7 @@ function submitPrompt(ui: PaneUi): KeyResult {
   const p = ui.prompt;
   const text = p?.text.trim() ?? "";
   // Enter keeps the filter typed so far; an empty one is no filter.
+  if (p?.purpose.kind === "filter" && ui.section === "board") return { ui: syncBoard({ ...toBrowse(ui), boardFilter: text || undefined }) };
   if (p?.purpose.kind === "filter") return { ui: { ...toBrowse(ui), ruleFilter: text || undefined } };
   if (!p || !text) return { ui };
   switch (p.purpose.kind) {
@@ -381,12 +535,16 @@ const confirmAs = (verdict: Answer["verdict"]): Binding => (ui) => {
 };
 
 /** Escape: drop the prompt (and in `confirm`, the typed text with it). Nothing is written. In the filter prompt: no filter. */
-const cancel: Binding = (ui) =>
-  ui.prompt?.purpose.kind === "filter" ? { ui: keepRule(ui, { ...toBrowse(ui), ruleFilter: undefined }) } : { ui: toBrowse(ui) };
+const cancel: Binding = (ui) => {
+  if (ui.prompt?.purpose.kind !== "filter") return { ui: toBrowse(ui) };
+  if (ui.section === "board") return { ui: syncBoard({ ...toBrowse(ui), boardFilter: undefined }) };
+  return { ui: keepRule(ui, { ...toBrowse(ui), ruleFilter: undefined }) };
+};
 
-/** The ui after the prompt's text changed: in the filter prompt, the selection kept on the same rule, else the first. */
+/** The ui after the prompt's text changed: in the filter prompt, the selection kept on the same rule (or Board row), else the first. */
 const retyped = (ui: PaneUi, next: PaneUi): PaneUi => {
   if (next.prompt?.purpose.kind !== "filter") return next;
+  if (next.section === "board") return syncBoard(next);
   const kept = keepRule(ui, { ...next, selected: -1 });
   return kept.selected < 0 ? { ...kept, selected: 0 } : kept;
 };

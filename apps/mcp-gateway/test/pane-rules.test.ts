@@ -78,7 +78,7 @@ function press(ui: PaneUi, ...keys: string[]) {
 }
 /** The ui with "Your rules" focused and the rule `id` selected. */
 function selectRule(state: PaneState, id: string): PaneUi {
-  let ui = press(withState(initialUi(), state), "tab", "tab", "tab").ui;
+  let ui = press(withState(initialUi(), state), "tab", "tab", "tab", "tab").ui;
   while (shownRuleRows(ui)[ui.selected]?.id !== id) {
     const next = press(ui, "j").ui;
     assert.notEqual(next.selected, ui.selected, `no row for ${id}`);
@@ -147,12 +147,12 @@ test("x then any other key writes nothing; with the terminal check failing neith
   assert.equal(describeRuleChange(retire), "Not retired: stdin is not a terminal.");
   assert.equal(fs.readFileSync(file, "utf8"), before, "the file is byte-identical");
   // Answering off in this process: x does not even ask.
-  assert.equal(press(withState(initialUi({ answerBlocked: "stdin is not a terminal" }), state), "tab", "tab", "tab", "x").ui.mode, "browse");
+  assert.equal(press(withState(initialUi({ answerBlocked: "stdin is not a terminal" }), state), "tab", "tab", "tab", "tab", "x").ui.mode, "browse");
 
   fs.writeFileSync(file, '{ "rules": [ { "id": "half" } ] }\n');
   const bad = paneRulesState(env);
   assert.ok(bad.rules.error);
-  assert.equal(press(withState(initialUi(), bad), "tab", "tab", "tab", "x").ui.mode, "browse", "no row, so no x");
+  assert.equal(press(withState(initialUi(), bad), "tab", "tab", "tab", "tab", "x").ui.mode, "browse", "no row, so no x");
 });
 
 test("restoreRule refuses an id an active rule already has, and leaves the file byte-identical", () => {
@@ -166,7 +166,7 @@ test("restoreRule refuses an id an active rule already has, and leaves the file 
   assert.equal(fs.readFileSync(file, "utf8"), before);
   // The pane says why instead of offering x.
   const state = paneRulesState(env);
-  const ui = press(withState(initialUi(), state), "tab", "tab", "tab").ui;
+  const ui = press(withState(initialUi(), state), "tab", "tab", "tab", "tab").ui;
   const at = shownRuleRows(ui).findIndex((r) => r.kind === "retired" && r.id === "factory-sdk");
   const view = renderPane(state, { width: 62, section: "rules", selected: at, color: false, now: NOW }).join("\n").replace(/\n {2}[│└] {3}/g, " ");
   assert.match(view, /An active rule has the id factory-sdk, so this one cannot come back until that one is retired/);
@@ -176,7 +176,7 @@ test("restoreRule refuses an id an active rule already has, and leaves the file 
 test("typing /resend leaves only the rules that mention resend, active and retired, as it is typed; Esc brings the rest back", () => {
   const { env } = paneRulesEnv();
   const state = paneRulesState(env);
-  const ui = press(withState(initialUi(), state), "tab", "tab", "tab").ui;
+  const ui = press(withState(initialUi(), state), "tab", "tab", "tab", "tab").ui;
   assert.equal(shownRuleRows(ui).length, 5);
 
   const typing = press(ui, "/", "R", "e", "s", "e", "n", "d").ui;

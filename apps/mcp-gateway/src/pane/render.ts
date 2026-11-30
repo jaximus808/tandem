@@ -17,10 +17,20 @@ import { checkSubject, fromWords, gateSubject, type DecisionQuestion, type GateF
 import type { PaneMarks } from "./alert.js";
 import { matchWords, previewAnswer, ruleScope, rulesNear, type AnswerPreview } from "./answer.js";
 import { filterRules, ruleConsequence, ruleList, type RuleRow } from "./rules.js";
-import { fireKey, type PaneRetiredRule, type PaneRule, type PaneRules, type PaneState, type PaneWorkingRow } from "./state.js";
+import {
+  fireKey,
+  type PaneRetiredRule,
+  type PaneRule,
+  type PaneRules,
+  type PaneState,
+  type PaneTicket,
+  type PaneTicketError,
+  type PaneTicketRow,
+  type PaneWorkingRow,
+} from "./state.js";
 
 /** The pane's sections, top to bottom: what `section` can focus. */
-export const PANE_SECTIONS = ["waiting", "working", "recent", "rules"] as const;
+export const PANE_SECTIONS = ["waiting", "board", "working", "recent", "rules"] as const;
 export type PaneSection = (typeof PANE_SECTIONS)[number];
 
 export type RenderOptions = {
@@ -63,6 +73,16 @@ export type RenderOptions = {
   ruleFilter?: string;
   /** The live screen's board feed, one dim word after the board name: `live` or `polling`. Absent (a snapshot): none. */
   feed?: "live" | "polling";
+  /** The Board's selection, filter, folds and open ticket, as keys.ts keeps them. Absent: the default selection, nothing open. */
+  board?: BoardRenderView;
+  /** Filled in by renderPane for the live screen: how far the open ticket can scroll at this size. */
+  layout?: PaneLayout;
+};
+
+/** What renderPane reports back about the frame it drew. */
+export type PaneLayout = {
+  /** With a ticket open on the Board: the largest scroll that still shows its last line. */
+  ticketScrollMax?: number;
 };
 
 // ── width and color ─────────────────────────────────────────────────────────
@@ -89,6 +109,9 @@ const STYLE = {
   deny: "1;31",
   /** An ask verdict where it is the thing to read: bold yellow. */
   ask: "1;33",
+  blue: "34",
+  /** An executing ticket's state word: bold cyan. */
+  executing: "1;36",
 } as const;
 type Style = keyof typeof STYLE;
 
@@ -1275,6 +1298,586 @@ function rulesSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
   return lines;
 }
 
+// ── Board ───────────────────────────────────────────────────────────────────
+
+/** The ticket states the pane knows, in the order a count lists them. Any other word the server sends follows them, as sent. */
+export const TICKET_STATES = ["proposed", "approved", "executing", "done", "rejected", "failed"] as const;
+
+/** One fixed colour per state, everywhere in the pane. A state word not listed is printed plain. */
+const STATE_STYLE: Record<string, Style> = {
+  proposed: "yellow",
+  approved: "blue",
+  executing: "executing",
+  done: "green",
+  rejected: "magenta",
+  failed: "deny",
+};
+
+/** States no one works again: an epic whose tickets are all in one of them is finished. */
+const FINISHED = new Set(["done", "rejected", "failed"]);
+
+/** `text` (default: the state word) in the state's colour. */
+function paintState(paint: Paint, state: string, text: string = state): string {
+  const style = Object.hasOwn(STATE_STYLE, state) ? STATE_STYLE[state] : undefined;
+  return style ? paint(style, text) : text;
+}
+
+/** One epic as the Board draws it. */
+export type BoardEpic = {
+  id: string;
+  title: string;
+  state: string;
+  /** Every ticket in it is finished (the rollup's `drained`, or all its tickets done, rejected or failed). */
+  drained: boolean;
+  tickets: PaneTicketRow[];
+};
+
+/** What the Board shows: the epics in board order with their tickets, then the tickets outside an epic. */
+export type BoardModel = { epics: BoardEpic[]; loose: PaneTicketRow[] };
+
+/** A Board with nothing on it: before the first read. */
+export const EMPTY_BOARD: BoardModel = Object.freeze({ epics: [], loose: [] }) as BoardModel;
+
+/** The Board of `state`. A state read before the board carried tickets has none. */
+export function boardModel(state: PaneState): BoardModel {
+  const tickets = state.tickets ?? { epics: [], loose: [] };
+  const rollup = new Map(state.epics.map((e) => [e.id, e]));
+  return {
+    epics: tickets.epics.map((e) => ({
+      id: e.id,
+      title: e.title,
+      state: e.state,
+      drained: rollup.get(e.id)?.drained === true || (e.tickets.length > 0 && e.tickets.every((t) => FINISHED.has(t.state))),
+      tickets: e.tickets,
+    })),
+    loose: tickets.loose,
+  };
+}
+
+/** How the Board is looked at: the filter, the epics folded or unfolded by hand, the selected row. */
+export type BoardView = {
+  /** Text the tickets are filtered by (ref, title, holder). Absent or empty: every ticket. */
+  filter?: string;
+  /** Epics folded (true) or unfolded (false) by hand with `i`. Wins over the default. */
+  folds?: Record<string, boolean>;
+  /** The selected row, by `boardRowKey`. */
+  selected?: string;
+};
+
+/** The Board as the live screen holds it: the view, and the ticket opened in full. */
+export type BoardRenderView = BoardView & {
+  /** The ticket opened in place of the list: its id, what reading it returned (absent: still reading), and how far it is scrolled. */
+  open?: { id: string; read?: PaneTicket | PaneTicketError; scroll?: number };
+};
+
+/** One row `j` and `k` move over: an epic heading, or a ticket. */
+export type BoardRow =
+  | { kind: "epic"; id: string; epic: BoardEpic; folded: boolean; /** Its tickets the filter leaves. */ tickets: PaneTicketRow[] }
+  | { kind: "ticket"; id: string; ticket: PaneTicketRow; /** Absent for a ticket outside an epic. */ epicId?: string };
+
+/** A row's identity across reloads: "epic:<id>" or "ticket:<id>". */
+export const boardRowKey = (r: { kind: "epic" | "ticket"; id: string }): string => `${r.kind}:${r.id}`;
+
+/** "TDM-32", or the id's start for a ticket without a number. */
+export const ticketRefOf = (t: { id: string; ticketId?: string }): string => clean(t.ticketId) || clean(t.id).slice(0, 8);
+
+/** The ticket's ref, title or holder holds `filter`, ignoring case. */
+export function ticketMatches(t: PaneTicketRow, filter: string | undefined): boolean {
+  const f = clean(filter).toLowerCase();
+  if (!f) return true;
+  return [ticketRefOf(t), clean(t.title), clean(t.holder)].some((s) => s.toLowerCase().includes(f));
+}
+
+/**
+ * The rows of the Board, top to bottom: each epic's heading, then its tickets
+ * unless it is folded, then the tickets outside an epic. A finished epic is
+ * folded unless the selection is on it or inside it; `i` folds or unfolds one
+ * by hand, which wins. With a filter, only matching tickets are listed, an epic
+ * with none is left out, and nothing is folded but by hand.
+ */
+export function boardRows(model: BoardModel, view: BoardView = {}): BoardRow[] {
+  const f = clean(view.filter);
+  const out: BoardRow[] = [];
+  for (const e of model.epics) {
+    const tickets = f ? e.tickets.filter((t) => ticketMatches(t, f)) : e.tickets;
+    if (f && !tickets.length) continue;
+    const here = view.selected === `epic:${e.id}` || tickets.some((t) => view.selected === `ticket:${t.id}`);
+    const byHand = view.folds && Object.hasOwn(view.folds, e.id) ? view.folds[e.id] : undefined;
+    const folded = byHand ?? (!f && e.drained && !here);
+    out.push({ kind: "epic", id: e.id, epic: e, folded, tickets });
+    if (!folded) for (const t of tickets) out.push({ kind: "ticket", id: t.id, ticket: t, epicId: e.id });
+  }
+  for (const t of model.loose) if (ticketMatches(t, f)) out.push({ kind: "ticket", id: t.id, ticket: t });
+  return out;
+}
+
+/** Where the selection starts: the first unfinished epic (with a filter, the first ticket), else the first row. */
+export function defaultBoardKey(model: BoardModel, view: BoardView = {}): string | undefined {
+  const rows = boardRows(model, { ...view, selected: undefined });
+  const first = clean(view.filter) ? rows.find((r) => r.kind === "ticket") : rows.find((r) => r.kind === "epic" && !r.epic.drained);
+  const row = first ?? rows[0];
+  return row ? boardRowKey(row) : undefined;
+}
+
+/** Every ticket on the Board. */
+const allTickets = (model: BoardModel): PaneTicketRow[] => [...model.epics.flatMap((e) => e.tickets), ...model.loose];
+
+/** The ticket with this id, wherever it is on the Board. */
+export function findBoardTicket(model: BoardModel, id: string): PaneTicketRow | undefined {
+  return allTickets(model).find((t) => t.id === id);
+}
+
+/** Tickets per state: the known states in TICKET_STATES order, then any other word, alphabetically. */
+function stateCounts(tickets: PaneTicketRow[]): [string, number][] {
+  const m = new Map<string, number>();
+  for (const t of tickets) {
+    const s = clean(t.state) || "?";
+    m.set(s, (m.get(s) ?? 0) + 1);
+  }
+  const known: string[] = [...TICKET_STATES];
+  return [...known.filter((s) => m.has(s)), ...[...m.keys()].filter((s) => !known.includes(s)).sort()].map((s) => [s, m.get(s)!]);
+}
+
+/** "3 done", "1 executing", each in its state's colour. */
+const countParts = (tickets: PaneTicketRow[], paint: Paint) => stateCounts(tickets).map(([s, n]) => paintState(paint, s, `${n} ${s}`));
+
+/** Parts laid out over as many lines of `room` as they need, `sep` between the parts on a line. */
+function flow(parts: string[], sep: string, room: number): string[] {
+  const rows: string[] = [];
+  for (const p of parts) {
+    const last = rows.length - 1;
+    if (last >= 0 && visibleWidth(rows[last] + sep + p) <= room) rows[last] += sep + p;
+    else rows.push(p);
+  }
+  return rows;
+}
+
+const BAR_CELLS = 10;
+
+/** Done out of total: "3/6", with a bar in front when `bar`. Green when every ticket is done. */
+function progressFigure(tickets: PaneTicketRow[], paint: Paint, bar: boolean): string {
+  const total = tickets.length;
+  const done = tickets.filter((t) => t.state === "done").length;
+  const figure = paint(total && done === total ? "green" : "dim", `${done}/${total}`);
+  if (!bar || !total) return figure;
+  const filled = Math.round((done / total) * BAR_CELLS);
+  return `${paint("green", "█".repeat(filled))}${paint("dim", "░".repeat(BAR_CELLS - filled))} ${figure}`;
+}
+
+/** "12m", "2h 5m", "3d 4h". */
+function heldFor(minutes: number | undefined): string {
+  if (typeof minutes !== "number" || !Number.isFinite(minutes)) return "";
+  const m = Math.max(0, Math.floor(minutes));
+  if (m < 60) return `${m}m`;
+  if (m < 1440) return `${Math.floor(m / 60)}h ${m % 60}m`;
+  return `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`;
+}
+
+/** Where a row's text starts after the selection mark and the fold glyph or the ticket indent. */
+const BOARD_LEAD = 4;
+
+/**
+ * An epic heading. Folded: one line, its title, state and done out of total.
+ * Open: the title in bold over two lines at most with its state after it, and
+ * under it the progress figure and the count per ticket state.
+ */
+function epicLines(row: Extract<BoardRow, { kind: "epic" }>, selected: boolean, width: number, paint: Paint): string[] {
+  const e = row.epic;
+  const mark = rowMark(selected, paint);
+  const glyph = paint("dim", row.folded ? "▹ " : "▾ ");
+  const title = clean(e.title) || clean(e.id).slice(0, 8);
+  const word = clean(e.state) || "?";
+  const state = `  ${paintState(paint, word)}`;
+  if (row.folded) {
+    const tail = `${state}  ${progressFigure(e.tickets, paint, false)}`;
+    const room = Math.max(8, width - BOARD_LEAD - visibleWidth(tail));
+    return [fit(`${mark}${glyph}${fit(title, room)}${tail}`, width)];
+  }
+  const titleLines = wrapWords(title, Math.max(8, width - BOARD_LEAD - visibleWidth(state)), 2);
+  const out = titleLines.map((l, i) => `${i === 0 ? mark + glyph : " ".repeat(BOARD_LEAD)}${paint("bold", l)}${i === titleLines.length - 1 ? state : ""}`);
+  const room = width - BOARD_LEAD;
+  // The progress figure after the state when it fits there, else first on the counts line.
+  const figure = progressFigure(e.tickets, paint, room >= 40);
+  const parts = countParts(e.tickets, paint);
+  if (!e.tickets.length) parts.push(paint("dim", "no tickets"));
+  const last = out.length - 1;
+  if (visibleWidth(out[last]) + 2 + visibleWidth(figure) <= width) out[last] += `  ${figure}`;
+  else parts.unshift(figure);
+  out.push(...flow(parts, paint("dim", " · "), room).map((l) => `${" ".repeat(BOARD_LEAD)}${l}`));
+  return out.map((l) => fit(l, width));
+}
+
+/** Column widths shared by the ticket rows on screen. */
+type TicketCols = { ref: number; state: number };
+
+/**
+ * A ticket row: the ref, the state word in its colour, the title. An open
+ * ticket's title wraps over two lines; a finished one's is one line. Executing:
+ * the holder and how long, and STALLED when the claim outlived its lease. A
+ * ticket that needs its own approval says so. Done, on a wide screen: the first
+ * line of its result, dim. When the title would have too little room beside
+ * the ref and state, it goes on the lines under them.
+ */
+function ticketLines(t: PaneTicketRow, selected: boolean, cols: TicketCols, width: number, paint: Paint): string[] {
+  const st = clean(t.state) || "?";
+  const head = `${rowMark(selected, paint)}  ${paint("bold", pad(ticketRefOf(t), cols.ref))}  ${paintState(paint, st, pad(st, cols.state))}  `;
+  const lead = BOARD_LEAD + cols.ref + 2 + cols.state + 2;
+  const title = clean(t.title) || "(no title)";
+  const finished = FINISHED.has(st);
+  const narrow = width - lead < 16;
+  const indent = narrow ? BOARD_LEAD + 2 : lead;
+  const titleRoom = Math.max(1, width - indent);
+  // A done ticket on a wide screen keeps room for its result.
+  const result = st === "done" ? clean(t.resultLine) : "";
+  const withResult = !!result && !narrow && titleRoom >= 60;
+  const titleWidth = withResult ? Math.min(visibleWidth(title), Math.floor(titleRoom * 0.55)) : titleRoom;
+  const titleLines = finished ? [cutAtWord(title, titleWidth)] : wrapWords(title, titleRoom, 2);
+  const lines = narrow
+    ? [head.trimEnd(), ...titleLines.map((l) => `${" ".repeat(indent)}${l}`)]
+    : titleLines.map((l, i) => `${i === 0 ? head : " ".repeat(indent)}${l}`);
+
+  const extras: string[] = [];
+  if (st === "executing") {
+    extras.push(fit(clean(t.holder) || "agent", 24));
+    if (heldFor(t.minutesHeld)) extras.push(paint("dim", heldFor(t.minutesHeld)));
+    if (t.stalled) extras.push(paint("ask", "STALLED"));
+  }
+  if (t.requiresApproval && !finished) extras.push(paint("yellow", "needs its own approval"));
+  const extra = extras.filter(Boolean).join(paint("dim", " · "));
+  if (extra) {
+    const last = lines.length - 1;
+    if (visibleWidth(lines[last]) + 2 + visibleWidth(extra) <= width) lines[last] += `  ${extra}`;
+    else lines.push(`${" ".repeat(indent)}${extra}`);
+  }
+  if (withResult) {
+    const room = width - visibleWidth(lines[0]) - 2;
+    if (room >= 16) lines[0] += `  ${paint("dim", fit(result, room))}`;
+  }
+  return lines.map((l) => fit(l, width));
+}
+
+/**
+ * The Board's heading. Without a filter: how many epics, and how many of the
+ * tickets are done, and how many claims are stalled. With one (focused): the
+ * filter and how many tickets it leaves. With a ticket open: its ref.
+ */
+function boardHeading(model: BoardModel, focused: boolean, paint: Paint, width: number, filter = "", open?: string): string {
+  const title = `${focused ? paint("cyan", "▸ ") : "  "}${paint("bold", "Board")}`;
+  const all = allTickets(model);
+  const f = focused ? clean(filter) : "";
+  const parts: string[] = [];
+  if (open) parts.push(`${paint("bold", clean(open))} ${paint("dim", "in full")}`);
+  if (f) parts.push(`${paint("cyan", `filter: ${f}`)}${paint("dim", ` · ${all.filter((t) => ticketMatches(t, f)).length} of ${plural(all.length, "ticket")}`)}`);
+  if (!open && !f) {
+    const done = all.filter((t) => t.state === "done").length;
+    parts.push(paint("dim", `${plural(model.epics.length, "epic")} · ${done}/${plural(all.length, "ticket")} done`));
+    const stalled = all.filter((t) => t.state === "executing" && t.stalled).length;
+    if (stalled) parts.push(paint("yellow", `${stalled} stalled`));
+  }
+  return fit(`${title}  ${parts.join(paint("dim", " · "))}`, width);
+}
+
+/** Open epics the Board lists without the focus; the rest are counted. */
+export const BOARD_SUMMARY_EPICS = 6;
+
+/**
+ * The Board without the focus: its heading, one line per unfinished epic with
+ * its count per ticket state, and a dim line counting the finished epics and
+ * the open tickets outside an epic. Nothing at all when the board has no epic
+ * and no ticket (no canvas, offline, or an empty board).
+ */
+function boardSummary(state: PaneState, opts: RenderOptions, paint: Paint): string[] {
+  const { width } = opts;
+  const model = boardModel(state);
+  if (!model.epics.length && !model.loose.length) return [];
+  const lines = [boardHeading(model, false, paint, width)];
+  const open = model.epics.filter((e) => !e.drained);
+  for (const e of open.slice(0, BOARD_SUMMARY_EPICS)) {
+    const title = clean(e.title) || clean(e.id).slice(0, 8);
+    const parts = e.tickets.length ? countParts(e.tickets, paint) : [paint("dim", "no tickets")];
+    const sep = paint("dim", " · ");
+    const counts = parts.join(sep);
+    const room = width - BOARD_LEAD - 2 - visibleWidth(counts);
+    // The counts beside the title when the title keeps some room, else under it, over as many lines as they need.
+    if (room >= 16) lines.push(fit(`${" ".repeat(BOARD_LEAD)}${fit(title, room)}  ${counts}`, width));
+    else {
+      lines.push(fit(`${" ".repeat(BOARD_LEAD)}${title}`, width));
+      lines.push(...flow(parts, sep, width - BOARD_LEAD - 2).map((l) => fit(`${" ".repeat(BOARD_LEAD + 2)}${l}`, width)));
+    }
+  }
+  const finished = model.epics.length - open.length;
+  const looseOpen = model.loose.filter((t) => !FINISHED.has(t.state)).length;
+  const tail = [
+    open.length > BOARD_SUMMARY_EPICS ? `and ${open.length - BOARD_SUMMARY_EPICS} more open` : "",
+    finished ? plural(finished, "finished epic") : "",
+    looseOpen ? `${plural(looseOpen, "open ticket")} outside an epic` : "",
+  ].filter(Boolean);
+  if (opts.keys !== false) tail.push("tab here for every ticket");
+  lines.push(fit(`${" ".repeat(BOARD_LEAD)}${paint("dim", tail.join(" · "))}`, width));
+  return lines;
+}
+
+/**
+ * The lines of `blocks` that fit `room`: the selected row's block, and as many
+ * blocks around it as fit, with "↑ N more" and "↓ N more" counting the rows
+ * left out above and below.
+ */
+function windowBlocks(blocks: { lines: string[]; row: number }[], at: number, room: number, width: number, paint: Paint): string[] {
+  const all = blocks.flatMap((b) => b.lines);
+  if (all.length <= room) return all;
+  const sel = Math.max(0, blocks.findIndex((b) => b.row === at));
+  const marks = (from: number, to: number) => (from > 0 ? 1 : 0) + (to < blocks.length ? 1 : 0);
+  let from = sel;
+  let to = sel + 1;
+  let used = blocks[sel].lines.length;
+  for (let grew = true; grew; ) {
+    grew = false;
+    if (to < blocks.length && used + blocks[to].lines.length + marks(from, to + 1) <= room) {
+      used += blocks[to++].lines.length;
+      grew = true;
+    }
+    if (from > 0 && used + blocks[from - 1].lines.length + marks(from - 1, to) <= room) {
+      used += blocks[--from].lines.length;
+      grew = true;
+    }
+  }
+  const rowsIn = (part: { row: number }[]) => new Set(part.filter((b) => b.row >= 0).map((b) => b.row)).size;
+  const above = rowsIn(blocks.slice(0, from));
+  const below = rowsIn(blocks.slice(to));
+  const shown = blocks.slice(from, to).flatMap((b) => b.lines);
+  while (shown.length && shown[0] === "") shown.shift();
+  return [
+    ...(above ? [fit(`  ${paint("dim", `↑ ${above} more`)}`, width)] : []),
+    ...shown,
+    ...(below ? [fit(`  ${paint("dim", `↓ ${below} more`)}`, width)] : []),
+  ].slice(0, Math.max(1, room));
+}
+
+/**
+ * The Board with the focus: every epic heading and, unless folded, its tickets,
+ * then the tickets outside an epic, scrolled to keep the selected row in view.
+ * With a ticket open, that ticket in full instead (renderTicketView).
+ */
+function boardSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLines = Infinity): string[] {
+  const { width } = opts;
+  const model = boardModel(state);
+  const view = opts.board ?? {};
+  const filter = clean(view.filter);
+  if (view.open) return openTicketSection(state, model, opts, paint, maxLines);
+  const lines = [boardHeading(model, true, paint, width, filter)];
+  if (!model.epics.length && !model.loose.length) {
+    const why = state.offline ? "Unknown: the board is offline." : state.code ? "No tickets on this board yet." : "No canvas for this folder: tandem-mcp init links one.";
+    lines.push(fit(`  ${paint("dim", why)}`, width));
+    return lines;
+  }
+  const key = view.selected ?? defaultBoardKey(model, view);
+  const rows = boardRows(model, { ...view, selected: key });
+  if (!rows.length) {
+    lines.push(fit(`  ${paint("dim", `No ticket matches "${filter}". Esc clears the filter.`)}`, width));
+    return lines;
+  }
+  const at = Math.max(0, rows.findIndex((r) => boardRowKey(r) === key));
+  const tickets = rows.flatMap((r) => (r.kind === "ticket" ? [r.ticket] : []));
+  const cols: TicketCols = {
+    ref: Math.max(0, ...tickets.map((t) => visibleWidth(ticketRefOf(t)))),
+    state: Math.max(0, ...tickets.map((t) => visibleWidth(clean(t.state) || "?"))),
+  };
+  const blocks: { lines: string[]; row: number }[] = [];
+  let lastOpen = false;
+  let looseHeading = false;
+  rows.forEach((r, i) => {
+    if (r.kind === "epic") {
+      // A blank line around an open epic; folded ones stack.
+      if (blocks.length && (lastOpen || !r.folded)) blocks.push({ lines: [""], row: -1 });
+      blocks.push({ lines: epicLines(r, i === at, width, paint), row: i });
+      lastOpen = !r.folded;
+      return;
+    }
+    if (!r.epicId && !looseHeading) {
+      const n = rows.filter((x) => x.kind === "ticket" && !x.epicId).length;
+      if (blocks.length) blocks.push({ lines: [""], row: -1 });
+      blocks.push({ lines: [fit(`    ${paint("bold", "Outside an epic")}  ${paint("dim", plural(n, "ticket"))}`, width)], row: -1 });
+      looseHeading = true;
+    }
+    blocks.push({ lines: ticketLines(r.ticket, i === at, cols, width, paint), row: i });
+  });
+  lines.push(...windowBlocks(blocks, at, maxLines - lines.length, width, paint));
+  return lines;
+}
+
+/** The Board with a ticket open: the heading names it, and the ticket's view scrolls under it. */
+function openTicketSection(state: PaneState, model: BoardModel, opts: RenderOptions, paint: Paint, maxLines: number): string[] {
+  const { width } = opts;
+  const open = opts.board!.open!;
+  const row = findBoardTicket(model, open.id);
+  const epic = row?.epicId ? model.epics.find((e) => e.id === row.epicId) : undefined;
+  const ref = row ? ticketRefOf(row) : open.read?.ok ? ticketRefOf(open.read) : clean(open.id).slice(0, 8);
+  const lines = [boardHeading(model, true, paint, width, clean(opts.board?.filter), ref)];
+  const now = toMs(opts.now ?? state.readAt);
+  const body = renderTicketView(row, open.read, {
+    width,
+    color: opts.color,
+    ...(Number.isFinite(now) ? { now } : {}),
+    ...(epic ? { epicTitle: epic.title } : {}),
+  });
+  const room = maxLines - lines.length;
+  if (body.length <= room) {
+    if (opts.layout) opts.layout.ticketScrollMax = 0;
+    return [...lines, ...body];
+  }
+  // The last scroll shows "↑ N more lines" and then the view's last line at the bottom.
+  const max = Math.max(0, body.length - Math.max(1, room - 1));
+  if (opts.layout) opts.layout.ticketScrollMax = max;
+  const from = clamp(open.scroll ?? 0, 0, max);
+  let take = Math.max(1, room - 1);
+  if (from > 0 && from + take < body.length) take = Math.max(1, room - 2);
+  const below = body.length - from - take;
+  if (from > 0) lines.push(fit(`  ${paint("dim", `↑ ${plural(from, "more line")}`)}`, width));
+  lines.push(...body.slice(from, from + take));
+  if (below > 0) lines.push(fit(`  ${paint("dim", `↓ ${plural(below, "more line")} · j scrolls`)}`, width));
+  return lines;
+}
+
+/** The body's lines, each made safe, runs of blank lines kept as one, the `Check:` line left out (CHECK shows it). */
+function bodyLines(body: string, dropCheck: boolean): string[] {
+  const out: string[] = [];
+  let checkDropped = !dropCheck;
+  for (const raw of body.split(/\r?\n/)) {
+    if (!checkDropped && /^\s*check:\s*`[^`\n]+`/i.test(raw)) {
+      checkDropped = true;
+      continue;
+    }
+    const line = clean(raw);
+    if (!line && (!out.length || out[out.length - 1] === "")) continue;
+    out.push(line);
+  }
+  while (out.length && out[out.length - 1] === "") out.pop();
+  return out;
+}
+
+/** Progress entries the ticket view lists, newest first; the older ones are counted. */
+export const TICKET_PROGRESS_SHOWN = 12;
+
+export type TicketViewOptions = {
+  width: number;
+  color?: boolean;
+  /** What "12m ago" is measured from (ms). Absent: no ages. */
+  now?: number;
+  /** The title of the epic the ticket is under, when the full read has not said it yet. */
+  epicTitle?: string;
+};
+
+/**
+ * One ticket in full, in labelled blocks like the decision card. First what
+ * the eye lands on: the ref, the state in its colour, the title in bold, the
+ * epic. Then CAME BACK, loudly, when it was rejected or sent back for rework,
+ * with the reason; HELD BY while executing, with how long, STALLED, and what
+ * the holder last said; WHAT IT ASKS, the body wrapped, its "Done when" line in
+ * bold; CHECK, the command; RESULT; PROGRESS, newest first, each with who and
+ * how long ago; LINKS; who proposed and approved it. Before the full read
+ * returns (`read` absent) it shows what the board row knows and "reading the
+ * ticket…"; a read that failed says why in one sentence. Every line fits `width`.
+ */
+export function renderTicketView(row: PaneTicketRow | undefined, read: PaneTicket | PaneTicketError | undefined, opts: TicketViewOptions): string[] {
+  const paint = painter(opts.color === true);
+  const inner = Math.max(1, opts.width - 4);
+  /** Text wrapped at `indent`; the lines after the first indented `hang` more (a list item's text). */
+  const wrap = (text: string, indent: number, max = 400, style?: Style, hang = 0) =>
+    wrapWords(text, Math.max(1, inner - indent - hang), max).map((l, i) => `${" ".repeat(indent + (i ? hang : 0))}${style ? paint(style, l) : l}`);
+  const label = (text: string, style: Style = "dim") => paint(style, text);
+  const full = read?.ok ? read : undefined;
+  const failed = read && !read.ok ? read : undefined;
+  const state = clean(full?.state ?? row?.state) || "?";
+  const ref = full ? ticketRefOf(full) : row ? ticketRefOf(row) : clean(read?.id).slice(0, 8);
+  const when = (at: string | undefined) => {
+    const age = at && opts.now !== undefined ? ago(at, opts.now) : "?";
+    return age === "?" ? "" : age;
+  };
+  const blocks: string[][] = [];
+
+  // 1. The ref, the state, the title, the epic.
+  const own = full ? full.requiresApproval : row?.requiresApproval;
+  const head = [
+    `${paint("bold", ref)}  ${paintState(paint, state, state.toUpperCase())}${own && !FINISHED.has(state) ? `  ${paint("yellow", "needs its own approval")}` : ""}`,
+    ...wrap(clean(full?.title ?? row?.title) || "(no title)", 0, 4, "bold"),
+  ];
+  const epicTitle = clean(full?.epic?.title) || clean(opts.epicTitle);
+  if (epicTitle) head.push(...wrap(`${paint("dim", "epic:")} ${epicTitle}`, 0, 2));
+  if (!read) head.push(paint("dim", "reading the ticket…"));
+  if (failed) head.push(...wrap(`Could not read the whole ticket: ${firstSentence(failed.error)}`, 0, 3, "yellow"));
+  blocks.push(head);
+
+  // 2. It came back: rejected, or sent back for rework.
+  const review = full?.review;
+  if (review) {
+    const word = review.outcome === "rejected" ? "REJECTED" : review.outcome === "rework" ? "SENT BACK FOR REWORK" : clean(review.outcome).toUpperCase();
+    const who = [review.by ? `by ${clean(review.by)}` : "", when(review.at)].filter(Boolean).join(" · ");
+    const reason = clean(review.reason);
+    blocks.push([
+      `${label("CAME BACK", "deny")}  ${paint("deny", word)}${who ? `  ${paint("dim", who)}` : ""}`,
+      ...(reason ? wrap(reason, 2, 40, "bold") : [`  ${paint("dim", "No reason was given.")}`]),
+    ]);
+  }
+
+  // 3. Who holds it, while executing.
+  if (state === "executing" && clean(row?.holder)) {
+    const held = heldFor(row?.minutesHeld);
+    const out = [label("HELD BY"), ...wrap(`${paint("bold", clean(row!.holder))}${held ? ` for ${held}` : ""}`, 2, 2)];
+    if (row?.stalled) out.push(...wrap(`${paint("ask", "STALLED")}  the claim outlived its lease with no heartbeat`, 2, 2));
+    const last = full?.progress[0];
+    if (last) out.push(...wrap(`${paint("dim", `last said${when(last.at) ? ` ${when(last.at)}` : ""}:`)} ${clean(last.note)}`, 2, 3));
+    blocks.push(out);
+  }
+
+  // 4. What it asks.
+  const asks = [label("WHAT IT ASKS")];
+  if (full) {
+    const body = bodyLines(full.body, !!full.check);
+    if (!body.length) asks.push(`  ${paint("dim", "The ticket has no body.")}`);
+    for (const line of body) {
+      if (!line) {
+        asks.push("");
+        continue;
+      }
+      const item = /^([-*•]|\d+[.)])\s/.exec(line);
+      asks.push(...wrap(line, 2, 400, /^done when\b/i.test(line) ? "bold" : undefined, item ? item[0].length : 0));
+    }
+  } else if (row?.doneWhen) {
+    asks.push(...wrap(clean(row.doneWhen), 2, 8, "bold"));
+  } else {
+    asks.push(`  ${paint("dim", read ? "Not read." : "…")}`);
+  }
+  blocks.push(asks);
+
+  // 5. The check command the gate runs.
+  if (full?.check) blocks.push([label("CHECK"), ...wrap(clean(full.check), 2, 8, "bold")]);
+
+  // 6. The result.
+  const result = full ? full.result : row?.resultLine;
+  if (result) blocks.push([label("RESULT"), ...bodyLines(result, false).flatMap((l) => (l ? wrap(l, 2) : [""]))]);
+
+  // 7. Progress, newest first.
+  if (full?.progress.length) {
+    const n = full.progress.length;
+    const out = [`${label("PROGRESS")}  ${paint("dim", `${plural(n, "entry", "entries")}, newest first`)}`];
+    for (const p of full.progress.slice(0, TICKET_PROGRESS_SHOWN)) {
+      const meta = [when(p.at), clean(p.by)].filter(Boolean).join(" · ");
+      if (meta) out.push(`  ${paint("dim", meta)}`);
+      out.push(...wrap(clean(p.note), 4, 6));
+    }
+    if (n > TICKET_PROGRESS_SHOWN) out.push(`  ${paint("dim", `and ${n - TICKET_PROGRESS_SHOWN} older`)}`);
+    blocks.push(out);
+  }
+
+  // 8. Links, and who proposed and approved it.
+  if (full?.links.length) blocks.push([label("LINKS"), ...full.links.map((l) => `  ${paint("repo", fit(clean(l), inner - 2))}`)]);
+  const who = [full?.proposedBy ? `proposed by ${clean(full.proposedBy)}` : "", full?.approvedBy ? `approved by ${clean(full.approvedBy)}` : ""].filter(Boolean).join(" · ");
+  if (who) blocks.push(wrap(who, 0, 2, "dim"));
+
+  const body = blocks.flatMap((b, i) => (i > 0 ? ["", ...b] : b));
+  return body.map((l, i) => fit(`  ${paint("dim", i === 0 ? "┌ " : i === body.length - 1 ? "└ " : "│ ")}${l}`.trimEnd(), opts.width));
+}
+
 function header(state: PaneState, paint: Paint, feed?: "live" | "polling"): string {
   // With no canvas there is no board feed to name.
   const word = feed ? paint("dim", `  ${feed}`) : "";
@@ -1289,17 +1892,20 @@ function header(state: PaneState, paint: Paint, feed?: "live" | "polling"): stri
 function isEmpty(state: PaneState): boolean {
   const rules = state.rules;
   const hasRules = !!rules && (rules.active.length > 0 || rules.retired.length > 0 || !!rules.error);
-  return !state.offline && !waitingCount(state) && !state.working.length && !state.fires.length && !state.problems.length && !hasRules;
+  const model = boardModel(state);
+  const hasBoard = model.epics.length > 0 || model.loose.length > 0;
+  return !state.offline && !waitingCount(state) && !state.working.length && !state.fires.length && !state.problems.length && !hasRules && !hasBoard;
 }
 
 // ── the screen ──────────────────────────────────────────────────────────────
 
 /**
  * The pane's lines, top to bottom: a header, an offline banner and any file
- * problems, then "Waiting on you", "Working", "Recent" and "Your rules". With
- * `height`, the rules give way to their heading first, then the oldest rule
- * fires, then the screen is cut with a count. With "rules" focused, the rules
- * take the screen and the other sections shrink to their heading lines.
+ * problems, then "Waiting on you", "Board" (when the board has tickets),
+ * "Working", "Recent" and "Your rules". With `height`, the rules give way to
+ * their heading first, then the Board, then the oldest rule fires, then the
+ * screen is cut with a count. With "board" or "rules" focused, that section
+ * takes the screen and the others shrink to their heading lines.
  */
 export function renderPane(state: PaneState, opts: RenderOptions): string[] {
   const width = Math.floor(opts.width);
@@ -1330,39 +1936,62 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
 
   const working = workingSection(state, opts, paint);
   const h = opts.height === undefined ? undefined : Math.floor(opts.height);
+  const waitingHeading = fit(heading("Waiting on you", waitingParts(state).join(" · "), false, paint), width);
 
   if (opts.section === "rules") {
-    lines.push("", fit(heading("Waiting on you", waitingParts(state).join(" · "), false, paint), width), working[0], recentHeading(state, opts, paint), "");
+    const board = boardSummary(state, opts, paint).slice(0, 1);
+    lines.push("", waitingHeading, ...board, working[0], recentHeading(state, opts, paint), "");
     lines.push(...rulesSection(state, opts, paint, h === undefined ? Infinity : h - lines.length));
+    return cut(lines, h, width, paint);
+  }
+
+  if (opts.section === "board") {
+    // The Board takes the screen; the sections after it shrink to their heading lines below it.
+    const below = ["", working[0], recentHeading(state, opts, paint), rulesHeading(state, false, paint, width)];
+    lines.push("", waitingHeading, "");
+    lines.push(...boardSection(state, opts, paint, h === undefined ? Infinity : h - lines.length - below.length), ...below);
     return cut(lines, h, width, paint);
   }
 
   const rulesFull = rulesSection(state, opts, paint);
   const rulesShort = [rulesHeading(state, false, paint, width)];
+  // The Board without the focus, with the blank line above it; nothing for a board with no tickets.
+  const boardFull = boardSummary(state, opts, paint);
+  const gap = (b: string[]) => (b.length ? ["", ...b] : []);
+  const boardShort = boardFull.slice(0, 1);
   if (h === undefined) {
-    lines.push("", ...waitingSection(state, opts, paint), "", ...working, "", ...recentSection(state, opts, paint, Infinity), "", ...rulesFull);
+    lines.push("", ...waitingSection(state, opts, paint), ...gap(boardFull), "", ...working, "", ...recentSection(state, opts, paint, Infinity), "", ...rulesFull);
     return lines;
   }
-  // A short screen: the card first. Working, Recent and Your rules shrink to
-  // their heading line (while Waiting on you has the focus), then the card
-  // leaves blocks out.
-  const compact = ["", working[0], recentHeading(state, opts, paint), rulesShort[0]];
+  // A short screen: the card first. Board, Working, Recent and Your rules
+  // shrink to their heading line (while Waiting on you has the focus), then
+  // the card leaves blocks out.
+  const compact = ["", ...boardShort, working[0], recentHeading(state, opts, paint), rulesShort[0]];
   const shrink = (opts.section ?? "waiting") === "waiting" && state.waitingOnYou.questions.length > 0;
   // The lines one Recent row takes, when there is one.
   const need = state.fires.length ? (width < RECENT_ONE_LINE ? 2 : 1) : 0;
+  // Before Recent loses rows: Your rules gives way to its heading, then the Board to its.
+  const fallbacks: [string[], string[]][] = [
+    [boardFull, rulesFull],
+    [boardFull, rulesShort],
+    [boardShort, rulesShort],
+  ];
   for (let level = 0; level < CARD_LEVELS; level++) {
     const waiting = waitingSection(state, opts, paint, level);
-    // Lines left for Recent's rows, with the full rules summary below, else its heading alone.
+    // Lines left for Recent's rows, with the board and rules below the card as they fit.
     const base = h - lines.length - 1 - waiting.length - 1 - working.length - 2 - 1;
-    let rules = rulesFull;
-    let room = base - rules.length;
-    if (room < need) {
-      rules = rulesShort;
-      room = base - rules.length;
+    let [board, rules] = fallbacks[fallbacks.length - 1];
+    let room = base - gap(board).length - rules.length;
+    for (const [b, r] of fallbacks) {
+      const left = base - gap(b).length - r.length;
+      if (left >= need) {
+        [board, rules, room] = [b, r, left];
+        break;
+      }
     }
     const last = level === CARD_LEVELS - 1;
     if ((room >= need && (level === 0 || !shrink)) || (!shrink && last)) {
-      lines.push("", ...waiting, "", ...working, "", ...recentSection(state, opts, paint, Math.max(1, room)), "", ...rules);
+      lines.push("", ...waiting, ...gap(board), "", ...working, "", ...recentSection(state, opts, paint, Math.max(1, room)), "", ...rules);
       return cut(lines, h, width, paint);
     }
     if (shrink && (lines.length + 1 + waiting.length + compact.length <= h || last)) {

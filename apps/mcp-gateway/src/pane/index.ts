@@ -40,6 +40,10 @@
  * And in "Your rules", `x` then `y` retires the selected rule or brings back
  * the selected retired one, through pane/rules.ts (so `dropRule` or
  * `restoreRule`) and the same terminal check.
+ *
+ * On the Board, `i` opens a ticket in full: one read of it (state.ts
+ * `loadTicket`), shown when it returns, and read again (debounced) each time
+ * the board changes while it is open, so the view stays live.
  */
 import readline from "node:readline";
 
@@ -49,13 +53,25 @@ import { DEFAULT_API_URL } from "../server.js";
 import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, type PaneMarks } from "./alert.js";
 import { applyAnswer, describeOutcome, describeUndo, undoAnswer, type AnswerOutcome } from "./answer.js";
 import { approveFromPane, approveQuestion, describeApproval } from "./approve.js";
-import { initialUi, reduceKey, ruleFilterOf, shownRuleRows, withState, type PaneIntent, type PaneKey, type PaneUi } from "./keys.js";
-import { fit, OUTCOME_WORD, questionCards, recentRows, renderLine, renderPane, renderRuleRowView, ruleWords, visibleWidth } from "./render.js";
+import {
+  boardFilterOf,
+  boardViewOf,
+  initialUi,
+  reduceKey,
+  ruleFilterOf,
+  selectedBoardRow,
+  shownRuleRows,
+  withState,
+  type PaneIntent,
+  type PaneKey,
+  type PaneUi,
+} from "./keys.js";
+import { fit, OUTCOME_WORD, questionCards, recentRows, renderLine, renderPane, renderRuleRowView, ruleWords, visibleWidth, type PaneLayout } from "./render.js";
 import { fromWords } from "../vcs.js";
 import { changeRule, describeRuleChange, ruleQuestion, ruleQuestionKeys } from "./rules.js";
 import { runPaneOpen, selfCommand, spawnExec } from "./open.js";
 import { createPaneFeed, fsWatch, paneSocketUrl, paneWatchTarget, runtimeSocket, withoutQuestions, type FeedWord, type SocketFactory, type WatchFactory } from "./live.js";
-import { findCanvasCode, loadPaneBoard, loadPaneLocal, loadPaneState, type PaneState } from "./state.js";
+import { findCanvasCode, loadPaneBoard, loadPaneLocal, loadPaneState, loadTicket, type PaneState, type PaneTicket, type PaneTicketError } from "./state.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -158,6 +174,10 @@ export function paneHelp(): string {
     `\n` +
     `Keys: j/k or up/down move, tab and shift-tab switch section, i shows the\n` +
     `selected row in full (esc hides it), q or Ctrl-C quits.\n` +
+    `Board lists every epic and its tickets; finished epics fold to one line.\n` +
+    `i on a ticket opens it in full (j/k scroll it, esc goes back to the list);\n` +
+    `i on an epic folds or unfolds it. / filters the tickets by ref, title or\n` +
+    `holder as you type (enter keeps it, esc clears it).\n` +
     `Your rules lists every rule you have, deny first, then ask, then allow, then\n` +
     `the retired ones; tab to it and the selected rule shows in full. / filters\n` +
     `the list as you type (enter keeps it, esc clears it). x retires the selected\n` +
@@ -288,6 +308,8 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number, at?: n
       width
     );
   }
+  // The Board shows a ticket in full in place of its list: no detail under it.
+  if (ui.section === "board") return [];
   if (ui.section === "rules") {
     // The rule in full, as the section shows it under the list.
     const row = shownRuleRows(ui)[i];
@@ -315,6 +337,28 @@ const KEY_HINT = "j/k move · tab section · i details · q quit";
 /** The browse hint in Your rules: what `x` does is in the rule's last block. */
 const RULES_HINT = "j/k move · / filter · x retire/restore · tab section · q quit";
 const RULES_FILTERED_HINT = "j/k move · / edit filter · esc all rules · x retire/restore";
+
+/**
+ * The browse hint on the Board: what `i` does to the selected row, the filter,
+ * and with a ticket open, how to scroll and go back. On a narrow screen the
+ * keys every section has (q, then tab) go first.
+ */
+export function boardHint(ui: PaneUi, width = Infinity): string {
+  const row = selectedBoardRow(ui);
+  const filtered = !!ui.boardFilter;
+  const parts = ui.boardOpen
+    ? ["j/k scroll", "esc back to the list", "tab section", "q quit"]
+    : [
+        "j/k move",
+        !row ? "" : row.kind === "ticket" ? "i open" : row.folded ? "i unfold" : "i fold",
+        filtered ? "/ edit filter" : "/ filter",
+        filtered ? "esc all tickets" : "tab section",
+        "q quit",
+      ].filter(Boolean);
+  let hint = parts.join(" · ");
+  for (const drop of ["q quit", "tab section"]) if (visibleWidth(hint) > width) hint = parts.filter((p) => p !== drop && (drop !== "tab section" || p !== "q quit")).join(" · ");
+  return hint;
+}
 
 /** Above the prompt for an answer in words: which first words decide it. */
 const WORDS_HINT = "yes/ok/fine… allows · no/don't/use… refuses · anything else asks y or n";
@@ -375,6 +419,10 @@ export type FrameOptions = {
   feed?: "live" | "polling";
   /** What relative times are measured from (ms). Default: the state's read time. */
   now?: number;
+  /** What reading the ticket open on the Board returned; absent while it is being read. */
+  ticket?: PaneTicket | PaneTicketError;
+  /** Filled in with what the frame drew (renderPane's PaneLayout): how far the open ticket can scroll. */
+  layout?: PaneLayout;
 };
 
 /**
@@ -396,7 +444,7 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
   } else if (ui.mode === "rule") {
     footer = ruleChangeLines(ui, width, bold);
   } else {
-    const hint = ui.section !== "rules" ? KEY_HINT : ui.ruleFilter ? RULES_FILTERED_HINT : RULES_HINT;
+    const hint = ui.section === "board" ? boardHint(ui, width) : ui.section !== "rules" ? KEY_HINT : ui.ruleFilter ? RULES_FILTERED_HINT : RULES_HINT;
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), fit(dim(hint), width)];
   }
   // The footer never takes more than half the screen; its last line (the question it asks) is kept.
@@ -420,6 +468,12 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
           ruleFull: ui.expanded && ui.section === "rules",
           // As it is typed, in the prompt.
           ruleFilter: ruleFilterOf(ui),
+          board: {
+            ...boardViewOf(ui),
+            filter: boardFilterOf(ui),
+            ...(ui.boardOpen ? { open: { id: ui.boardOpen, scroll: ui.boardScroll, ...(opts.ticket ? { read: opts.ticket } : {}) } } : {}),
+          },
+          ...(opts.layout ? { layout: opts.layout } : {}),
           ...(opts.feed ? { feed: opts.feed } : {}),
           ...(opts.now !== undefined ? { now: opts.now } : {}),
         })
@@ -428,7 +482,7 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
 
   const room = height - footer.length;
   // A rule is already shown in full in its own section: `i` there makes room for it in place.
-  const detail = state && ui.expanded && ui.section !== "rules" ? [fit(dim("─".repeat(width)), width), ...renderDetail(state, ui, width, opts.now)].slice(0, Math.floor(room / 2)) : [];
+  const detail = state && ui.expanded && ui.section !== "rules" && ui.section !== "board" ? [fit(dim("─".repeat(width)), width), ...renderDetail(state, ui, width, opts.now)].slice(0, Math.floor(room / 2)) : [];
   const bodyHeight = room - detail.length;
   const body = pane(bodyHeight).slice(0, bodyHeight);
   while (body.length < bodyHeight) body.push("");
@@ -458,6 +512,9 @@ export type LiveOptions = {
 
 const SIGNAL_EXIT: Partial<Record<NodeJS.Signals, number>> = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 };
 
+/** How long the board must stay still before the open ticket is read again. */
+const TICKET_REREAD_MS = 300;
+
 function runLive(opts: LiveOptions): Promise<number> {
   const stdin = process.stdin;
   const stdout = process.stdout;
@@ -480,6 +537,10 @@ function runLive(opts: LiveOptions): Promise<number> {
   let ended = false;
   /** An approval is on its way: a second `A`, `y` waits for it. */
   let approving = false;
+  /** The ticket open on the Board and what its last read returned (absent: the first read is on its way). */
+  let opened: { id: string; read?: PaneTicket | PaneTicketError } | undefined;
+  /** The debounced re-read of the open ticket after a board change. */
+  let rereadTimer: ReturnType<typeof setTimeout> | undefined;
 
   // Anything else written to stderr while the screen is up (a runtime warning,
   // say) would land on top of it: hold it, and print it after leaving.
@@ -519,6 +580,7 @@ function runLive(opts: LiveOptions): Promise<number> {
 
   const draw = () => {
     if (ended) return;
+    const layout: PaneLayout = {};
     const lines = renderFrame(state, ui, {
       width: stdout.columns || 80,
       height: stdout.rows || 24,
@@ -528,17 +590,35 @@ function runLive(opts: LiveOptions): Promise<number> {
       feed: feedWord,
       // Relative times advance with the clock, not only with a new state.
       now: Date.now(),
+      ...(opened?.read && opened.id === ui.boardOpen ? { ticket: opened.read } : {}),
+      layout,
     });
+    // j past the end of an open ticket drew its last line: keep the scroll there, so k scrolls back at once.
+    if (layout.ticketScrollMax !== undefined && ui.boardScroll > layout.ticketScrollMax) ui = { ...ui, boardScroll: layout.ticketScrollMax };
     const frame = lines.map((l, i) => `${CSI}${i + 1};1H${l}${CSI}0m${CSI}K`).join("");
     if (frame === lastFrame) return;
     lastFrame = frame;
     stdout.write(SYNC_ON + frame + SYNC_OFF);
   };
 
+  /**
+   * Read the open ticket (again). A re-read that fails keeps the last good
+   * read on screen; a first read that fails shows why. An answer for a ticket
+   * that is no longer open is dropped.
+   */
+  const readTicket = (id: string) => {
+    void loadTicket(opts.gateway, id).then((read) => {
+      if (ended || opened?.id !== id) return;
+      if (read.ok || !opened.read?.ok) opened = { id, read };
+      draw();
+    });
+  };
+
   return new Promise<number>((resolve) => {
     const finish = (code: number) => {
       if (ended) return;
       ended = true;
+      if (rereadTimer) clearTimeout(rereadTimer);
       feed.stop();
       stdin.off("keypress", onKey);
       stdout.off("resize", onResize);
@@ -582,6 +662,11 @@ function runLive(opts: LiveOptions): Promise<number> {
           // Retire or bring back; the reload keeps the selection on the same rule, now in the other list.
           notice = describeRuleChange(changeRule(intent.target, { check: answerRefusals, env: opts.env }));
           feed.reloadLocal();
+          return;
+        }
+        case "ticket": {
+          opened = { id: intent.id };
+          readTicket(intent.id);
           return;
         }
         case "approve": {
@@ -629,6 +714,15 @@ function runLive(opts: LiveOptions): Promise<number> {
       marks = markAlerts(marks, alerts);
       state = next;
       ui = withState(ui, next);
+      // The board changed with a ticket open: read it again, once the changes settle.
+      if (opened && opened.id === ui.boardOpen) {
+        if (rereadTimer) clearTimeout(rereadTimer);
+        const id = opened.id;
+        rereadTimer = setTimeout(() => {
+          rereadTimer = undefined;
+          if (opened?.id === id && ui.boardOpen === id) readTicket(id);
+        }, TICKET_REREAD_MS);
+      }
       draw();
       const bytes = alertBytes(alerts, { quiet: opts.quiet, env: opts.env });
       if (bytes && !ended) stdout.write(bytes);
@@ -660,6 +754,8 @@ function runLive(opts: LiveOptions): Promise<number> {
       marks = seenOnKey(marks, ui.cards[ui.card]?.taskId);
       const out = reduceKey(ui, key);
       ui = out.ui;
+      // Back to the list: the read is dropped, so opening it again reads it fresh.
+      if (!ui.boardOpen) opened = undefined;
       if (out.intent) handleIntent(out.intent);
       draw();
     }

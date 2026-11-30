@@ -9,7 +9,7 @@ import type { Rule } from "../src/decisions.js";
 import { renderFrame } from "../src/pane/index.js";
 import { initialUi, reduceKey, withState } from "../src/pane/keys.js";
 import { firstSentence, questionCards, renderLine, renderPane, renderRuleView } from "../src/pane/render.js";
-import { paneRulesOf, type PaneState, type PaneWorkingRow } from "../src/pane/state.js";
+import { paneRulesOf, type PaneState, type PaneTicket, type PaneTicketRow, type PaneWorkingRow } from "../src/pane/state.js";
 import type { DecisionQuestion, RuleFire } from "../src/vcs.js";
 
 const NOW = "2026-11-29T12:00:00Z";
@@ -372,7 +372,7 @@ test("without the focus, Your rules is its heading and the first three rows; i o
   assert.match(text, /\n {2}Your rules {2}2 deny · 2 allow · 1 retired\n {2}deny .*\n {2}deny .*\n {2}allow .*\n {2}and 1 more · tab here to see them all$/);
 
   let ui = withState(initialUi(), state);
-  for (const key of ["tab", "tab", "tab", "j", "i"]) ui = reduceKey(ui, { name: key }).ui;
+  for (const key of ["tab", "tab", "tab", "tab", "j", "i"]) ui = reduceKey(ui, { name: key }).ui;
   assert.deepEqual([ui.section, ui.selected, ui.expanded], ["rules", 1, true]);
   const frame = renderFrame(state, ui, { width: 62, height: 44, color: false }).join("\n");
   assert.match(frame, /┌ "Do not add the env var AWS_SESSION_TOKEN in notes-23\."/);
@@ -465,4 +465,157 @@ test("a rule written answering a check names the branch and what was checked whe
   const view = renderRuleView(pane, { width: 62, now: Date.parse(NOW) }).join("\n").replace(/\n {2}│ +/g, " ");
   assert.match(view, /by owner on 2026-11-29 \(12h ago\), answering a commit check on main in shop/);
   assert.match(view, /last let through a commit on main in shop/);
+});
+
+// ── the Board ──
+
+function paneRenderTicket(n: number, state: string, title: string, epicId: string, extra: Partial<PaneTicketRow> = {}): PaneTicketRow {
+  return { id: `t-${n}`, ticketId: `TDM-${n}`, title, state, epicId, hasCheck: true, ...extra };
+}
+
+/** A finished epic (folded), an approved one with tickets in four states (one executing, one stalled), and a proposed one. */
+function paneRenderBoard(over: Partial<PaneState> = {}): PaneState {
+  const gate = [1, 2, 3].map((n) => paneRenderTicket(n, "done", `Gate step ${n}`, "e-gate", { resultLine: `Shipped step ${n}` }));
+  const board = [
+    paneRenderTicket(31, "done", "The pane's state carries every ticket", "e-board", { resultLine: "commit 6cba4a5" }),
+    paneRenderTicket(32, "executing", "Board view: epics, their tickets, and a ticket opened in full", "e-board", { holder: "board-view-worker", minutesHeld: 12, stalled: false }),
+    paneRenderTicket(33, "executing", "Plan view for a proposed epic", "e-board", { holder: "plan-worker", minutesHeld: 47, stalled: true }),
+    paneRenderTicket(34, "approved", "Reject a ticket with a reason", "e-board"),
+    paneRenderTicket(35, "proposed", "Switch boards from the pane", "e-board", { requiresApproval: true }),
+  ];
+  const plan = [40, 41, 42].map((n) => paneRenderTicket(n, "proposed", `Export piece ${n}`, "e-plan"));
+  return paneRenderState({
+    waitingOnYou: { questions: [], proposedEpics: 1, proposedTasks: 4 },
+    epics: [
+      { id: "e-gate", title: "Decision gate", state: "approved", counts: { done: 3 }, drained: true },
+      { id: "e-board", title: "The board in the pane", state: "approved", counts: {}, drained: false },
+      { id: "e-plan", title: "Board export", state: "proposed", counts: { proposed: 3 }, drained: false },
+    ],
+    tickets: {
+      epics: [
+        { id: "e-gate", title: "Decision gate", state: "approved", tickets: gate },
+        { id: "e-board", title: "The board in the pane", state: "approved", tickets: board },
+        { id: "e-plan", title: "Board export", state: "proposed", tickets: plan },
+      ],
+      loose: [],
+    },
+    fires: [],
+    ...over,
+  });
+}
+
+const paneRenderRead: PaneTicket = {
+  ok: true,
+  id: "t-32",
+  ticketId: "TDM-32",
+  title: "Board view: epics, their tickets, and a ticket opened in full",
+  state: "executing",
+  body: "Surface: src/pane/render.ts.\n\nA Board section that tab reaches, where every epic is a heading with its state and a count per ticket state, and every ticket a row under it.\n\nDone when tests show the board renders open and folded epics.\nCheck: `pnpm exec tsx --test test/pane-render.test.ts`",
+  check: "pnpm exec tsx --test test/pane-render.test.ts",
+  progress: [
+    { at: "2026-11-29T11:58:00Z", by: "board-view-worker", note: "writing the ticket view" },
+    { at: "2026-11-29T11:50:00Z", by: "board-view-worker", note: "read the modules" },
+  ],
+  links: [],
+};
+
+for (const width of [100, 50]) {
+  test(`at width ${width}: the Board opens the proposed and the approved epic, folds the finished one, and marks holder, age and STALLED`, () => {
+    const state = paneRenderBoard();
+    const plain = renderPane(state, { width, section: "board", color: false, now: NOW });
+    const colored = renderPane(state, { width, section: "board", color: true, now: NOW });
+    for (const l of [...plain, ...colored]) assert.ok(visible(l) <= width, `too wide (${visible(l)}): ${JSON.stringify(l)}`);
+    const text = plain.join("\n");
+    assert.ok(!text.includes("\x1b"), "colour off: no escape bytes");
+    assert.match(text, /▸ Board {2}3 epics · 4\/11 tickets done · 1 stalled/);
+    assert.match(text, /▹ Decision gate {2}approved {2}3\/3/, "the finished epic is one line");
+    assert.ok(!/TDM-1 /.test(text), "its tickets are folded away");
+    assert.match(text, /▾ The board in the pane {2}approved/);
+    // The count per state, in the fixed order, over one line or two.
+    assert.match(text.replace(/\n {4}/g, " · "), /1 proposed · 1 approved · 2 executing · 1 done/);
+    assert.match(text, /▾ Board export {2}proposed/);
+    for (const n of [31, 32, 33, 34, 35, 40, 41, 42]) assert.match(text, new RegExp(`TDM-${n} `), `TDM-${n} has a row`);
+    // The holder and age follow the title, on its line or the next.
+    assert.match(text, /TDM-32 +executing +Board view[^\n]*(\n +[^\n]*)*?board-view-worker · 12m/);
+    assert.ok(!/board-view-worker · 12m · STALLED/.test(text), "the live claim is not marked");
+    assert.match(text, /plan-worker · 47m · STALLED/);
+    assert.match(text, /TDM-35 +proposed +Switch boards from the pane[\s]*needs its own approval/);
+    // Each state word has one colour: executing is bold cyan on every row.
+    assert.equal(colored.join("\n").match(/\x1b\[1;36mexecuting/g)?.length, 2);
+  });
+}
+
+test("i on a ticket opens it in full in place of the list, wrapped, with its check and newest progress; Esc returns to the same row", () => {
+  const state = paneRenderBoard();
+  let ui = withState(initialUi(), state);
+  for (const key of ["tab", "j", "j"]) ui = reduceKey(ui, { name: key }).ui;
+  assert.deepEqual([ui.section, ui.boardKey], ["board", "ticket:t-32"], "from the first open epic, two rows down");
+  const atRow = ui.selected;
+  const opened = reduceKey(ui, { name: "i" });
+  assert.deepEqual(opened.intent, { type: "ticket", id: "t-32" }, "the screen is asked to read it");
+  ui = opened.ui;
+
+  const reading = renderFrame(state, ui, { width: 62, height: 60, color: false, now: Date.parse(NOW) }).join("\n");
+  assert.match(reading, /▸ Board {2}TDM-32 in full/);
+  assert.match(reading, /reading the ticket…/, "what the row knows, at once");
+  assert.ok(!reading.includes("TDM-40"), "the list gives way");
+
+  const lines = renderFrame(state, ui, { width: 62, height: 60, color: false, now: Date.parse(NOW), ticket: paneRenderRead });
+  for (const l of lines) assert.ok(visible(l) <= 62, JSON.stringify(l));
+  const view = lines.join("\n");
+  assert.match(view, /┌ TDM-32 {2}EXECUTING\n {2}│ Board view: epics, their tickets, and a ticket opened in\n {2}│ full/);
+  assert.match(view, /│ HELD BY\n {2}│ {3}board-view-worker for 12m/);
+  // The body wraps to the width and keeps its Done when line; the Check line moves to CHECK.
+  assert.match(view, /│ WHAT IT ASKS\n(.*\n)*? {2}│ {3}A Board section that tab reaches, where every epic is a\n {2}│ {3}heading with/);
+  assert.match(view, /│ {3}Done when tests show the board renders open and folded/);
+  assert.match(view, /│ CHECK\n {2}│ {3}pnpm exec tsx --test test\/pane-render\.test\.ts/);
+  assert.equal(view.match(/pnpm exec tsx/g)?.length, 1, "the check is shown once");
+  assert.match(view, /│ PROGRESS {2}2 entries, newest first\n {2}│ {3}2m ago · board-view-worker\n {2}│ {5}writing the ticket view/);
+  assert.match(lines.at(-1) ?? "", /j\/k scroll · esc back to the list/);
+
+  const back = reduceKey(ui, { name: "escape" }).ui;
+  assert.deepEqual([back.boardOpen, back.boardKey, back.selected], [undefined, "ticket:t-32", atRow], "back on the same row");
+  assert.match(renderFrame(state, back, { width: 62, height: 60, color: false, now: Date.parse(NOW) }).join("\n"), /› {3}TDM-32 +executing/);
+});
+
+test("an open ticket scrolls with j/k inside the height; a ticket that came back shows the reason; a failed read says why in a sentence", () => {
+  const state = paneRenderBoard();
+  let ui = withState(initialUi(), state);
+  for (const key of ["tab", "j", "j", "i"]) ui = reduceKey(ui, { name: key }).ui;
+  const layout: { ticketScrollMax?: number } = {};
+  const top = renderFrame(state, ui, { width: 50, height: 24, color: false, now: Date.parse(NOW), ticket: paneRenderRead, layout });
+  assert.equal(top.length, 24);
+  assert.ok((layout.ticketScrollMax ?? 0) > 0, "taller than the room it has");
+  assert.match(top.join("\n"), /↓ \d+ more lines · j scrolls/);
+  ui = reduceKey(ui, { name: "j" }).ui;
+  assert.equal(ui.boardScroll, 1);
+  assert.match(renderFrame(state, ui, { width: 50, height: 24, color: false, now: Date.parse(NOW), ticket: paneRenderRead }).join("\n"), /↑ 1 more line\n/);
+
+  const rejected: PaneTicket = {
+    ...paneRenderRead,
+    state: "rejected",
+    review: { outcome: "rejected", reason: "Reject must ask for the reason before anything is sent.", by: "human", at: "2026-11-29T10:00:00Z" },
+  };
+  const came = renderFrame(state, ui, { width: 62, height: 60, color: false, now: Date.parse(NOW), ticket: rejected }).join("\n");
+  assert.match(came, /│ CAME BACK {2}REJECTED {2}by human · 2h ago\n {2}│ {3}Reject must ask for the reason before anything is sent\./);
+
+  const failed = renderFrame(state, ui, { width: 62, height: 60, color: false, now: Date.parse(NOW), ticket: { ok: false, id: "t-32", error: "Tandem API 502: bad gateway. The server said more. And more." } }).join("\n");
+  assert.match(failed, /Could not read the whole ticket: Tandem API 502: bad\n {2}│ gateway\.\n/);
+  assert.match(failed, /│ HELD BY/, "what the row knows stays on screen");
+});
+
+test("without the focus the Board is a summary: a line per unfinished epic with its counts, the finished ones counted, no key hint in a snapshot", () => {
+  const state = paneRenderBoard();
+  for (const width of [100, 50]) {
+    const lines = renderPane(state, { width, color: false, now: NOW, keys: false });
+    for (const l of lines) assert.ok(visible(l) <= width, JSON.stringify(l));
+    const text = lines.join("\n");
+    assert.match(text, /\n {2}Board {2}3 epics · 4\/11 tickets done · 1 stalled\n/);
+    assert.match(text.replace(/\n {6}/g, " · "), /\n {4}The board in the pane(  | · )1 proposed · 1 approved · 2 executing · 1 done\n/);
+    assert.match(text, /\n {4}Board export {2}3 proposed\n {4}1 finished epic\n/);
+    assert.ok(!text.includes("TDM-3"), "no ticket rows");
+    assert.ok(!text.includes("tab here"), "no key hint in a snapshot");
+  }
+  assert.match(renderPane(state, { width: 100, color: false, now: NOW }).join("\n"), /1 finished epic · tab here for every ticket/);
+  assert.ok(!renderPane(paneRenderState(), { width: 100, color: false, now: NOW }).join("\n").includes("Board"), "a board with no tickets adds nothing");
 });

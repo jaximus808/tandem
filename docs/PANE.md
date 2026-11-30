@@ -9,7 +9,8 @@ It is a viewer. It never starts the Tandem server: start that with
 `tandem-mcp up`. The only things it writes are your answers to decision
 questions (as rules), the undo of the last one, a rule you retire or bring back
 from Your rules, and, in local mode, an approval you confirm. Listing and
-filtering your rules writes nothing.
+filtering your rules writes nothing, and so does the Board: reading tickets,
+opening one in full and filtering them change nothing on the server.
 
 ## What it shows
 
@@ -21,6 +22,7 @@ From the top:
 | `OFFLINE` banner | Only when a canvas code was found but the board could not be read. It says why, then `Showing local questions and rule fires only.` The pane keeps polling until the server is back. |
 | Problems | One `!` entry per local file that could not be read (a malformed questions or rules file, a `.mcp.json` that is not JSON), wrapped over up to 4 lines so the bad rule's id is never cut off. |
 | Waiting on you | Your open decision questions as cards (below), then the proposed epics and the proposed tickets outside a proposed epic, one row each (8 tickets at most, then `and N more`). |
+| Board | Every epic and its tickets (below). Without the focus: how many epics and tickets are done, one line per unfinished epic with a count per ticket state, and a count of the finished epics. A board with no tickets (no canvas, offline, empty) leaves it out. |
 | Working | Every claimed ticket: ref, holder, minutes held, title and the newest progress line. A claim past its lease with no heartbeat is marked `stalled`. |
 | Recent | The landings and checks your rules fired on, from the newest 20 rule fires, newest first: one row per landing or check (below). |
 | Your rules | Every rule the gate reads, deny first, then ask, then allow, then the ones you retired (below). |
@@ -29,7 +31,7 @@ When there is nothing at all it says `Nothing waiting on you, nothing in
 flight.` and what it is watching.
 
 When the screen is too short for everything and a question card is on it, the
-card comes first: Working, Recent and Your rules shrink to their heading line
+card comes first: Board, Working, Recent and Your rules shrink to their heading line
 with counts (while Waiting on you has the focus; Your rules goes first when even
 that is a line too many), then the card leaves out blocks, in this
 order: your rules near this, what the repo already has, the reason down to its
@@ -37,14 +39,16 @@ first sentence, the reason, the blank lines between blocks, the navigation
 line. The heading, what is new and the choices always stay.
 
 Without a card on screen, Your rules gives way to its heading line before
-Recent loses rows.
+Recent loses rows, and then the Board gives way to its heading line.
 
 The board is read through the same computation as the `board_status` tool.
 One board read is three requests: the agent task list, the epic rollup and the
 epic list. Every ticket on the board, grouped under its epic, and the proposed
 tickets you can approve both come from that same task list, so a board with
 many tickets costs no more to read than a small one. A single ticket's body,
-progress and review are read only when one is opened, one request each.
+progress and review are read only when one is opened on the Board, one request
+each, and read again while it stays open each time the board changes (once the
+changes have been still for 300 ms).
 The questions, rule fires and rules are local files (see
 [DECISIONS.md](DECISIONS.md)), so they show even with the server down and even
 with no canvas.
@@ -112,22 +116,22 @@ Browse:
 
 | Key | What it does |
 |---|---|
-| `j` / `k`, down / up | Move over the rows of the focused section. In Waiting on you these are the epic and ticket rows under the card. |
-| tab / shift-tab | Next / previous section: Waiting on you, Working, Recent, Your rules, and round again. |
+| `j` / `k`, down / up | Move over the rows of the focused section. In Waiting on you these are the epic and ticket rows under the card. On the Board, the epic headings and ticket rows; with a ticket open, they scroll it a line. |
+| tab / shift-tab | Next / previous section: Waiting on you, Board, Working, Recent, Your rules, and round again. The Board keeps its selected row (and an open ticket) while you are elsewhere. |
 | left / right, `h` / `l` | Previous / next question card (wraps around). |
-| `y` | Allow everything on the card, or the one picked line. |
+| `y` | Allow everything on the card, or the one picked line. Not on the Board, where no card is on screen: there `y`, `n`, Enter and `1` to `9` do nothing. |
 | `n` | Deny everything on the card, or the one picked line. |
 | `1` to `9` | On a card with several lines: pick that line, so `y`, `n` and Enter act on it alone. The same number again un-picks it. |
 | Enter | Answer in your own words (prompt mode). |
 | `u` | Undo the last answer. |
 | `A` (capital) | Approve the selected epic or ticket, after asking (approve mode). Lowercase `a` does nothing. |
 | `x` | In Your rules: retire the selected rule, or bring back the selected retired one, after asking (rule mode). Elsewhere it does nothing. |
-| `/` | In Your rules: filter the list (prompt mode). Elsewhere it does nothing. |
-| `i` | Show the selected row (or the card) in full. Again to hide it. In Your rules, the selected rule is already in full under the list; `i` gives it its roomiest layout, the list shrinking to a few rows around it. |
-| Esc | Un-pick the picked line and hide the details. When neither is showing, in Your rules: clear the filter. So with `i` on and a filter kept, the first Esc closes `i` and the second brings every rule back. |
+| `/` | In Your rules or on the Board: filter the list (prompt mode). On the Board an open ticket closes first. Elsewhere it does nothing. |
+| `i` | Show the selected row (or the card) in full. Again to hide it. In Your rules, the selected rule is already in full under the list; `i` gives it its roomiest layout, the list shrinking to a few rows around it. On the Board: on a ticket, open it in full in place of the list; on an epic heading, fold or unfold it; with a ticket open, back to the list. |
+| Esc | Un-pick the picked line and hide the details. When neither is showing, in Your rules: clear the filter. So with `i` on and a filter kept, the first Esc closes `i` and the second brings every rule back. On the Board: close the open ticket, back on the same row; with none open, clear the filter. |
 | `q` | Quit. |
 
-Prompt (typing an answer, or the filter for Your rules):
+Prompt (typing an answer, or the filter for Your rules or the Board):
 
 | Key | What it does |
 |---|---|
@@ -158,6 +162,84 @@ Rule (after `x` in Your rules):
 |---|---|
 | `y` | Retires the rule, or brings it back. |
 | Any other key | Cancels. Nothing is written. |
+
+## Board
+
+Every epic on the board, oldest first, each with its tickets by ticket number,
+then the tickets outside an epic under `Outside an epic`. Tab to it and it takes
+the screen: Waiting on you shrinks to its heading line above it, and Working,
+Recent and Your rules to theirs below it.
+
+```text
+▸ Board  4 epics · 11/18 tickets done · 1 stalled
+  ▹ Decision gate  approved  6/6
+  ▹ Terminal pane  approved  4/4
+
+› ▾ The board in the pane: every ticket, managed
+    from the terminal  approved  ██░░░░░░░░ 1/5
+    1 proposed · 1 approved · 2 executing · 1 done
+    TDM-31  done       The pane's state carries every ticket …
+    TDM-32  executing  Board view: epics, their tickets, and a
+                       ticket opened in full
+                       board-view-worker · 12m
+    TDM-33  executing  Plan view for a proposed epic
+                       plan-worker · 47m · STALLED
+```
+
+- The heading counts the epics, the tickets done out of all of them, and the
+  stalled claims. With a filter it says the filter and how many tickets it
+  leaves: `filter: plan · 2 of 18 tickets`.
+- An epic heading has its title in bold, its state, a bar and done out of total,
+  and the count of its tickets in each state. A finished epic (every ticket
+  done, rejected or failed) folds to one line, `▹ Decision gate  approved  6/6`,
+  unless the selection is on it or inside it, so what is unfolded is the work
+  that is not finished. `i` on a heading folds or unfolds it by hand, until the
+  pane closes.
+- A ticket row has its ref, its state word and its title. An open ticket's
+  title wraps over two lines; a finished one's is cut to one. An executing
+  ticket adds its holder and how long it has been held, and `STALLED` when the
+  claim outlived its lease. A ticket that needs its own approval under an
+  approved epic says `needs its own approval`. On a screen of 100 columns or
+  more a done ticket adds the first line of its result, dim. When the title
+  would have fewer than 16 columns beside the ref and state, it goes on the
+  lines under them.
+- Each state has one colour everywhere in the pane: proposed yellow, approved
+  blue, executing bold cyan, done green, rejected magenta, failed bold red. A
+  state word the pane does not know is printed as the server sent it, plain.
+- `j` and `k` move over headings and tickets as one list; folded tickets are
+  skipped. The selection is held by the epic or ticket it is on, so it stays
+  there when the board changes; when that row is gone it moves to the row now
+  in its place. A list taller than the screen scrolls with the selection and
+  says `↑ N more` and `↓ N more`.
+- `/` filters the tickets as you type, by text in the ref, the title or the
+  holder, ignoring case. An epic with no matching ticket is left out, and under
+  a filter nothing folds unless you fold it. Enter keeps the filter, Esc clears it.
+
+### A ticket in full
+
+`i` on a ticket opens it in place of the list, and the heading says which
+(`Board  TDM-32 in full`). What the row knows shows at once, with `reading the
+ticket…`; the rest comes from one read of the ticket. A read that fails says so
+in its first sentence and the view stays usable. While the ticket is open, each
+change on the board reads it again (after 300 ms of quiet), keeping the scroll
+where it was; a read again that fails keeps the last good one on screen.
+
+| Block | What is in it |
+|---|---|
+| Heading | The ref, the state in capitals and its colour, `needs its own approval` when it does, the title in bold, the epic. |
+| Came back | Only when it was rejected (`REJECTED`) or sent back for rework (`SENT BACK FOR REWORK`): who and how long ago, and the reason in full, bold. |
+| Held by | While executing: the holder and for how long, `STALLED` when the claim outlived its lease, and what the holder last said. |
+| What it asks | The body, wrapped, its blank lines and list items kept, its `Done when` line in bold. The `Check:` line moves to Check. |
+| Check | The command the gate runs. |
+| Result | The whole result, when there is one. |
+| Progress | The newest 12 entries, newest first, each with how long ago and who. |
+| Links | The links the work produced. |
+| Last line | Who proposed it and who approved it. |
+
+`j` and `k` scroll a view taller than the screen (`↑ N more lines`, `↓ N more
+lines`). Esc, or `i` again, goes back to the list on the same row. The Board
+only reads: approving and rejecting from it are not there yet. Approve from
+Waiting on you (`A`) or on the web page.
 
 ## Recent
 
@@ -623,9 +705,12 @@ reads the board (a few local HTTP calls).
   polling, every 2 seconds.
 - **Working minutes come from the board.** A claim's minutes held move on the
   next board read (a change, or the 15-second safety read), not with the clock.
+  The same goes for the holder and age on the Board.
+- **Board folds last for the run.** An epic folded or unfolded with `i` stays
+  that way until the pane closes; it is not saved.
 - **Tested by script only.** As of this writing the live screen, the keys, the
   bell, the notification, both `--open` paths (tmux and Ghostty), the
   session-start hook in Claude Code and Codex, approving against a real
-  server, and the live updates (the folder watch and the websocket against a
+  server, the Board and its ticket view against a real board, and the live updates (the folder watch and the websocket against a
   real server) have been tested only by scripts and unit tests with fakes.
   Nobody has run them at a real terminal yet.
