@@ -1,60 +1,42 @@
 /**
- * Answering decision questions from the pane: what an answer would write, and
- * writing it.
+ * Answering decision questions from the pane, and undoing an answer.
  *
  * The write is `answerQuestion` in decisions-cli.ts, the same function
- * `tandem-mcp decisions answer` calls; nothing here writes a rule any other
- * way. Before writing, `applyAnswer` runs the terminal check it is handed (the
- * pane hands it `answerRefusals`, the check `decisions answer` makes) and
- * writes nothing when that check says no. The check is a required argument:
- * there is no default that skips it and no flag or env var that turns it off.
+ * `tandem-mcp decisions answer` calls; the undo is `dropRule`, the same
+ * function `tandem-mcp rules drop` calls. Nothing here writes or retires a rule
+ * any other way. Before either, the function runs the terminal check it is
+ * handed (the pane hands it `answerRefusals`, the check `decisions answer`
+ * makes) and writes nothing when that check says no. The check is a required
+ * argument: there is no default that skips it and no flag or env var that
+ * turns it off.
  *
- * Both functions take a LIST of question ids, so whatever keys ask for an
- * answer (one question, or every question on a ticket) share this write path.
+ * `applyAnswer` takes a LIST of question ids, so one key answers every
+ * question on a card through the same write path as one question.
  */
-import { answerQuestion, formatRule, openQuestions, ruleForAnswer, type Answer } from "../decisions-cli.js";
-import { loadRules, type Rule } from "../decisions.js";
+import path from "node:path";
+
+import { answerQuestion, dropRule, type Answer } from "../decisions-cli.js";
 
 type Env = Record<string, string | undefined>;
 
 /** Why this process may not answer; empty for a human at a terminal. */
 export type AnswerCheck = () => string[];
 
-/** The rule one question would become (`rule` absent when it cannot become one), as one line. */
-export type AnswerPreview = { questionId: string; rule?: Rule; line: string };
-
-/**
- * The rule each question would become, one line each as `formatRule` prints
- * it, without writing anything. A question that cannot be answered this way
- * (closed already, or outranked by an existing rule) gets a line saying why.
- */
-export function previewAnswer(ids: string[], answer: Answer, env: Env = process.env, now: Date = new Date()): AnswerPreview[] {
-  let open: ReturnType<typeof openQuestions>;
-  let rules: Rule[];
-  try {
-    open = openQuestions(env);
-    rules = loadRules(env).rules;
-  } catch (err) {
-    return ids.map((questionId) => ({ questionId, line: `${questionId}: ${(err as Error).message}` }));
-  }
-  const at = now.toISOString().slice(0, 10);
-  return ids.map((questionId) => {
-    const q = open.find((x) => x.id === questionId);
-    if (!q) return { questionId, line: `${questionId}: no longer open` };
-    try {
-      const rule = ruleForAnswer(q, answer, rules, { by: "owner", at });
-      if (!rule) return { questionId, line: `${questionId}: an existing rule outranks any rule an answer can write` };
-      rules = [...rules, rule];
-      return { questionId, rule, line: formatRule(rule) };
-    } catch (err) {
-      return { questionId, line: `${questionId}: ${(err as Error).message}` };
-    }
-  });
-}
-
-export type AnswerWritten = { questionId: string; ruleId: string; path: string };
+/** One rule written: the question it answered, and what that question was about, for the footer and the undo. */
+export type AnswerWritten = {
+  questionId: string;
+  ruleId: string;
+  path: string;
+  /** The thing allowed or denied: AWS_SECRET_ACCESS_KEY, stripe. */
+  name: string;
+  /** The repo's folder name. */
+  repo: string;
+  /** The ticket's title (else its ref), which asks again if the answer is undone. */
+  ticket: string;
+};
 
 export type AnswerOutcome = {
+  answer: Answer;
   /** Why nothing was written; empty when the check passed. */
   refused: string[];
   /** One entry per rule written, in order. */
@@ -77,16 +59,24 @@ export function applyAnswer(
   answer: Answer,
   opts: { check: AnswerCheck; env?: Env; by?: string; now?: Date }
 ): AnswerOutcome {
-  const out: AnswerOutcome = { refused: opts.check(), written: [], ruleIds: [], closed: [], failed: [] };
+  const out: AnswerOutcome = { answer, refused: opts.check(), written: [], ruleIds: [], closed: [], failed: [] };
   if (out.refused.length) return out;
   const env = opts.env ?? process.env;
   for (const questionId of ids) {
     if (out.closed.includes(questionId)) continue;
     try {
       const done = answerQuestion(questionId, answer, env, { by: opts.by, now: opts.now });
-      out.written.push({ questionId: done.question.id, ruleId: done.rule.id, path: done.path });
+      const q = done.question;
+      out.written.push({
+        questionId: q.id,
+        ruleId: done.rule.id,
+        path: done.path,
+        name: q.about.name,
+        repo: path.basename(q.repo || "") || q.repo,
+        ticket: q.ticket?.title || q.ticket?.ticketId || q.ticket?.taskId || q.id,
+      });
       out.ruleIds.push(done.rule.id);
-      out.closed.push(done.question.id, ...done.alsoClosed);
+      out.closed.push(q.id, ...done.alsoClosed);
     } catch (err) {
       out.failed.push({ questionId, error: (err as Error).message });
     }
@@ -94,11 +84,68 @@ export function applyAnswer(
   return out;
 }
 
-/** One line for the pane's footer: what was written, or why not. */
+const oneLine = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\s+/g, " ").trim();
+const listJoin = (parts: string[]) =>
+  parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+const unique = (xs: string[]) => [...new Set(xs)];
+
+/** One line for the pane's footer: what was written ("Allowed STRIPE_SECRET_KEY in notes-21."), or why not. */
 export function describeOutcome(o: AnswerOutcome): string {
   if (o.refused.length) return `Not answered: ${o.refused.join(", and ")}.`;
+  const verb = o.answer.use ? "Denied" : o.answer.verdict === "allow" ? "Allowed" : "Denied";
   const parts: string[] = [];
-  if (o.ruleIds.length) parts.push(`Wrote rule ${o.ruleIds.join(", ")}; closed ${o.closed.join(", ")}.`);
+  for (const repo of unique(o.written.map((w) => w.repo))) {
+    const names = o.written.filter((w) => w.repo === repo).map((w) => oneLine(w.name));
+    parts.push(`${verb} ${listJoin(names)} in ${oneLine(repo)}${o.answer.use ? `: use ${oneLine(o.answer.use)} instead` : ""}.`);
+  }
+  if (o.written.length) parts.push("u undoes it.");
   for (const f of o.failed) parts.push(`${f.questionId}: ${f.error}`);
   return parts.join(" ") || "Nothing to answer.";
+}
+
+export type UndoOutcome = {
+  /** Why nothing was retired; empty when the check passed. */
+  refused: string[];
+  /** The rules retired, in order. */
+  retired: string[];
+  /** Rules that could not be retired, and why. The others still were. */
+  failed: { ruleId: string; error: string }[];
+  /** The tickets whose answer was undone: each asks again the next time it tries to land. */
+  tickets: string[];
+};
+
+/**
+ * Undo an answer: run `check`, and when it passes, retire every rule the answer
+ * wrote with `dropRule`. The questions file is left alone: the gate asks again
+ * by itself, because only an open question blocks a new one, so the ticket's
+ * next landing parks with a fresh question.
+ */
+export function undoAnswer(last: AnswerOutcome, opts: { check: AnswerCheck; env?: Env; now?: Date }): UndoOutcome {
+  const out: UndoOutcome = { refused: opts.check(), retired: [], failed: [], tickets: [] };
+  if (out.refused.length) return out;
+  const env = opts.env ?? process.env;
+  for (const ruleId of last.ruleIds) {
+    try {
+      dropRule(ruleId, env, opts.now);
+      out.retired.push(ruleId);
+      const w = last.written.find((x) => x.ruleId === ruleId);
+      if (w && !out.tickets.includes(w.ticket)) out.tickets.push(w.ticket);
+    } catch (err) {
+      out.failed.push({ ruleId, error: (err as Error).message });
+    }
+  }
+  return out;
+}
+
+/** One line for the footer after `u`: what was retired and that the ticket will ask again, or why not. */
+export function describeUndo(o: UndoOutcome): string {
+  if (o.refused.length) return `Not undone: ${o.refused.join(", and ")}.`;
+  const parts: string[] = [];
+  if (o.retired.length) {
+    parts.push(`Undone: retired ${o.retired.length === 1 ? "rule" : "rules"} ${listJoin(o.retired)}.`);
+    const who = listJoin(o.tickets.map((t) => `"${oneLine(t)}"`)) || "The ticket";
+    parts.push(`${who} will ask again the next time ${o.tickets.length > 1 ? "they try" : "it tries"} to land.`);
+  }
+  for (const f of o.failed) parts.push(`${f.ruleId}: ${f.error}`);
+  return parts.join(" ") || "Nothing to undo.";
 }

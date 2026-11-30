@@ -52,6 +52,31 @@ test("tab and shift-tab switch section, wrapping, and start at the first row", (
   assert.equal(press(ui, "return", "return").ui.expanded, false, "and again collapses it");
 });
 
+test("left/right and h/l flip cards, wrapping; a number picks one line; esc un-picks", () => {
+  const ui = {
+    ...paneKeysUi(),
+    cards: [
+      { taskId: "t-a", ids: ["q-a1", "q-a2"] },
+      { taskId: "t-b", ids: ["q-b1"] },
+      { taskId: "t-c", ids: ["q-c1"] },
+    ],
+  };
+  assert.equal(press(ui, "right").ui.card, 1);
+  assert.equal(press(ui, "l", "l", "l").ui.card, 0, "right wraps");
+  assert.equal(press(ui, "left").ui.card, 2, "left wraps");
+  assert.equal(press(ui, "h", "right").ui.card, 0);
+  assert.equal(press(ui, "right").ui.selected, 0, "flipping is not j/k: the row selection stays");
+  assert.equal(press(ui, "j").ui.card, 0, "and j/k do not flip");
+
+  assert.equal(press(ui, "2").ui.picked, 1);
+  assert.equal(press(ui, "2", "2").ui.picked, undefined, "the same number again un-picks");
+  assert.equal(press(ui, "3").ui.picked, undefined, "no line 3 on this card");
+  assert.equal(press(ui, "2", "escape").ui.picked, undefined);
+  assert.equal(press(ui, "2", "right").ui.picked, undefined, "flipping drops the pick");
+  assert.equal(press(ui, "right", "1").ui.picked, undefined, "a one-line card has nothing to pick");
+  assert.deepEqual(press(ui, "right", "y").intent, { type: "answer", ids: ["q-b1"], answer: { verdict: "allow" } });
+});
+
 test("q and Ctrl-C quit; a plain c or an unbound key does nothing", () => {
   const ui = paneKeysUi();
   assert.deepEqual(press(ui, "q").intent, { type: "quit" });
@@ -116,7 +141,8 @@ test("--once, --line and the live screen without a terminal print, quietly, and 
 
   const once = pane("--once");
   assert.equal(once.status, 0, once.stderr);
-  assert.match(once.stdout, /q-pane0001/);
+  assert.match(once.stdout, /1 of 1 +TDM-3 +shop/, "the question card");
+  assert.match(once.stdout, /Add billing wants a new dependency\./);
   assert.match(once.stdout, /OFFLINE/);
   assert.doesNotMatch(once.stdout, /needs a terminal/);
   assert.ok(!once.stdout.includes("\x1b"), "a plain snapshot");
@@ -127,7 +153,7 @@ test("--once, --line and the live screen without a terminal print, quietly, and 
 
   const live = pane();
   assert.equal(live.status, 0, live.stderr);
-  assert.match(live.stdout, /q-pane0001/);
+  assert.match(live.stdout, /stripe +package\.json/);
   assert.match(live.stdout, /The live screen needs a terminal/);
 
   for (const r of [once, line, live]) assert.doesNotMatch(r.stdout + r.stderr, /\[tandem\]/, "no request log");

@@ -25,21 +25,21 @@ export type RenderOptions = {
   height?: number;
   /** The focused section. Default "waiting". */
   section?: PaneSection;
-  /** Index of the selected row in the focused section. Default 0. */
+  /**
+   * Index of the selected row in the focused section. Default 0. In "waiting"
+   * that is the approval rows under the card, not the card's lines.
+   */
   selected?: number;
+  /** Index of the question card on screen (questionCards). Default 0. */
+  card?: number;
+  /** Index of the one line on the card the answer keys act on; absent: all of them. */
+  picked?: number;
+  /** Why the answer keys do nothing here; the card's key line says it instead of the keys. */
+  answerBlocked?: string;
   /** ANSI colors. Default false. */
   color?: boolean;
   /** What relative times are measured from. Default: the state's `readAt`. */
   now?: Date | number | string;
-};
-
-export type QuestionsOptions = {
-  width: number;
-  /** The waiting section has focus, so the selected question is open. */
-  focused: boolean;
-  /** Index of the open question. Default 0. */
-  selected?: number;
-  color?: boolean;
 };
 
 // ── width and color ─────────────────────────────────────────────────────────
@@ -178,14 +178,174 @@ function waitingCount(state: PaneState): number {
 const repoName = (q: DecisionQuestion) => path.basename(q.repo || "") || q.repo || "?";
 const ticketRef = (t: { taskId: string; ticketId?: string }) => t.ticketId ?? t.taskId.slice(0, 8);
 
+/** One ticket's open questions, answered together: what the pane shows one at a time. */
+export type QuestionCard = {
+  taskId: string;
+  /** "TDM-8", or the task id's start for a ticket without a number. */
+  ref: string;
+  title: string;
+  /** The repo's folder name, not its path. */
+  repo: string;
+  /** In the order the questions file holds them. */
+  questions: DecisionQuestion[];
+};
+
+/** The open questions grouped by ticket, in the order each ticket first asked. */
+export function questionCards(questions: DecisionQuestion[]): QuestionCard[] {
+  const cards = new Map<string, QuestionCard>();
+  for (const q of questions) {
+    const key = q.ticket?.taskId || q.id;
+    let card = cards.get(key);
+    if (!card) {
+      card = { taskId: key, ref: clean(ticketRef(q.ticket)), title: clean(q.ticket?.title), repo: clean(repoName(q)), questions: [] };
+      cards.set(key, card);
+    }
+    card.questions.push(q);
+  }
+  return [...cards.values()];
+}
+
+/** The rows of the waiting section that j/k move over: one per proposed epic, one for loose tasks. */
+export function waitingRows(state: PaneState): number {
+  return state.epics.filter((e) => e.state === "proposed").length + (looseProposedTasks(state) ? 1 : 0);
+}
+
+/** The words for what a detector found: one, and many. */
+const KIND_WORDS: Record<string, [string, string]> = {
+  env: ["a new secret", "new secrets"],
+  dependency: ["a new dependency", "new dependencies"],
+  datastore: ["a new datastore or service", "new datastores or services"],
+};
+const kindWords = (kind: string): [string, string] => KIND_WORDS[kind] ?? [`a new ${clean(kind)}`, `new ${clean(kind)} findings`];
+/** The short label a thing gets on a card that holds more than one kind. */
+const KIND_LABEL: Record<string, string> = { env: "secret", dependency: "dependency", datastore: "datastore" };
+
+const listJoin = (parts: string[]) =>
+  parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+
 /**
- * The question, without the `TDM-7 "Title": ` it starts with: the row shows the
- * ticket in its own column.
+ * What the ticket wants, in plain words: "Pro plan checkout wants a new
+ * secret." A question one of the owner's rules raised is that rule's own
+ * sentence instead.
  */
-function questionText(q: DecisionQuestion): string {
-  const text = clean(q.question);
-  const who = clean(`${ticketRef(q.ticket)} "${q.ticket.title}":`);
-  return text.startsWith(who) ? text.slice(who.length).trim() || text : text;
+function cardWants(card: QuestionCard): string[] {
+  const who = card.title || card.ref;
+  const counts = new Map<string, number>();
+  const says: string[] = [];
+  for (const q of card.questions) {
+    const say = clean(q.about.say);
+    if (say) {
+      if (!says.includes(say)) says.push(say);
+    } else {
+      counts.set(q.about.kind, (counts.get(q.about.kind) ?? 0) + 1);
+    }
+  }
+  const parts = [...counts].map(([kind, n]) => (n === 1 ? kindWords(kind)[0] : `${n} ${kindWords(kind)[1]}`));
+  const lines = parts.length ? [`${who} wants ${listJoin(parts)}.`] : [];
+  says.forEach((say, i) => lines.push(!parts.length && i === 0 ? `${who} hit your rule: "${say}"` : `Your rule: "${say}"`));
+  return lines;
+}
+
+/** Abbreviations whose period does not end a sentence. */
+const NOT_AN_END = /\b(e\.g|i\.e|etc|vs|cf|approx|incl)\.$/i;
+
+/**
+ * The first sentence of the agent's reason. A reason with no sentence end that
+ * is as long as the landing keeps (240) was cut there, likely mid-word: it is
+ * cut back to its last whole word, with an ellipsis.
+ */
+export function firstSentence(reason: string | undefined, kept = 240): string {
+  const text = clean(reason);
+  const end = /[.!?](?=\s|$)/g;
+  for (let m = end.exec(text); m; m = end.exec(text)) {
+    const head = text.slice(0, m.index + 1);
+    if (!NOT_AN_END.test(head)) return head;
+  }
+  if (text.length < kept) return text;
+  const space = text.lastIndexOf(" ");
+  return `${space > 0 ? text.slice(0, space) : text} ${ELLIPSIS}`;
+}
+
+export type CardOptions = {
+  width: number;
+  /** Index of the card on screen. Default 0. */
+  card?: number;
+  /** Index of the one line the answer keys act on; absent: every line on the card. */
+  picked?: number;
+  /** Why the answer keys do nothing in this process; the key line says it. */
+  answerBlocked?: string;
+  color?: boolean;
+};
+
+/** The keys that act on the card, one entry each. */
+function cardKeys(card: QuestionCard, cards: number, opts: CardOptions, paint: Paint): string[] {
+  const key = (k: string, what: string) => `${paint("bold", k)} ${paint("dim", what)}`;
+  const flip = cards > 1 ? [key("←/→", "flip")] : [];
+  if (opts.answerBlocked) return [paint("yellow", `answering off: ${clean(opts.answerBlocked)}`), ...flip];
+  const n = card.questions.length;
+  const picked = opts.picked !== undefined ? card.questions[opts.picked] : undefined;
+  const keys = picked
+    ? [key("y", `allow ${clean(picked.about.name)}`), key("n", "deny it"), key("esc", n === 2 ? "back to both" : `back to all ${n}`)]
+    : n === 1
+      ? [key("y", "allow"), key("n", "deny")]
+      : [key("y", n === 2 ? "allow both" : `allow all ${n}`), key("n", n === 2 ? "deny both" : `deny all ${n}`), key(`1-${Math.min(9, n)}`, "pick one")];
+  return [...keys, ...flip];
+}
+
+/**
+ * The card on screen: "n of m" with the repo and ticket, what the ticket wants
+ * in plain words, each thing by name with its file and line, the first sentence
+ * of the agent's reason, and the keys.
+ */
+export function renderCard(cards: QuestionCard[], opts: CardOptions): string[] {
+  const { width } = opts;
+  if (!cards.length) return [];
+  const paint = painter(opts.color === true);
+  const at = clamp(opts.card ?? 0, 0, cards.length - 1);
+  const card = cards[at];
+  const bar = paint("dim", "│ ");
+  const line = (s: string) => fit(`  ${bar}${s}`, width);
+  const inner = Math.max(1, width - 4);
+  const lines: string[] = [];
+
+  lines.push(
+    fit(
+      `  ${paint("dim", "┌ ")}${paint("cyan", `${at + 1} of ${cards.length}`)}  ${paint("bold", card.ref)}  ${paint("dim", card.repo)}`,
+      width
+    )
+  );
+  for (const w of cardWants(card)) wrapWords(w, inner, 2).forEach((l) => lines.push(line(l)));
+
+  const several = card.questions.length > 1;
+  const kinds = new Set(card.questions.map((q) => q.about.kind));
+  const label = (q: DecisionQuestion) => (kinds.size > 1 ? `${KIND_LABEL[q.about.kind] ?? clean(q.about.kind)}  ` : "");
+  const names = card.questions.map((q) => label(q) + clean(q.about.name));
+  // The names are what is being decided: they keep their width, and the file is cut first.
+  const nameWidth = Math.min(Math.max(8, inner - 16), Math.max(...names.map(visibleWidth)));
+  card.questions.forEach((q, i) => {
+    const mark = opts.picked === i ? paint("cyan", "› ") : "  ";
+    const num = several ? `${paint("bold", String(i + 1))}  ` : "";
+    const where = clean(q.about.line ? `${q.about.file}:${q.about.line}` : q.about.file);
+    lines.push(line(`${mark}${num}${paint("yellow", pad(fit(names[i], nameWidth), nameWidth))}  ${paint("dim", where)}`));
+  });
+
+  const reason = firstSentence(card.questions.find((q) => clean(q.reason))?.reason);
+  if (reason) {
+    const LABEL = "Agent said  ";
+    wrapWords(reason, Math.max(1, inner - LABEL.length), 3).forEach((l, j) =>
+      lines.push(line(`${j === 0 ? paint("dim", LABEL) : " ".repeat(LABEL.length)}${l}`))
+    );
+  }
+  // The keys close the card, laid over as many lines as the width needs: a key is never cut off.
+  const sep = paint("dim", " · ");
+  const rows: string[] = [];
+  for (const k of cardKeys(card, cards.length, opts, paint)) {
+    const last = rows.length - 1;
+    if (last >= 0 && 4 + visibleWidth(rows[last] + sep + k) <= width) rows[last] += sep + k;
+    else rows.push(k);
+  }
+  rows.forEach((r, i) => lines.push(fit(`  ${paint("dim", i === rows.length - 1 ? "└ " : "│ ")}${r}`, width)));
+  return lines;
 }
 
 function heading(title: string, detail: string, focused: boolean, paint: Paint): string {
@@ -197,64 +357,14 @@ function rowMark(selected: boolean, paint: Paint): string {
   return selected ? paint("cyan", "› ") : "  ";
 }
 
-/**
- * The open decision questions: one row each (id, repo, ticket, question), and
- * under the selected one, when the section has focus, the ticket's title, the
- * agent's own reason and what the repo already has.
- */
-export function renderQuestions(questions: DecisionQuestion[], opts: QuestionsOptions): string[] {
-  const { width } = opts;
-  const paint = painter(opts.color === true);
-  const selected = clamp(opts.selected ?? 0, 0, Math.max(0, questions.length - 1));
-  const idWidth = Math.max(0, ...questions.map((q) => visibleWidth(clean(q.id))));
-  const repoWidth = Math.min(16, Math.max(0, ...questions.map((q) => visibleWidth(clean(repoName(q))))));
-  const refWidth = Math.max(0, ...questions.map((q) => visibleWidth(clean(ticketRef(q.ticket)))));
-  const lines: string[] = [];
-  const indent = "    ";
-  const inner = Math.max(1, width - indent.length);
-  const LABEL = 8; // "Repo has"
-  const detail = (label: string, text: string, maxLines: number) =>
-    wrapWords(text, Math.max(1, inner - LABEL - 2), maxLines).forEach((l, j) =>
-      lines.push(fit(`${indent}${j === 0 ? paint("dim", pad(label, LABEL)) : " ".repeat(LABEL)}  ${l}`, width))
-    );
-  questions.forEach((q, i) => {
-    const open = opts.focused && i === selected;
-    const prefix =
-      rowMark(open, paint) +
-      `${paint("yellow", pad(clean(q.id), idWidth))}  ` +
-      `${pad(fit(clean(repoName(q)), repoWidth), repoWidth)}  ` +
-      `${paint("bold", pad(clean(ticketRef(q.ticket)), refWidth))}  `;
-    const text = questionText(q);
-    if (!open) {
-      lines.push(fit(prefix + text, width));
-      return;
-    }
-    // The open question is read in full: laid out over up to three lines, in
-    // its own column when there is room for one, else under the row.
-    const col = visibleWidth(prefix);
-    if (width - col >= 24) {
-      wrapWords(text, width - col, 3).forEach((l, j) => lines.push(fit((j === 0 ? prefix : " ".repeat(col)) + l, width)));
-    } else {
-      lines.push(fit(prefix.trimEnd(), width));
-      wrapWords(text, inner, 3).forEach((l) => lines.push(fit(indent + l, width)));
-    }
-    const title = clean(q.ticket.title);
-    if (title) detail("Ticket", title, 1);
-    const reason = clean(q.reason);
-    if (reason) detail("Agent", reason, 3);
-    // An empty list is "none of this kind yet", which tells the owner nothing on a row.
-    const has = (q.has ?? []).map(clean).filter(Boolean);
-    if (has.length) detail("Repo has", has.join(", "), 1);
-  });
-  return lines;
-}
-
 function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint): string[] {
   const { width } = opts;
   const focused = (opts.section ?? "waiting") === "waiting";
   const { questions, proposedEpics } = state.waitingOnYou;
   const loose = looseProposedTasks(state);
+  const cards = questionCards(questions);
   const parts = [
+    // How many tickets they come from is the card's "n of m".
     questions.length ? plural(questions.length, "question") : "",
     proposedEpics ? `${plural(proposedEpics, "epic")} to approve` : "",
     loose ? `${plural(loose, "task")} to approve` : "",
@@ -264,12 +374,15 @@ function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint): st
     lines.push(fit(`  ${paint("dim", "Nothing.")}`, width));
     return lines;
   }
-  lines.push(...renderQuestions(questions, { width, focused, selected: opts.selected, color: opts.color }));
+  lines.push(...renderCard(cards, { width, card: opts.card, picked: opts.picked, answerBlocked: opts.answerBlocked, color: opts.color }));
+  // The approval rows below the card are what j/k select in this section.
+  const selected = focused ? clamp(opts.selected ?? 0, 0, Math.max(0, waitingRows(state) - 1)) : -1;
+  let row = 0;
   for (const e of state.epics.filter((x) => x.state === "proposed")) {
     const n = e.counts.proposed ?? 0;
-    lines.push(fit(`  ${paint("dim", "epic")}  ${clean(e.title) || e.id}${n ? paint("dim", `  ${plural(n, "task")}`) : ""}`, width));
+    lines.push(fit(`${rowMark(row++ === selected, paint)}${paint("dim", "epic")}  ${clean(e.title) || e.id}${n ? paint("dim", `  ${plural(n, "task")}`) : ""}`, width));
   }
-  if (loose) lines.push(fit(`  ${paint("dim", "task")}  ${plural(loose, "task")} outside an epic`, width));
+  if (loose) lines.push(fit(`${rowMark(row++ === selected, paint)}${paint("dim", "task")}  ${plural(loose, "task")} outside an epic`, width));
   if (proposedEpics || loose) lines.push(fit(`  ${paint("dim", "Approve on the board.")}`, width));
   return lines;
 }

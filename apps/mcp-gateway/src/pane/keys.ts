@@ -1,32 +1,27 @@
 /**
  * The pane's keys: a pure reducer from (ui, key) to the next ui and, when a key
- * asks for something the screen must do (quit, reload, answer), an intent.
+ * asks for something the screen must do (quit, reload, answer, undo), an intent.
  *
  * Nothing here touches the terminal. The live screen (index.ts) feeds it the
  * keys `node:readline` reports and handles the intents.
  *
- * Bindings are tables, one per `mode`, so a new mode (a text prompt, say) is a
- * new table and a new key is a new row. ANY_MODE is checked first: Ctrl-C quits
- * whatever mode the pane is in. A mode may also have a FALLBACK, for the keys
- * its table does not name: the prompt types them, the confirm step cancels.
+ * Bindings are tables, one per `mode`, so a new mode is a new table and a new
+ * key is a new row. ANY_MODE is checked first: Ctrl-C quits whatever mode the
+ * pane is in. A mode may also have a FALLBACK, for the keys its table does not
+ * name: the prompt types them.
  *
- * Answering is three steps, each thin on top of the next: a key picks the
- * answer (`a`, `d`, or `u` and a typed reply), `confirmAnswer` shows it and
- * waits for `y`, and `y` hands the screen an `answer` intent with the question
- * ids. The screen writes it through pane/answer.ts.
+ * Answering is one key on a question card: `y` allows and `n` denies every line
+ * on the card (or the one line a number key picked), and the screen writes that
+ * `answer` intent through pane/answer.ts at once. `u` asks the screen to undo
+ * the last answer it wrote. Left and right flip between cards; j and k still
+ * move over the rows of the focused section.
  */
 import type { Answer } from "../decisions-cli.js";
-import { PANE_SECTIONS, type PaneSection } from "./render.js";
+import { PANE_SECTIONS, questionCards, waitingRows, type PaneSection } from "./render.js";
 import type { PaneState } from "./state.js";
 
-/**
- * What the keys are doing: browsing, waiting on `y` for an answer (`confirm`),
- * or typing one line of text (`prompt`).
- */
-export type PaneMode = "browse" | "confirm" | "prompt";
-
-/** An answer shown to the owner and waiting on their `y`. */
-export type PendingAnswer = { ids: string[]; answer: Answer };
+/** What the keys are doing: browsing the board, or typing one line of text (`prompt`). */
+export type PaneMode = "browse" | "prompt";
 
 /** What a submitted prompt becomes. A new use of the prompt is a new kind here and a case in `submitPrompt`. */
 export type PromptPurpose = { kind: "use"; ids: string[] };
@@ -40,6 +35,9 @@ export const PROMPT_MAX = 200;
 /** Rows the selection can move over, per section. */
 export type PaneRows = Record<PaneSection, number>;
 
+/** One question card as the keys see it: the ticket, and its open questions' ids in card order. */
+export type UiCard = { taskId: string; ids: string[] };
+
 export type PaneUi = {
   mode: PaneMode;
   /** The focused section. */
@@ -50,12 +48,14 @@ export type PaneUi = {
   expanded: boolean;
   /** How many rows each section has, from the newest state (`withRows`). */
   rows: PaneRows;
-  /** The open questions' ids, in the order the waiting section lists them (`withState`). */
-  questionIds: string[];
+  /** The question cards, in the order the pane shows them (`withState`). */
+  cards: UiCard[];
+  /** Index of the card on screen. */
+  card: number;
+  /** Index of the one line on the card the answer keys act on; absent: every line. */
+  picked?: number;
   /** Why the answer keys do nothing in this process; absent when they work. */
   answerBlocked?: string;
-  /** The answer on screen in `confirm` mode. */
-  pending?: PendingAnswer;
   /** The prompt being typed in `prompt` mode. */
   prompt?: PanePrompt;
 };
@@ -64,8 +64,10 @@ export type PaneUi = {
 export type PaneIntent =
   | { type: "quit" }
   | { type: "reload" }
-  /** The owner pressed `y` on this answer: write it for every question in `ids`. */
-  | { type: "answer"; ids: string[]; answer: Answer };
+  /** Write this answer for every question in `ids`. */
+  | { type: "answer"; ids: string[]; answer: Answer }
+  /** Retire the rules the last answer of this run wrote. */
+  | { type: "undo" };
 
 /** A key as `node:readline`'s keypress event reports it. */
 export type PaneKey = { name?: string; sequence?: string; ctrl?: boolean; meta?: boolean; shift?: boolean };
@@ -82,7 +84,8 @@ export function initialUi(opts: { answerBlocked?: string } = {}): PaneUi {
     selected: 0,
     expanded: false,
     rows: { waiting: 0, working: 0, recent: 0 },
-    questionIds: [],
+    cards: [],
+    card: 0,
     ...(opts.answerBlocked ? { answerBlocked: opts.answerBlocked } : {}),
   };
 }
@@ -90,7 +93,7 @@ export function initialUi(opts: { answerBlocked?: string } = {}): PaneUi {
 /** The rows each section of `state` has, as the renderer indexes them. */
 export function rowsOf(state: PaneState): PaneRows {
   return {
-    waiting: state.waitingOnYou.questions.length,
+    waiting: waitingRows(state),
     working: state.working.length,
     recent: state.fires.length,
   };
@@ -107,9 +110,24 @@ export function withRows(ui: PaneUi, rows: PaneRows): PaneUi {
   return clampSelected({ ...ui, rows });
 }
 
-/** The ui after a reload: the row counts and the open questions' ids from `state`. */
+/**
+ * The ui with new cards. The card on screen stays on screen while its ticket
+ * still has open questions; when it has none left (it was just answered), the
+ * card after it takes its place. A picked line stays picked only while the
+ * card still holds the same lines.
+ */
+export function withCards(ui: PaneUi, cards: UiCard[]): PaneUi {
+  const was = ui.cards[ui.card];
+  const same = was ? cards.findIndex((c) => c.taskId === was.taskId) : -1;
+  const card = same >= 0 ? same : Math.max(0, Math.min(ui.card, cards.length - 1));
+  const keepPick = same >= 0 && ui.picked !== undefined && cards[same].ids.join("\n") === was.ids.join("\n");
+  return { ...ui, cards, card, picked: keepPick ? ui.picked : undefined };
+}
+
+/** The ui after a reload: the row counts and the question cards from `state`. */
 export function withState(ui: PaneUi, state: PaneState): PaneUi {
-  return withRows({ ...ui, questionIds: state.waitingOnYou.questions.map((q) => q.id) }, rowsOf(state));
+  const cards = questionCards(state.waitingOnYou.questions).map((c) => ({ taskId: c.taskId, ids: c.questions.map((q) => q.id) }));
+  return withRows(withCards(ui, cards), rowsOf(state));
 }
 
 /**
@@ -134,26 +152,48 @@ const switchSection = (by: number): Binding => (ui) => {
 const quit: Binding = (ui) => ({ ui, intent: { type: "quit" } });
 const reload: Binding = (ui) => ({ ui, intent: { type: "reload" } });
 const toggleExpanded: Binding = (ui) => ({ ui: { ...ui, expanded: !ui.expanded } });
-const collapse: Binding = (ui) => ({ ui: ui.expanded ? { ...ui, expanded: false } : ui });
+/** Escape: un-pick the picked line and hide the details, whichever are showing. */
+const back: Binding = (ui) => (ui.expanded || ui.picked !== undefined ? { ui: { ...ui, expanded: false, picked: undefined } } : { ui });
 
-// ── answering ──
+// ── the cards ──
 
-/** The question the answer keys act on: the selected row of the waiting section, when answering works here. */
-export function selectedQuestionId(ui: PaneUi): string | undefined {
-  if (ui.answerBlocked || ui.section !== "waiting") return undefined;
-  return ui.questionIds[ui.selected];
+/** Show the card `by` away, wrapping at both ends. */
+const flip = (by: number): Binding => (ui) => {
+  const n = ui.cards.length;
+  if (n < 2) return { ui };
+  return { ui: { ...ui, card: (ui.card + by + n) % n, picked: undefined } };
+};
+
+/** Number key `n`: the answer keys act on line n alone; again, on the whole card. Only on a card with several lines. */
+const pick = (n: number): Binding => (ui) => {
+  const card = ui.cards[ui.card];
+  if (!card || card.ids.length < 2 || n > card.ids.length) return { ui };
+  return { ui: { ...ui, picked: ui.picked === n - 1 ? undefined : n - 1 } };
+};
+
+/** The questions the answer keys act on: the picked line, else the whole card. None when answering is off here. */
+export function answerIds(ui: PaneUi): string[] {
+  if (ui.answerBlocked) return [];
+  const card = ui.cards[ui.card];
+  if (!card) return [];
+  if (ui.picked !== undefined) return card.ids[ui.picked] ? [card.ids[ui.picked]] : [];
+  return [...card.ids];
 }
 
-const toBrowse = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", pending: undefined, prompt: undefined });
+const answerCard = (answer: Answer): Binding => (ui) => {
+  const ids = answerIds(ui);
+  return ids.length ? { ui: { ...ui, picked: undefined }, intent: { type: "answer", ids, answer } } : { ui };
+};
 
-/** Show `answer` for `ids` and wait for `y`. Any key binding that picks an answer ends here. */
-export function confirmAnswer(ui: PaneUi, ids: string[], answer: Answer): PaneUi {
-  return { ...ui, mode: "confirm", pending: { ids, answer }, prompt: undefined };
-}
+const undo: Binding = (ui) => (ui.answerBlocked ? { ui } : { ui, intent: { type: "undo" } });
+
+// ── the prompt ──
+
+const toBrowse = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", prompt: undefined });
 
 /** Open the one-line prompt; what it submits to is `purpose`. */
 export function openPrompt(ui: PaneUi, label: string, purpose: PromptPurpose): PaneUi {
-  return { ...ui, mode: "prompt", prompt: { label, text: "", purpose }, pending: undefined };
+  return { ...ui, mode: "prompt", prompt: { label, text: "", purpose } };
 }
 
 /** Where a submitted prompt's text goes. Empty text submits nothing. */
@@ -163,22 +203,9 @@ function submitPrompt(ui: PaneUi): KeyResult {
   if (!p || !text) return { ui };
   switch (p.purpose.kind) {
     case "use":
-      return { ui: confirmAnswer(ui, p.purpose.ids, { verdict: "deny", use: text }) };
+      return { ui: toBrowse(ui), intent: { type: "answer", ids: p.purpose.ids, answer: { verdict: "deny", use: text } } };
   }
 }
-
-const answerSelected = (answer: Answer): Binding => (ui) => {
-  const id = selectedQuestionId(ui);
-  return { ui: id ? confirmAnswer(ui, [id], answer) : ui };
-};
-
-const askUseInstead: Binding = (ui) => {
-  const id = selectedQuestionId(ui);
-  return { ui: id ? openPrompt(ui, "Use instead", { kind: "use", ids: [id] }) : ui };
-};
-
-const confirmPending: Binding = (ui) =>
-  ui.pending ? { ui: toBrowse(ui), intent: { type: "answer", ids: ui.pending.ids, answer: ui.pending.answer } } : { ui: toBrowse(ui) };
 
 const cancel: Binding = (ui) => ({ ui: toBrowse(ui) });
 
@@ -200,6 +227,8 @@ const ANY_MODE: Record<string, Binding> = {
   "ctrl-c": quit,
 };
 
+const NUMBER_KEYS = Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [String(n), pick(n)]));
+
 export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
   browse: {
     j: move(1),
@@ -210,16 +239,17 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     "shift-tab": switchSection(-1),
     return: toggleExpanded,
     enter: toggleExpanded,
-    escape: collapse,
+    escape: back,
     r: reload,
     q: quit,
-    a: answerSelected({ verdict: "allow" }),
-    d: answerSelected({ verdict: "deny" }),
-    u: askUseInstead,
-  },
-  // Only `y` saves; every other key cancels (FALLBACK).
-  confirm: {
-    y: confirmPending,
+    left: flip(-1),
+    h: flip(-1),
+    right: flip(1),
+    l: flip(1),
+    y: answerCard({ verdict: "allow" }),
+    n: answerCard({ verdict: "deny" }),
+    u: undo,
+    ...NUMBER_KEYS,
   },
   prompt: {
     return: submitPrompt,
@@ -231,7 +261,6 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
 
 /** For the keys a mode's table does not name. A mode without one ignores them. */
 const FALLBACK: Partial<Record<PaneMode, Binding>> = {
-  confirm: cancel,
   prompt: typeText,
 };
 

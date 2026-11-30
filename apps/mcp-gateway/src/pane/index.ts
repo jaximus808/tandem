@@ -15,20 +15,21 @@
  * It is a viewer of the board: it never starts a Tandem server. A server that
  * is down reads as `offline`, and the screen keeps polling until it is back.
  *
- * The one thing it writes is the owner's answer to a decision question (a, d,
- * u, then y), through pane/answer.ts and so through the same `answerQuestion`
- * and terminal check as `tandem-mcp decisions answer`. Where that check
- * refuses (inside a Claude Code session), the answer keys do nothing and the
- * footer says why.
+ * The one thing it writes is the owner's answer to a decision question: `y`
+ * or `n` on the question card, through pane/answer.ts and so through the same
+ * `answerQuestion` and terminal check as `tandem-mcp decisions answer`; `u`
+ * undoes the last answer through `dropRule` and the same check. Where that
+ * check refuses (inside a Claude Code session), the answer keys do nothing and
+ * the card says why.
  */
 import readline from "node:readline";
 
 import { answerRefusals } from "../decisions-cli.js";
 import { Gateway } from "../gateway.js";
 import { DEFAULT_API_URL } from "../server.js";
-import { applyAnswer, describeOutcome, previewAnswer } from "./answer.js";
-import { initialUi, reduceKey, withState, type PaneIntent, type PaneKey, type PaneUi, type PendingAnswer } from "./keys.js";
-import { fit, renderLine, renderPane, visibleWidth } from "./render.js";
+import { applyAnswer, describeOutcome, describeUndo, undoAnswer, type AnswerOutcome } from "./answer.js";
+import { initialUi, reduceKey, withState, type PaneIntent, type PaneKey, type PaneUi } from "./keys.js";
+import { fit, questionCards, renderLine, renderPane, visibleWidth } from "./render.js";
 import { findCanvasCode, loadPaneState, type PaneState } from "./state.js";
 
 type Env = Record<string, string | undefined>;
@@ -116,10 +117,11 @@ export function paneHelp(): string {
     `\n` +
     rows.map(([f, h]) => `  ${f.padEnd(w)}  ${h}\n`).join("") +
     `\n` +
-    `Keys: j/k or the arrows move, tab and shift-tab switch section, enter shows\n` +
+    `Keys: j/k or up/down move, tab and shift-tab switch section, enter shows\n` +
     `the selected row in full (esc hides it), r reloads now, q or Ctrl-C quits.\n` +
-    `On a selected question: a allows, d denies, u asks what to use instead. The\n` +
-    `rule it would save is shown first; y saves it, any other key cancels.\n`
+    `Open questions show as cards, one ticket's questions to a card. Left/right\n` +
+    `(or h/l) flip cards; y allows and n denies everything on the card at once,\n` +
+    `or press 1-9 first to answer one line alone. u undoes the last answer.\n`
   );
 }
 
@@ -178,17 +180,21 @@ function fields(pairs: [string, string | undefined][], width: number): string[] 
 export function renderDetail(state: PaneState, ui: PaneUi, width: number): string[] {
   const i = ui.selected;
   if (ui.section === "waiting") {
-    const q = state.waitingOnYou.questions[i];
-    if (!q) return [fit("  Nothing selected.", width)];
+    // The card on screen, every question on it in full.
+    const card = questionCards(state.waitingOnYou.questions)[ui.card];
+    if (!card) return [fit("  Nothing selected.", width)];
+    const first = card.questions[0];
     return fields(
       [
-        ["Question", `${q.id}  ${q.question}`],
-        ["Ticket", `${q.ticket.ticketId ?? q.ticket.taskId} ${q.ticket.title}`],
-        ["Agent", q.reason],
-        ["Repo has", (q.has ?? []).join(", ")],
-        ["Found", `${q.about.kind} ${q.about.name} in ${q.about.file}${q.about.line ? `:${q.about.line}` : ""}`],
-        ["Repo", `${q.repo} (${q.branch})`],
-        ["Asked", q.askedAt],
+        ["Ticket", `${first.ticket.ticketId ?? first.ticket.taskId} ${first.ticket.title}`],
+        ["Repo", `${first.repo} (${first.branch})`],
+        ["Agent", first.reason],
+        ...card.questions.flatMap((q): [string, string | undefined][] => [
+          ["Question", `${q.id}  ${q.question}`],
+          ["Found", `${q.about.kind} ${q.about.name} in ${q.about.file}${q.about.line ? `:${q.about.line}` : ""}`],
+          ["Repo has", (q.has ?? []).join(", ")],
+          ["Asked", q.askedAt],
+        ]),
       ],
       width
     );
@@ -219,14 +225,8 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number): strin
   );
 }
 
+/** The browse hint. The answer keys are listed on the question card itself. */
 const KEY_HINT = "j/k move · tab section · enter details · r reload · q quit";
-const ANSWER_HINT = "a allow · d deny · u use… · ";
-
-/** The browse hint: the answer keys first when they work here, else why they do nothing. */
-function browseHint(ui: PaneUi): string {
-  if (ui.answerBlocked) return `answering off: ${ui.answerBlocked} · ${KEY_HINT}`;
-  return ui.section === "waiting" && ui.questionIds.length ? ANSWER_HINT + KEY_HINT : KEY_HINT;
-}
 
 /** The prompt's line: its label, the end of the text typed so far, a cursor. */
 function promptLine(ui: PaneUi, width: number): string {
@@ -243,16 +243,13 @@ export type FrameOptions = {
   width: number;
   height: number;
   color: boolean;
-  /** In `confirm` mode: the rule(s) the pending answer would write, one line each (previewAnswer). */
-  preview?: string[];
-  /** One line above the hint: what the last answer wrote, or why not. */
+  /** One line above the hint: what the last answer (or undo) wrote, or why not. */
   notice?: string;
 };
 
 /**
  * Exactly `height` lines for the live screen: the board, the selected row in
- * full when expanded, and a footer: the key hint, or the rule waiting on `y`,
- * or the prompt being typed.
+ * full when expanded, and a footer: the key hint, or the prompt being typed.
  */
 export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOptions): string[] {
   const { width, height, color } = opts;
@@ -260,22 +257,25 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
   const dim = (s: string) => (color ? `\x1b[2m${s}\x1b[0m` : s);
   const bold = (s: string) => (color ? `\x1b[1m${s}\x1b[0m` : s);
   let footer: string[];
-  if (ui.mode === "confirm") {
-    footer = [
-      fit(dim("─".repeat(width)), width),
-      ...(opts.preview ?? []).flatMap((l) => wrap(oneLine(l), width)),
-      fit(bold("Save this rule? y saves it, any other key cancels."), width),
-    ];
-  } else if (ui.mode === "prompt") {
+  if (ui.mode === "prompt") {
     footer = [promptLine(ui, width)];
   } else {
-    footer = [...(opts.notice ? wrap(oneLine(opts.notice), width).slice(0, 2) : []), fit(dim(browseHint(ui)), width)];
+    footer = [...(opts.notice ? wrap(oneLine(opts.notice), width).slice(0, 3).map(bold) : []), fit(dim(KEY_HINT), width)];
   }
   // The footer never takes more than half the screen; its last line (the question it asks) is kept.
   if (footer.length > Math.max(1, Math.floor(height / 2))) footer = [...footer.slice(0, Math.max(0, Math.floor(height / 2) - 1)), footer[footer.length - 1]];
   const pane = (h: number) =>
     state
-      ? renderPane(state, { width, height: h, section: ui.section, selected: ui.selected, color })
+      ? renderPane(state, {
+          width,
+          height: h,
+          section: ui.section,
+          selected: ui.selected,
+          card: ui.card,
+          picked: ui.picked,
+          answerBlocked: ui.answerBlocked,
+          color,
+        })
       : [fit(dim("Tandem  reading the board…"), width)];
   if (height < 3) return ui.mode === "browse" ? pane(height).slice(0, height) : footer.slice(-height);
 
@@ -312,10 +312,10 @@ function runLive(opts: LiveOptions): Promise<number> {
   let lastFrame = "";
   let loading = false;
   let loadAgain = false;
-  /** What the last answer wrote, until the next key. */
+  /** What the last answer or undo wrote, until the next key. */
   let notice: string | undefined;
-  /** The preview drawn for `ui.pending`, read once per pending answer. */
-  let preview: { for: PendingAnswer; lines: string[] } | undefined;
+  /** The newest answer of this run that wrote a rule: what `u` undoes. */
+  let lastAnswer: AnswerOutcome | undefined;
   let ended = false;
   let timer: NodeJS.Timeout | undefined;
 
@@ -357,14 +357,10 @@ function runLive(opts: LiveOptions): Promise<number> {
 
   const draw = () => {
     if (ended) return;
-    if (ui.pending && preview?.for !== ui.pending) {
-      preview = { for: ui.pending, lines: previewAnswer(ui.pending.ids, ui.pending.answer, opts.env).map((p) => p.line) };
-    }
     const lines = renderFrame(state, ui, {
       width: stdout.columns || 80,
       height: stdout.rows || 24,
       color,
-      preview: ui.pending ? preview?.lines : undefined,
       notice,
     });
     const frame = lines.map((l, i) => `${CSI}${i + 1};1H${l}${CSI}0m${CSI}K`).join("");
@@ -400,7 +396,19 @@ function runLive(opts: LiveOptions): Promise<number> {
           return;
         case "answer": {
           const out = applyAnswer(intent.ids, intent.answer, { check: answerRefusals, env: opts.env });
+          if (out.ruleIds.length) lastAnswer = out;
           notice = describeOutcome(out);
+          void reload();
+          return;
+        }
+        case "undo": {
+          if (!lastAnswer) {
+            notice = "Nothing to undo: no answer written since the pane opened.";
+            return;
+          }
+          const out = undoAnswer(lastAnswer, { check: answerRefusals, env: opts.env });
+          if (!out.refused.length) lastAnswer = undefined;
+          notice = describeUndo(out);
           void reload();
           return;
         }
