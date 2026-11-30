@@ -6,6 +6,7 @@
  *   tandem-mcp pane --once       one plain snapshot, then exit
  *   tandem-mcp pane --line       one summary line (renderLine), then exit
  *   tandem-mcp pane --quiet      the live screen, without the bell or notifications
+ *   tandem-mcp pane --open       open the pane beside this one (tmux or Ghostty), see open.ts
  *
  * The live screen takes the alternate screen, reads raw keys through the
  * reducer in keys.ts, reloads the state every `--interval` seconds and redraws
@@ -36,6 +37,7 @@ import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, type PaneMarks 
 import { applyAnswer, describeOutcome, describeUndo, undoAnswer, type AnswerOutcome } from "./answer.js";
 import { initialUi, reduceKey, withState, type PaneIntent, type PaneKey, type PaneUi } from "./keys.js";
 import { fit, questionCards, renderLine, renderPane, visibleWidth } from "./render.js";
+import { runPaneOpen, selfCommand, spawnExec } from "./open.js";
 import { findCanvasCode, loadPaneState, type PaneState } from "./state.js";
 
 type Env = Record<string, string | undefined>;
@@ -57,6 +59,8 @@ export type PaneArgs = {
   line: boolean;
   /** No bell and no desktop notification; the screen still marks what is new. */
   quiet: boolean;
+  /** Open the pane beside this terminal (tmux, Ghostty) instead of here. */
+  open: boolean;
   help: boolean;
 };
 
@@ -89,12 +93,16 @@ const FLAGS: Record<string, FlagSpec> = {
   "--once": { help: "Print one plain snapshot and exit. Works without a terminal.", set: (a) => (a.once = true) },
   "--line": { help: "Print one summary line and exit, for a status bar.", set: (a) => (a.line = true) },
   "--quiet": { help: "No bell and no desktop notification. New things are still marked.", set: (a) => (a.quiet = true) },
+  "--open": {
+    help: "Open the pane beside this terminal (tmux, or Ghostty on macOS), then exit.",
+    set: (a) => (a.open = true),
+  },
   "--help": { help: "Show this help.", set: (a) => (a.help = true) },
 };
 const ALIASES: Record<string, string> = { "-h": "--help" };
 
 export function parsePaneArgs(argv: string[]): PaneArgs {
-  const args: PaneArgs = { interval: 2, once: false, line: false, quiet: false, help: false };
+  const args: PaneArgs = { interval: 2, once: false, line: false, quiet: false, open: false, help: false };
   for (let i = 0; i < argv.length; i++) {
     const raw = argv[i];
     const eq = raw.startsWith("--") ? raw.indexOf("=") : -1;
@@ -111,6 +119,7 @@ export function parsePaneArgs(argv: string[]): PaneArgs {
     spec.set(args, value);
   }
   if (args.once && args.line) throw new PaneUsageError("use --once or --line, not both");
+  if (args.open && (args.once || args.line)) throw new PaneUsageError(`--open opens the live screen: it does not go with ${args.once ? "--once" : "--line"}`);
   return args;
 }
 
@@ -140,7 +149,15 @@ export function paneHelp(): string {
     `rings the bell and sends a desktop notification (OSC 9), and is marked new\n` +
     `until you have seen it. --quiet turns the bell and notification off. In\n` +
     `tmux the notification needs \`set -g allow-passthrough on\`; the bell works\n` +
-    `anyway.\n`
+    `anyway.\n` +
+    `\n` +
+    `--open is for a session-start hook. In tmux it splits the agent's pane, 38%\n` +
+    `wide on the right, and keeps the focus where it was; in Ghostty (1.3 or\n` +
+    `later, macOS) it splits the focused terminal through AppleScript. A second\n` +
+    `--open in the same tmux window or Ghostty tab does nothing. Anywhere else it\n` +
+    `prints the command to run. --code, --quiet and --interval carry over to the\n` +
+    `pane. It prints nothing when it worked, one line on stderr when it did not,\n` +
+    `and exits 0 either way.\n`
   );
 }
 
@@ -548,6 +565,16 @@ export async function runPane(argv: string[], env: Env = process.env, cwd: strin
   if (args.help) {
     process.stdout.write(paneHelp());
     return 0;
+  }
+  if (args.open) {
+    return runPaneOpen(args, {
+      env,
+      cwd,
+      platform: process.platform,
+      exec: spawnExec,
+      self: selfCommand(),
+      stderr: (line) => process.stderr.write(`${line}\n`),
+    });
   }
 
   const gateway = paneGateway(env, cwd, args.code);
