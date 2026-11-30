@@ -21,8 +21,8 @@ From the top:
 | Header | `Tandem`, the canvas name and code, then one dim word for the board's feed: `live` or `polling` (below). Or `no canvas for this folder`. |
 | `OFFLINE` banner | Only when a canvas code was found but the board could not be read. It says why, then `Showing local questions and rule fires only.` The pane keeps polling until the server is back. |
 | Problems | One `!` entry per local file that could not be read (a malformed questions or rules file, a `.mcp.json` that is not JSON), wrapped over up to 4 lines so the bad rule's id is never cut off. |
-| Waiting on you | Your open decision questions as cards (below), then the proposed epics and the proposed tickets outside a proposed epic, one row each (8 tickets at most, then `and N more`). |
-| Board | Every epic and its tickets (below). Without the focus: how many epics and tickets are done, one line per unfinished epic with a count per ticket state, and a count of the finished epics. A board with no tickets (no canvas, offline, empty) leaves it out. |
+| Waiting on you | Your open decision questions as cards (below), then the proposed epics and the proposed tickets outside a proposed epic, one row each (8 tickets at most, then `and N more`). `i` on an epic's row opens its plan (below). |
+| Board | Every epic and its tickets (below). Without the focus: how many epics and tickets are done, one line per unfinished epic with a count per ticket state, and a count of the finished epics. In a `--once` snapshot a proposed epic's line also says how many decisions its plan has (`3 decisions`), counted from the ticket text the board read already holds. A board with no tickets (no canvas, offline, empty) leaves it out. |
 | Working | Every claimed ticket: ref, holder, minutes held, title and the newest progress line. A claim past its lease with no heartbeat is marked `stalled`. |
 | Recent | The landings and checks your rules fired on, from the newest 20 rule fires, newest first: one row per landing or check (below). |
 | Your rules | Every rule the gate reads, deny first, then ask, then allow, then the ones you retired (below). |
@@ -48,7 +48,9 @@ tickets you can approve both come from that same task list, so a board with
 many tickets costs no more to read than a small one. A single ticket's body,
 progress and review are read only when one is opened on the Board, one request
 each, and read again while it stays open each time the board changes (once the
-changes have been still for 300 ms).
+changes have been still for 300 ms). Opening a plan reads its epic and each of
+its tickets, one request each, all at once, and only for that one epic; it is
+read again the same way while it stays open.
 The questions, rule fires and rules are local files (see
 [DECISIONS.md](DECISIONS.md)), so they show even with the server down and even
 with no canvas.
@@ -116,7 +118,7 @@ Browse:
 
 | Key | What it does |
 |---|---|
-| `j` / `k`, down / up | Move over the rows of the focused section. In Waiting on you these are the epic and ticket rows under the card. On the Board, the epic headings and ticket rows; with a ticket open, they scroll it a line. |
+| `j` / `k`, down / up | Move over the rows of the focused section. In Waiting on you these are the epic and ticket rows under the card. On the Board, the epic headings and ticket rows; with a ticket open, they scroll it a line. In a plan, its tickets. |
 | tab / shift-tab | Next / previous section: Waiting on you, Board, Working, Recent, Your rules, and round again. The Board keeps its selected row (and an open ticket) while you are elsewhere. |
 | left / right, `h` / `l` | Previous / next question card (wraps around). |
 | `y` | Allow everything on the card, or the one picked line. |
@@ -124,17 +126,18 @@ Browse:
 | `1` to `9` | On a card with several lines: pick that line, so `y`, `n` and Enter act on it alone. The same number again un-picks it. |
 | Enter | Answer in your own words (prompt mode). |
 | `u` | Undo the last answer. |
-| `A` (capital) | Approve the selected epic or ticket, after asking (approve mode). Lowercase `a` does nothing. |
+| `A` (capital) | Approve the selected epic or ticket under Waiting on you, or the epic of the open plan, after asking (approve mode). Lowercase `a` does nothing. |
 | `x` | In Your rules: retire the selected rule, or bring back the selected retired one, after asking (rule mode). Elsewhere it does nothing. |
 | `/` | In Your rules or on the Board: filter the list (prompt mode). On the Board an open ticket closes first. Elsewhere it does nothing. |
-| `i` | Show the selected row (or the card) in full. Again to hide it. In Your rules, the selected rule is already in full under the list; `i` gives it its roomiest layout, the list shrinking to a few rows around it. On the Board: on a ticket, open it in full in place of the list; on an epic heading, fold or unfold it; with a ticket open, back to the list. |
-| Esc | Un-pick the picked line and hide the details. When neither is showing, in Your rules: clear the filter. So with `i` on and a filter kept, the first Esc closes `i` and the second brings every rule back. On the Board: close the open ticket, back on the same row; with none open, clear the filter. |
+| `i` | Show the selected row (or the card) in full. Again to hide it. In Your rules, the selected rule is already in full under the list; `i` gives it its roomiest layout, the list shrinking to a few rows around it. On the Board: on a ticket, open it in full in place of the list; on a proposed epic's heading, open its plan; on any other epic heading, fold or unfold it; with a ticket open, back to the list. Under Waiting on you, on a proposed epic's row: open its plan. In a plan: open the selected ticket in full; again, back to the plan. |
+| Esc | Un-pick the picked line and hide the details. When neither is showing, in Your rules: clear the filter. So with `i` on and a filter kept, the first Esc closes `i` and the second brings every rule back. On the Board: close the open ticket, back on the same row; with none open, clear the filter. In a plan: close the ticket opened from it, back on the same ticket; then close the plan, back on the row it was opened from. |
 | `q` | Quit. |
 
 The answer keys (`y`, `n`, Enter, `1` to `9`, and left / right or `h` / `l`) work
-only while Waiting on you has the focus. In any other section they do nothing,
-and a card drawn there shows no key letters and says to tab here to answer it;
-`u` works in every section.
+only while Waiting on you has the focus and a card is on screen. In any other
+section they do nothing, nor while a plan is open in Waiting on you (it takes
+the card's place), and a card drawn elsewhere shows no key letters and says to
+tab here to answer it; `u` works in every section.
 
 Prompt (typing an answer, or the filter for Your rules or the Board):
 
@@ -199,7 +202,8 @@ Recent and Your rules to theirs below it.
   done, rejected or failed) folds to one line, `▹ Decision gate  approved  6/6`,
   unless the selection is on it or inside it, so what is unfolded is the work
   that is not finished. `i` on a heading folds or unfolds it by hand, until the
-  pane closes.
+  pane closes; on a proposed epic's heading it opens the epic's plan instead
+  (below).
 - A ticket row has its ref, its state word and its title. An open ticket's
   title wraps over two lines; a finished one's is cut to one. An executing
   ticket adds its holder and how long it has been held, and `STALLED` when the
@@ -242,9 +246,90 @@ where it was; a read again that fails keeps the last good one on screen.
 | Last line | Who proposed it and who approved it. |
 
 `j` and `k` scroll a view taller than the screen (`↑ N more lines`, `↓ N more
-lines`). Esc, or `i` again, goes back to the list on the same row. The Board
-only reads: approving and rejecting from it are not there yet. Approve from
-Waiting on you (`A`) or on the web page.
+lines`). Esc, or `i` again, goes back to the list on the same row. A ticket in
+full only reads: approve its epic from the epic's plan, a loose ticket from
+Waiting on you (`A`), or either on the web page. Rejecting is on the web page.
+
+## A plan
+
+A proposed epic is a plan: a batch of tickets that nothing can start until you
+approve it. `i` on its heading on the Board, or on its row under Waiting on
+you, opens the plan in that section, which takes its height; the other
+sections shrink to their heading lines. It is the epic's approval shown whole,
+so you review the plan in one look and approve it once.
+
+```text
+▸ Waiting on you  1 epic to approve
+  ┌ PLAN  Billing
+  │ proposed by agent:billing-planner · 20m ago
+  │ 4 tickets · 1 needs its own approval
+  │
+  │ Charge for the Pro plan: invoices, their summaries, and
+  │ refunds, all inside the existing app and its SQLite
+  │ database.
+  │
+  │ DECISIONS IN THIS PLAN  2 deny
+  │
+  │   ◆ DENY  TDM-51 Summarise each invoice
+  │     found @anthropic-ai/sdk in "Add @anthropic-ai/sdk to
+  │     apps/billing and write a one-line summary of each …
+  │     your rule "Use the Factory SDK, not the Claude API."
+  │
+  │   ◆ DENY  TDM-52 Store invoices
+  │     found Supabase in "Add Supabase for the invoices table
+  │     in apps/api/src/invoices.ts."
+  │     your rule "We already have SQLite. Do not add another
+  │     database."
+  │
+  │ TICKETS  in order
+  │ › 1  TDM-51  Summarise each invoice  ◆ DENY
+  │              Done when every invoice in the list shows its
+  │              summary.
+  │              check pnpm --filter billing test
+  │
+  │   2  TDM-52  Store invoices  ◆ DENY
+  │              Done when an invoice survives a server
+  │              restart.
+  │              check pnpm --filter api test
+  │ ↓ 9 more lines · j moves
+  │
+  │ IF YOU APPROVE
+  │   3 tickets go to agents now: TDM-51, TDM-52 and TDM-53.
+  │   1 ticket still waits for its own approval: TDM-54.
+  │   2 tickets with a deny hit are refused when they land
+  │   unless they are changed: TDM-51 and TDM-52.
+  │
+  │ A approves the plan, after a y · j/k move
+  └ i opens a ticket · esc back
+```
+
+| Block | What is in it |
+|---|---|
+| Plan | The epic's title, who proposed it and how long ago, how many tickets and how many of them need their own approval. |
+| First paragraph | The epic's body up to its first blank line. |
+| Decisions in this plan | Every hit of your rules in the plan's text: the epic's and each ticket's title and body, read by the same check `epic_propose` runs (DECISIONS.md, Proposal-time matching). Denies first, then asks. Each names the ticket, the verdict in its colour (deny bold red), what was found and the line it was found in, and your rule's sentence in quotes. With no hit (or no rules file): one line saying no rule of yours is touched, and one dim line saying this only reads the words in the tickets, and the gate checks the real change when it lands or is committed. A rules file that cannot be read is said here. |
+| Tickets | Numbered, in ticket order: the ref and title, then `◆ DENY` or `◆ ASK` when the ticket has a hit above, `needs its own approval` when it does; the `Done when` sentence, or `no done condition` in yellow; the check command, or `no check` in yellow. |
+| If you approve | Said before you press `A`: how many tickets go to agents now, how many still wait for their own approval, and which tickets with a deny hit will be refused when they land unless they are changed. Then the keys. |
+
+The list shows at once from what the board read holds (titles, done
+conditions, checks), with the decisions block saying it is reading. The bodies
+come from one read of the epic and one of each ticket, all at once (above), and
+then your rules run over them. While the plan is open the bodies are read again
+(300 ms after the board goes quiet), and when your rules change the decisions
+are worked out again from the bodies already held, with no request.
+
+`j` and `k` move over the tickets, and a long plan scrolls with the selection
+(`↑ N more lines`, `↓ N more lines`), cut between entries; what `A` will do
+stays at the bottom. `i` opens the selected ticket in full (as on the Board)
+and Esc comes back to the plan on the same ticket. Esc closes the plan, back on
+the row you opened it from.
+
+`A` then `y` approves the epic, exactly as on its row under Waiting on you
+(below). The plan stays open: once the board has been read again, `If you
+approve` becomes `APPROVED  what the server says now`, one line per ticket with
+the state the server now has and what that means (`released to agents`, or
+`still waits for its own approval`). A refusal (not local mode, the terminal
+check, no canvas) is the footer line, as on the row.
 
 ## Recent
 
@@ -563,9 +648,11 @@ and the kind of check in its provenance where a ticket's records the ticket.
 
 ## Approving from the pane
 
-`A` on a proposed epic or ticket row under Waiting on you shows what would be
-approved (for an epic, how many proposed tickets it has) and asks: `y`
-approves, any other key cancels. Approving an epic releases its proposed
+`A` on a proposed epic or ticket row under Waiting on you, or in an open plan,
+shows what would be approved (for an epic, how many proposed tickets it has)
+and asks: `y` approves, any other key cancels. With another section focused
+the line under the rows says to tab there first, since `A` only works there or
+in a plan. Approving an epic releases its proposed
 tickets, except a ticket that needs its own approval. Reject is not offered,
 nor approving several at once. Both stay on the web page.
 
@@ -716,6 +803,7 @@ reads the board (a few local HTTP calls).
 - **Tested by script only.** As of this writing the live screen, the keys, the
   bell, the notification, both `--open` paths (tmux and Ghostty), the
   session-start hook in Claude Code and Codex, approving against a real
-  server, the Board and its ticket view against a real board, and the live updates (the folder watch and the websocket against a
+  server, the Board and its ticket view against a real board, the plan view
+  against a real board, and the live updates (the folder watch and the websocket against a
   real server) have been tested only by scripts and unit tests with fakes.
   Nobody has run them at a real terminal yet.

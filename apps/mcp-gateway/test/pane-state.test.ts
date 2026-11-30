@@ -297,6 +297,7 @@ test("every ticket maps through under its epic by ticket number, loose ones apar
       minutesHeld: 7,
       stalled: false,
       hasCheck: true,
+      check: "pnpm test",
       doneWhen: "Done when the checkout page charges a card.",
     });
     assert.equal(done.resultLine, "Billing landed in a1b2c3.");

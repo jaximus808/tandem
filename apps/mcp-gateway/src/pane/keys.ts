@@ -44,6 +44,14 @@
  * unfolds it (`epicAction`). `/` filters the tickets as the owner types, the
  * same prompt as the rules filter; Esc closes an open ticket first, then clears
  * the filter. The answer keys do nothing there: the card is not on screen.
+ *
+ * A plan is a proposed epic read whole (`plan`). `i` on a proposed epic's
+ * heading on the Board, or on its row under "Waiting on you", opens it in that
+ * section (the `plan` intent asks the screen to read its tickets). j and k move
+ * over its tickets, `i` opens the selected one in full and Esc comes back to
+ * it on the same ticket, and Esc closes the plan, back on the same row. `A`
+ * asks to approve the epic, as on its row. The answer keys do nothing while a
+ * plan is open: the card is not on screen.
  */
 import type { Answer } from "../decisions-cli.js";
 import { answerSentence, verdictOfWords } from "./answer.js";
@@ -51,6 +59,7 @@ import type { ApproveTarget } from "./approve.js";
 import {
   approvalRows,
   boardModel,
+  type BoardEpic,
   boardRowKey,
   boardRows,
   defaultBoardKey,
@@ -66,7 +75,7 @@ import {
   type PaneSection,
 } from "./render.js";
 import { filterRules, ruleList, ruleTarget, type RuleRow, type RuleTarget } from "./rules.js";
-import type { PaneState } from "./state.js";
+import type { PaneState, PaneTicketRow } from "./state.js";
 
 /**
  * What the keys are doing: browsing the board, typing one line of text
@@ -94,6 +103,17 @@ export type PaneRows = Record<PaneSection, number>;
 
 /** One question card as the keys see it: the ticket, and its open questions' ids in card order. */
 export type UiCard = { taskId: string; ids: string[] };
+
+/** A proposed epic's plan, open in the section it was opened from. */
+export type PanePlan = {
+  epicId: string;
+  /** Where `i` opened it: it shows there, and the keys act on it there. Esc goes back to that section's row. */
+  from: "waiting" | "board";
+  /** Index of the selected ticket in the plan's list. */
+  selected: number;
+  /** The plan's ticket opened in full, by id; absent: the plan. Its scroll is `boardScroll`. */
+  open?: string;
+};
 
 export type PaneUi = {
   mode: PaneMode;
@@ -135,8 +155,10 @@ export type PaneUi = {
   boardFolds: Record<string, boolean>;
   /** The ticket opened in full on the Board, by id; absent: the list. */
   boardOpen?: string;
-  /** How many lines the open ticket is scrolled (the screen keeps it within the view). */
+  /** How many lines the open ticket (on the Board, or from a plan) is scrolled (the screen keeps it within the view). */
   boardScroll: number;
+  /** A proposed epic's plan; absent: none open. */
+  plan?: PanePlan;
 };
 
 /** Something the screen must do, beyond drawing the new ui. */
@@ -150,8 +172,10 @@ export type PaneIntent =
   | { type: "approve"; target: ApproveTarget }
   /** Retire this rule, or bring it back (the owner pressed x, then y). */
   | { type: "rule"; target: RuleTarget }
-  /** Read this ticket in full: it was just opened on the Board. */
-  | { type: "ticket"; id: string };
+  /** Read this ticket in full: it was just opened on the Board, or from a plan. */
+  | { type: "ticket"; id: string }
+  /** Read this epic and its tickets whole: its plan was just opened. */
+  | { type: "plan"; epicId: string };
 
 /** A key as `node:readline`'s keypress event reports it. */
 export type PaneKey = { name?: string; sequence?: string; ctrl?: boolean; meta?: boolean; shift?: boolean };
@@ -232,6 +256,7 @@ export type BoardTarget = { kind: "epic" | "ticket"; id: string; state: string; 
 
 export function boardTarget(ui: PaneUi): BoardTarget | undefined {
   if (ui.section !== "board") return undefined;
+  if (planOpen(ui)) return planTarget(ui);
   if (ui.boardOpen) {
     const t = [...ui.board.epics.flatMap((e) => e.tickets), ...ui.board.loose].find((x) => x.id === ui.boardOpen);
     return t ? { kind: "ticket", id: t.id, state: t.state, ...(t.ticketId ? { ref: t.ticketId } : {}), title: t.title } : undefined;
@@ -241,6 +266,67 @@ export function boardTarget(ui: PaneUi): BoardTarget | undefined {
   if (row.kind === "epic") return { kind: "epic", id: row.id, state: row.epic.state, title: row.epic.title };
   const t = row.ticket;
   return { kind: "ticket", id: t.id, state: t.state, ...(t.ticketId ? { ref: t.ticketId } : {}), title: t.title };
+}
+
+// ── the plan ──
+
+/** The plan, when it is open in the focused section; none when another section has the focus. */
+export function planOpen(ui: PaneUi): PanePlan | undefined {
+  return ui.plan && ui.plan.from === ui.section ? ui.plan : undefined;
+}
+
+/** The epic the open plan is of, as the Board has it. */
+export function planEpic(ui: PaneUi): BoardEpic | undefined {
+  return ui.plan ? ui.board.epics.find((e) => e.id === ui.plan!.epicId) : undefined;
+}
+
+/** The plan's tickets, in the order it lists them. */
+export function planTickets(ui: PaneUi): PaneTicketRow[] {
+  return planEpic(ui)?.tickets ?? [];
+}
+
+/** The plan's selected ticket. */
+export function planSelectedTicket(ui: PaneUi): PaneTicketRow | undefined {
+  const p = planOpen(ui);
+  if (!p) return undefined;
+  const list = planTickets(ui);
+  return list[Math.max(0, Math.min(list.length - 1, p.selected))];
+}
+
+/** What an action on the open plan acts on: the ticket open in full, else the epic. None with no plan open here. */
+export function planTarget(ui: PaneUi): BoardTarget | undefined {
+  const p = planOpen(ui);
+  if (!p) return undefined;
+  if (p.open) {
+    const t = planTickets(ui).find((x) => x.id === p.open);
+    return t ? { kind: "ticket", id: t.id, state: t.state, ...(t.ticketId ? { ref: t.ticketId } : {}), title: t.title } : undefined;
+  }
+  const e = planEpic(ui);
+  return e ? { kind: "epic", id: e.id, state: e.state, title: e.title } : undefined;
+}
+
+/** The ticket shown in full, wherever: from a plan, else on the Board. At most one is open at a time. */
+export function openTicketId(ui: PaneUi): string | undefined {
+  return ui.plan?.open ?? ui.boardOpen;
+}
+
+/** Open the plan of `epicId` in `from`, its first ticket selected, and ask the screen to read it. */
+function openPlan(ui: PaneUi, epicId: string, from: PanePlan["from"]): KeyResult {
+  // One ticket open at a time: a ticket open on the Board closes.
+  return {
+    ui: { ...ui, plan: { epicId, from, selected: 0 }, boardOpen: undefined, boardScroll: 0, expanded: false, picked: undefined },
+    intent: { type: "plan", epicId },
+  };
+}
+
+const withPlan = (ui: PaneUi, plan: PanePlan | undefined): PaneUi => ({ ...ui, plan });
+
+/** `i` in a plan: open the selected ticket in full (and ask the screen to read it); again, back to the plan. */
+function planInfo(ui: PaneUi, p: PanePlan): KeyResult {
+  if (p.open) return { ui: { ...withPlan(ui, { ...p, open: undefined }), boardScroll: 0 } };
+  const t = planSelectedTicket(ui);
+  if (!t) return { ui };
+  return { ui: { ...withPlan(ui, { ...p, open: t.id }), boardOpen: undefined, boardScroll: 0 }, intent: { type: "ticket", id: t.id } };
 }
 
 /**
@@ -340,8 +426,11 @@ export function keyName(key: PaneKey): string {
   return `${mods}${key.shift && base === "tab" ? "shift-" : ""}${base}`;
 }
 
-/** j/k: the next or previous row; on the Board, by row key; with a ticket open, a line of its view. */
+/** j/k: the next or previous row; on the Board, by row key; with a ticket open, a line of its view; in a plan, its tickets. */
 const move = (by: number): Binding => (ui) => {
+  const p = planOpen(ui);
+  if (p?.open) return { ui: { ...ui, boardScroll: Math.max(0, ui.boardScroll + by) } };
+  if (p) return { ui: withPlan(ui, { ...p, selected: Math.max(0, Math.min(planTickets(ui).length - 1, p.selected + by)) }) };
   if (ui.section !== "board") return { ui: clampSelected({ ...ui, selected: ui.selected + by }) };
   if (ui.boardOpen) return { ui: { ...ui, boardScroll: Math.max(0, ui.boardScroll + by) } };
   const rows = shownBoardRows(ui);
@@ -365,6 +454,8 @@ const quit: Binding = (ui) => ({ ui, intent: { type: "quit" } });
  * folds an open epic and unfolds a folded one, the selection staying on it.
  */
 export function epicAction(ui: PaneUi, row: Extract<BoardRow, { kind: "epic" }>): KeyResult {
+  // A proposed epic is a plan to review: `i` opens it whole.
+  if (row.epic.state === "proposed") return openPlan(ui, row.id, "board");
   return { ui: syncBoard({ ...ui, boardFolds: { ...ui.boardFolds, [row.id]: !row.folded } }) };
 }
 
@@ -377,11 +468,23 @@ const boardInfo: Binding = (ui) => {
   const row = selectedBoardRow(ui);
   if (!row) return { ui };
   if (row.kind === "epic") return epicAction(ui, row);
-  return { ui: { ...ui, boardOpen: row.id, boardScroll: 0 }, intent: { type: "ticket", id: row.id } };
+  // One ticket open at a time: one open from a plan closes.
+  return { ui: { ...ui, boardOpen: row.id, boardScroll: 0, ...(ui.plan?.open ? { plan: { ...ui.plan, open: undefined } } : {}) }, intent: { type: "ticket", id: row.id } };
 };
 
-/** `i`: on the Board, boardInfo; elsewhere, show the selected row in full, or hide it. */
-const toggleExpanded: Binding = (ui, key) => (ui.section === "board" ? boardInfo(ui, key) : { ui: { ...ui, expanded: !ui.expanded } });
+/**
+ * `i`: in an open plan, planInfo; on the Board, boardInfo; on a proposed
+ * epic's row under "Waiting on you", its plan; elsewhere, show the selected row
+ * in full, or hide it.
+ */
+const toggleExpanded: Binding = (ui, key) => {
+  const p = planOpen(ui);
+  if (p) return planInfo(ui, p);
+  if (ui.section === "board") return boardInfo(ui, key);
+  const row = ui.section === "waiting" ? ui.approvals[ui.selected] : undefined;
+  if (row?.kind === "epic") return openPlan(ui, row.id, "waiting");
+  return { ui: { ...ui, expanded: !ui.expanded } };
+};
 /**
  * Escape: un-pick the picked line and hide the details, whichever are showing.
  * When neither is, in "Your rules": clear the filter, the selection staying on
@@ -389,6 +492,10 @@ const toggleExpanded: Binding = (ui, key) => (ui.section === "board" ? boardInfo
  * the second brings every rule back.
  */
 const back: Binding = (ui) => {
+  // In a plan: close the ticket open from it, else the plan, back on the row it was opened from.
+  const p = planOpen(ui);
+  if (p?.open) return { ui: { ...withPlan(ui, { ...p, open: undefined }), boardScroll: 0 } };
+  if (p) return { ui: withPlan(ui, undefined) };
   // On the Board: close the open ticket, else clear the filter.
   if (ui.section === "board" && ui.boardOpen) return { ui: closeTicket(ui) };
   if (ui.section === "board" && ui.boardFilter) return { ui: syncBoard({ ...ui, boardFilter: undefined }) };
@@ -402,13 +509,13 @@ const back: Binding = (ui) => {
 /** Show the card `by` away, wrapping at both ends. Only in "Waiting on you": the card's keys belong to it. */
 const flip = (by: number): Binding => (ui) => {
   const n = ui.cards.length;
-  if (ui.section !== "waiting" || n < 2) return { ui };
+  if (ui.section !== "waiting" || planOpen(ui) || n < 2) return { ui };
   return { ui: { ...ui, card: (ui.card + by + n) % n, picked: undefined } };
 };
 
 /** Number key `n`: the answer keys act on line n alone; again, on the whole card. Only on a card with several lines, in "Waiting on you". */
 const pick = (n: number): Binding => (ui) => {
-  if (ui.section !== "waiting") return { ui };
+  if (ui.section !== "waiting" || planOpen(ui)) return { ui };
   const card = ui.cards[ui.card];
   if (!card || card.ids.length < 2 || n > card.ids.length) return { ui };
   return { ui: { ...ui, picked: ui.picked === n - 1 ? undefined : n - 1 } };
@@ -419,9 +526,10 @@ const pick = (n: number): Binding => (ui) => {
  * None when answering is off here, or when another section than "Waiting on
  * you" has the focus: in "Your rules" and on the Board no card is on screen, and
  * a `y` there (a second one after a retire) must not allow what is not shown.
+ * A plan open in "Waiting on you" hides the card the same way.
  */
 export function answerIds(ui: PaneUi): string[] {
-  if (ui.answerBlocked || ui.section !== "waiting") return [];
+  if (ui.answerBlocked || ui.section !== "waiting" || planOpen(ui)) return [];
   const card = ui.cards[ui.card];
   if (!card) return [];
   if (ui.picked !== undefined) return card.ids[ui.picked] ? [card.ids[ui.picked]] : [];
@@ -444,9 +552,21 @@ const undo: Binding = (ui) => (ui.answerBlocked ? { ui } : { ui, intent: { type:
 
 // ── approving ──
 
-/** The row `A` would approve: the selected one in the focused waiting section, when it is an epic or a ticket. */
+/**
+ * What `A` would approve: with a plan open here (not a ticket of it), its epic
+ * while it is still proposed; else the selected row in the focused waiting
+ * section, when it is an epic or a ticket.
+ */
 export function approveTarget(ui: PaneUi): ApproveTarget | undefined {
-  if (ui.answerBlocked || ui.section !== "waiting") return undefined;
+  if (ui.answerBlocked) return undefined;
+  const p = planOpen(ui);
+  if (p) {
+    const e = planEpic(ui);
+    if (p.open || !e || e.state !== "proposed") return undefined;
+    const title = e.title.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\s+/g, " ").trim();
+    return { kind: "epic", id: e.id, title, proposed: e.tickets.filter((t) => t.state === "proposed").length };
+  }
+  if (ui.section !== "waiting") return undefined;
   const row = ui.approvals[ui.selected];
   return row && row.kind !== "count" ? row : undefined;
 }
@@ -487,7 +607,7 @@ const cancelRuleChange: Binding = (ui) => ({ ui: endRuleChange(ui) });
 
 /** `/` in "Your rules" or on the Board: the prompt for the filter, holding the one kept so far (an open ticket closes). Nothing in another section. */
 const openFilter: Binding = (ui) => {
-  if (ui.section !== "rules" && ui.section !== "board") return { ui };
+  if ((ui.section !== "rules" && ui.section !== "board") || planOpen(ui)) return { ui };
   const from = ui.section === "board" ? closeTicket(ui) : ui;
   const open = openPrompt(from, "Filter", { kind: "filter" });
   return { ui: { ...open, prompt: { ...open.prompt!, text: (ui.section === "board" ? ui.boardFilter : ui.ruleFilter) ?? "" } } };

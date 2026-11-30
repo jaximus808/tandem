@@ -30,7 +30,7 @@ import { loadRules, VERDICTS, type Provenance, type Rule, type RuleExample, type
 import { handleFacadeTool } from "../facade.js";
 import type { Gateway } from "../gateway.js";
 import { MCP_SERVER_KEY, mcpConfigPath, parseMcpConfig, readExistingCode } from "../init.js";
-import { checkFromBody, readFires, type DecisionQuestion, type RuleFire } from "../vcs.js";
+import { checkFromBody, readFires, vcsProposalCheck, type DecisionQuestion, type RuleFire } from "../vcs.js";
 import { matchWords, ruleScope } from "./answer.js";
 
 type Env = Record<string, string | undefined>;
@@ -266,6 +266,8 @@ export type PaneTicketRow = {
   stalled?: boolean;
   /** Its body has a `Check:` command the gate runs (vcs.ts `checkFromBody`). */
   hasCheck: boolean;
+  /** That command, clipped: the plan view lists it before any body is read. */
+  check?: string;
   /** The body's "Done when" sentence, when it has one. */
   doneWhen?: string;
   /** When done: the first line of its result. */
@@ -278,6 +280,17 @@ export type PaneEpicTickets = {
   title: string;
   state: string;
   tickets: PaneTicketRow[];
+  /** The first paragraph of the epic's body, clipped, from the epic list board_status read; absent when that list was not read. */
+  intro?: string;
+  /** Who proposed it ("agent:<name>", "human"), and when (ISO), when the epic list says. */
+  proposedBy?: string;
+  createdAt?: string;
+  /**
+   * A proposed epic's decision hits (its and its tickets' text against the
+   * owner's rules), counted from the bodies the board read already holds. Only
+   * when the read was asked for them (`decisionCounts`): the snapshot is.
+   */
+  decisionHits?: { deny: number; ask: number };
 };
 
 /** Every ticket on the board: under their epics in board order, and the loose ones. */
@@ -375,6 +388,8 @@ export type LoadPaneStateOptions = {
   cwd?: string;
   /** The canvas code. Wins over `.mcp.json`. */
   code?: string;
+  /** Count each proposed epic's decision hits (`decisionHits`) from the bodies the board read holds. No extra request; it reads the rules file. */
+  decisionCounts?: boolean;
 };
 
 export type FoundCanvasCode = {
@@ -494,6 +509,9 @@ export function mapBoardAnswer(board: unknown): {
  */
 const AGENT_TASKS_PATH = "/api/canvas/actions?type=task&assignee=agent";
 
+/** The epic list board_status reads beside it: each epic's body, proposer and age come from here, at no request of their own. */
+const EPICS_PATH = "/api/canvas/actions?type=epic";
+
 /**
  * `gateway`, with every GET answer it gives also kept in `seen` by path. The
  * board read runs board_status through this, so the task list board_status
@@ -522,7 +540,7 @@ function recordingGateway(gateway: Gateway): { gateway: Gateway; seen: Map<strin
  * The board_status answer and the task list it was computed from, connecting
  * the gateway to `code` first if it is not on it.
  */
-async function readBoard(gateway: Gateway, code: string): Promise<{ board: unknown; tasks: TaskListRow[] }> {
+async function readBoard(gateway: Gateway, code: string): Promise<{ board: unknown; tasks: TaskListRow[]; epics: EpicListRow[] }> {
   const onCode = () => gateway.isConnected() && gateway.getSession().canvasCode.toUpperCase() === code.toUpperCase();
   const fresh = !onCode();
   if (fresh) await gateway.connectWithCode(code);
@@ -540,8 +558,19 @@ async function readBoard(gateway: Gateway, code: string): Promise<{ board: unkno
   // Should board_status ever stop reading this list, read it here: one more request, never a wrong board.
   const listed = rec.seen.has(AGENT_TASKS_PATH) ? rec.seen.get(AGENT_TASKS_PATH) : await gateway.get(AGENT_TASKS_PATH);
   const tasks = (listed as { actions?: TaskListRow[] } | null)?.actions;
-  return { board, tasks: Array.isArray(tasks) ? tasks : [] };
+  // The epic list only when board_status read it: an extra request for an intro line is not worth it.
+  const epicList = (rec.seen.get(EPICS_PATH) as { actions?: EpicListRow[] } | null | undefined)?.actions;
+  return { board, tasks: Array.isArray(tasks) ? tasks : [], epics: Array.isArray(epicList) ? epicList : [] };
 }
+
+/** One epic as GET /api/canvas/actions?type=epic lists it, as far as the pane reads it. */
+type EpicListRow = {
+  id?: string;
+  createdAt?: string;
+  proposedBy?: string;
+  authoredBy?: string;
+  payload?: { title?: string; body?: string };
+};
 
 /** One task as GET /api/canvas/actions lists it, as far as the pane reads it. */
 type TaskListRow = {
@@ -579,10 +608,20 @@ export async function readProposedTickets(gateway: Gateway, epics: PaneEpicRow[]
 
 // ── tickets ─────────────────────────────────────────────────────────────────
 
-/** How long a "Done when" sentence or a result's first line may be in a board row. */
+/** How long a "Done when" sentence, a check command or a result's first line may be in a board row. */
 const ROW_TEXT_CHARS = 300;
 
-const clip = (s: string) => (s.length > ROW_TEXT_CHARS ? `${s.slice(0, ROW_TEXT_CHARS - 1)}…` : s);
+/** How long an epic's first paragraph may be in the board state. */
+const INTRO_CHARS = 600;
+
+const clip = (s: string, n = ROW_TEXT_CHARS) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+/** The first paragraph of `body` (up to its first blank line), on one line, clipped; undefined when there is none. */
+export function firstParagraph(body: string | undefined, n = INTRO_CHARS): string | undefined {
+  const para = (body ?? "").trim().split(/\r?\n[ \t]*\r?\n/)[0] ?? "";
+  const one = para.replace(/\s+/g, " ").trim();
+  return one ? clip(one, n) : undefined;
+}
 
 /** The first non-empty line of `text`, clipped; undefined when there is none. */
 function firstLine(text: string | undefined): string | undefined {
@@ -620,6 +659,7 @@ function ticketRowOf(t: TaskListRow & { id: string }, working: Map<string, PaneW
   const state = typeof t.state === "string" ? t.state : "";
   const held = state === "executing" ? working.get(t.id) : undefined;
   const doneWhen = doneWhenOf(t.payload?.body);
+  const check = checkFromBody(t.payload?.body);
   const resultLine = state === "done" ? firstLine(t.result) : undefined;
   return {
     id: t.id,
@@ -635,7 +675,8 @@ function ticketRowOf(t: TaskListRow & { id: string }, working: Map<string, PaneW
           stalled: held?.stalled === true,
         }
       : {}),
-    hasCheck: checkFromBody(t.payload?.body) !== undefined,
+    hasCheck: check !== undefined,
+    ...(check ? { check: clip(check) } : {}),
     ...(doneWhen ? { doneWhen } : {}),
     ...(resultLine ? { resultLine } : {}),
   };
@@ -645,7 +686,7 @@ function ticketRowOf(t: TaskListRow & { id: string }, working: Map<string, PaneW
  * Every ticket in `tasks`, under its epic in `epics` order, by ticket number;
  * the loose ones apart. A ticket whose epic is not in `epics` is loose, never dropped.
  */
-export function ticketsOf(tasks: TaskListRow[], epics: PaneEpicRow[], working: PaneWorkingRow[]): PaneTickets {
+export function ticketsOf(tasks: TaskListRow[], epics: PaneEpicRow[], working: PaneWorkingRow[], epicList: EpicListRow[] = []): PaneTickets {
   const held = new Map(working.map((w) => [w.taskId, w]));
   const under = new Map<string, PaneTicketRow[]>(epics.map((e) => [e.id, []]));
   const loose: PaneTicketRow[] = [];
@@ -655,7 +696,25 @@ export function ticketsOf(tasks: TaskListRow[], epics: PaneEpicRow[], working: P
     const list = row.epicId ? under.get(row.epicId) : undefined;
     (list ?? loose).push(row);
   }
-  return { epics: epics.map((e) => ({ id: e.id, title: e.title, state: e.state, tickets: under.get(e.id) ?? [] })), loose };
+  const listed = new Map(epicList.filter((e) => typeof e.id === "string").map((e) => [e.id as string, e]));
+  return {
+    epics: epics.map((e) => {
+      const l = listed.get(e.id);
+      const intro = firstParagraph(l?.payload?.body);
+      const proposedBy = text(l?.authoredBy) ?? text(l?.proposedBy);
+      const createdAt = text(l?.createdAt);
+      return {
+        id: e.id,
+        title: e.title,
+        state: e.state,
+        tickets: under.get(e.id) ?? [],
+        ...(intro ? { intro } : {}),
+        ...(proposedBy ? { proposedBy } : {}),
+        ...(createdAt ? { createdAt } : {}),
+      };
+    }),
+    loose,
+  };
 }
 
 /** What GET /api/canvas/actions/{id} answers, as far as the full ticket view reads it. */
@@ -724,6 +783,99 @@ export async function loadTicket(gateway: Gateway, id: string): Promise<PaneTick
     ...(proposedBy ? { proposedBy } : {}),
     ...(approvedBy ? { approvedBy } : {}),
   };
+}
+
+// ── a plan: a proposed epic read whole ──────────────────────────────────────
+//
+// The board state carries no bodies (it is rebuilt on every change). A plan
+// needs them once: for the decisions in it, and for its tickets in full. So
+// `loadPlan` reads the epic and each of its tickets, one request each, in
+// parallel, and only for the one epic whose plan is open. `planDecisions` runs
+// the owner's rules over that text (vcs.ts `vcsProposalCheck`): local only, so
+// it runs again when the rules change, with no request.
+
+/** The epic itself, read whole. */
+export type PlanEpicRead =
+  | { ok: true; id: string; title: string; state: string; body: string; proposedBy?: string; createdAt?: string }
+  | { ok: false; id: string; error: string };
+
+/** What opening a plan reads: the epic, and each ticket by id. */
+export type PlanRead = { epic: PlanEpicRead; tickets: Record<string, PaneTicket | PaneTicketError> };
+
+/** One hit of the owner's rules in the plan's text. `taskId` names the ticket; `epic` the epic's own text. */
+export type PlanHit = {
+  verdict: Verdict;
+  ruleId: string;
+  /** The rule's sentence. */
+  say: string;
+  /** What in the text it caught: "@anthropic-ai/sdk". */
+  found: string;
+  /** The line of the text it was found in (an excerpt). */
+  text: string;
+  taskId?: string;
+  epic?: true;
+};
+
+/** The decisions in a plan: the hits, deny first, then ask, each in text order. `error`: the rules file cannot be read. */
+export type PlanDecisions = { hits: PlanHit[]; error?: string };
+
+/** The text a plan's decisions are read from. */
+export type PlanText = { epic?: { title?: string; body?: string }; tickets: { id: string; title?: string; body?: string }[] };
+
+/**
+ * The epic and every one of `ticketIds`, one request each, all at once. Never
+ * throws: a read that fails is an error entry for that one.
+ */
+export async function loadPlan(gateway: Gateway, epicId: string, ticketIds: string[]): Promise<PlanRead> {
+  const readEpic = async (): Promise<PlanEpicRead> => {
+    try {
+      const got = (await gateway.get(`/api/canvas/actions/${encodeURIComponent(epicId)}`)) as { action?: EpicListRow & { state?: string; type?: string } };
+      const a = got?.action;
+      if (!a || typeof a.id !== "string") return { ok: false, id: epicId, error: "The server answered with no epic." };
+      const proposedBy = text(a.authoredBy) ?? text(a.proposedBy);
+      const createdAt = text(a.createdAt);
+      return {
+        ok: true,
+        id: a.id,
+        title: a.payload?.title ?? "",
+        state: typeof a.state === "string" ? a.state : "",
+        body: a.payload?.body ?? "",
+        ...(proposedBy ? { proposedBy } : {}),
+        ...(createdAt ? { createdAt } : {}),
+      };
+    } catch (err) {
+      return { ok: false, id: epicId, error: (err as Error).message };
+    }
+  };
+  const [epic, ...reads] = await Promise.all([readEpic(), ...ticketIds.map((id) => loadTicket(gateway, id))]);
+  const tickets: PlanRead["tickets"] = {};
+  ticketIds.forEach((id, i) => (tickets[id] = reads[i]));
+  return { epic, tickets };
+}
+
+/**
+ * The owner's rules over a plan's text: the epic's title and body, and each
+ * ticket's. Never throws: a rules file that cannot be read is `error`. No hit
+ * (and no rules file) is an empty list.
+ */
+export async function planDecisions(plan: PlanText, env: Env = process.env): Promise<PlanDecisions> {
+  const checked = await vcsProposalCheck({ tickets: plan.tickets.map((t) => ({ title: t.title, body: t.body })), ...(plan.epic ? { epic: plan.epic } : {}) }, env);
+  if (!checked) return { hits: [] };
+  const hits: PlanHit[] = checked.warnings.map((w) => {
+    const taskId = w.index !== undefined ? plan.tickets[w.index]?.id : undefined;
+    return {
+      verdict: w.verdict,
+      ruleId: w.ruleId,
+      say: w.say,
+      found: w.found,
+      text: w.text,
+      ...(taskId ? { taskId } : {}),
+      ...(w.epic ? { epic: true as const } : {}),
+    };
+  });
+  // Deny first, then ask; the sort is stable, so each keeps its text order.
+  hits.sort((a, b) => VERDICTS.indexOf(a.verdict) - VERDICTS.indexOf(b.verdict));
+  return { hits, ...(checked.error ? { error: checked.error.error } : {}) };
 }
 
 // ── the two halves ──────────────────────────────────────────────────────────
@@ -813,9 +965,25 @@ export async function loadPaneBoard(opts: LoadPaneStateOptions): Promise<PaneBoa
   out.proposedTasks = board.proposedTasks;
   // Both from the task list board_status itself read: no request of their own.
   // The proposed tickets' ids are what lets the pane approve one.
-  out.tickets = ticketsOf(read.tasks, board.epics, board.working);
+  out.tickets = ticketsOf(read.tasks, board.epics, board.working, read.epics);
   out.proposedTickets = proposedTicketsOf(read.tasks, board.epics);
+  if (opts.decisionCounts) await countDecisions(out.tickets, read, opts.env ?? process.env);
   return out;
+}
+
+/** Each proposed epic's decision hits, from the bodies `read` holds: no request, one rules read per proposed epic. */
+async function countDecisions(tickets: PaneTickets, read: { tasks: TaskListRow[]; epics: EpicListRow[] }, env: Env): Promise<void> {
+  for (const e of tickets.epics) {
+    if (e.state !== "proposed") continue;
+    const own = read.epics.find((x) => x.id === e.id)?.payload;
+    const mine = read.tasks.filter((t) => t.payload?.epicId === e.id && typeof t.id === "string");
+    const found = await planDecisions(
+      { epic: { title: own?.title ?? e.title, body: own?.body ?? "" }, tickets: mine.map((t) => ({ id: t.id as string, title: t.payload?.title, body: t.payload?.body })) },
+      env
+    );
+    if (found.error) continue;
+    e.decisionHits = { deny: found.hits.filter((h) => h.verdict === "deny").length, ask: found.hits.filter((h) => h.verdict === "ask").length };
+  }
 }
 
 /** The two halves as one state. `readAt` is the newer of the two reads. */

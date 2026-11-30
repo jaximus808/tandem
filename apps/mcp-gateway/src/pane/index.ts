@@ -44,6 +44,16 @@
  * On the Board, `i` opens a ticket in full: one read of it (state.ts
  * `loadTicket`), shown when it returns, and read again (debounced) each time
  * the board changes while it is open, so the view stays live.
+ *
+ * `i` on a proposed epic (its Board heading, or its row under "Waiting on
+ * you") opens its plan: the list shows at once from the board state, then one
+ * read of the epic and one of each of its tickets, in parallel (state.ts
+ * `loadPlan`), fill in the bodies, and the owner's rules run over them (state.ts
+ * `planDecisions`, local only). The plan is read again (debounced) when the
+ * board changes while it is open, and its decisions recomputed from the bodies
+ * held, with no request, when the rules change. `A` then `y` approves the epic
+ * through the same approve.ts path as its row, and the plan then shows what the
+ * server says for each ticket.
  */
 import readline from "node:readline";
 
@@ -54,9 +64,13 @@ import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, type PaneMarks 
 import { applyAnswer, describeOutcome, describeUndo, undoAnswer, type AnswerOutcome } from "./answer.js";
 import { approveFromPane, approveQuestion, describeApproval } from "./approve.js";
 import {
+  approveTarget,
   boardFilterOf,
   boardViewOf,
   initialUi,
+  openTicketId,
+  planOpen,
+  planTickets,
   reduceKey,
   ruleFilterOf,
   selectedBoardRow,
@@ -71,7 +85,20 @@ import { fromWords } from "../vcs.js";
 import { changeRule, describeRuleChange, ruleQuestion, ruleQuestionKeys } from "./rules.js";
 import { runPaneOpen, selfCommand, spawnExec } from "./open.js";
 import { createPaneFeed, fsWatch, paneSocketUrl, paneWatchTarget, runtimeSocket, withoutQuestions, type FeedWord, type SocketFactory, type WatchFactory } from "./live.js";
-import { findCanvasCode, loadPaneBoard, loadPaneLocal, loadPaneState, loadTicket, type PaneState, type PaneTicket, type PaneTicketError } from "./state.js";
+import {
+  findCanvasCode,
+  loadPaneBoard,
+  loadPaneLocal,
+  loadPaneState,
+  loadPlan,
+  loadTicket,
+  planDecisions,
+  type PaneState,
+  type PaneTicket,
+  type PaneTicketError,
+  type PlanDecisions,
+  type PlanRead,
+} from "./state.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -191,6 +218,12 @@ export function paneHelp(): string {
     `agent reads when the rule refuses it. Start with yes, ok, sure, fine, allow\n` +
     `or go ahead to allow; no, nope, deny, don't, never, stop, use or instead to\n` +
     `refuse. Anything else asks once, y or n. Esc cancels and writes nothing.\n` +
+    `\n` +
+    `i on a proposed epic (its Board heading, or its row under Waiting on you)\n` +
+    `opens its plan: the epic, the decisions your rules find in its text, its\n` +
+    `tickets in order with their done conditions and checks, and what approving\n` +
+    `does. j/k move over the tickets, i opens one, esc goes back. A approves the\n` +
+    `epic from there too.\n` +
     `\n` +
     `A (capital) approves the proposed epic or ticket selected under Waiting on\n` +
     `you, after asking: y approves, any other key cancels. Only in local mode\n` +
@@ -344,19 +377,35 @@ const RULES_FILTERED_HINT = "j/k move · / edit filter · esc all rules · x ret
  * keys every section has (q, then tab) go first.
  */
 export function boardHint(ui: PaneUi, width = Infinity): string {
+  if (planOpen(ui)) return planHint(ui, width);
   const row = selectedBoardRow(ui);
   const filtered = !!ui.boardFilter;
   const parts = ui.boardOpen
     ? ["j/k scroll", "esc back to the list", "tab section", "q quit"]
     : [
         "j/k move",
-        !row ? "" : row.kind === "ticket" ? "i open" : row.folded ? "i unfold" : "i fold",
+        !row ? "" : row.kind === "ticket" ? "i open" : row.epic.state === "proposed" ? "i plan" : row.folded ? "i unfold" : "i fold",
         filtered ? "/ edit filter" : "/ filter",
         filtered ? "esc all tickets" : "tab section",
         "q quit",
       ].filter(Boolean);
   let hint = parts.join(" · ");
   for (const drop of ["q quit", "tab section"]) if (visibleWidth(hint) > width) hint = parts.filter((p) => p !== drop && (drop !== "tab section" || p !== "q quit")).join(" · ");
+  return hint;
+}
+
+/**
+ * The browse hint in a plan: j/k over its tickets, `i` to open one, `A` while
+ * approving here works, Esc back. With a ticket of it open: scroll, and back
+ * to the plan.
+ */
+export function planHint(ui: PaneUi, width = Infinity): string {
+  const p = planOpen(ui);
+  const parts = p?.open
+    ? ["j/k scroll", "esc back to the plan", "q quit"]
+    : ["j/k move", "i open", ...(approveTarget(ui) ? ["A approve"] : []), "esc back", "q quit"];
+  let hint = parts.join(" · ");
+  if (visibleWidth(hint) > width) hint = parts.filter((x) => x !== "q quit").join(" · ");
   return hint;
 }
 
@@ -423,6 +472,19 @@ export type FrameOptions = {
   ticket?: PaneTicket | PaneTicketError;
   /** Filled in with what the frame drew (renderPane's PaneLayout): how far the open ticket can scroll. */
   layout?: PaneLayout;
+  /** What the live screen holds for the plan in `ui.plan`: its read, its decisions, when it approved it here. */
+  plan?: PlanData;
+};
+
+/** What the live screen holds for an open plan. */
+export type PlanData = {
+  epicId: string;
+  /** The epic and its tickets read whole; absent while the first read is on its way. */
+  read?: PlanRead;
+  /** The owner's rules over that text; absent until computed. */
+  decisions?: PlanDecisions;
+  /** This pane approved it: `reading` until a board read made after that is on screen, then `read`. */
+  approved?: "reading" | "read";
 };
 
 /**
@@ -444,11 +506,13 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
   } else if (ui.mode === "rule") {
     footer = ruleChangeLines(ui, width, bold);
   } else {
-    const hint = ui.section === "board" ? boardHint(ui, width) : ui.section !== "rules" ? KEY_HINT : ui.ruleFilter ? RULES_FILTERED_HINT : RULES_HINT;
+    const hint = planOpen(ui) ? planHint(ui, width) : ui.section === "board" ? boardHint(ui, width) : ui.section !== "rules" ? KEY_HINT : ui.ruleFilter ? RULES_FILTERED_HINT : RULES_HINT;
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), fit(dim(hint), width)];
   }
   // The footer never takes more than half the screen; its last line (the question it asks) is kept.
   if (footer.length > Math.max(1, Math.floor(height / 2))) footer = [...footer.slice(0, Math.max(0, Math.floor(height / 2) - 1)), footer[footer.length - 1]];
+  const plan = planOpen(ui);
+  const data = plan && opts.plan?.epicId === plan.epicId ? opts.plan : undefined;
   const pane = (h: number) =>
     state
       ? renderPane(state, {
@@ -473,6 +537,18 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
             filter: boardFilterOf(ui),
             ...(ui.boardOpen ? { open: { id: ui.boardOpen, scroll: ui.boardScroll, ...(opts.ticket ? { read: opts.ticket } : {}) } } : {}),
           },
+          ...(plan
+            ? {
+                plan: {
+                  epicId: plan.epicId,
+                  selected: plan.selected,
+                  ...(data?.read ? { read: data.read } : {}),
+                  ...(data?.decisions ? { decisions: data.decisions } : {}),
+                  ...(data?.approved ? { approved: data.approved } : {}),
+                  ...(plan.open ? { open: { id: plan.open, scroll: ui.boardScroll, ...(opts.ticket ? { read: opts.ticket } : {}) } } : {}),
+                },
+              }
+            : {}),
           ...(opts.layout ? { layout: opts.layout } : {}),
           ...(opts.feed ? { feed: opts.feed } : {}),
           ...(opts.now !== undefined ? { now: opts.now } : {}),
@@ -541,6 +617,14 @@ function runLive(opts: LiveOptions): Promise<number> {
   let opened: { id: string; read?: PaneTicket | PaneTicketError } | undefined;
   /** The debounced re-read of the open ticket after a board change. */
   let rereadTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The plan open in `ui.plan` and what the screen holds for it. */
+  let plan: PlanData | undefined;
+  /** The debounced re-read of the open plan after a board change. */
+  let planTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The rules the plan's decisions were last computed with: a change recomputes them. */
+  let planRulesKey = "";
+  /** When the plan's epic was approved from here (ms): a board read started before it does not count as the server's answer. */
+  let approvedAt = 0;
 
   // Anything else written to stderr while the screen is up (a runtime warning,
   // say) would land on top of it: hold it, and print it after leaving.
@@ -590,7 +674,8 @@ function runLive(opts: LiveOptions): Promise<number> {
       feed: feedWord,
       // Relative times advance with the clock, not only with a new state.
       now: Date.now(),
-      ...(opened?.read && opened.id === ui.boardOpen ? { ticket: opened.read } : {}),
+      ...(opened?.read && opened.id === openTicketId(ui) ? { ticket: opened.read } : {}),
+      ...(plan && plan.epicId === ui.plan?.epicId ? { plan } : {}),
       layout,
     });
     // j past the end of an open ticket drew its last line: keep the scroll there, so k scrolls back at once.
@@ -614,11 +699,50 @@ function runLive(opts: LiveOptions): Promise<number> {
     });
   };
 
+  /** What the rules are, for telling whether they changed: the rules the gate reads, and a file error. */
+  const rulesKey = (s: PaneState | null) => JSON.stringify([s?.rules?.rules ?? [], s?.rules?.error ?? ""]);
+
+  /** The plan's decisions, from the bodies it holds: the rules file only, no request. */
+  const decide = (epicId: string) => {
+    const held = plan?.epicId === epicId ? plan.read : undefined;
+    if (!held) return;
+    planRulesKey = rulesKey(state);
+    const tickets = planTickets(ui).map((t) => {
+      const r = held.tickets[t.id];
+      return { id: t.id, title: r?.ok ? r.title : t.title, body: r?.ok ? r.body : "" };
+    });
+    const epic = held.epic.ok ? { title: held.epic.title, body: held.epic.body } : undefined;
+    void planDecisions({ tickets, ...(epic ? { epic } : {}) }, opts.env).then((decisions) => {
+      if (ended || plan?.epicId !== epicId || plan.read !== held) return;
+      plan = { ...plan, decisions };
+      draw();
+    });
+  };
+
+  /**
+   * Read the open plan (again): the epic and each of its tickets, one request
+   * each, in parallel. A re-read keeps what was on screen until it returns; an
+   * answer for a plan that is no longer open is dropped.
+   */
+  const readPlan = (epicId: string) => {
+    const ids = planTickets(ui).map((t) => t.id);
+    void loadPlan(opts.gateway, epicId, ids).then((read) => {
+      if (ended || plan?.epicId !== epicId) return;
+      // A ticket that failed to read again keeps its last good read.
+      const before = plan.read?.tickets ?? {};
+      const tickets = Object.fromEntries(Object.entries(read.tickets).map(([id, r]) => [id, r.ok || !before[id]?.ok ? r : before[id]]));
+      plan = { ...plan, read: { epic: read.epic.ok || !plan.read?.epic.ok ? read.epic : plan.read.epic, tickets } };
+      draw();
+      decide(epicId);
+    });
+  };
+
   return new Promise<number>((resolve) => {
     const finish = (code: number) => {
       if (ended) return;
       ended = true;
       if (rereadTimer) clearTimeout(rereadTimer);
+      if (planTimer) clearTimeout(planTimer);
       feed.stop();
       stdin.off("keypress", onKey);
       stdout.off("resize", onResize);
@@ -665,8 +789,15 @@ function runLive(opts: LiveOptions): Promise<number> {
           return;
         }
         case "ticket": {
-          opened = { id: intent.id };
+          // From a plan, its read is on screen at once; the read here brings it up to date.
+          const held = plan?.read?.tickets[intent.id];
+          opened = { id: intent.id, ...(held?.ok ? { read: held } : {}) };
           readTicket(intent.id);
+          return;
+        }
+        case "plan": {
+          plan = { epicId: intent.epicId };
+          readPlan(intent.epicId);
           return;
         }
         case "approve": {
@@ -689,6 +820,11 @@ function runLive(opts: LiveOptions): Promise<number> {
           })
             .then((out) => {
               notice = describeApproval(out);
+              // The plan of this epic stays open and shows what the server now says per ticket.
+              if (out.approved && plan?.epicId === intent.target.id) {
+                plan = { ...plan, approved: "reading" };
+                approvedAt = Date.now();
+              }
             })
             .catch(() => {
               notice = "Not approved: approve it on the web page.";
@@ -714,13 +850,27 @@ function runLive(opts: LiveOptions): Promise<number> {
       marks = markAlerts(marks, alerts);
       state = next;
       ui = withState(ui, next);
+      // The rules changed with a plan open: its decisions again, from the bodies held.
+      if (plan?.read && plan.epicId === ui.plan?.epicId && rulesKey(next) !== planRulesKey) decide(plan.epicId);
+      // The board changed with a plan open: read it again, once the changes settle.
+      const boardChanged = !prev || prev.tickets !== next.tickets;
+      // The first board read after an approval from the plan: what the server says now is on screen.
+      if (plan?.approved === "reading" && boardChanged && Date.parse(next.readAt) >= approvedAt) plan = { ...plan, approved: "read" };
+      if (plan && plan.epicId === ui.plan?.epicId && boardChanged) {
+        if (planTimer) clearTimeout(planTimer);
+        const epicId = plan.epicId;
+        planTimer = setTimeout(() => {
+          planTimer = undefined;
+          if (plan?.epicId === epicId && ui.plan?.epicId === epicId) readPlan(epicId);
+        }, TICKET_REREAD_MS);
+      }
       // The board changed with a ticket open: read it again, once the changes settle.
-      if (opened && opened.id === ui.boardOpen) {
+      if (opened && opened.id === openTicketId(ui)) {
         if (rereadTimer) clearTimeout(rereadTimer);
         const id = opened.id;
         rereadTimer = setTimeout(() => {
           rereadTimer = undefined;
-          if (opened?.id === id && ui.boardOpen === id) readTicket(id);
+          if (opened?.id === id && openTicketId(ui) === id) readTicket(id);
         }, TICKET_REREAD_MS);
       }
       draw();
@@ -755,7 +905,9 @@ function runLive(opts: LiveOptions): Promise<number> {
       const out = reduceKey(ui, key);
       ui = out.ui;
       // Back to the list: the read is dropped, so opening it again reads it fresh.
-      if (!ui.boardOpen) opened = undefined;
+      if (!openTicketId(ui)) opened = undefined;
+      // The plan closed: what was held for it goes too.
+      if (!ui.plan) plan = undefined;
       if (out.intent) handleIntent(out.intent);
       draw();
     }
@@ -825,7 +977,7 @@ export async function runPane(argv: string[], env: Env = process.env, cwd: strin
 
   const gateway = paneGateway(env, cwd, args.code);
   const apiUrl = paneApiUrl(env, cwd, args.code);
-  const load = () => loadPaneState({ gateway, env, cwd, code: args.code });
+  const load = (more: { decisionCounts?: boolean } = {}) => loadPaneState({ gateway, env, cwd, code: args.code, ...more });
 
   if (args.line) {
     process.stdout.write(`${renderLine(await load())}\n`);
@@ -835,7 +987,8 @@ export async function runPane(argv: string[], env: Env = process.env, cwd: strin
   if (args.once || !terminal) {
     const width = process.stdout.columns || Number(env.COLUMNS) || 100;
     // A snapshot keeps every block of the card and leaves out the keys: none works here.
-    process.stdout.write(`${renderPane(await load(), { width, color: false, keys: false }).join("\n")}\n`);
+    // A proposed epic's line says how many decisions its plan has: counted from the bodies the board read holds.
+    process.stdout.write(`${renderPane(await load({ decisionCounts: true }), { width, color: false, keys: false }).join("\n")}\n`);
     if (!args.once) {
       process.stdout.write(
         `\nThe live screen needs a terminal: run \`tandem-mcp pane\` in one. ` +
