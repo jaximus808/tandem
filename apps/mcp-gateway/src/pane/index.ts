@@ -1,0 +1,431 @@
+/**
+ * `tandem-mcp pane`: the board and the owner's open decision questions in a
+ * terminal pane.
+ *
+ *   tandem-mcp pane              the live screen (needs a terminal)
+ *   tandem-mcp pane --once       one plain snapshot, then exit
+ *   tandem-mcp pane --line       one summary line (renderLine), then exit
+ *
+ * The live screen takes the alternate screen, reads raw keys through the
+ * reducer in keys.ts, reloads the state every `--interval` seconds and redraws
+ * when the frame changed or the terminal was resized. However it ends (q,
+ * Ctrl-C, a signal, an uncaught error) it leaves the alternate screen, shows the
+ * cursor and turns raw mode off.
+ *
+ * It is a viewer: it never starts a Tandem server. A server that is down reads
+ * as `offline`, and the screen keeps polling until it is back.
+ */
+import readline from "node:readline";
+
+import { Gateway } from "../gateway.js";
+import { DEFAULT_API_URL } from "../server.js";
+import { initialUi, reduceKey, rowsOf, withRows, type PaneIntent, type PaneKey, type PaneUi } from "./keys.js";
+import { fit, renderLine, renderPane, visibleWidth } from "./render.js";
+import { findCanvasCode, loadPaneState, type PaneState } from "./state.js";
+
+type Env = Record<string, string | undefined>;
+
+export class PaneUsageError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PaneUsageError";
+  }
+}
+
+// ── flags ───────────────────────────────────────────────────────────────────
+
+export type PaneArgs = {
+  code?: string;
+  /** Seconds between reloads of the live screen. */
+  interval: number;
+  once: boolean;
+  line: boolean;
+  help: boolean;
+};
+
+type FlagSpec = {
+  /** Placeholder for a flag that takes a value; absent for a switch. */
+  value?: string;
+  help: string;
+  set: (args: PaneArgs, value: string) => void;
+};
+
+/** Every flag `pane` takes. A new flag is a new row; anything else is a usage error. */
+const FLAGS: Record<string, FlagSpec> = {
+  "--code": {
+    value: "CODE",
+    help: "The canvas code. Default: the one in the nearest .mcp.json.",
+    set: (a, v) => {
+      if (!v.trim()) throw new PaneUsageError("--code needs a canvas code");
+      a.code = v.trim();
+    },
+  },
+  "--interval": {
+    value: "SECONDS",
+    help: "Seconds between reloads of the live screen. Default: 2.",
+    set: (a, v) => {
+      const n = Number(v);
+      if (!Number.isFinite(n) || n < 0.5) throw new PaneUsageError(`--interval must be a number of seconds, at least 0.5 (got "${v}")`);
+      a.interval = n;
+    },
+  },
+  "--once": { help: "Print one plain snapshot and exit. Works without a terminal.", set: (a) => (a.once = true) },
+  "--line": { help: "Print one summary line and exit, for a status bar.", set: (a) => (a.line = true) },
+  "--help": { help: "Show this help.", set: (a) => (a.help = true) },
+};
+const ALIASES: Record<string, string> = { "-h": "--help" };
+
+export function parsePaneArgs(argv: string[]): PaneArgs {
+  const args: PaneArgs = { interval: 2, once: false, line: false, help: false };
+  for (let i = 0; i < argv.length; i++) {
+    const raw = argv[i];
+    const eq = raw.startsWith("--") ? raw.indexOf("=") : -1;
+    const name = ALIASES[raw] ?? (eq > 0 ? raw.slice(0, eq) : raw);
+    const spec = FLAGS[name];
+    if (!spec) throw new PaneUsageError(raw.startsWith("-") ? `unknown flag "${raw}"` : `unexpected argument "${raw}"`);
+    if (spec.value === undefined) {
+      if (eq > 0) throw new PaneUsageError(`${name} takes no value`);
+      spec.set(args, "");
+      continue;
+    }
+    const value = eq > 0 ? raw.slice(eq + 1) : argv[++i];
+    if (value === undefined) throw new PaneUsageError(`${name} needs a value (${spec.value})`);
+    spec.set(args, value);
+  }
+  if (args.once && args.line) throw new PaneUsageError("use --once or --line, not both");
+  return args;
+}
+
+export function paneHelp(): string {
+  const rows = Object.entries(FLAGS).map(([name, spec]) => [`${name}${spec.value ? ` ${spec.value}` : ""}`, spec.help]);
+  const w = Math.max(...rows.map(([f]) => f.length));
+  return (
+    `Usage: tandem-mcp pane [options]\n` +
+    `\n` +
+    `The board and your open decision questions, in this terminal. Reads the\n` +
+    `canvas in the nearest .mcp.json (or --code) and the local decision files.\n` +
+    `It never starts the server: start it with \`tandem-mcp up\`.\n` +
+    `\n` +
+    rows.map(([f, h]) => `  ${f.padEnd(w)}  ${h}\n`).join("") +
+    `\n` +
+    `Keys: j/k or the arrows move, tab and shift-tab switch section, enter shows\n` +
+    `the selected row in full (esc hides it), r reloads now, q or Ctrl-C quits.\n`
+  );
+}
+
+// ── the gateway ─────────────────────────────────────────────────────────────
+
+/**
+ * The Gateway the pane reads through, built the way the MCP server builds its
+ * own: API_URL, else the .mcp.json entry's API_URL, else the local default.
+ * Two differences: no auto-start (a viewer must not start a server), and the
+ * request log goes nowhere, so it never lands on the screen or in a snapshot.
+ */
+export function paneGateway(env: Env, cwd: string, code?: string): Gateway {
+  const found = code ? null : findCanvasCode(cwd);
+  const apiUrl = (env.API_URL?.trim() || found?.apiUrl || DEFAULT_API_URL).replace(/\/$/, "");
+  const webUrl = (env.PUBLIC_URL?.trim() || apiUrl).replace(/\/$/, "");
+  const timeout = Number(env.REQUEST_TIMEOUT_MS);
+  return new Gateway({
+    apiUrl,
+    webUrl,
+    userToken: env.TANDEM_TOKEN?.trim() || undefined,
+    // A poll every 2 seconds should not hang 15 on a server that stopped answering.
+    requestTimeoutMs: Number.isFinite(timeout) && timeout > 0 ? timeout : 5000,
+    log: () => {},
+  });
+}
+
+// ── the frame ───────────────────────────────────────────────────────────────
+
+const oneLine = (s: string | undefined) => (s ?? "").replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\s+/g, " ").trim();
+
+/** Words over as many lines of `width` as they need; a word too long is cut. */
+function wrap(text: string, width: number): string[] {
+  const lines: string[] = [];
+  let line = "";
+  for (const word of text.split(" ").filter(Boolean)) {
+    const next = line ? `${line} ${word}` : word;
+    if (visibleWidth(next) <= width || !line) line = next;
+    else {
+      lines.push(fit(line, width));
+      line = word;
+    }
+  }
+  if (line) lines.push(fit(line, width));
+  return lines;
+}
+
+/** Label/value pairs, the values wrapped beside their label. */
+function fields(pairs: [string, string | undefined][], width: number): string[] {
+  const kept = pairs.map(([k, v]) => [k, oneLine(v)] as const).filter(([, v]) => v);
+  const w = Math.max(0, ...kept.map(([k]) => k.length));
+  const room = Math.max(1, width - w - 4);
+  return kept.flatMap(([k, v]) => wrap(v, room).map((l, i) => fit(`  ${i === 0 ? k.padEnd(w) : " ".repeat(w)}  ${l}`, width)));
+}
+
+/** The selected row of the focused section, every field in full. */
+export function renderDetail(state: PaneState, ui: PaneUi, width: number): string[] {
+  const i = ui.selected;
+  if (ui.section === "waiting") {
+    const q = state.waitingOnYou.questions[i];
+    if (!q) return [fit("  Nothing selected.", width)];
+    return fields(
+      [
+        ["Question", `${q.id}  ${q.question}`],
+        ["Ticket", `${q.ticket.ticketId ?? q.ticket.taskId} ${q.ticket.title}`],
+        ["Agent", q.reason],
+        ["Repo has", (q.has ?? []).join(", ")],
+        ["Found", `${q.about.kind} ${q.about.name} in ${q.about.file}${q.about.line ? `:${q.about.line}` : ""}`],
+        ["Repo", `${q.repo} (${q.branch})`],
+        ["Asked", q.askedAt],
+      ],
+      width
+    );
+  }
+  if (ui.section === "working") {
+    const r = state.working[i];
+    if (!r) return [fit("  Nothing selected.", width)];
+    return fields(
+      [
+        ["Ticket", `${r.ticketId ?? r.taskId} ${r.title}`],
+        ["Held by", `${r.holder}${typeof r.minutesHeld === "number" ? `, ${r.minutesHeld}m` : ""}${r.stalled ? ", stalled: no heartbeat" : ""}`],
+        ["Last said", r.lastProgress],
+      ],
+      width
+    );
+  }
+  // The renderer lists rule fires newest first.
+  const f = [...state.fires].reverse()[i];
+  if (!f) return [fit("  Nothing selected.", width)];
+  return fields(
+    [
+      ["Rule", `${f.ruleId} (${f.verdict})`],
+      ["Ticket", f.ticketId ?? f.taskId],
+      ["Repo", f.repo],
+      ["At", f.at],
+    ],
+    width
+  );
+}
+
+const KEY_HINT = "j/k move · tab section · enter details · r reload · q quit";
+
+/**
+ * Exactly `height` lines for the live screen: the board, the selected row in
+ * full when expanded, and a key hint on the last line.
+ */
+export function renderFrame(state: PaneState | null, ui: PaneUi, opts: { width: number; height: number; color: boolean }): string[] {
+  const { width, height, color } = opts;
+  if (width <= 0 || height <= 0) return [];
+  const dim = (s: string) => (color ? `\x1b[2m${s}\x1b[0m` : s);
+  const hint = fit(dim(KEY_HINT), width);
+  const pane = (h: number) =>
+    state
+      ? renderPane(state, { width, height: h, section: ui.section, selected: ui.selected, color })
+      : [fit(dim("Tandem  reading the board…"), width)];
+  if (height < 3) return pane(height).slice(0, height);
+
+  const detail = state && ui.expanded ? [fit(dim("─".repeat(width)), width), ...renderDetail(state, ui, width)].slice(0, Math.floor(height / 2)) : [];
+  const bodyHeight = height - 1 - detail.length;
+  const body = pane(bodyHeight).slice(0, bodyHeight);
+  while (body.length < bodyHeight) body.push("");
+  return [...body, ...detail, hint];
+}
+
+// ── the live screen ─────────────────────────────────────────────────────────
+
+const CSI = "\x1b[";
+const ENTER_SCREEN = `${CSI}?1049h${CSI}?25l${CSI}?7l${CSI}2J`; // alternate screen, hide cursor, no autowrap, clear
+const LEAVE_SCREEN = `${CSI}0m${CSI}?7h${CSI}?25h${CSI}?1049l`; // reset style, autowrap, show cursor, main screen
+const SYNC_ON = `${CSI}?2026h`; // synchronized output: ignored by terminals without it
+const SYNC_OFF = `${CSI}?2026l`;
+
+type LiveOptions = { env: Env; cwd: string; code?: string; intervalMs: number; gateway: Gateway };
+
+const SIGNAL_EXIT: Partial<Record<NodeJS.Signals, number>> = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 };
+
+function runLive(opts: LiveOptions): Promise<number> {
+  const stdin = process.stdin;
+  const stdout = process.stdout;
+  const color = !opts.env.NO_COLOR;
+
+  let ui: PaneUi = initialUi();
+  let state: PaneState | null = null;
+  let lastFrame = "";
+  let loading = false;
+  let ended = false;
+  let timer: NodeJS.Timeout | undefined;
+
+  // Anything else written to stderr while the screen is up (a runtime warning,
+  // say) would land on top of it: hold it, and print it after leaving.
+  const realStderrWrite = process.stderr.write;
+  const held: string[] = [];
+  process.stderr.write = ((chunk: string | Uint8Array, ...rest: unknown[]) => {
+    if (held.length < 200) held.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+    const cb = rest.find((x) => typeof x === "function") as (() => void) | undefined;
+    cb?.();
+    return true;
+  }) as typeof process.stderr.write;
+
+  let restored = false;
+  /** Put the terminal back. Idempotent, and safe on a terminal that is gone. */
+  const restore = () => {
+    if (restored) return;
+    restored = true;
+    try {
+      if (stdin.isTTY) stdin.setRawMode(false);
+    } catch {
+      /* the terminal is gone */
+    }
+    try {
+      stdout.write(LEAVE_SCREEN);
+    } catch {
+      /* the terminal is gone */
+    }
+    process.stderr.write = realStderrWrite;
+    if (held.length) {
+      try {
+        process.stderr.write(held.join(""));
+      } catch {
+        /* nowhere to say it */
+      }
+    }
+  };
+
+  const draw = () => {
+    if (ended) return;
+    const lines = renderFrame(state, ui, { width: stdout.columns || 80, height: stdout.rows || 24, color });
+    const frame = lines.map((l, i) => `${CSI}${i + 1};1H${l}${CSI}0m${CSI}K`).join("");
+    if (frame === lastFrame) return;
+    lastFrame = frame;
+    stdout.write(SYNC_ON + frame + SYNC_OFF);
+  };
+
+  return new Promise<number>((resolve) => {
+    const finish = (code: number) => {
+      if (ended) return;
+      ended = true;
+      clearTimeout(timer);
+      stdin.off("keypress", onKey);
+      stdout.off("resize", onResize);
+      for (const sig of Object.keys(SIGNAL_EXIT) as NodeJS.Signals[]) process.off(sig, onSignal);
+      process.off("uncaughtException", onCrash);
+      process.off("unhandledRejection", onCrash);
+      process.off("exit", restore);
+      restore();
+      stdin.pause();
+      resolve(code);
+    };
+
+    /** What the screen does for an intent from the reducer. */
+    const handleIntent = (intent: PaneIntent) => {
+      switch (intent.type) {
+        case "quit":
+          finish(0);
+          return;
+        case "reload":
+          void reload();
+          return;
+      }
+    };
+
+    /** A fresh state arrived. `prev` is what was on screen before it (null on the first read). */
+    const applyState = (_prev: PaneState | null, next: PaneState) => {
+      state = next;
+      ui = withRows(ui, rowsOf(next));
+      draw();
+    };
+
+    const reload = async () => {
+      if (loading || ended) return;
+      loading = true;
+      clearTimeout(timer);
+      try {
+        const next = await loadPaneState({ gateway: opts.gateway, env: opts.env, cwd: opts.cwd, code: opts.code });
+        if (!ended) applyState(state, next);
+      } catch {
+        // loadPaneState does not throw; if it ever does, keep the last screen and try again.
+      } finally {
+        loading = false;
+        if (!ended) timer = setTimeout(() => void reload(), opts.intervalMs);
+      }
+    };
+
+    function onKey(_str: string | undefined, key: PaneKey | undefined) {
+      if (!key) return;
+      const out = reduceKey(ui, key);
+      ui = out.ui;
+      if (out.intent) handleIntent(out.intent);
+      draw();
+    }
+    function onResize() {
+      lastFrame = "";
+      draw();
+    }
+    function onSignal(sig: NodeJS.Signals) {
+      finish(SIGNAL_EXIT[sig] ?? 1);
+    }
+    function onCrash(err: unknown) {
+      restore();
+      process.stderr.write(`tandem pane: ${err instanceof Error ? err.stack ?? err.message : String(err)}\n`);
+      process.exit(1);
+    }
+
+    for (const sig of Object.keys(SIGNAL_EXIT) as NodeJS.Signals[]) process.on(sig, onSignal);
+    process.on("uncaughtException", onCrash);
+    process.on("unhandledRejection", onCrash);
+    // Last resort: whatever ends the process, the terminal is put back.
+    process.on("exit", restore);
+    // A terminal that went away (SIGHUP) fails its writes: end quietly rather than crash.
+    stdout.on("error", () => finish(1));
+
+    stdout.write(ENTER_SCREEN);
+    readline.emitKeypressEvents(stdin);
+    stdin.setRawMode(true);
+    stdin.resume();
+    stdin.on("keypress", onKey);
+    stdout.on("resize", onResize);
+    draw();
+    void reload();
+  });
+}
+
+// ── the command ─────────────────────────────────────────────────────────────
+
+/** `tandem-mcp pane ...`. Returns the exit code. */
+export async function runPane(argv: string[], env: Env = process.env, cwd: string = process.cwd()): Promise<number> {
+  let args: PaneArgs;
+  try {
+    args = parsePaneArgs(argv);
+  } catch (e) {
+    if (!(e instanceof PaneUsageError)) throw e;
+    process.stderr.write(`tandem pane: ${e.message}\n\n${paneHelp()}`);
+    return 2;
+  }
+  if (args.help) {
+    process.stdout.write(paneHelp());
+    return 0;
+  }
+
+  const gateway = paneGateway(env, cwd, args.code);
+  const load = () => loadPaneState({ gateway, env, cwd, code: args.code });
+
+  if (args.line) {
+    process.stdout.write(`${renderLine(await load())}\n`);
+    return 0;
+  }
+  const terminal = process.stdin.isTTY === true && process.stdout.isTTY === true;
+  if (args.once || !terminal) {
+    const width = process.stdout.columns || Number(env.COLUMNS) || 100;
+    process.stdout.write(`${renderPane(await load(), { width, color: false }).join("\n")}\n`);
+    if (!args.once) {
+      process.stdout.write(
+        `\nThe live screen needs a terminal: run \`tandem-mcp pane\` in one. ` +
+          `(--once prints this snapshot, --line a one-line summary.)\n`
+      );
+    }
+    return 0;
+  }
+  return runLive({ env, cwd, code: args.code, intervalMs: args.interval * 1000, gateway });
+}

@@ -37,6 +37,7 @@ import {
 } from "./init.js";
 import { runDecisionsCli, runRuleCli, runRulesCli } from "./decisions-cli.js";
 import { ListenUsageError, listenHelp, parseListenArgs, runListen } from "./listen/index.js";
+import { runPane } from "./pane/index.js";
 import { nodeSetupDeps, parseSetupArgs, runSetup } from "./setup.js";
 import {
   UpUsageError,
@@ -81,6 +82,10 @@ function printHelp() {
       `                             replayed over git history before it is saved.\n` +
       `                             \`tandem-mcp rules\` lists them, \`rules drop <id>\`\n` +
       `                             retires one. (\`tandem-mcp rule --help\`)\n` +
+      `  tandem-mcp pane            The board and your open decision questions,\n` +
+      `                             live in this terminal. --once prints one\n` +
+      `                             snapshot, --line one summary line.\n` +
+      `                             (\`tandem-mcp pane --help\` for its options.)\n` +
       `  tandem-mcp --full-tools   Also advertise the full CRUD tool surface\n` +
       `                             (documents, notes, roadmap items, raw\n` +
       `                             actions, …) alongside\n` +
@@ -133,8 +138,9 @@ const DOWN_MODE = cliArgs[0] === "down";
 const DECISIONS_MODE = cliArgs[0] === "decisions";
 const RULE_MODE = cliArgs[0] === "rule";
 const RULES_MODE = cliArgs[0] === "rules";
+const PANE_MODE = cliArgs[0] === "pane";
 const LAUNCHER_MODE = UP_MODE || OPEN_MODE || DOWN_MODE;
-const SUBCOMMAND = INIT_MODE || LISTEN_MODE || SETUP_MODE || LAUNCHER_MODE || DECISIONS_MODE || RULE_MODE || RULES_MODE;
+const SUBCOMMAND = INIT_MODE || LISTEN_MODE || SETUP_MODE || LAUNCHER_MODE || DECISIONS_MODE || RULE_MODE || RULES_MODE || PANE_MODE;
 if (!SUBCOMMAND && (cliArgs.includes("--version") || cliArgs.includes("-v"))) {
   process.stdout.write(`@jaximus/tandem-mcp ${VERSION}\n`);
   process.exit(0);
@@ -266,6 +272,8 @@ async function main() {
   }
   if (RULE_MODE) process.exit(await runRuleCli(cliArgs.slice(1)));
   if (RULES_MODE) process.exit(await runRulesCli(cliArgs.slice(1)));
+  // A viewer: builds its own quiet Gateway and never auto-starts the server.
+  if (PANE_MODE) process.exit(await runPane(cliArgs.slice(1)));
   const server = createTandemServer(gateway, VERSION, { fullTools: FULL_TOOLS });
   // MCP_TRACE only: prints the session summary when the client goes away
   // (stdin close) or the process is signalled. No-op — and no signal handlers

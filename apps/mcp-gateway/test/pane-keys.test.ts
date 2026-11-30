@@ -1,0 +1,134 @@
+/**
+ * `tandem-mcp pane`: the key reducer, the flags, and the paths that need no
+ * terminal (--once, --line, and the live screen asked for without one). The CLI
+ * runs against a port nothing listens on, never :7891, and TANDEM_DECISIONS
+ * points at a temp dir, so ~/.tandem is never read.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { initialUi, reduceKey, withRows, type PaneKey, type PaneUi } from "../src/pane/keys.js";
+import { parsePaneArgs, PaneUsageError } from "../src/pane/index.js";
+import { writeQuestions } from "../src/vcs.js";
+
+const PKG_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+const press = (ui: PaneUi, ...keys: (string | PaneKey)[]) =>
+  keys.reduce<{ ui: PaneUi; intent?: unknown }>((r, k) => reduceKey(r.ui, typeof k === "string" ? { name: k } : k), { ui });
+
+const paneKeysUi = () => withRows(initialUi(), { waiting: 2, working: 3, recent: 0 });
+
+test("j/k and the arrows move the selection and stop at both ends", () => {
+  const ui = paneKeysUi();
+  assert.equal(press(ui, "k").ui.selected, 0, "k at the top stays at the top");
+  assert.equal(press(ui, "j").ui.selected, 1);
+  assert.equal(press(ui, "j", "j", "down", "j").ui.selected, 1, "the last of 2 rows is the floor");
+  assert.equal(press(ui, "down", "up").ui.selected, 0);
+
+  const working = press(ui, "tab").ui;
+  assert.equal(press(working, "j", "j", "j", "j").ui.selected, 2, "3 rows: stops at index 2");
+  const recent = press(ui, "tab", "tab").ui;
+  assert.equal(press(recent, "j").ui.selected, 0, "an empty section keeps 0");
+
+  // A reload that leaves fewer rows pulls the selection back in.
+  const deep = press(working, "j", "j").ui;
+  assert.equal(withRows(deep, { waiting: 2, working: 1, recent: 0 }).selected, 0);
+});
+
+test("tab and shift-tab switch section, wrapping, and start at the first row", () => {
+  const ui = press(paneKeysUi(), "j").ui;
+  assert.equal(ui.selected, 1);
+  const next = press(ui, "tab").ui;
+  assert.deepEqual([next.section, next.selected], ["working", 0]);
+  assert.equal(press(ui, "tab", "tab", "tab").ui.section, "waiting", "tab wraps");
+  assert.equal(press(ui, { name: "tab", shift: true }).ui.section, "recent", "shift-tab goes back, wrapping");
+  assert.equal(press(ui, "return").ui.expanded, true, "enter expands the row");
+  assert.equal(press(ui, "return", "return").ui.expanded, false, "and again collapses it");
+});
+
+test("q and Ctrl-C quit; a plain c or an unbound key does nothing", () => {
+  const ui = paneKeysUi();
+  assert.deepEqual(press(ui, "q").intent, { type: "quit" });
+  assert.deepEqual(press(ui, { name: "c", ctrl: true }).intent, { type: "quit" });
+  assert.equal(press(ui, "c").intent, undefined);
+  const x = press(ui, "x");
+  assert.equal(x.intent, undefined);
+  assert.equal(x.ui, ui, "an unbound key returns the same ui");
+});
+
+test("flags: unknown ones and bad values are usage errors", () => {
+  assert.deepEqual(parsePaneArgs(["--code", "abc", "--interval=5", "--once"]), {
+    code: "abc",
+    interval: 5,
+    once: true,
+    line: false,
+    help: false,
+  });
+  assert.throws(() => parsePaneArgs(["--nope"]), PaneUsageError);
+  assert.throws(() => parsePaneArgs(["--interval", "0"]), PaneUsageError);
+  assert.throws(() => parsePaneArgs(["--code"]), PaneUsageError);
+  assert.throws(() => parsePaneArgs(["--once", "--line"]), PaneUsageError);
+});
+
+/** A loopback port with nothing listening on it. */
+async function paneKeysClosedPort(): Promise<number> {
+  const srv = net.createServer();
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  const { port } = srv.address() as net.AddressInfo;
+  await new Promise<void>((r) => srv.close(() => r()));
+  return port;
+}
+
+test("--once, --line and the live screen without a terminal print, quietly, and exit 0", async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tandem-pane-keys-")));
+  const env = { ...process.env, TANDEM_DECISIONS: path.join(root, "decisions.json"), API_URL: `http://127.0.0.1:${await paneKeysClosedPort()}` };
+  writeQuestions(
+    {
+      questions: [
+        {
+          id: "q-pane0001",
+          key: "k-1",
+          status: "open",
+          question: `TDM-3 "Add billing": new dependency stripe (package.json). Allow it?`,
+          repo: "/work/shop",
+          branch: "tandem/shop",
+          ticket: { taskId: "task-3", ticketId: "TDM-3", title: "Add billing" },
+          about: { source: "detector", kind: "dependency", name: "stripe", file: "package.json" },
+          askedAt: "2026-11-29T11:00:00Z",
+        },
+      ],
+    },
+    env
+  );
+  const pane = (...args: string[]) =>
+    spawnSync(path.join(PKG_DIR, "node_modules", ".bin", "tsx"), ["src/index.ts", "pane", "--code", "PANEKEYS", ...args], {
+      cwd: PKG_DIR,
+      env,
+      input: "", // piped stdin: not a terminal
+      encoding: "utf8",
+    });
+
+  const once = pane("--once");
+  assert.equal(once.status, 0, once.stderr);
+  assert.match(once.stdout, /q-pane0001/);
+  assert.match(once.stdout, /OFFLINE/);
+  assert.doesNotMatch(once.stdout, /needs a terminal/);
+  assert.ok(!once.stdout.includes("\x1b"), "a plain snapshot");
+
+  const line = pane("--line");
+  assert.equal(line.status, 0, line.stderr);
+  assert.equal(line.stdout, "board offline · 1 waiting on you\n");
+
+  const live = pane();
+  assert.equal(live.status, 0, live.stderr);
+  assert.match(live.stdout, /q-pane0001/);
+  assert.match(live.stdout, /The live screen needs a terminal/);
+
+  for (const r of [once, line, live]) assert.doesNotMatch(r.stdout + r.stderr, /\[tandem\]/, "no request log");
+});

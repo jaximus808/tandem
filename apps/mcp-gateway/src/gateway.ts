@@ -34,6 +34,11 @@ export interface GatewayConfig {
   // server up; a true return means "now retry". index.ts wires it for the stdio
   // CLI when apiUrl is the local default; the HTTP sidecar leaves it unset.
   autoStart?: () => Promise<boolean>;
+  // Where the request log goes: the "[tandem] GET ... -> 200 (12ms)" line per
+  // request and the "Connected to canvas" line. Default: stderr, which the MCP
+  // server and every other command rely on. `tandem-mcp pane` passes a no-op,
+  // because those lines would land on top of its screen and its snapshots.
+  log?: (line: string) => void;
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 15000;
@@ -282,6 +287,12 @@ export class Gateway {
     this.config = config;
   }
 
+  /** One request-log line (see GatewayConfig.log). */
+  private log(line: string): void {
+    if (this.config.log) this.config.log(line);
+    else process.stderr.write(line);
+  }
+
   /**
    * The slot this code path must use: the active call's own slot when we are
    * inside a scope THIS gateway opened, the process-level one otherwise.
@@ -394,7 +405,7 @@ export class Gateway {
       claimantId: mintClaimantId(),
     };
 
-    process.stderr.write(
+    this.log(
       `[tandem] Connected to canvas "${this.session.canvasName}" (${this.session.canvasCode})\n`
     );
 
@@ -578,7 +589,7 @@ export class Gateway {
       // refusal rather than re-spawning on each one.
       if (isConnectionRefused(err) && this.config.autoStart && !this.autoStartTried) {
         this.autoStartTried = true;
-        process.stderr.write(
+        this.log(
           `[tandem] nothing listening at ${this.config.apiUrl} — starting the local Tandem server\n`
         );
         if (await this.config.autoStart()) {
@@ -611,13 +622,13 @@ export class Gateway {
       });
       const ms = Date.now() - start;
       recordApiCall(ms);
-      process.stderr.write(`[tandem] ${method} ${path} -> ${res.status} (${ms}ms)\n`);
+      this.log(`[tandem] ${method} ${path} -> ${res.status} (${ms}ms)\n`);
       return res;
     } catch (err) {
       const ms = Date.now() - start;
       recordApiCall(ms);
       if (err instanceof Error && err.name === "AbortError") {
-        process.stderr.write(`[tandem] ${method} ${path} -> timeout (${ms}ms)\n`);
+        this.log(`[tandem] ${method} ${path} -> timeout (${ms}ms)\n`);
         // The abort is CLIENT-side: the API may still be processing the request
         // and a slow-but-successful write often persists after this deadline.
         // A blind retry of a mutating call would then double-write (observed
@@ -633,7 +644,7 @@ export class Gateway {
         );
       }
       const reason = err instanceof Error ? err.message : String(err);
-      process.stderr.write(`[tandem] ${method} ${path} -> error (${ms}ms): ${reason}\n`);
+      this.log(`[tandem] ${method} ${path} -> error (${ms}ms): ${reason}\n`);
       const refused = isConnectionRefused(err);
       const wrapped = new Error(
         refused
