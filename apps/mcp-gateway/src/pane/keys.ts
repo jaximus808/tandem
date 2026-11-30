@@ -52,10 +52,20 @@
  * it on the same ticket, and Esc closes the plan, back on the same row. `A`
  * asks to approve the epic, as on its row. The answer keys do nothing while a
  * plan is open: the card is not on screen.
+ *
+ * Rejecting is `X` (capital, like `A`) on a proposed epic or ticket: its row
+ * under "Waiting on you", its heading or row on the Board (or the ticket open
+ * there in full), and in a plan the epic, or the plan's ticket open in full.
+ * It opens the prompt for the reason first (purpose `reason`); an empty reason
+ * submits nothing and the prompt stays open. Enter then asks (`reject` mode),
+ * stating what will be rejected, the reason and what rejecting does: `y`
+ * sends the `reject` intent, which the screen carries out through
+ * pane/reject.ts; any other key cancels. In "Your rules" `X` is `x`.
  */
 import type { Answer } from "../decisions-cli.js";
 import { answerSentence, verdictOfWords } from "./answer.js";
 import type { ApproveTarget } from "./approve.js";
+import { REJECT_REASON_MAX, type RejectTarget } from "./reject.js";
 import {
   approvalRows,
   boardModel,
@@ -80,23 +90,26 @@ import type { PaneState, PaneTicketRow } from "./state.js";
 /**
  * What the keys are doing: browsing the board, typing one line of text
  * (`prompt`), asking whether the typed answer allows or refuses (`confirm`),
- * asking whether to approve the selected epic or ticket (`approve`), or asking
+ * asking whether to approve the selected epic or ticket (`approve`), asking
+ * whether to reject it with the reason just typed (`reject`), or asking
  * whether to retire or bring back the selected rule (`rule`).
  */
-export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "rule";
+export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "reject" | "rule";
 
 /**
  * What a submitted prompt becomes. A new use of the prompt is a new kind here and a case in `submitPrompt`.
  * `say`: the owner's answer in his own words, for the questions in `ids`.
  * `filter`: the text the focused section ("Your rules" or "Board") is filtered by; it filters as it is typed.
+ * `reason`: why the owner rejects `target`; Enter asks before anything is sent.
  */
-export type PromptPurpose = { kind: "use"; ids: string[] } | { kind: "say"; ids: string[] } | { kind: "filter" };
+export type PromptPurpose = { kind: "use"; ids: string[] } | { kind: "say"; ids: string[] } | { kind: "filter" } | { kind: "reason"; target: RejectTarget };
 
 /** A one-line text prompt: printable keys type, backspace deletes, enter submits, escape cancels. */
 export type PanePrompt = { label: string; text: string; purpose: PromptPurpose };
 
-/** The longest text the prompt takes. */
+/** The longest text the prompt takes; a reason to reject may be longer (REJECT_REASON_MAX). */
 export const PROMPT_MAX = 200;
+const promptMax = (p: PromptPurpose) => (p.kind === "reason" ? REJECT_REASON_MAX : PROMPT_MAX);
 
 /** Rows the selection can move over, per section. */
 export type PaneRows = Record<PaneSection, number>;
@@ -139,6 +152,8 @@ export type PaneUi = {
   approvals: ApprovalRow[];
   /** What `approve` mode asks to approve. */
   approving?: ApproveTarget;
+  /** What `reject` mode asks to reject, and the reason typed for it. */
+  rejecting?: { target: RejectTarget; reason: string };
   /** Every row of "Your rules", active then retired, from the newest state (`withState`); the filter picks from these. */
   ruleRows: RuleRow[];
   /** The filter "Your rules" is narrowed by, once Enter kept it; absent: none. */
@@ -170,6 +185,8 @@ export type PaneIntent =
   | { type: "undo" }
   /** Approve this proposed epic or ticket (the owner pressed A, then y). */
   | { type: "approve"; target: ApproveTarget }
+  /** Reject this proposed epic or ticket with this reason (the owner pressed X, typed it, Enter, then y). */
+  | { type: "reject"; target: RejectTarget; reason: string }
   /** Retire this rule, or bring it back (the owner pressed x, then y). */
   | { type: "rule"; target: RuleTarget }
   /** Read this ticket in full: it was just opened on the Board, or from a plan. */
@@ -586,6 +603,49 @@ const confirmApprove: Binding = (ui) =>
 /** Any other key in `approve` mode: nothing is approved. */
 const cancelApprove: Binding = (ui) => ({ ui: endApprove(ui) });
 
+// ── rejecting ──
+
+const oneLine = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\s+/g, " ").trim();
+
+/** A Board or plan target as `X` acts on it: an epic with its proposed tickets counted, or a ticket with its ref. */
+function asRejectTarget(ui: PaneUi, t: BoardTarget | undefined): RejectTarget | undefined {
+  if (!t || t.state !== "proposed") return undefined;
+  if (t.kind === "ticket") return { kind: "ticket", id: t.id, ref: oneLine(t.ref ?? "") || t.id.slice(0, 8), title: oneLine(t.title) };
+  const e = ui.board.epics.find((x) => x.id === t.id);
+  return { kind: "epic", id: t.id, title: oneLine(t.title), proposed: (e?.tickets ?? []).filter((x) => x.state === "proposed").length };
+}
+
+/**
+ * What `X` would reject, only while it is still proposed: in an open plan, its
+ * ticket open in full, else its epic; on the Board, the open ticket or the
+ * selected row; under "Waiting on you", the selected epic or ticket row. None
+ * when answering is off here, and none in any other section.
+ */
+export function rejectTarget(ui: PaneUi): RejectTarget | undefined {
+  if (ui.answerBlocked) return undefined;
+  if (planOpen(ui)) return asRejectTarget(ui, planTarget(ui));
+  if (ui.section === "board") return asRejectTarget(ui, boardTarget(ui));
+  if (ui.section !== "waiting") return undefined;
+  const row = ui.approvals[ui.selected];
+  return row && row.kind !== "count" ? row : undefined;
+}
+
+/** `X`: the prompt for the reason. In "Your rules", `x` (as before `X` was bound). Nothing where there is none to reject. */
+const askReject: Binding = (ui, key) => {
+  if (ui.section === "rules") return askRuleChange(ui, key);
+  const target = rejectTarget(ui);
+  return target ? { ui: openPrompt(ui, "Reason", { kind: "reason", target }) } : { ui };
+};
+
+const endReject = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", rejecting: undefined });
+
+/** `y` in `reject` mode: the reject intent for what was asked about, with its reason. */
+const confirmReject: Binding = (ui) =>
+  ui.rejecting ? { ui: endReject(ui), intent: { type: "reject", target: ui.rejecting.target, reason: ui.rejecting.reason } } : { ui: endReject(ui) };
+
+/** Any other key in `reject` mode: nothing is rejected. */
+const cancelReject: Binding = (ui) => ({ ui: endReject(ui) });
+
 // ── your rules ──
 
 /** `x` in "Your rules": ask whether to retire the selected active rule, or bring back the selected retired one. */
@@ -648,6 +708,9 @@ function submitPrompt(ui: PaneUi): KeyResult {
       const verdict = verdictOfWords(say);
       return verdict ? sayIntent(ui, p.purpose.ids, verdict, say) : { ui: { ...ui, mode: "confirm" } };
     }
+    case "reason":
+      // Nothing is sent yet: the footer states what will be rejected, the reason and what it does, and waits for y.
+      return { ui: { ...toBrowse(ui), mode: "reject", rejecting: { target: p.purpose.target, reason: text } } };
   }
   return { ui };
 }
@@ -681,7 +744,7 @@ const printable = (key: PaneKey): string | undefined =>
 const typeText: Binding = (ui, key) => {
   const text = printable(key);
   if (!ui.prompt || !text) return { ui };
-  return { ui: retyped(ui, { ...ui, prompt: { ...ui.prompt, text: (ui.prompt.text + text).slice(0, PROMPT_MAX) } }) };
+  return { ui: retyped(ui, { ...ui, prompt: { ...ui.prompt, text: (ui.prompt.text + text).slice(0, promptMax(ui.prompt.purpose)) } }) };
 };
 
 const backspace: Binding = (ui) =>
@@ -715,6 +778,7 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     n: answerCard({ verdict: "deny" }),
     u: undo,
     A: askApprove,
+    X: askReject,
     x: askRuleChange,
     "/": openFilter,
     ...NUMBER_KEYS,
@@ -733,6 +797,9 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
   approve: {
     y: confirmApprove,
   },
+  reject: {
+    y: confirmReject,
+  },
   rule: {
     y: confirmRuleChange,
   },
@@ -742,6 +809,7 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
 const FALLBACK: Partial<Record<PaneMode, Binding>> = {
   prompt: typeText,
   approve: cancelApprove,
+  reject: cancelReject,
   rule: cancelRuleChange,
 };
 

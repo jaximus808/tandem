@@ -750,6 +750,11 @@ function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint, lev
   const hidden = (state.waitingOnYou.proposedTickets?.length ?? 0) - PANE_TICKETS_SHOWN;
   if (hidden > 0) lines.push(fit(`  ${paint("dim", `and ${hidden} more`)}`, width));
   if (rows.length) lines.push(fit(`  ${approveHint(rows, opts.answerBlocked, opts.keys !== false, paint, focused, rows[selected])}`, width));
+  // `X` where it works: focused, keys on, answering not blocked, and an epic or ticket selected.
+  const pick = rows[selected];
+  if (focused && opts.keys !== false && !opts.answerBlocked && pick && pick.kind !== "count") {
+    lines.push(fit(`  ${paint("bold", "X")} ${paint("dim", "rejects the selected one, with your reason, after a y")}`, width));
+  }
   return lines;
 }
 
@@ -2095,6 +2100,21 @@ function planActionLines(epic: BoardEpic, view: PlanRenderView, opts: RenderOpti
     if (!tickets.length) out.push(...wrap("The epic has no tickets.", 2, 1, "dim"));
     return out;
   }
+  if (epic.state === "rejected") {
+    // Rejecting an epic moves the epic alone (the server's RejectAction): its tickets keep their states.
+    const still = tickets.filter((t) => t.state === "proposed");
+    const out = [`${paintState(paint, "rejected", "REJECTED")}  ${paint("dim", "what the server says now")}`];
+    out.push(
+      ...wrap(
+        still.length
+          ? `Its tickets were not touched: ${refList(still)} ${still.length === 1 ? "is" : "are"} still proposed, each waiting on you on its own.`
+          : "Its tickets were not touched.",
+        2,
+        4
+      )
+    );
+    return out;
+  }
   if (epic.state !== "proposed") return wrap(`This epic is ${clean(epic.state) || "not proposed"} now: there is nothing to approve here.`, 0, 2, "dim");
 
   const proposed = tickets.filter((t) => t.state === "proposed");
@@ -2117,7 +2137,14 @@ function planActionLines(epic: BoardEpic, view: PlanRenderView, opts: RenderOpti
   if (opts.keys === false) return [...out, ...wrap("Approve it in the live pane, or on the board.", 2, 1, "dim")];
   if (opts.answerBlocked) return [...out, ...wrap(`Approving here is off: ${clean(opts.answerBlocked)}. Approve on the board.`, 2, 3, "yellow")];
   const nav = (k: string, what: string) => `${paint("bold", k)} ${paint("dim", what)}`;
-  out.push("", ...flow([nav("A", "approves the plan, after a y"), nav("j/k", "move"), nav("i", "opens a ticket"), nav("esc", "back")], paint("dim", " · "), Math.max(1, (opts.width ?? 80) - 4)));
+  out.push(
+    "",
+    ...flow(
+      [nav("A", "approves the plan, after a y"), nav("X", "rejects it, with your reason"), nav("j/k", "move"), nav("i", "opens a ticket"), nav("esc", "back")],
+      paint("dim", " · "),
+      Math.max(1, (opts.width ?? 80) - 4)
+    )
+  );
   return out;
 }
 

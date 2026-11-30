@@ -35,7 +35,10 @@
  *
  * The other is an approval, in local mode only: `A` on a proposed epic or
  * ticket under "Waiting on you", then `y`, approves it through pane/approve.ts,
- * behind the same terminal check and a fresh read of /api/config.
+ * behind the same terminal check and a fresh read of /api/config. `X` on a
+ * proposed epic or ticket (under "Waiting on you", on the Board, in a plan)
+ * asks for the reason, states what rejecting does, and `y` rejects it through
+ * pane/reject.ts, the same way.
  *
  * And in "Your rules", `x` then `y` retires the selected rule or brings back
  * the selected retired one, through pane/rules.ts (so `dropRule` or
@@ -63,6 +66,7 @@ import { DEFAULT_API_URL } from "../server.js";
 import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, type PaneMarks } from "./alert.js";
 import { applyAnswer, describeOutcome, describeUndo, undoAnswer, type AnswerOutcome } from "./answer.js";
 import { approveFromPane, approveQuestion, describeApproval } from "./approve.js";
+import { describeRejection, reasonPromptLine, rejectConsequence, rejectFromPane, rejectQuestion } from "./reject.js";
 import {
   approveTarget,
   boardFilterOf,
@@ -72,6 +76,7 @@ import {
   planOpen,
   planTickets,
   reduceKey,
+  rejectTarget,
   ruleFilterOf,
   selectedBoardRow,
   shownRuleRows,
@@ -229,7 +234,14 @@ export function paneHelp(): string {
     `you, after asking: y approves, any other key cancels. Only in local mode\n` +
     `(checked each time) and only from your own terminal; otherwise approve on\n` +
     `the web page. Approving an epic releases its proposed tickets, except one\n` +
-    `that needs its own approval. Reject is on the web page.\n` +
+    `that needs its own approval.\n` +
+    `\n` +
+    `X (capital) rejects the proposed epic or ticket selected under Waiting on\n` +
+    `you or on the Board, or the plan (or its ticket open in full). It asks for\n` +
+    `your reason first (the agent reads it, word for word; empty does nothing),\n` +
+    `then says what rejecting does: y rejects, any other key cancels. Rejecting\n` +
+    `an epic leaves its tickets as they are. The pane cannot undo it. The same\n` +
+    `local-mode and terminal checks as A.\n` +
     `\n` +
     `A new question, a landing or a check one of your rules refused, or a claim\n` +
     `gone stalled rings the bell and sends a desktop notification (OSC 9), and is\n` +
@@ -380,11 +392,13 @@ export function boardHint(ui: PaneUi, width = Infinity): string {
   if (planOpen(ui)) return planHint(ui, width);
   const row = selectedBoardRow(ui);
   const filtered = !!ui.boardFilter;
+  const reject = rejectTarget(ui) ? "X reject" : "";
   const parts = ui.boardOpen
-    ? ["j/k scroll", "esc back to the list", "tab section", "q quit"]
+    ? ["j/k scroll", ...(reject ? [reject] : []), "esc back to the list", "tab section", "q quit"]
     : [
         "j/k move",
         !row ? "" : row.kind === "ticket" ? "i open" : row.epic.state === "proposed" ? "i plan" : row.folded ? "i unfold" : "i fold",
+        reject,
         filtered ? "/ edit filter" : "/ filter",
         filtered ? "esc all tickets" : "tab section",
         "q quit",
@@ -395,15 +409,16 @@ export function boardHint(ui: PaneUi, width = Infinity): string {
 }
 
 /**
- * The browse hint in a plan: j/k over its tickets, `i` to open one, `A` while
- * approving here works, Esc back. With a ticket of it open: scroll, and back
- * to the plan.
+ * The browse hint in a plan: j/k over its tickets, `i` to open one, `A` and
+ * `X` while they work here, Esc back. With a ticket of it open: scroll, `X`
+ * while that ticket is proposed, and back to the plan.
  */
 export function planHint(ui: PaneUi, width = Infinity): string {
   const p = planOpen(ui);
+  const reject = rejectTarget(ui) ? ["X reject"] : [];
   const parts = p?.open
-    ? ["j/k scroll", "esc back to the plan", "q quit"]
-    : ["j/k move", "i open", ...(approveTarget(ui) ? ["A approve"] : []), "esc back", "q quit"];
+    ? ["j/k scroll", ...reject, "esc back to the plan", "q quit"]
+    : ["j/k move", "i open", ...(approveTarget(ui) ? ["A approve"] : []), ...reject, "esc back", "q quit"];
   let hint = parts.join(" · ");
   if (visibleWidth(hint) > width) hint = parts.filter((x) => x !== "q quit").join(" · ");
   return hint;
@@ -417,7 +432,7 @@ function promptLine(ui: PaneUi, width: number): string {
   const p = ui.prompt;
   if (!p) return "";
   const head = `${p.label}: `;
-  const tail = p.purpose.kind === "filter" ? "█  enter keeps it · esc clears it" : "█  enter answers · esc cancels";
+  const tail = p.purpose.kind === "filter" ? "█  enter keeps it · esc clears it" : p.purpose.kind === "reason" ? "█  enter, then y · esc cancels" : "█  enter answers · esc cancels";
   const room = Math.max(1, width - head.length - tail.length);
   const text = oneLine(p.text);
   return fit(head + (text.length > room ? `…${text.slice(-(room - 1))}` : text) + tail, width);
@@ -437,6 +452,24 @@ function confirmLines(ui: PaneUi, width: number, bold: (s: string) => string): s
 function approveLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
   const asked = ui.approving ? wrap(oneLine(approveQuestion(ui.approving)), width).slice(0, 3) : [];
   return [...asked, fit(`${bold("y approves")}  · any other key cancels`, width)];
+}
+
+/**
+ * The reject footer: what `y` would reject, the reason in quotes, what
+ * rejecting does, then the question. What is rejected keeps 2 lines at most,
+ * the reason 3 and the consequence 4, each cut with an ellipsis; the question
+ * is never cut.
+ */
+function rejectLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
+  const r = ui.rejecting;
+  if (!r) return [fit(`${bold("y rejects")}  · any other key cancels`, width)];
+  const cap = (lines: string[], n: number) => (lines.length > n ? [...lines.slice(0, n - 1), fit(`${lines[n - 1]} …`, width)] : lines);
+  return [
+    ...cap(wrap(oneLine(rejectQuestion(r.target)), width), 2),
+    ...cap(wrap(`Reason: "${oneLine(r.reason)}"`, width), 3),
+    ...cap(wrap(oneLine(rejectConsequence(r.target)), width), 4),
+    fit(`${bold("y rejects")}  · any other key cancels`, width),
+  ];
 }
 
 /** The retire / bring back footer: the question, one sentence with the rule's own in quotes, then what `y` does. */
@@ -498,11 +531,15 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
   const bold = (s: string) => (color ? `\x1b[1m${s}\x1b[0m` : s);
   let footer: string[];
   if (ui.mode === "prompt") {
-    footer = [...(ui.prompt?.purpose.kind === "say" ? [fit(dim(WORDS_HINT), width)] : []), promptLine(ui, width)];
+    const purpose = ui.prompt?.purpose;
+    const above = purpose?.kind === "say" ? [fit(dim(WORDS_HINT), width)] : purpose?.kind === "reason" ? wrap(oneLine(reasonPromptLine(purpose.target)), width).slice(0, 3) : [];
+    footer = [...above, promptLine(ui, width)];
   } else if (ui.mode === "confirm") {
     footer = confirmLines(ui, width, bold);
   } else if (ui.mode === "approve") {
     footer = approveLines(ui, width, bold);
+  } else if (ui.mode === "reject") {
+    footer = rejectLines(ui, width, bold);
   } else if (ui.mode === "rule") {
     footer = ruleChangeLines(ui, width, bold);
   } else {
@@ -611,8 +648,8 @@ function runLive(opts: LiveOptions): Promise<number> {
   /** What is marked "new" on screen, until the owner has seen it. */
   let marks: PaneMarks = NO_MARKS;
   let ended = false;
-  /** An approval is on its way: a second `A`, `y` waits for it. */
-  let approving = false;
+  /** An approval or a rejection is on its way: a second one waits for it. */
+  let ownerCall: "approve" | "reject" | undefined;
   /** The ticket open on the Board and what its last read returned (absent: the first read is on its way). */
   let opened: { id: string; read?: PaneTicket | PaneTicketError } | undefined;
   /** The debounced re-read of the open ticket after a board change. */
@@ -755,6 +792,21 @@ function runLive(opts: LiveOptions): Promise<number> {
       resolve(code);
     };
 
+    /** What approve and reject take: the terminal check, the server, the canvas and its token. */
+    const ownerOptions = (code: string) => {
+      const gateway = opts.gateway;
+      return {
+        check: answerRefusals,
+        apiUrl: opts.apiUrl,
+        code,
+        canvasToken: async () => {
+          if (!gateway.isConnected() || gateway.getSession().canvasCode.toUpperCase() !== code.toUpperCase()) await gateway.connectWithCode(code);
+          return gateway.getSession().token;
+        },
+      };
+    };
+    const busyNotice = (what: "approve" | "reject") => (what === "approve" ? "An approval is already on its way." : "A rejection is already on its way.");
+
     /** What the screen does for an intent from the reducer. */
     const handleIntent = (intent: PaneIntent) => {
       switch (intent.type) {
@@ -802,22 +854,13 @@ function runLive(opts: LiveOptions): Promise<number> {
         }
         case "approve": {
           const code = state?.canvas?.code || state?.code;
-          if (approving || !code) {
-            notice = approving ? "An approval is already on its way." : "Not approved: no canvas is open here.";
+          if (ownerCall || !code) {
+            notice = ownerCall ? busyNotice(ownerCall) : "Not approved: no canvas is open here.";
             return;
           }
-          approving = true;
+          ownerCall = "approve";
           notice = "Approving…";
-          const gateway = opts.gateway;
-          void approveFromPane(intent.target, {
-            check: answerRefusals,
-            apiUrl: opts.apiUrl,
-            code,
-            canvasToken: async () => {
-              if (!gateway.isConnected() || gateway.getSession().canvasCode.toUpperCase() !== code.toUpperCase()) await gateway.connectWithCode(code);
-              return gateway.getSession().token;
-            },
-          })
+          void approveFromPane(intent.target, ownerOptions(code))
             .then((out) => {
               notice = describeApproval(out);
               // The plan of this epic stays open and shows what the server now says per ticket.
@@ -830,8 +873,31 @@ function runLive(opts: LiveOptions): Promise<number> {
               notice = "Not approved: approve it on the web page.";
             })
             .finally(() => {
-              approving = false;
+              ownerCall = undefined;
               // What the server now shows, not what the pane assumes.
+              draw();
+              feed.reloadBoard();
+            });
+          return;
+        }
+        case "reject": {
+          const code = state?.canvas?.code || state?.code;
+          if (ownerCall || !code) {
+            notice = ownerCall ? busyNotice(ownerCall) : "Not rejected: no canvas is open here.";
+            return;
+          }
+          ownerCall = "reject";
+          notice = "Rejecting…";
+          // The pane stays where it is: a plan, the Board row or the ticket open in full shows the new state once the board is read again.
+          void rejectFromPane(intent.target, intent.reason, ownerOptions(code))
+            .then((out) => {
+              notice = describeRejection(out);
+            })
+            .catch(() => {
+              notice = "Not rejected: reject it on the web page.";
+            })
+            .finally(() => {
+              ownerCall = undefined;
               draw();
               feed.reloadBoard();
             });

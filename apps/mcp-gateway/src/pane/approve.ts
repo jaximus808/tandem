@@ -19,7 +19,9 @@
  * The check is a required argument: there is no default that skips it and no
  * flag or env var that turns it off. The cookie lives in a local variable for
  * the length of one approval: it is never stored, written, printed, logged or
- * put in a message. Reject is not offered, nor approving several at once.
+ * put in a message. Approving several at once is not offered.
+ *
+ * Reject (pane/reject.ts) takes the same steps through `ownerPost`.
  */
 import type { AnswerCheck } from "./answer.js";
 import type { ApprovalRow } from "./render.js";
@@ -54,12 +56,12 @@ export type ApproveOutcome = {
 const ON_THE_WEB = "approve it on the web page";
 
 /** Text from the server, safe for one footer line: control characters out, cut to 200. */
-function plain(s: string): string {
+export function plain(s: string): string {
   const t = s.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\s+/g, " ").trim();
   return t.length > 200 ? `${t.slice(0, 199)}…` : t;
 }
 
-async function request(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+export async function request(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -81,7 +83,7 @@ function ownerCookie(res: Response): string | undefined {
 }
 
 /** The server's reason, from its error body ({error} or {error, message}). */
-async function serverReason(res: Response): Promise<string> {
+export async function serverReason(res: Response): Promise<string> {
   try {
     const text = await res.text();
     try {
@@ -98,20 +100,35 @@ async function serverReason(res: Response): Promise<string> {
   return `HTTP ${res.status}`;
 }
 
+/** What the shared owner steps came to: the server's answer to the POST, or why no POST was made (or answered). */
+export type OwnerCall = { ok: true; res: Response } | { ok: false; refused: string };
+
 /**
- * Approve one proposed epic or ticket. Never throws: every way it does not
- * approve comes back as `refused`, and a step that refuses makes no later
- * request.
+ * The owner steps approve and reject share, in order: the terminal check, a
+ * fresh `/api/config` that must say `local: true`, the canvas token, `before`
+ * (a last read that may refuse), the board page for the owner cookie, then
+ * `POST {path}` with the token, the cookie and `body` (JSON), and without the
+ * agent header. A step that refuses makes no later request. Never throws. The
+ * cookie lives in a local variable for this one call and is dropped after it.
  */
-export async function approveFromPane(target: ApproveTarget, opts: ApproveOptions): Promise<ApproveOutcome> {
-  const refuse = (refused: string): ApproveOutcome => ({ target, approved: false, refused });
+export async function ownerPost(
+  path: string,
+  body: unknown,
+  opts: ApproveOptions & {
+    /** Where to go instead, in the refusals: "approve it on the web page". */
+    onTheWeb: string;
+    /** After the token, before the cookie: a reason not to go on, or nothing. */
+    before?: (base: string, token: string, timeoutMs: number) => Promise<string | undefined>;
+  }
+): Promise<OwnerCall> {
+  const refuse = (refused: string): OwnerCall => ({ ok: false, refused });
   const why = opts.check();
   if (why.length) return refuse(why.join(", and "));
 
   const base = opts.apiUrl.replace(/\/$/, "");
   const timeoutMs = opts.timeoutMs ?? 5000;
 
-  // Local mode, asked now: a server restarted with sign-in on must not be approved through a cookie.
+  // Local mode, asked now: a server restarted with sign-in on must not be acted on through a cookie.
   let config: { local?: unknown } | null = null;
   try {
     const res = await request(`${base}/api/config`, { headers: { Accept: "application/json" } }, timeoutMs);
@@ -119,14 +136,19 @@ export async function approveFromPane(target: ApproveTarget, opts: ApproveOption
   } catch {
     config = null;
   }
-  if (!config || typeof config !== "object") return refuse(`the server's config could not be read: ${ON_THE_WEB}`);
-  if (config.local !== true) return refuse(`the server is not in local mode: ${ON_THE_WEB}`);
+  if (!config || typeof config !== "object") return refuse(`the server's config could not be read: ${opts.onTheWeb}`);
+  if (config.local !== true) return refuse(`the server is not in local mode: ${opts.onTheWeb}`);
 
   let token: string;
   try {
     token = await opts.canvasToken();
   } catch {
-    return refuse(`the canvas could not be reached: ${ON_THE_WEB}`);
+    return refuse(`the canvas could not be reached: ${opts.onTheWeb}`);
+  }
+
+  if (opts.before) {
+    const stop = await opts.before(base, token, timeoutMs).catch(() => `the server did not answer: ${opts.onTheWeb}`);
+    if (stop) return refuse(stop);
   }
 
   let cookie: string | undefined;
@@ -137,47 +159,61 @@ export async function approveFromPane(target: ApproveTarget, opts: ApproveOption
   } catch {
     cookie = undefined;
   }
-  if (!cookie) return refuse(`the board page gave no owner cookie: ${ON_THE_WEB}`);
+  if (!cookie) return refuse(`the board page gave no owner cookie: ${opts.onTheWeb}`);
 
-  let res: Response;
   try {
-    res = await request(
-      `${base}/api/canvas/actions/${encodeURIComponent(target.id)}/approve`,
-      // No X-Tandem-Agent: the server would take the caller for that agent, not the owner.
-      { method: "POST", headers: { Accept: "application/json", Authorization: `Bearer ${token}`, Cookie: `${OWNER_COOKIE}=${cookie}` } },
-      timeoutMs
-    );
+    const headers: Record<string, string> = { Accept: "application/json", Authorization: `Bearer ${token}`, Cookie: `${OWNER_COOKIE}=${cookie}` };
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    // No X-Tandem-Agent: the server would take the caller for that agent, not the owner.
+    const res = await request(`${base}${path}`, { method: "POST", headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) }, timeoutMs);
+    return { ok: true, res };
   } catch {
-    // A timeout is client-side: the approval may still have landed. The reload shows which.
+    // A timeout is client-side: the call may still have landed. The reload shows which.
     return refuse(`the server did not answer; the board below shows whether it landed`);
   } finally {
     cookie = undefined;
   }
-  if (!res.ok) return refuse(`the server said: ${await serverReason(res)}`);
-  let state = "";
+}
+
+/** The action's state from a `{ action: { state } }` answer; "" when it has none. */
+export async function answeredState(res: Response): Promise<string> {
   try {
     const body = (await res.json()) as { action?: { state?: unknown } };
-    state = typeof body.action?.state === "string" ? body.action.state : "";
+    return typeof body.action?.state === "string" ? body.action.state : "";
   } catch {
-    /* unreadable answer */
+    return "";
   }
+}
+
+/**
+ * Approve one proposed epic or ticket. Never throws: every way it does not
+ * approve comes back as `refused`, and a step that refuses makes no later
+ * request.
+ */
+export async function approveFromPane(target: ApproveTarget, opts: ApproveOptions): Promise<ApproveOutcome> {
+  const refuse = (refused: string): ApproveOutcome => ({ target, approved: false, refused });
+  const call = await ownerPost(`/api/canvas/actions/${encodeURIComponent(target.id)}/approve`, undefined, { ...opts, onTheWeb: ON_THE_WEB });
+  if (!call.ok) return refuse(call.refused);
+  const res = call.res;
+  if (!res.ok) return refuse(`the server said: ${await serverReason(res)}`);
+  const state = await answeredState(res);
   if (state !== "approved") return refuse(`the server answered ${state ? `"${plain(state)}"` : "without the action"}`);
   return { target, approved: true };
 }
 
-const label = (t: ApproveTarget) => (t.kind === "epic" ? `epic "${t.title || t.id}"` : `${t.ref}${t.title ? ` "${t.title}"` : ""}`);
+export const targetLabel = (t: ApproveTarget) => (t.kind === "epic" ? `epic "${t.title || t.id}"` : `${t.ref}${t.title ? ` "${t.title}"` : ""}`);
 
 /** The confirm question for `A`: what will be approved, before the `y`. */
 export function approveQuestion(t: ApproveTarget): string {
-  if (t.kind === "ticket") return `Approve ${label(t)}?`;
+  if (t.kind === "ticket") return `Approve ${targetLabel(t)}?`;
   const n = t.proposed;
   const under = n ? ` It has ${n} proposed ${n === 1 ? "ticket" : "tickets"}; the server releases ${n === 1 ? "it" : "them"} unless one needs its own approval.` : " It has no proposed tickets.";
-  return `Approve ${label(t)}?${under}`;
+  return `Approve ${targetLabel(t)}?${under}`;
 }
 
 /** One line for the footer after an approval: what the server did, or why nothing was approved. */
 export function describeApproval(o: ApproveOutcome): string {
   if (!o.approved) return `Not approved: ${o.refused ?? "unknown"}.`;
-  if (o.target.kind === "ticket") return `Approved ${label(o.target)}.`;
-  return `Approved ${label(o.target)}. The board below is what the server now shows; a ticket that needs its own approval still waits here.`;
+  if (o.target.kind === "ticket") return `Approved ${targetLabel(o.target)}.`;
+  return `Approved ${targetLabel(o.target)}. The board below is what the server now shows; a ticket that needs its own approval still waits here.`;
 }

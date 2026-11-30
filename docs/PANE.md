@@ -127,6 +127,7 @@ Browse:
 | Enter | Answer in your own words (prompt mode). |
 | `u` | Undo the last answer. |
 | `A` (capital) | Approve the selected epic or ticket under Waiting on you, or the epic of the open plan, after asking (approve mode). Lowercase `a` does nothing. |
+| `X` (capital) | Reject a proposed epic or ticket, with your reason: the selected row under Waiting on you, the selected epic heading or ticket row on the Board (or the ticket open there in full), and in a plan its epic, or the plan's ticket open in full. It opens the prompt for the reason (prompt mode), then asks (reject mode). On anything not proposed it does nothing. In Your rules it does what `x` does. |
 | `x` | In Your rules: retire the selected rule, or bring back the selected retired one, after asking (rule mode). Elsewhere it does nothing. |
 | `/` | In Your rules or on the Board: filter the list (prompt mode). On the Board an open ticket closes first. Elsewhere it does nothing. |
 | `i` | Show the selected row (or the card) in full. Again to hide it. In Your rules, the selected rule is already in full under the list; `i` gives it its roomiest layout, the list shrinking to a few rows around it. On the Board: on a ticket, open it in full in place of the list; on a proposed epic's heading, open its plan; on any other epic heading, fold or unfold it; with a ticket open, back to the list. Under Waiting on you, on a proposed epic's row: open its plan. In a plan: open the selected ticket in full; again, back to the plan. |
@@ -139,13 +140,13 @@ section they do nothing, nor while a plan is open in Waiting on you (it takes
 the card's place), and a card drawn elsewhere shows no key letters and says to
 tab here to answer it; `u` works in every section.
 
-Prompt (typing an answer, or the filter for Your rules or the Board):
+Prompt (typing an answer, the filter for Your rules or the Board, or the reason to reject):
 
 | Key | What it does |
 |---|---|
-| Any printable key | Types it. 200 characters at most. The filter narrows the list as you type. |
+| Any printable key | Types it. 200 characters at most, 500 for a reason. The filter narrows the list as you type. |
 | Backspace | Deletes the last character. |
-| Enter | Submits. Empty text submits nothing. For the filter: keeps it (an empty one is no filter). |
+| Enter | Submits. Empty text submits nothing, and the prompt stays open. For the filter: keeps it (an empty one is no filter). For a reason: asks before anything is sent (reject mode). |
 | Esc | Cancels. Nothing is written. For the filter: clears it. |
 
 Confirm (the typed answer did not say allow or refuse):
@@ -163,6 +164,13 @@ Approve (after `A`):
 |---|---|
 | `y` | Approves. |
 | Any other key | Cancels. Nothing is approved. |
+
+Reject (after `X`, a reason and Enter):
+
+| Key | What it does |
+|---|---|
+| `y` | Rejects, with the reason. |
+| Any other key | Cancels. Nothing is rejected. |
 
 Rule (after `x` in Your rules):
 
@@ -248,7 +256,8 @@ where it was; a read again that fails keeps the last good one on screen.
 `j` and `k` scroll a view taller than the screen (`↑ N more lines`, `↓ N more
 lines`). Esc, or `i` again, goes back to the list on the same row. A ticket in
 full only reads: approve its epic from the epic's plan, a loose ticket from
-Waiting on you (`A`), or either on the web page. Rejecting is on the web page.
+Waiting on you (`A`), or either on the web page. A proposed ticket open in full
+can be rejected with `X` (below).
 
 ## A plan
 
@@ -299,7 +308,8 @@ so you review the plan in one look and approve it once.
   │   2 tickets with a deny hit are refused when they land
   │   unless they are changed: TDM-51 and TDM-52.
   │
-  │ A approves the plan, after a y · j/k move
+  │ A approves the plan, after a y
+  │ X rejects it, with your reason · j/k move
   └ i opens a ticket · esc back
 ```
 
@@ -330,6 +340,13 @@ approve` becomes `APPROVED  what the server says now`, one line per ticket with
 the state the server now has and what that means (`released to agents`, or
 `still waits for its own approval`). A refusal (not local mode, the terminal
 check, no canvas) is the footer line, as on the row.
+
+`X` in a plan rejects its epic, after your reason and a `y` (below); with one
+of its tickets open in full, `X` rejects that ticket instead. The plan stays
+open. Once the board has been read again, a rejected epic reads `PLAN  Billing
+· rejected`, and `If you approve` becomes `REJECTED  what the server says now`,
+naming the tickets still proposed: rejecting an epic does not touch them. A
+rejected ticket shows `rejected` on its line in the list.
 
 ## Recent
 
@@ -653,8 +670,8 @@ shows what would be approved (for an epic, how many proposed tickets it has)
 and asks: `y` approves, any other key cancels. With another section focused
 the line under the rows says to tab there first, since `A` only works there or
 in a plan. Approving an epic releases its proposed
-tickets, except a ticket that needs its own approval. Reject is not offered,
-nor approving several at once. Both stay on the web page.
+tickets, except a ticket that needs its own approval. Approving several at
+once is not offered; it stays on the web page.
 
 It works only in local mode. After `y` the pane, in this order:
 
@@ -674,6 +691,48 @@ is read again to show what the server now has.
 The trade-off: in local mode any process on this machine can already get that
 cookie by loading the board page, and so approve. This does not add that power.
 It gives it a terminal command, behind the terminal check and a confirm.
+
+## Rejecting from the pane
+
+`X` on a proposed epic or ticket (its row under Waiting on you, its heading or
+row on the Board, the ticket open there in full, or in a plan) asks for your
+reason first. The line over the prompt says what is being rejected and who
+reads the reason. An empty reason does nothing and the prompt stays open; Esc
+cancels. On Enter the footer says what will be rejected, your reason in
+quotes, and what rejecting does:
+
+```text
+Reject TDM-9 "Send receipts"?
+Reason: "Receipts belong in the billing epic, not here."
+The agent that proposed it gets it back with your reason, and
+can change it and send it again. The pane cannot undo it; the
+web board can move it back to proposed.
+y rejects  · any other key cancels
+```
+
+For an epic it says instead: `Only the epic is rejected: none of its tickets is
+touched. Its 3 proposed tickets stay proposed and each waits on you on its
+own.` That is what the server does: rejecting an epic moves the epic alone, and
+its proposed tickets then show under Waiting on you, one row each.
+
+`y` rejects; any other key cancels and nothing is sent. The reason is sent as
+you typed it, trimmed, with any control character replaced by a space, 500
+characters at most. The server stores it on the epic or ticket and its audit
+trail; for a ticket, an agent waiting on the queue is woken with it.
+
+It takes the same steps as approving, in this order: the terminal check; a
+fresh `/api/config` that must say `local: true`; the canvas token; one read of
+`GET /api/canvas/actions/<id>`, and anything but `proposed` refuses (the
+server would also reject an approved ticket nobody has claimed, and the pane
+rejects proposals only); the board page for the owner cookie; then `POST
+/api/canvas/actions/<id>/reject` with `{"reason": "..."}`, the canvas token and
+the cookie, without the agent marker. A step that refuses makes no later
+request, and the cookie is held only for that one call.
+
+The pane stays where it was, and the board is read again. The footer names what
+was rejected and repeats your reason, or gives the server's refusal in its own
+words. Only proposed work is offered: there is no bulk reject, no reject of
+approved or claimed work, and no way back from the pane.
 
 ## Alerts
 
@@ -770,7 +829,7 @@ reads the board (a few local HTTP calls).
 ## Limits
 
 - **The terminal check is an honesty rail, not a guarantee.** Answering, undo,
-  retiring or bringing back a rule, and approving work only when stdin is a terminal and the process is not
+  retiring or bringing back a rule, approving and rejecting work only when stdin is a terminal and the process is not
   inside a Claude Code session (`CLAUDECODE` or `CLAUDE_CODE_CHILD_SESSION`
   set). A process running as you can open its own terminal pane, type into one
   (`tmux send-keys`), or edit the rules file directly.
@@ -802,7 +861,7 @@ reads the board (a few local HTTP calls).
   that way until the pane closes; it is not saved.
 - **Tested by script only.** As of this writing the live screen, the keys, the
   bell, the notification, both `--open` paths (tmux and Ghostty), the
-  session-start hook in Claude Code and Codex, approving against a real
+  session-start hook in Claude Code and Codex, approving and rejecting against a real
   server, the Board and its ticket view against a real board, the plan view
   against a real board, and the live updates (the folder watch and the websocket against a
   real server) have been tested only by scripts and unit tests with fakes.
