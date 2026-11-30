@@ -333,8 +333,12 @@ function safeUser(): string {
 
 // ── the command ─────────────────────────────────────────────────────────────
 
-/** Why this process may not answer. Empty: a human at a terminal. */
-function answerRefusals(): string[] {
+/**
+ * Why this process may not answer or write a rule. Empty: a human at a
+ * terminal. The one terminal check: `decisions answer`, `rule`, `rules drop`
+ * and the pane's answer keys all ask it.
+ */
+export function answerRefusals(): string[] {
   const why: string[] = [];
   if (process.stdin.isTTY !== true) why.push("stdin is not a terminal");
   if (process.env.CLAUDE_CODE_CHILD_SESSION === "1" || process.env.CLAUDECODE === "1") {
