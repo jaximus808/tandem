@@ -138,6 +138,22 @@ for every flag.
 | `tandem-mcp decisions answer <id> deny` | Refuses it from now on. |
 | `tandem-mcp decisions answer <id> use <text>` | Refuses it, with your text as what to use instead. |
 
+### Without a ticket: `tandem-mcp check`
+
+`tandem-mcp check` runs the same gate over any diff, with no board, ticket,
+server or `TANDEM_VCS`. `--staged` (the default) checks the index against
+HEAD, `--worktree` the working tree with untracked files that are not
+ignored, `<base>..<head>` a range. `--json` prints one object, `-C <dir>`
+runs elsewhere. It exits 0 and prints nothing when clean, 1 on a deny (each
+rule's sentence and every `file:line`), 2 when it asked you (the question is
+written once per repo, branch and thing, and resolved when a later check on
+that branch no longer finds it), 3 when the gate cannot run (a malformed rules
+file, not a git repo), 64 on a usage error. Notes go to stderr and never
+change the exit code. It builds the trees in a scratch index outside the repo,
+so the index, working tree, HEAD, refs and config are not changed. Its
+questions carry `from` (the kind and branch) instead of `ticket`, and its
+fires carry `branch` and `from` instead of `taskId`.
+
 `rule` saves only if its own patterns catch the example, and only after it
 replays the rule over the repo's last 300 non-merge commits, prints how many it
 would have stopped, and you type `y`. `--dry-run` checks and replays without

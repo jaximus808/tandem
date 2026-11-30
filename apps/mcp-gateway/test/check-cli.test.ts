@@ -1,0 +1,213 @@
+/**
+ * `tandem-mcp check`: the decision gate over a diff with no ticket. Real
+ * throwaway git repos, no network, no server. Every test points
+ * TANDEM_DECISIONS at a temp dir, so ~/.tandem is never read or written.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { runCheckCli } from "../src/check-cli.js";
+import { answerQuestion, formatQuestion } from "../src/decisions-cli.js";
+import { questionCards, recentRows } from "../src/pane/render.js";
+import { firesPath, questionsPath, readFires, readQuestions, writeQuestions, type DecisionQuestion } from "../src/vcs.js";
+
+const PKG_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+const manifest = (deps: Record<string, string>) => JSON.stringify({ name: "app", dependencies: deps }, null, 2) + "\n";
+
+/** A repo `shop` with react, its rules file beside it (not created). */
+function makeShop(opts: { commit?: boolean } = {}) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tandem-check-cli-")));
+  const cwd = path.join(root, "shop");
+  fs.mkdirSync(cwd);
+  git(cwd, "init", "-q", "-b", "main");
+  git(cwd, "config", "user.email", "t@example.com");
+  git(cwd, "config", "user.name", "T");
+  if (opts.commit !== false) {
+    fs.writeFileSync(path.join(cwd, "package.json"), manifest({ react: "^18.0.0" }));
+    git(cwd, "add", "-A");
+    git(cwd, "commit", "-q", "-m", "base");
+  }
+  const env = { ...process.env, TANDEM_DECISIONS: path.join(root, "tandem", "decisions.json") };
+  const writeRules = (rules: unknown[]) => {
+    fs.mkdirSync(path.dirname(env.TANDEM_DECISIONS), { recursive: true });
+    fs.writeFileSync(env.TANDEM_DECISIONS, JSON.stringify({ rules }));
+  };
+  return { root, cwd, env, writeRules };
+}
+
+async function check(env: NodeJS.ProcessEnv, ...args: string[]) {
+  let stdout = "";
+  let stderr = "";
+  const code = await runCheckCli(args, env, { out: (s) => (stdout += s), err: (s) => (stderr += s) });
+  return { code, stdout, stderr };
+}
+
+const FACTORY = {
+  id: "factory-sdk",
+  say: "Use the Factory SDK, not the Claude API.",
+  verdict: "deny",
+  scope: { repos: ["shop"] },
+  match: { deps: ["@anthropic-ai/sdk"], imports: ["@anthropic-ai/sdk"] },
+  example: 'import Anthropic from "@anthropic-ai/sdk";',
+};
+
+test("a staged @anthropic-ai/sdk under a repo-scoped deny rule exits 1 with the sentence, also from a linked worktree and a range", async () => {
+  const { cwd, env, writeRules } = makeShop();
+  writeRules([FACTORY]);
+  const wt = path.join(path.dirname(cwd), "shop-feature");
+  git(cwd, "worktree", "add", "-q", "-b", "feature", wt);
+  fs.writeFileSync(path.join(wt, "package.json"), manifest({ react: "^18.0.0", "@anthropic-ai/sdk": "^0.30.0" }));
+  git(wt, "add", "package.json");
+
+  // The worktree's folder is "shop-feature": the rule names "shop", so it applies only if the main checkout is the repo.
+  const r = await check(env, "--staged", "-C", wt);
+  assert.equal(r.code, 1, r.stderr);
+  assert.match(r.stdout, /Refused by the owner's rule factory-sdk: "Use the Factory SDK, not the Claude API\."/);
+  assert.match(r.stdout, /^  package\.json:5  deps @anthropic-ai\/sdk$/m);
+  assert.match(r.stdout, /do not edit them or work around them/);
+  assert.equal(fs.existsSync(questionsPath(env)), false, "a deny asks nothing");
+  const [fire] = readFires(env);
+  assert.deepEqual([fire.ruleId, fire.verdict, fire.repo, fire.branch, fire.from, fire.taskId], ["factory-sdk", "deny", cwd, "feature", "staged", undefined]);
+
+  git(wt, "commit", "-q", "-m", "add the sdk");
+  const ranged = await check(env, "main..feature", "-C", cwd);
+  assert.equal(ranged.code, 1);
+  assert.match(ranged.stdout, /factory-sdk/);
+});
+
+test("an unknown staged dependency asks once, resolves when it goes, and an allow answer makes it clean", async () => {
+  const { cwd, env } = makeShop();
+  // A ticket's open question in the same repo and branch: a check must never touch it.
+  const ticketQ = {
+    id: "q-ticket01",
+    key: "task-9|detector:dependency:stripe:",
+    status: "open",
+    question: 'TDM-9 "Billing": new dependency stripe. Allow it?',
+    repo: cwd,
+    branch: "main",
+    ticket: { taskId: "task-9", ticketId: "TDM-9", title: "Billing" },
+    about: { source: "detector", kind: "dependency", name: "stripe", file: "package.json" },
+    askedAt: "2026-11-01T00:00:00.000Z",
+  } satisfies DecisionQuestion;
+  writeQuestions({ questions: [ticketQ] }, env);
+
+  fs.writeFileSync(path.join(cwd, "package.json"), manifest({ react: "^18.0.0", "left-pad": "^1.3.0" }));
+  git(cwd, "add", "package.json");
+  const first = await check(env, "-C", cwd); // no mode: --staged
+  const second = await check(env, "--staged", "-C", cwd);
+  assert.equal(first.code, 2);
+  assert.equal(second.code, 2);
+  assert.match(first.stdout, /\] main \(staged\): new dependency left-pad in package\.json/);
+  assert.match(first.stdout, /The owner has been asked .*tandem-mcp pane.*tandem-mcp decisions.*Run the check again/s);
+  const open = readQuestions(env).questions.filter((q) => q.status === "open" && !q.ticket);
+  assert.equal(open.length, 1, "asked once, however often it runs");
+  assert.deepEqual(open[0].from, { kind: "staged", branch: "main" });
+  assert.equal(open[0].branch, "main");
+
+  const json = JSON.parse((await check(env, "--json", "-C", cwd)).stdout);
+  assert.equal(json.status, "asked");
+  assert.deepEqual(json.questions.map((q: DecisionQuestion) => q.id), [open[0].id]);
+
+  // Readers of a ticketless question: no crash, no "undefined".
+  assert.equal(questionCards([open[0]])[0].ref, "main");
+  assert.doesNotMatch(formatQuestion(open[0]), /undefined/);
+
+  // The dependency leaves the staged diff: its question is resolved, the ticket's is not.
+  fs.writeFileSync(path.join(cwd, "package.json"), manifest({ react: "^18.0.0" }));
+  fs.writeFileSync(path.join(cwd, "a.txt"), "x\n");
+  git(cwd, "add", "-A");
+  assert.equal((await check(env, "-C", cwd)).code, 0);
+  const after = readQuestions(env).questions;
+  assert.equal(after.find((q) => q.id === open[0].id)?.status, "resolved");
+  assert.equal(after.find((q) => q.id === "q-ticket01")?.status, "open");
+
+  // Back again: asked again (a new question), then the owner allows it.
+  fs.writeFileSync(path.join(cwd, "package.json"), manifest({ react: "^18.0.0", "left-pad": "^1.3.0" }));
+  git(cwd, "add", "-A");
+  assert.equal((await check(env, "-C", cwd)).code, 2);
+  const again = readQuestions(env).questions.find((q) => q.status === "open" && !q.ticket)!;
+  answerQuestion(again.id, { verdict: "allow" }, env, { by: "owner" });
+  const allowed = await check(env, "-C", cwd);
+  assert.deepEqual([allowed.code, allowed.stdout, allowed.stderr], [0, "", ""]);
+  // Recent reads a ticketless fire by its branch.
+  const fires = readFires(env).filter((f) => !f.taskId);
+  assert.ok(fires.length);
+  assert.equal(recentRows(fires)[0].branch, "main");
+});
+
+test("a clean diff exits 0, prints nothing and creates no file", async () => {
+  const { cwd, env, root } = makeShop();
+  fs.writeFileSync(path.join(cwd, "a.txt"), "hello\n");
+  git(cwd, "add", "a.txt");
+  const r = await check(env, "--staged", "-C", cwd);
+  assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""]);
+  assert.equal(fs.existsSync(path.join(root, "tandem")), false);
+  // Nothing staged at all: clean too.
+  git(cwd, "commit", "-q", "-m", "a");
+  assert.equal((await check(env, "--staged", "-C", cwd)).code, 0);
+});
+
+test("--worktree sees an untracked .env.example secret and leaves the repo exactly as it was", async () => {
+  const { cwd, env } = makeShop();
+  fs.writeFileSync(path.join(cwd, "a.txt"), "staged\n");
+  git(cwd, "add", "a.txt");
+  fs.writeFileSync(path.join(cwd, ".env.example"), "STRIPE_SECRET_KEY=\n");
+  const indexFile = path.join(cwd, ".git", "index");
+  const quiet = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
+  const status = () => execFileSync("git", ["status", "--porcelain"], { cwd, encoding: "utf8", env: quiet });
+  const indexHash = () => crypto.createHash("sha256").update(fs.readFileSync(indexFile)).digest("hex");
+  const listing = () => fs.readdirSync(cwd).sort().join(",");
+  const before = { index: indexHash(), status: status(), files: listing(), head: git(cwd, "rev-parse", "HEAD") };
+
+  const staged = await check(env, "--staged", "-C", cwd);
+  assert.equal(staged.code, 0, "the untracked file is not staged");
+  const r = await check(env, "--worktree", "-C", cwd);
+  assert.equal(r.code, 2);
+  assert.match(r.stdout, /main \(worktree\): new secret-shaped env var STRIPE_SECRET_KEY in \.env\.example/);
+
+  assert.deepEqual(
+    { index: indexHash(), status: status(), files: listing(), head: git(cwd, "rev-parse", "HEAD") },
+    before
+  );
+});
+
+test("a repo with no commits yet compares against the empty tree", async () => {
+  const { cwd, env } = makeShop({ commit: false });
+  fs.writeFileSync(path.join(cwd, "package.json"), manifest({ "left-pad": "^1.3.0" }));
+  git(cwd, "add", "package.json");
+  const r = await check(env, "--staged", "-C", cwd);
+  assert.equal(r.code, 2, r.stderr);
+  assert.match(r.stdout, /new dependency left-pad/);
+});
+
+test("exit codes from the command: malformed rules 3, not a repo 3, unknown flag 64", () => {
+  const { cwd, env, root } = makeShop();
+  fs.mkdirSync(path.join(root, "tandem"));
+  fs.writeFileSync(env.TANDEM_DECISIONS, JSON.stringify({ rules: [{ id: "broken", say: "x", verdict: "deny", match: {} }] }));
+  fs.writeFileSync(path.join(cwd, "a.txt"), "x\n");
+  git(cwd, "add", "a.txt");
+  const run = (...args: string[]) =>
+    spawnSync(path.join(PKG_DIR, "node_modules", ".bin", "tsx"), ["src/index.ts", "check", ...args], { cwd: PKG_DIR, env, encoding: "utf8" });
+
+  const bad = run("-C", cwd);
+  assert.equal(bad.status, 3);
+  assert.match(bad.stderr, /rule "broken"/);
+  assert.equal(bad.stdout, "");
+
+  const outside = run("-C", root);
+  assert.equal(outside.status, 3);
+  assert.match(outside.stderr, /is not in a git repository/);
+
+  const usage = run("--bogus");
+  assert.equal(usage.status, 64);
+  assert.match(usage.stderr, /unknown flag --bogus/);
+  assert.equal(run("--staged", "--worktree").status, 64);
+  assert.equal(fs.existsSync(firesPath(env)), false);
+});

@@ -37,7 +37,8 @@ type Env = Record<string, string | undefined>;
 export const PANE_FIRES_SHOWN = 20;
 
 /** A rule fire has no id: it is its time, its rule and its task. */
-export const fireKey = (f: RuleFire): string => `${f.at}\n${f.ruleId}\n${f.taskId}`;
+/** A ticketless check's fire has the branch where the task would be. */
+export const fireKey = (f: RuleFire): string => `${f.at}\n${f.ruleId}\n${f.taskId ?? `branch:${f.branch ?? ""}`}`;
 
 /** One of the owner's rules, as the pane lists it. */
 export type PaneRule = {

@@ -257,7 +257,7 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number, at?: n
     const first = card.questions[0];
     return fields(
       [
-        ["Ticket", `${first.ticket.ticketId ?? first.ticket.taskId} ${first.ticket.title}`],
+        ["Ticket", first.ticket ? `${first.ticket.ticketId ?? first.ticket.taskId} ${first.ticket.title}` : `none (from ${first.from?.kind ?? "a check"} on ${first.branch})`],
         ["Repo", `${first.repo} (${first.branch})`],
         ["Agent", first.reason],
         ...card.questions.flatMap((q): [string, string | undefined][] => [

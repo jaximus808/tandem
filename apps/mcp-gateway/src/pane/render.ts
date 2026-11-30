@@ -13,7 +13,7 @@
 import path from "node:path";
 
 import { strongestVerdict, type Rule, type Verdict } from "../decisions.js";
-import type { DecisionQuestion, RuleFire } from "../vcs.js";
+import { gateSubject, type DecisionQuestion, type RuleFire } from "../vcs.js";
 import type { PaneMarks } from "./alert.js";
 import { matchWords, previewAnswer, ruleScope, rulesNear, type AnswerPreview } from "./answer.js";
 import { filterRules, ruleConsequence, ruleList, type RuleRow } from "./rules.js";
@@ -231,7 +231,7 @@ export function questionCards(questions: DecisionQuestion[]): QuestionCard[] {
     const key = q.ticket?.taskId || q.id;
     let card = cards.get(key);
     if (!card) {
-      card = { taskId: key, ref: clean(ticketRef(q.ticket)), title: clean(q.ticket?.title), repo: clean(repoName(q)), questions: [] };
+      card = { taskId: key, ref: clean(q.ticket ? ticketRef(q.ticket) : q.branch), title: clean(q.ticket?.title), repo: clean(repoName(q)), questions: [] };
       cards.set(key, card);
     }
     card.questions.push(q);
@@ -714,8 +714,10 @@ export type RecentRow = {
   /** The fires in it, in the order the fires file holds them. */
   fires: RuleFire[];
   at: string;
-  taskId: string;
+  /** Absent for a ticketless check's fires, which carry the branch instead. */
+  taskId?: string;
   ticketId?: string;
+  branch?: string;
   repo: string;
   /** What happened to the landing: the strongest verdict among its fires (deny refused it, ask parked it). */
   outcome: Verdict;
@@ -736,7 +738,7 @@ export function recentRows(fires: RuleFire[]): RecentRow[] {
   const groups: RuleFire[][] = [];
   for (const f of fires) {
     const last = groups.at(-1);
-    if (last && last[0].taskId === f.taskId && last[0].at === f.at) last.push(f);
+    if (last && last[0].taskId === f.taskId && last[0].branch === f.branch && last[0].at === f.at) last.push(f);
     else groups.push([f]);
   }
   return groups
@@ -746,8 +748,9 @@ export function recentRows(fires: RuleFire[]): RecentRow[] {
       return {
         fires: g,
         at: g[0].at,
-        taskId: g[0].taskId,
+        ...(g[0].taskId ? { taskId: g[0].taskId } : {}),
         ...(g[0].ticketId ? { ticketId: g[0].ticketId } : {}),
+        ...(g[0].branch && !g[0].taskId ? { branch: g[0].branch } : {}),
         repo: g[0].repo,
         outcome,
         deciding: ids((f) => f.verdict === outcome),
@@ -827,7 +830,7 @@ function recentSection(state: PaneState, opts: RenderOptions, paint: Paint, maxL
   const selected = focused ? clamp(opts.selected ?? 0, 0, rows.length - 1) : -1;
   const ages = rows.map((r) => ago(r.at, now));
   const ageWidth = Math.max(0, ...ages.map((a) => a.length));
-  const refs = rows.map((r) => clean(r.ticketId ?? r.taskId.slice(0, 8)));
+  const refs = rows.map((r) => clean(gateSubject(r)));
   const refWidth = Math.max(0, ...refs.map(visibleWidth));
   const repos = rows.map((r) => (r.repo ? clean(path.basename(r.repo)) : ""));
   const repoWidth = Math.min(16, Math.max(0, ...repos.map(visibleWidth)));
@@ -1053,7 +1056,7 @@ export function renderRuleView(rule: PaneRule, opts: RuleViewOptions): string[] 
     ? ["never yet"]
     : [
         `${plural(rule.hits, "time")}, last ${lastWhen(f.at)}`,
-        `last ${FIRE_DONE[f.verdict]} ${paint("bold", clean(f.ticketId ?? f.taskId.slice(0, 8)))}${f.repo ? ` in ${paint("repo", clean(path.basename(f.repo)))}` : ""}`,
+        `last ${FIRE_DONE[f.verdict]} ${paint("bold", clean(gateSubject(f)))}${f.repo ? ` in ${paint("repo", clean(path.basename(f.repo)))}` : ""}`,
       ];
   blocks.push([label("FIRED"), ...fired.flatMap((t) => wrap(t, 2))]);
 

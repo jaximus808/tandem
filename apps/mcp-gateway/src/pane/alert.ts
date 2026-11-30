@@ -15,7 +15,7 @@
  */
 import { cardWants, fit, questionCards } from "./render.js";
 import { fireKey, type PaneState, type PaneWorkingRow } from "./state.js";
-import type { DecisionQuestion, RuleFire } from "../vcs.js";
+import { gateSubject, type DecisionQuestion, type RuleFire } from "../vcs.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -25,7 +25,8 @@ export type PaneAlert =
   | { kind: "refused"; taskId: string; ref: string; fire: RuleFire }
   | { kind: "stalled"; taskId: string; ref: string; row: PaneWorkingRow };
 
-const refOf = (t: { taskId: string; ticketId?: string }) => t.ticketId || (t.taskId ?? "").slice(0, 8);
+/** The ticket, else (a ticketless check) the branch. */
+const refOf = (t: { taskId?: string; ticketId?: string; branch?: string }) => gateSubject(t);
 
 /**
  * What is new in `next` since `previous`. `previous` null (the first read) is
@@ -44,12 +45,12 @@ export function alertsFor(previous: PaneState | null, next: PaneState): PaneAler
     if (asked.has(q.id)) continue;
     // Keyed as questionCards keys its cards, so a mark finds its card.
     const taskId = q.ticket?.taskId || q.id;
-    out.push({ kind: "question", taskId, ref: refOf({ taskId, ticketId: q.ticket?.ticketId }), question: q });
+    out.push({ kind: "question", taskId, ref: q.ticket ? refOf({ taskId, ticketId: q.ticket.ticketId }) : refOf({ branch: q.branch }), question: q });
   }
 
   const fired = new Set(previous.fires.map(fireKey));
   for (const f of next.fires) {
-    if (f.verdict === "deny" && !fired.has(fireKey(f))) out.push({ kind: "refused", taskId: f.taskId, ref: refOf(f), fire: f });
+    if (f.verdict === "deny" && !fired.has(fireKey(f))) out.push({ kind: "refused", taskId: f.taskId ?? `branch:${f.branch ?? ""}`, ref: refOf(f), fire: f });
   }
 
   const hadBoard = !previous.offline && previous.canvas !== null;

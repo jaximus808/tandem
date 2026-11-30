@@ -110,9 +110,10 @@ const WIP_PREFIX = "tandem-wip/";
 const ticketKey = (t: { ticketId?: string; taskId: string }) =>
   slugify(t.ticketId || t.taskId.slice(0, 8)) || "ticket";
 
-type Repo = { cwd: string; mainRoot: string };
+export type Repo = { cwd: string; mainRoot: string };
 
-async function findRepo(cwd: string): Promise<Repo | null> {
+/** The repo at `cwd`: `cwd` itself and its main checkout's root (the first worktree git lists). Null outside a repo. */
+export async function findRepo(cwd: string): Promise<Repo | null> {
   const listed = await git(cwd, ["worktree", "list", "--porcelain"]);
   if (listed.code !== 0) return null;
   const first = listed.stdout.split("\n").find((l) => l.startsWith("worktree "));
@@ -325,9 +326,12 @@ export type DecisionQuestion = {
   answer?: { verdict: Verdict; ruleId: string; at: string; use?: string };
   /** The repo's main checkout. */
   repo: string;
-  /** The integration branch the ticket would land on. */
+  /** The integration branch the ticket would land on; for a ticketless check, the branch it ran on. */
   branch: string;
-  ticket: { taskId: string; ticketId?: string; title: string };
+  /** Absent for a question from `tandem-mcp check`, which has `from` instead. */
+  ticket?: { taskId: string; ticketId?: string; title: string };
+  /** Set when the diff came from `tandem-mcp check`, not from a ticket landing. */
+  from?: GateFrom;
   about: {
     source: "rule" | "detector";
     /** A rule's match kind (deps, imports, ...) or a detector (dependency, datastore, env). */
@@ -343,6 +347,22 @@ export type DecisionQuestion = {
   askedAt: string;
   resolvedAt?: string;
 };
+
+/** Where a ticketless diff came from: what `tandem-mcp check` compared, on which branch. */
+export type GateFrom = {
+  kind: "staged" | "worktree" | "range";
+  /** The branch checked out where the check ran, or `HEAD` when detached. */
+  branch: string;
+  /** For `range`: the range as given, e.g. `main..feature`. */
+  range?: string;
+};
+
+/** Who a question or a fire is about, in a few words: the ticket, else the branch. */
+export function gateSubject(x: { ticket?: { taskId?: string; ticketId?: string }; taskId?: string; ticketId?: string; branch?: string }): string {
+  const ticketId = x.ticket?.ticketId ?? x.ticketId;
+  const taskId = x.ticket?.taskId ?? x.taskId;
+  return ticketId || (taskId ?? "").slice(0, 8) || x.branch || "?";
+}
 
 export type QuestionsFile = { questions: DecisionQuestion[] };
 
@@ -387,20 +407,38 @@ export function writeQuestions(doc: QuestionsFile, env: Env = process.env): void
 // `tandem-mcp rules` can show how often each rule fires and when it last did.
 // A record only: it never changes a landing, and a failed write is ignored.
 
-export type RuleFire = { at: string; ruleId: string; verdict: Verdict; repo: string; taskId: string; ticketId?: string };
+/**
+ * One rule fire. A landing records the ticket (`taskId`, `ticketId`); a
+ * ticketless `tandem-mcp check` records the `branch` it ran on and `from`, the
+ * kind of diff, instead. Readers handle both shapes.
+ */
+export type RuleFire = {
+  at: string;
+  ruleId: string;
+  verdict: Verdict;
+  repo: string;
+  taskId?: string;
+  ticketId?: string;
+  branch?: string;
+  from?: GateFrom["kind"];
+};
 
 export function firesPath(env: Env = process.env): string {
   return path.join(path.dirname(decisionsPath(env)), "decision-fires.jsonl");
 }
 
-function recordFires(env: Env, d: Detection, where: { repo: string; taskId: string; ticketId?: string }): void {
+type FireWhere = { repo: string; taskId: string; ticketId?: string } | { repo: string; from: GateFrom };
+
+function recordFires(env: Env, d: Detection, where: FireWhere): void {
   const fired = new Map<string, Verdict>();
   for (const x of [...d.hits, ...d.findings]) if (x.ruleId && !fired.has(x.ruleId)) fired.set(x.ruleId, x.verdict);
   if (!fired.size) return;
   const at = new Date().toISOString();
-  const lines = [...fired].map(([ruleId, verdict]) =>
-    JSON.stringify({ at, ruleId, verdict, repo: where.repo, taskId: where.taskId, ...(where.ticketId ? { ticketId: where.ticketId } : {}) })
-  );
+  const who = (): Record<string, string> =>
+    "from" in where
+      ? { branch: where.from.branch, from: where.from.kind }
+      : { taskId: where.taskId, ...(where.ticketId ? { ticketId: where.ticketId } : {}) };
+  const lines = [...fired].map(([ruleId, verdict]) => JSON.stringify({ at, ruleId, verdict, repo: where.repo, ...who() }));
   try {
     fs.appendFileSync(firesPath(env), `${lines.join("\n")}\n`);
   } catch {
@@ -429,16 +467,39 @@ export function readFires(env: Env = process.env): RuleFire[] {
   return out;
 }
 
-type Ask = Omit<DecisionQuestion, "id" | "status" | "askedAt" | "resolvedAt" | "repo" | "branch" | "ticket">;
+type Ask = Omit<DecisionQuestion, "id" | "status" | "askedAt" | "resolvedAt" | "repo" | "branch" | "ticket" | "from">;
 
-/** The `ask` hits and findings of a detection, one per thing. */
-function asksOf(d: Detection, ticket: { taskId: string; ticketId?: string; title: string }): Ask[] {
-  const who = `${ticket.ticketId ?? ticket.taskId.slice(0, 8)} "${ticket.title}"`;
+type TicketRef = { taskId: string; ticketId?: string; title: string };
+
+/**
+ * Where a diff the gate checks came from. A ticket landing names the ticket
+ * (and the agent's own account, for the question); a ticketless check says
+ * what it compared and on which branch.
+ */
+export type GateSource = { ticket: TicketRef; reason?: string } | { from: GateFrom };
+
+/**
+ * The `ask` hits and findings of a detection, one per thing. A ticket's key is
+ * the ticket and the thing; a ticketless key is the repo, the branch and the
+ * thing, so the same thing on the same branch is asked once.
+ */
+function asksOf(d: Detection, source: GateSource, repo: string): Ask[] {
+  let who: string;
+  let scope: string;
+  if ("ticket" in source) {
+    const { ticket } = source;
+    who = `${ticket.ticketId ?? ticket.taskId.slice(0, 8)} "${ticket.title}"`;
+    scope = ticket.taskId;
+  } else {
+    const { from } = source;
+    who = `${from.branch} (${from.kind === "range" && from.range ? from.range : from.kind})`;
+    scope = `${repo}|${from.branch}`;
+  }
   const at = (x: { file: string; line?: number }) => (x.line ? `${x.file}:${x.line}` : x.file);
   const out: Ask[] = [];
   const keys = new Set<string>();
   const push = (a: Omit<Ask, "key">) => {
-    const key = `${ticket.taskId}|${a.about.source}:${a.about.kind}:${a.about.name}:${a.about.ruleId ?? ""}`;
+    const key = `${scope}|${a.about.source}:${a.about.kind}:${a.about.name}:${a.about.ruleId ?? ""}`;
     if (keys.has(key)) return;
     keys.add(key);
     out.push({ key, ...a });
@@ -482,16 +543,23 @@ function asksOf(d: Detection, ticket: { taskId: string; ticketId?: string; title
   return out;
 }
 
+type ParkWhere =
+  | { repo: string; branch: string; ticket: TicketRef; reason?: string }
+  | { repo: string; branch: string; from: GateFrom };
+
+/** Is `q` one of this ticket's (or this repo and branch's ticketless) questions? */
+function sameSubject(q: DecisionQuestion, where: ParkWhere): boolean {
+  if ("ticket" in where) return q.ticket?.taskId === where.ticket.taskId;
+  return !q.ticket && !!q.from && q.repo === where.repo && q.branch === where.branch;
+}
+
 /**
- * Park this ticket's asks: add the ones not already open, and mark this
- * ticket's open questions that were not raised this time `resolved`. Returns
- * the open questions for the asks. Writes nothing when nothing changed.
+ * Park these asks: add the ones not already open, and mark the subject's open
+ * questions that were not raised this time `resolved` (a ticket's, or for a
+ * ticketless check the same repo and branch's ticketless ones). Returns the
+ * open questions for the asks. Writes nothing when nothing changed.
  */
-function parkQuestions(
-  env: Env,
-  where: { repo: string; branch: string; ticket: { taskId: string; ticketId?: string; title: string }; reason?: string },
-  asks: Ask[]
-): DecisionQuestion[] {
+function parkQuestions(env: Env, where: ParkWhere, asks: Ask[]): DecisionQuestion[] {
   let doc: QuestionsFile;
   try {
     doc = readQuestions(env);
@@ -503,7 +571,7 @@ function parkQuestions(
   const raised = new Set(asks.map((a) => a.key));
   let changed = false;
   for (const q of doc.questions) {
-    if (q.status === "open" && q.ticket?.taskId === where.ticket.taskId && !raised.has(q.key)) {
+    if (q.status === "open" && sameSubject(q, where) && !raised.has(q.key)) {
       q.status = "resolved";
       q.resolvedAt = now;
       changed = true;
@@ -573,6 +641,80 @@ async function landingNotes(cwd: string, tip: string, sha: string, d: Detection)
 
 const TEST_FILE =
   /(^|\/)(tests?|__tests__|specs?)\/|[._-](test|spec)\.[a-z0-9]+$|_test\.(go|py|rb)$|(^|\/)test_[^/]+\.py$/i;
+
+// ── the gate ────────────────────────────────────────────────────────────────
+//
+// One code path for every caller: a ticket landing (`landTicket`) and a
+// ticketless `tandem-mcp check` (check-cli.ts) both come here.
+
+/** What the decision gate made of one diff. `notes` never change the outcome. */
+export type GateOutcome =
+  /** An owner rule says no. `hits` and `findings` are the deny ones only. */
+  | { status: "denied"; hits: Hit[]; findings: Finding[]; notes: LandingNote[]; detection: Detection }
+  /** Something new no rule decides: these questions are open for the owner. */
+  | { status: "asked"; questions: DecisionQuestion[]; notes: LandingNote[]; detection: Detection }
+  | { status: "clean"; notes: LandingNote[]; detection: Detection }
+  /** The rules file (or the questions file) cannot be used. */
+  | { status: "error"; file: string; ruleId?: string; error: string };
+
+/**
+ * Run the owner's rules and the built-in detectors over `base`..`head`
+ * (commits or tree ids), record the rule fires, refuse on a deny, else park
+ * the asks as questions (resolving the subject's earlier open ones that no
+ * longer apply). Detection runs in the main checkout, so a rule scoped to a
+ * repo names the repo, not the worktree the diff came from. Reads git only:
+ * the repo, its index and its refs are never changed. Writes only the
+ * questions file and the fire log beside the rules file.
+ */
+export async function runDecisionGate(input: {
+  /** `cwd`: where the diff came from; `mainRoot`: the repo's main checkout. */
+  repo: { cwd: string; mainRoot: string };
+  base: string;
+  head: string;
+  /** The branch questions are filed under: the integration branch, or the checked-out one. */
+  branch: string;
+  source: GateSource;
+  env?: Env;
+}): Promise<GateOutcome> {
+  const { repo, base, head, branch, source } = input;
+  const env = input.env ?? process.env;
+  let detection: Detection;
+  try {
+    detection = await detectDecisions({ cwd: repo.mainRoot, base, head, env });
+  } catch (err) {
+    if (!(err instanceof RulesFileError)) throw err;
+    return { status: "error", file: err.file, ...(err.ruleId ? { ruleId: err.ruleId } : {}), error: err.message };
+  }
+  recordFires(
+    env,
+    detection,
+    "ticket" in source
+      ? { repo: repo.mainRoot, taskId: source.ticket.taskId, ticketId: source.ticket.ticketId }
+      : { repo: repo.mainRoot, from: source.from }
+  );
+  const notes = async () => landingNotes(repo.cwd, base, head, detection);
+  const deniedHits = detection.hits.filter((h) => h.verdict === "deny");
+  const deniedFindings = detection.findings.filter(
+    (f) =>
+      f.verdict === "deny" &&
+      !deniedHits.some((h) => h.ruleId === f.ruleId && h.file === f.file && h.line === f.line)
+  );
+  if (deniedHits.length || deniedFindings.length) {
+    return { status: "denied", hits: deniedHits, findings: deniedFindings, notes: await notes(), detection };
+  }
+  const where: ParkWhere =
+    "ticket" in source
+      ? { repo: repo.mainRoot, branch, ticket: source.ticket, ...(source.reason ? { reason: source.reason } : {}) }
+      : { repo: repo.mainRoot, branch, from: source.from };
+  let questions: DecisionQuestion[];
+  try {
+    questions = parkQuestions(env, where, asksOf(detection, source, repo.mainRoot));
+  } catch (err) {
+    return { status: "error", file: questionsPath(env), error: err instanceof Error ? err.message : String(err) };
+  }
+  if (questions.length) return { status: "asked", questions, notes: await notes(), detection };
+  return { status: "clean", notes: await notes(), detection };
+}
 
 async function diffStat(cwd: string, from: string, to: string): Promise<DiffStat> {
   const stat: DiffStat = {
@@ -718,50 +860,31 @@ export async function landTicket(input: {
     // exactly what would land. A script decides; the agent's report is not read.
     // Run from the main checkout so a rule's `scope.repos` names the repo, not
     // whichever worktree the agent happens to be in.
-    let detection: Detection;
-    try {
-      detection = await detectDecisions({ cwd: repo.mainRoot, base: tip, head: sha, env });
-    } catch (err) {
-      if (!(err instanceof RulesFileError)) throw err;
-      return {
-        status: "decision_error",
-        branch: integration,
-        path: wt,
-        file: err.file,
-        ...(err.ruleId ? { ruleId: err.ruleId } : {}),
-        error: err.message,
-      };
-    }
-    recordFires(env, detection, { repo: repo.mainRoot, taskId: input.taskId, ticketId: input.ticketId });
-    const deniedHits = detection.hits.filter((h) => h.verdict === "deny");
-    const deniedFindings = detection.findings.filter(
-      (f) =>
-        f.verdict === "deny" &&
-        !deniedHits.some((h) => h.ruleId === f.ruleId && h.file === f.file && h.line === f.line)
-    );
-    if (deniedHits.length || deniedFindings.length) {
-      return { status: "decision_denied", branch: integration, path: wt, hits: deniedHits, findings: deniedFindings };
-    }
     const ticket = { taskId: input.taskId, ...(input.ticketId ? { ticketId: input.ticketId } : {}), title: input.title };
     const reason = input.result?.replace(/\s+/g, " ").trim().slice(0, 240);
-    let questions: DecisionQuestion[];
-    try {
-      questions = parkQuestions(
-        env,
-        { repo: repo.mainRoot, branch: integration, ticket, ...(reason ? { reason } : {}) },
-        asksOf(detection, ticket)
-      );
-    } catch (err) {
+    const gate = await runDecisionGate({
+      repo,
+      base: tip,
+      head: sha,
+      branch: integration,
+      source: { ticket, ...(reason ? { reason } : {}) },
+      env,
+    });
+    if (gate.status === "error") {
       return {
         status: "decision_error",
         branch: integration,
         path: wt,
-        file: questionsPath(env),
-        error: err instanceof Error ? err.message : String(err),
+        file: gate.file,
+        ...(gate.ruleId ? { ruleId: gate.ruleId } : {}),
+        error: gate.error,
       };
     }
-    if (questions.length) return { status: "decision", branch: integration, path: wt, questions };
-    const notes = await landingNotes(repo.cwd, tip, sha, detection);
+    if (gate.status === "denied") {
+      return { status: "decision_denied", branch: integration, path: wt, hits: gate.hits, findings: gate.findings };
+    }
+    if (gate.status === "asked") return { status: "decision", branch: integration, path: wt, questions: gate.questions };
+    const notes = gate.notes;
 
     let check: CheckRun | undefined;
     if (command) {
