@@ -35,14 +35,13 @@
 import readline from "node:readline";
 
 import { answerRefusals } from "../decisions-cli.js";
-import { loadRules, type Rule } from "../decisions.js";
 import { Gateway } from "../gateway.js";
 import { DEFAULT_API_URL } from "../server.js";
 import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, type PaneMarks } from "./alert.js";
 import { applyAnswer, describeOutcome, describeUndo, undoAnswer, type AnswerOutcome } from "./answer.js";
 import { approveFromPane, approveQuestion, describeApproval } from "./approve.js";
 import { initialUi, reduceKey, withState, type PaneIntent, type PaneKey, type PaneUi } from "./keys.js";
-import { fit, questionCards, renderLine, renderPane, visibleWidth } from "./render.js";
+import { fit, OUTCOME_WORD, questionCards, recentRows, renderLine, renderPane, renderRuleView, ruleWords, visibleWidth } from "./render.js";
 import { runPaneOpen, selfCommand, spawnExec } from "./open.js";
 import { findCanvasCode, loadPaneState, type PaneState } from "./state.js";
 
@@ -143,6 +142,8 @@ export function paneHelp(): string {
     `\n` +
     `Keys: j/k or up/down move, tab and shift-tab switch section, i shows the\n` +
     `selected row in full (esc hides it), r reloads now, q or Ctrl-C quits.\n` +
+    `Your rules lists every rule you have, deny first, then ask, then allow; tab\n` +
+    `to it and the selected rule shows in full, with the command that retires it.\n` +
     `Open questions show as cards, one ticket's questions to a card. Left/right\n` +
     `(or h/l) flip cards; y allows and n denies everything on the card at once,\n` +
     `or press 1-9 first to answer one line alone. u undoes the last answer.\n` +
@@ -264,15 +265,22 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number): strin
       width
     );
   }
-  // The renderer lists rule fires newest first.
-  const f = [...state.fires].reverse()[i];
-  if (!f) return [fit("  Nothing selected.", width)];
+  if (ui.section === "rules") {
+    // The rule in full, as the section shows it under the list.
+    const rule = state.rules?.active[i];
+    if (!rule) return [fit("  Nothing selected.", width)];
+    const now = Date.parse(state.readAt);
+    return renderRuleView(rule, { width, ...(Number.isFinite(now) ? { now } : {}) });
+  }
+  // One landing, as Recent lists them (newest first): every rule that fired on it.
+  const row = recentRows(state.fires)[i];
+  if (!row) return [fit("  Nothing selected.", width)];
   return fields(
     [
-      ["Rule", `${f.ruleId} (${f.verdict})`],
-      ["Ticket", f.ticketId ?? f.taskId],
-      ["Repo", f.repo],
-      ["At", f.at],
+      ["Landing", `${OUTCOME_WORD[row.outcome]}, ${row.at}`],
+      ["Ticket", row.ticketId ?? row.taskId],
+      ["Repo", row.repo],
+      ...row.fires.map((f): [string, string] => ["Rule", `${f.verdict} ${f.ruleId}: ${ruleWords(state.rules, f.ruleId)}`]),
     ],
     width
   );
@@ -311,19 +319,6 @@ function approveLines(ui: PaneUi, width: number, bold: (s: string) => string): s
   return [...asked, fit(`${bold("y approves")}  · any other key cancels`, width)];
 }
 
-/**
- * The owner's rules, for the question card's previews and its "Your rules near
- * this". Read on every reload, so a rule just written is what the next card
- * previews against. Never throws: a file that cannot be read is `error`.
- */
-export function paneRules(env: Env): { rules: Rule[]; error?: string } {
-  try {
-    return { rules: loadRules(env).rules };
-  } catch (err) {
-    return { rules: [], error: (err as Error).message };
-  }
-}
-
 /** At most this many footer lines for what the last answer wrote; the rest are counted. */
 const NOTICE_LINES = 6;
 
@@ -340,10 +335,6 @@ export type FrameOptions = {
   color: boolean;
   /** Above the hint: what the last answer (or undo) wrote, or why not. One line per rule, split on "\n". */
   notice?: string;
-  /** The owner's rules, for the card (paneRules). */
-  rules?: Rule[];
-  /** Why the rules file cannot be read. */
-  rulesError?: string;
   /** What is marked "new". */
   fresh?: PaneMarks;
 };
@@ -381,14 +372,18 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
           answerBlocked: ui.answerBlocked,
           color,
           fresh: opts.fresh,
-          rules: opts.rules,
-          rulesError: opts.rulesError,
+          // The card previews against the rules this same read loaded.
+          rules: state.rules?.rules,
+          rulesError: state.rules?.error,
+          // `i` on a rule: its view at its fullest, in place under the list.
+          ruleFull: ui.expanded && ui.section === "rules",
         })
       : [fit(dim("Tandem  reading the board…"), width)];
   if (height < 3) return ui.mode === "browse" ? pane(height).slice(0, height) : footer.slice(-height);
 
   const room = height - footer.length;
-  const detail = state && ui.expanded ? [fit(dim("─".repeat(width)), width), ...renderDetail(state, ui, width)].slice(0, Math.floor(room / 2)) : [];
+  // A rule is already shown in full in its own section: `i` there makes room for it in place.
+  const detail = state && ui.expanded && ui.section !== "rules" ? [fit(dim("─".repeat(width)), width), ...renderDetail(state, ui, width)].slice(0, Math.floor(room / 2)) : [];
   const bodyHeight = room - detail.length;
   const body = pane(bodyHeight).slice(0, bodyHeight);
   while (body.length < bodyHeight) body.push("");
@@ -417,7 +412,6 @@ function runLive(opts: LiveOptions): Promise<number> {
   const blocked = answerRefusals();
   let ui: PaneUi = initialUi({ answerBlocked: blocked.length ? blocked.join(", and ") : undefined });
   let state: PaneState | null = null;
-  let rules = paneRules(opts.env);
   let lastFrame = "";
   let loading = false;
   let loadAgain = false;
@@ -476,8 +470,6 @@ function runLive(opts: LiveOptions): Promise<number> {
       color,
       notice,
       fresh: marks,
-      rules: rules.rules,
-      rulesError: rules.error,
     });
     const frame = lines.map((l, i) => `${CSI}${i + 1};1H${l}${CSI}0m${CSI}K`).join("");
     if (frame === lastFrame) return;
@@ -590,7 +582,6 @@ function runLive(opts: LiveOptions): Promise<number> {
       clearTimeout(timer);
       try {
         const next = await loadPaneState({ gateway: opts.gateway, env: opts.env, cwd: opts.cwd, code: opts.code });
-        rules = paneRules(opts.env);
         if (!ended) applyState(state, next);
       } catch {
         // loadPaneState does not throw; if it ever does, keep the last screen and try again.
@@ -681,8 +672,7 @@ export async function runPane(argv: string[], env: Env = process.env, cwd: strin
   if (args.once || !terminal) {
     const width = process.stdout.columns || Number(env.COLUMNS) || 100;
     // A snapshot keeps every block of the card and leaves out the keys: none works here.
-    const { rules, error } = paneRules(env);
-    process.stdout.write(`${renderPane(await load(), { width, color: false, keys: false, rules, rulesError: error }).join("\n")}\n`);
+    process.stdout.write(`${renderPane(await load(), { width, color: false, keys: false }).join("\n")}\n`);
     if (!args.once) {
       process.stdout.write(
         `\nThe live screen needs a terminal: run \`tandem-mcp pane\` in one. ` +

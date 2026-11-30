@@ -7,7 +7,8 @@ agent, because it reads Tandem, not the agent.
 
 It is a viewer. It never starts the Tandem server: start that with
 `tandem-mcp up`. The only things it writes are your answers to decision
-questions (as rules) and, in local mode, an approval you confirm.
+questions (as rules), the undo of the last one, and, in local mode, an approval
+you confirm. Listing your rules writes nothing.
 
 ## What it shows
 
@@ -17,23 +18,28 @@ From the top:
 |---|---|
 | Header | `Tandem`, the canvas name and code, or `no canvas for this folder`. |
 | `OFFLINE` banner | Only when a canvas code was found but the board could not be read. It says why, then `Showing local questions and rule fires only.` The pane keeps polling until the server is back. |
-| Problems | One `!` line per local file that could not be read (a malformed questions file, a `.mcp.json` that is not JSON). |
+| Problems | One `!` entry per local file that could not be read (a malformed questions or rules file, a `.mcp.json` that is not JSON), wrapped over up to 4 lines so the bad rule's id is never cut off. |
 | Waiting on you | Your open decision questions as cards (below), then the proposed epics and the proposed tickets outside a proposed epic, one row each (8 tickets at most, then `and N more`). |
 | Working | Every claimed ticket: ref, holder, minutes held, title and the newest progress line. A claim past its lease with no heartbeat is marked `stalled`. |
-| Recent | The newest rule fires (20 at most), newest first: age, verdict, rule, ticket, repo. |
+| Recent | The landings your rules fired on, from the newest 20 rule fires, newest first: one row per landing (below). |
+| Your rules | Every rule the gate reads, deny first, then ask, then allow (below). |
 
 When there is nothing at all it says `Nothing waiting on you, nothing in
 flight.` and what it is watching.
 
 When the screen is too short for everything and a question card is on it, the
-card comes first: Working and Recent shrink to their heading line with counts
-(while Waiting on you has the focus), then the card leaves out blocks, in this
+card comes first: Working, Recent and Your rules shrink to their heading line
+with counts (while Waiting on you has the focus; Your rules goes first when even
+that is a line too many), then the card leaves out blocks, in this
 order: your rules near this, what the repo already has, the reason down to its
 first sentence, the reason, the blank lines between blocks, the navigation
 line. The heading, what is new and the choices always stay.
 
+Without a card on screen, Your rules gives way to its heading line before
+Recent loses rows.
+
 The board is read every 2 seconds (`--interval`) through the same computation
-as the `board_status` tool. The questions and rule fires are local files
+as the `board_status` tool. The questions, rule fires and rules are local files
 (see [DECISIONS.md](DECISIONS.md)), so they show even with the server down
 and even with no canvas.
 
@@ -78,7 +84,7 @@ Browse:
 | Key | What it does |
 |---|---|
 | `j` / `k`, down / up | Move over the rows of the focused section. In Waiting on you these are the epic and ticket rows under the card. |
-| tab / shift-tab | Next / previous section. |
+| tab / shift-tab | Next / previous section: Waiting on you, Working, Recent, Your rules, and round again. |
 | left / right, `h` / `l` | Previous / next question card (wraps around). |
 | `y` | Allow everything on the card, or the one picked line. |
 | `n` | Deny everything on the card, or the one picked line. |
@@ -86,7 +92,7 @@ Browse:
 | Enter | Answer in your own words (prompt mode). |
 | `u` | Undo the last answer. |
 | `A` (capital) | Approve the selected epic or ticket, after asking (approve mode). Lowercase `a` does nothing. |
-| `i` | Show the selected row (or the card) in full. Again to hide it. |
+| `i` | Show the selected row (or the card) in full. Again to hide it. In Your rules, the selected rule is already in full under the list; `i` gives it its roomiest layout, the list shrinking to a few rows around it. |
 | Esc | Un-pick the picked line and hide the details. |
 | `r` | Reload now. |
 | `q` | Quit. |
@@ -115,6 +121,97 @@ Approve (after `A`):
 |---|---|
 | `y` | Approves. |
 | Any other key | Cancels. Nothing is approved. |
+
+## Recent
+
+One row per landing: the fires one ticket's landing made at one moment are one
+row. Each row reads as what happened to the landing, then the ticket, the repo,
+and the rule's sentence in quotes:
+
+```text
+  8m ago   allowed  TDM-31  notes-31  by 2 of your rules
+  40m ago  refused  TDM-29  notes-29  "Use the Factory SDK, not the Claude API."
+  1h ago   asked    TDM-27  notes-27  (gone) ask-new-host
+```
+
+- The word is the landing's outcome, from the strongest verdict among its fires:
+  `refused` (a deny rule), `asked` (an ask rule), `allowed`.
+- Several rules with that verdict: an allowed row says `by N of your rules`; a
+  refused or asked row quotes the first and adds `and N more`. A rule with a
+  weaker verdict that matched the same landing is counted after it, dim
+  (`· also 1 allow rule`).
+- A rule you have since retired shows `(retired)` and its sentence; one in
+  neither list shows `(gone)` and its id. When the rules file cannot be read,
+  the id alone.
+- Refused and asked rows are bold, in red and yellow; allowed rows are green
+  and dim.
+- Below 80 columns the sentence goes on a second line, under the rest.
+
+`i` on a row lists every rule that fired on that landing, with its verdict, id
+and sentence. A row is marked `new` while any of its fires is (see Alerts).
+
+## Your rules
+
+Every rule in the rules file that the gate reads. Deny rules first, then ask,
+then allow; within each, the newest first by the date the rule was written. A
+rule written by hand with no date comes after the dated ones, and rules with the
+same date go by their place in the file, the later one first.
+
+The heading counts them by verdict, each in its colour, and the retired ones:
+`Your rules  2 deny · 2 allow · 1 retired`. One row per rule: the verdict, the
+sentence in quotes (cut to fit), where it applies (`every repo`, or the repo,
+blue) and how many times it has fired. Hits and the last fire are counted from
+every recorded fire, the way `tandem-mcp rules` counts them, not only the 20
+that Recent shows.
+
+Without the focus the section is its heading and its first 3 rows, then `and N
+more`. With the focus (tab to it) it takes the screen: the other sections
+shrink to their heading lines, and the selected rule is shown in full under the
+list without a key, in labelled blocks:
+
+```text
+  ┌ "Use the Factory SDK, not the Claude API."
+  │ DENY  refuses a landing it matches, and the agent is shown this sentence
+  │
+  │ APPLIES
+  │   in every repo, for every agent
+  │
+  │ MATCHES
+  │   adding @anthropic-ai/sdk to a manifest or importing it
+  │
+  │ EXAMPLE
+  │   package.json
+  │   + "@anthropic-ai/sdk": "^0.30.0",
+  │
+  │ WRITTEN
+  │   by owner on 2026-11-29 (4h ago)
+  │
+  │ FIRED
+  │   2 times, last 40m ago (2026-11-29)
+  │   last stopped TDM-29 in notes-29
+  │
+  │ TO RETIRE
+  └   tandem-mcp rules drop factory-sdk
+```
+
+| Block | What is in it |
+|---|---|
+| Sentence and verdict | The rule's sentence in quotes, bold; the verdict in its colour and what it does to a landing. |
+| Applies | Every repo, or the repos by folder name, plus any paths it is limited to (`only to`) or kept off (`never to`). |
+| Matches | Everything it catches, in plain words, one line each. |
+| Example | The line the rule was tested against, with its file. |
+| Written | Who wrote it, when, and the ticket it answered. A rule written by hand says the file does not say. |
+| Fired | How many times, when last, and the ticket it last stopped, asked about or let through. |
+| To retire | The command that retires it. Run it in your own terminal. |
+
+On a short screen the blank lines between blocks go first, then the list
+shrinks to a window of rows around the selected one (`↑ N more`, `↓ N more`).
+
+No key in this section changes a rule: retiring one is `tandem-mcp rules drop`,
+and `u` still only undoes the last answer this pane wrote. When the rules file
+cannot be read, the section says so and that every landing is refused until the
+file is fixed; what is wrong, with the bad rule named, is at the top. The pane
+never rewrites or repairs the file.
 
 ## Answering a question
 

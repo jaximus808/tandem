@@ -4,9 +4,12 @@
  *   - the board, from the same computation the `board_status` tool makes
  *     (facade.ts), mapped into the few fields a terminal pane draws;
  *   - the owner's open decision questions (decisions-cli.ts `openQuestions`);
- *   - the newest rule fires (vcs.ts `readFires`).
+ *   - the newest rule fires (vcs.ts `readFires`);
+ *   - the owner's rules (decisions.ts `loadRules`), each with its hits and last
+ *     fire counted from every fire the way `tandem-mcp rules` counts them, and
+ *     the rules he retired (the rules file's `retired` array).
  *
- * The board half needs a canvas code and a reachable server. The other two are
+ * The board half needs a canvas code and a reachable server. The rest are
  * local files, so they are read whatever happens to the board: a pane with the
  * server down still shows the questions waiting on the owner.
  *
@@ -17,10 +20,12 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { openQuestions } from "../decisions-cli.js";
+import { loadRules, VERDICTS, type Provenance, type Rule, type RuleExample, type Verdict } from "../decisions.js";
 import { handleFacadeTool } from "../facade.js";
 import type { Gateway } from "../gateway.js";
 import { MCP_SERVER_KEY, mcpConfigPath, parseMcpConfig, readExistingCode } from "../init.js";
 import { readFires, type DecisionQuestion, type RuleFire } from "../vcs.js";
+import { matchWords, ruleScope } from "./answer.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -29,6 +34,152 @@ export const PANE_FIRES_SHOWN = 20;
 
 /** A rule fire has no id: it is its time, its rule and its task. */
 export const fireKey = (f: RuleFire): string => `${f.at}\n${f.ruleId}\n${f.taskId}`;
+
+/** One of the owner's rules, as the pane lists it. */
+export type PaneRule = {
+  id: string;
+  verdict: Verdict;
+  /** The owner's sentence. */
+  say: string;
+  /** Where it applies, in words (answer.ts `ruleScope`): "notes-31", "package.json in notes-31"; absent: every repo. */
+  scope?: string;
+  /** The repo folder names it is limited to; empty: every repo. */
+  repos: string[];
+  /** Path globs it is limited to, and the ones it never applies to. */
+  paths: string[];
+  except: string[];
+  /** What it catches, in plain words, one entry per thing (answer.ts `matchWords`, plus commands). */
+  matches: string[];
+  /** The line it was tested against. */
+  example: RuleExample;
+  /** Who wrote it, when, for which ticket; absent for a rule written by hand. */
+  provenance?: Provenance;
+  /** Every recorded fire of this rule, counted the way `tandem-mcp rules` counts them. */
+  hits: number;
+  /** The newest of those fires: when it last fired, and on which ticket. */
+  lastFire?: RuleFire;
+  /** Its place in the rules file, from 0. */
+  index: number;
+};
+
+/** A rule the owner retired (the rules file's `retired` array). Read leniently: a field that is not there is absent. */
+export type PaneRetiredRule = {
+  id: string;
+  verdict?: Verdict;
+  say?: string;
+  scope?: string;
+  /** The day it was retired, as `tandem-mcp rules drop` writes it: "2026-11-29". */
+  retiredAt?: string;
+};
+
+export type PaneRules = {
+  /** The rules file. */
+  file: string;
+  /** The rules the gate reads, deny first, then ask, then allow; within each, newest first (`sortRules`). */
+  active: PaneRule[];
+  /** The rules the gate no longer reads, in file order. */
+  retired: PaneRetiredRule[];
+  /** The active rules exactly as `loadRules` parsed them, in file order: what the question card previews against. */
+  rules: Rule[];
+  /** Why the rules file cannot be read. The gate refuses every landing until it is fixed. */
+  error?: string;
+};
+
+/** What a rule catches, in plain words: `matchWords`, and the commands it names. */
+export function ruleMatches(rule: Rule): string[] {
+  return [...matchWords(rule.match), ...(rule.match.commands ?? []).map((c) => `running the command ${c}`)];
+}
+
+const repoFolder = (r: string) => path.basename(r) || r;
+const dateMs = (p?: Provenance) => {
+  const ms = p ? Date.parse(p.at) : NaN;
+  return Number.isFinite(ms) ? ms : undefined;
+};
+
+/**
+ * Deny, then ask, then allow. Within each, newest first by the provenance date;
+ * a rule with no date (written by hand) comes after the dated ones. Ties go by
+ * file order, later first, since every answer is appended to the end.
+ */
+export function sortRules(rules: PaneRule[]): PaneRule[] {
+  return [...rules].sort((a, b) => {
+    const v = VERDICTS.indexOf(a.verdict) - VERDICTS.indexOf(b.verdict);
+    if (v) return v;
+    const da = dateMs(a.provenance);
+    const db = dateMs(b.provenance);
+    if (da !== db) return da === undefined ? 1 : db === undefined ? -1 : db - da;
+    return b.index - a.index;
+  });
+}
+
+/** The pane's rows for `rules`, with hits and the last fire counted from `fires` (every fire, not the newest few). */
+export function paneRulesOf(rules: Rule[], fires: RuleFire[]): PaneRule[] {
+  return sortRules(
+    rules.map((r, index) => {
+      const mine = fires.filter((f) => f.ruleId === r.id);
+      // Newest by time; of fires at the same moment, the later line.
+      const lastFire = mine.reduce<RuleFire | undefined>((last, f) => (!last || f.at >= last.at ? f : last), undefined);
+      return {
+        id: r.id,
+        verdict: r.verdict,
+        say: r.say,
+        ...(ruleScope(r) ? { scope: ruleScope(r) } : {}),
+        repos: (r.scope.repos ?? []).map(repoFolder),
+        paths: r.scope.paths ?? [],
+        except: r.scope.except ?? [],
+        matches: ruleMatches(r),
+        example: r.example,
+        ...(r.provenance ? { provenance: r.provenance } : {}),
+        hits: mine.length,
+        ...(lastFire ? { lastFire } : {}),
+        index,
+      };
+    })
+  );
+}
+
+const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+
+/** The rules file's `retired` entries, leniently: the gate never reads them, so a bad one is shown as far as it goes. */
+function readRetired(file: string): PaneRetiredRule[] {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return [];
+  }
+  const list = (doc as { retired?: unknown })?.retired;
+  if (!Array.isArray(list)) return [];
+  const out: PaneRetiredRule[] = [];
+  for (const e of list as Record<string, unknown>[]) {
+    const id = str(e?.id);
+    if (!id) continue;
+    const verdict = VERDICTS.find((v) => v === e.verdict);
+    const say = str(e.say);
+    const scope = e.scope as Rule["scope"] | undefined;
+    const repos = scope && Array.isArray(scope.repos) ? scope.repos.filter((r) => typeof r === "string") : [];
+    const where = repos.length ? ruleScope({ scope: { repos, ...(Array.isArray(scope?.paths) ? { paths: scope.paths } : {}) } } as Rule) : undefined;
+    const retiredAt = str(e.retiredAt);
+    out.push({ id, ...(verdict ? { verdict } : {}), ...(say ? { say } : {}), ...(where ? { scope: where } : {}), ...(retiredAt ? { retiredAt } : {}) });
+  }
+  return out;
+}
+
+/**
+ * The owner's rules for the pane. Never throws: a rules file that cannot be
+ * read (bad JSON, a bad rule) comes back as `error`, the message naming the bad
+ * rule, with no rules. Nothing here writes or repairs the file.
+ */
+export function loadPaneRules(env: Env, fires: RuleFire[]): PaneRules {
+  let loaded: { path: string; rules: Rule[] };
+  try {
+    loaded = loadRules(env);
+  } catch (err) {
+    const file = (err as { file?: string }).file ?? "";
+    return { file, active: [], retired: [], rules: [], error: (err as Error).message };
+  }
+  return { file: loaded.path, active: paneRulesOf(loaded.rules, fires), retired: readRetired(loaded.path), rules: loaded.rules };
+}
 
 export type PaneCanvas = { name: string; code: string; url: string };
 
@@ -100,7 +251,9 @@ export type PaneState = {
   epics: PaneEpicRow[];
   /** The newest rule fires, oldest first, at most PANE_FIRES_SHOWN. */
   fires: RuleFire[];
-  /** Local files that could not be read (a malformed questions file, a bad .mcp.json). */
+  /** The owner's rules and the ones he retired. A rules file that cannot be read is `rules.error`, and in `problems`. */
+  rules: PaneRules;
+  /** Local files that could not be read (a malformed questions or rules file, a bad .mcp.json). */
   problems: string[];
   /** When this state was read (ISO). */
   readAt: string;
@@ -274,7 +427,10 @@ export async function loadPaneState(opts: LoadPaneStateOptions): Promise<PaneSta
   } catch (err) {
     problems.push((err as Error).message);
   }
-  const fires = readFires(env).slice(-PANE_FIRES_SHOWN);
+  const allFires = readFires(env);
+  const fires = allFires.slice(-PANE_FIRES_SHOWN);
+  const rules = loadPaneRules(env, allFires);
+  if (rules.error) problems.push(`${rules.error}. Every landing is refused until the rules file is fixed.`);
 
   const given = opts.code?.trim();
   let code: string | null = null;
@@ -299,6 +455,7 @@ export async function loadPaneState(opts: LoadPaneStateOptions): Promise<PaneSta
     working: [],
     epics: [],
     fires,
+    rules,
     problems,
     readAt: new Date().toISOString(),
   };

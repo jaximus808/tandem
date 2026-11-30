@@ -171,19 +171,20 @@ test("new things are marked on screen: a card until it has been on screen, rows 
   const first = screen(0);
   assert.match(first, /1 of 2 +\+1 new +TDM-7/, "on another card: there is a new one behind it");
   assert.match(first, /TDM-12 +worker-search +20m +new +stalled/);
-  assert.match(first, /deny +factory-sdk/);
-  assert.match(first, / new +deny +factory-sdk +TDM-3/, "the refused landing is marked");
-  assert.match(first, /50m ago {7}allow +allow-zod/, "a fire not new keeps the column blank");
+  // Recent rows read as what happened; with no rules in this state the rule is named by its id.
+  assert.match(first, /refused +TDM-3 +shop +factory-sdk/);
+  assert.match(first, / new +refused +TDM-3 +shop +factory-sdk/, "the refused landing is marked");
+  assert.match(first, /50m ago {7}allowed +TDM-3 +shop +allow-zod/, "a fire not new keeps the column blank");
   assert.match(screen(1), /2 of 2 +new +TDM-9/, "the new card itself");
 
   // A key on card 1 (TDM-7): the rows are seen, the TDM-9 card is not yet.
   const keyed = seenOnKey(marks, "task-TDM-7");
   assert.deepEqual(keyed, { cards: ["task-TDM-9"], working: [], fires: [] });
-  assert.doesNotMatch(screen(0, keyed), /\bnew +(stalled|deny)/);
+  assert.doesNotMatch(screen(0, keyed), /\bnew +(stalled|refused)/);
   assert.match(screen(0, keyed), /1 of 2 +\+1 new +TDM-7/);
   // Flipped to TDM-9 and pressed a key there: nothing is new any more.
   assert.deepEqual(seenOnKey(keyed, "task-TDM-9"), { cards: [], working: [], fires: [] });
   const seen = screen(1, seenOnKey(keyed, "task-TDM-9"));
   assert.match(seen, /2 of 2 +TDM-9/);
-  assert.doesNotMatch(seen, /\+\d+ new|\bnew +(stalled|deny)/);
+  assert.doesNotMatch(seen, /\+\d+ new|\bnew +(stalled|refused)/);
 });

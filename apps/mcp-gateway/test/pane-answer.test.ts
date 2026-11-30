@@ -87,7 +87,9 @@ test("y on a two-line card writes two allow rules through answerQuestion, and th
   const screen = renderPane(state, { width: 100, card: next.card, color: false }).join("\n");
   assert.match(screen, /DECISION 1 of 1 +TDM-5 Pro plan checkout\n {2}│ in notes-21/);
   assert.match(screen, /STRIPE_SECRET_KEY/);
-  assert.ok(!screen.includes("AWS_"), "the answered card is gone");
+  // The card and its approval rows end where Working starts; below, Your rules now lists what y saved.
+  assert.ok(!screen.slice(0, screen.indexOf("\n  Working")).includes("AWS_"), "the answered card is gone");
+  assert.match(screen, /Your rules {2}2 allow\n.*"Allow the env var AWS_/, "and the rules it saved are listed");
 });
 
 test("the sentences under ALLOW on the card are the ones y saves to the rules file and the footer then shows", async () => {

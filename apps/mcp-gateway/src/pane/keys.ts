@@ -20,6 +20,11 @@
  * right flip between cards; j and k still move over the rows of the focused
  * section, and `i` shows the selected one in full.
  *
+ * "Your rules" is the fourth section: tab reaches it, j and k select a rule,
+ * and the selected rule is shown in full under the list (with `i`, below the
+ * board instead). No key here retires a rule: only `u`, which undoes this
+ * run's last answer.
+ *
  * Approving is `A` (capital: a stray lowercase key cannot hit it) on a proposed
  * epic or ticket row of the waiting section. It asks first (`approve` mode):
  * `y` sends the `approve` intent, which the screen carries out through
@@ -28,7 +33,7 @@
 import type { Answer } from "../decisions-cli.js";
 import { answerSentence, verdictOfWords } from "./answer.js";
 import type { ApproveTarget } from "./approve.js";
-import { approvalRows, PANE_SECTIONS, questionCards, waitingRows, type ApprovalRow, type PaneSection } from "./render.js";
+import { approvalRows, PANE_SECTIONS, questionCards, recentRows, waitingRows, type ApprovalRow, type PaneSection } from "./render.js";
 import type { PaneState } from "./state.js";
 
 /**
@@ -107,7 +112,7 @@ export function initialUi(opts: { answerBlocked?: string } = {}): PaneUi {
     section: "waiting",
     selected: 0,
     expanded: false,
-    rows: { waiting: 0, working: 0, recent: 0 },
+    rows: { waiting: 0, working: 0, recent: 0, rules: 0 },
     cards: [],
     card: 0,
     approvals: [],
@@ -120,7 +125,10 @@ export function rowsOf(state: PaneState): PaneRows {
   return {
     waiting: waitingRows(state),
     working: state.working.length,
-    recent: state.fires.length,
+    // One row per landing, as Recent groups the fires.
+    recent: recentRows(state.fires).length,
+    // The active rules, in the order the section lists them.
+    rules: state.rules?.active.length ?? 0,
   };
 }
 

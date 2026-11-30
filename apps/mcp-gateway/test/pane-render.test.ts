@@ -5,9 +5,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
+import type { Rule } from "../src/decisions.js";
+import { renderFrame } from "../src/pane/index.js";
+import { initialUi, reduceKey, withState } from "../src/pane/keys.js";
 import { firstSentence, renderLine, renderPane } from "../src/pane/render.js";
-import type { PaneState, PaneWorkingRow } from "../src/pane/state.js";
-import type { DecisionQuestion } from "../src/vcs.js";
+import { paneRulesOf, type PaneState, type PaneWorkingRow } from "../src/pane/state.js";
+import type { DecisionQuestion, RuleFire } from "../src/vcs.js";
 
 const NOW = "2026-11-29T12:00:00Z";
 // Measured here, not with the module's own helper.
@@ -220,12 +223,13 @@ test("a snapshot (keys: false) keeps the blocks and has no key hints", () => {
   assert.doesNotMatch(text, /│ (y|n|enter) {2}|u undo|←\/→|i details|1-2 pick/);
 });
 
-test("a short screen keeps the heading, what is new and the choices, and Working and Recent shrink to their headings", () => {
-  const lines = renderPane(paneRenderResend(), { width: 62, height: 34, color: false, now: NOW });
-  assert.ok(lines.length <= 34, `${lines.length} lines`);
+test("a short screen keeps the heading, what is new and the choices, and Working, Recent and Your rules shrink to their headings", () => {
+  // One line more than the tightest card needs with the three headings under it.
+  const lines = renderPane(paneRenderResend(), { width: 62, height: 35, color: false, now: NOW });
+  assert.ok(lines.length <= 35, `${lines.length} lines`);
   const text = lines.join("\n");
   for (const part of ["DECISION 1 of 1", "WHAT IS NEW", "y  ALLOW", "n  DENY", "enter  YOUR WORDS"]) assert.ok(text.includes(part), part);
-  assert.match(text, /\n {2}Working {2}1 working · 1 stalled\n {2}Recent {2}3 rule fires$/);
+  assert.match(text, /\n {2}Working {2}1 working · 1 stalled\n {2}Recent {2}3 landings\n {2}Your rules$/);
   assert.ok(!text.includes("worker-checkout"), "no working rows");
 });
 
@@ -264,4 +268,117 @@ test("rules near this, an answer an existing rule outranks, an ask rule's senten
   const off = renderPane(paneRenderResend(), { width: 100, answerBlocked: "stdin is not a terminal", color: false, now: NOW }).join("\n");
   assert.match(off, /Answering is off here: stdin is not a terminal\. Answer from your own terminal\./);
   assert.ok(!off.includes("ALLOW") && !off.includes("u undo"));
+});
+
+// ── Your rules, and Recent read as sentences ──
+
+const paneRenderRule = (id: string, verdict: Rule["verdict"], say: string, repos: string[] | undefined, match: Rule["match"], at: string): Rule => ({
+  id,
+  say,
+  verdict,
+  scope: repos ? { repos } : {},
+  match,
+  example: { file: "package.json", text: "x" },
+  provenance: { by: "owner", at, ticket: "TDM-2" },
+});
+
+const paneRenderFire = (at: string, ruleId: string, verdict: RuleFire["verdict"], n: number, repo = "notes-23"): RuleFire => ({
+  at: `2026-11-29T${at}:00Z`,
+  ruleId,
+  verdict,
+  repo: `/Users/owner/work/${repo}`,
+  taskId: `t-${n}`,
+  ticketId: `TDM-${n}`,
+});
+
+/** Two deny rules and two allow rules (the allows listed first in the file), one retired rule, and landings that hit them. */
+function paneRenderRules(): PaneState {
+  const rules = [
+    paneRenderRule("allow-resend", "allow", "Allow the dependency resend in notes-31.", ["/Users/owner/work/notes-31"], { deps: ["resend"] }, "2026-11-29T10:40:00Z"),
+    paneRenderRule("allow-resend-key", "allow", "Allow the env var RESEND_API_KEY in notes-31.", ["/Users/owner/work/notes-31"], { env: ["RESEND_API_KEY"] }, "2026-11-29T10:40:00Z"),
+    paneRenderRule("factory-sdk", "deny", "Use the Factory SDK, not the Claude API.", undefined, { deps: ["@anthropic-ai/sdk"] }, "2026-11-29T07:00:00Z"),
+    paneRenderRule("deny-token", "deny", "Do not add the env var AWS_SESSION_TOKEN in notes-23.", ["/Users/owner/work/notes-23"], { env: ["AWS_SESSION_TOKEN"] }, "2026-11-28T09:00:00Z"),
+  ];
+  const fires = [
+    paneRenderFire("08:10", "allow-old-key", "allow", 22),
+    paneRenderFire("09:30", "factory-sdk", "deny", 23),
+    paneRenderFire("10:05", "ask-new-host", "ask", 27, "notes-27"),
+    paneRenderFire("11:20", "deny-token", "deny", 29),
+    // One landing that two allow rules let through: one row.
+    paneRenderFire("11:52", "allow-resend", "allow", 31, "notes-31"),
+    paneRenderFire("11:52", "allow-resend-key", "allow", 31, "notes-31"),
+  ];
+  return paneRenderState({
+    waitingOnYou: { questions: [], proposedEpics: 0, proposedTasks: 0 },
+    fires,
+    rules: {
+      file: "/Users/owner/.tandem/decisions.json",
+      active: paneRulesOf(rules, fires),
+      retired: [{ id: "allow-old-key", verdict: "allow", say: "Allow the env var AWS_SECRET_ACCESS_KEY in notes-23.", scope: "notes-23", retiredAt: "2026-11-28" }],
+      rules,
+    },
+  });
+}
+
+for (const width of [100, 50]) {
+  test(`at width ${width}: Your rules lists deny before allow with each sentence, and every line fits in every section`, () => {
+    const state = paneRenderRules();
+    for (const section of ["waiting", "working", "recent", "rules"] as const) {
+      for (const color of [false, true]) {
+        for (const height of [undefined, 40, 20]) {
+          for (const l of renderPane(state, { width, height, section, color, now: NOW })) assert.ok(visible(l) <= width, `${section} too wide (${visible(l)}): ${JSON.stringify(l)}`);
+        }
+      }
+    }
+    const lines = renderPane(state, { width: 100, section: "rules", color: false, now: NOW });
+    const text = lines.join("\n");
+    assert.match(text, /▸ Your rules {2}2 deny · 2 allow · 1 retired/);
+    const row = (say: string) => lines.findIndex((l) => l.includes(`"${say}"`) && /^. (deny|allow) /.test(l));
+    const says = ["Use the Factory SDK, not the Claude API.", "Do not add the env var AWS_SESSION_TOKEN in notes-23.", "Allow the env var RESEND_API_KEY in notes-31.", "Allow the dependency resend in notes-31."];
+    assert.deepEqual(says.map(row).map((i) => i >= 0), [true, true, true, true], "a row for each, with its sentence");
+    assert.ok(row(says[1]) < row(says[2]), "deny before allow, whatever the file order");
+    assert.match(lines[row(says[0])], /^› deny +"Use the Factory SDK, not the Claude API\." +every repo +1 hit$/, "verdict, sentence, where, hits; the first row selected");
+    assert.match(lines[row(says[2])], /notes-31 +1 hit$/);
+    // The selected rule in full under the list, without a key.
+    assert.match(text, /┌ "Use the Factory SDK, not the Claude API\."\n {2}│ DENY {2}refuses a landing/);
+    assert.match(text, /│ TO RETIRE\n {2}└ {3}tandem-mcp rules drop factory-sdk/);
+    // The other sections shrink to their headings.
+    assert.match(text, /\n {2}Waiting on you\n {2}Working {2}1 working · 1 stalled\n {2}Recent {2}5 landings\n/);
+  });
+}
+
+test("Recent rows read as what happened: refused, asked, allowed, with the rule's sentence; one row per landing", () => {
+  const plain = renderPane(paneRenderRules(), { width: 100, section: "recent", color: false, now: NOW });
+  const recent = plain.slice(plain.findIndex((l) => l.includes("Recent")), plain.findIndex((l) => l.includes("Your rules")));
+  assert.equal(recent.filter((l) => /ago/.test(l)).length, 5, "6 fires, 5 landings");
+  assert.match(recent.join("\n"), /40m ago +refused +TDM-29 +notes-23 +"Do not add the env var AWS_SESSION_TOKEN in notes-23\."/);
+  assert.ok(!recent.join("\n").includes("deny-token"), "the sentence, not only the id");
+  assert.match(recent.join("\n"), /8m ago +allowed +TDM-31 +notes-31 +by 2 of your rules/);
+  assert.match(recent.join("\n"), /asked +TDM-27 +notes-27 +\(gone\) ask-new-host/, "a rule no longer in the file: its id, marked");
+  assert.match(recent.join("\n"), /allowed +TDM-22 +notes-23 +\(retired\) "Allow the env var AWS_SECRET_ACCESS_KEY/, "a retired rule: its sentence, marked");
+  // Narrow: the sentence goes under the rest, so it is not cut to nothing.
+  const narrow = renderPane(paneRenderRules(), { width: 50, section: "recent", color: false, now: NOW }).join("\n");
+  assert.match(narrow, /refused +TDM-29 +notes-23\n {4}"Do not add the env var AWS_SESSION_TOKEN in…"\n/);
+  // Refusals are louder than allows: bold red against plain green.
+  const colored = renderPane(paneRenderRules(), { width: 100, section: "recent", color: true, now: NOW }).join("\n");
+  assert.ok(colored.includes("\x1b[1;31mrefused"), "refused in bold red");
+  assert.ok(colored.includes("\x1b[32mallowed"), "allowed in plain green");
+});
+
+test("without the focus, Your rules is its heading and the first three rows; i on a rule shows it with the retire command", () => {
+  const state = paneRenderRules();
+  const text = renderPane(state, { width: 100, color: false, now: NOW }).join("\n");
+  assert.match(text, /\n {2}Your rules {2}2 deny · 2 allow · 1 retired\n {2}deny .*\n {2}deny .*\n {2}allow .*\n {2}and 1 more · tab here to see them all$/);
+
+  let ui = withState(initialUi(), state);
+  for (const key of ["tab", "tab", "tab", "j", "i"]) ui = reduceKey(ui, { name: key }).ui;
+  assert.deepEqual([ui.section, ui.selected, ui.expanded], ["rules", 1, true]);
+  const frame = renderFrame(state, ui, { width: 62, height: 44, color: false }).join("\n");
+  assert.match(frame, /┌ "Do not add the env var AWS_SESSION_TOKEN in notes-23\."/);
+  for (const block of ["APPLIES", "MATCHES", "EXAMPLE", "WRITTEN", "FIRED", "TO RETIRE"]) assert.match(frame, new RegExp(`│ ${block}\n`), block);
+  assert.match(frame, /in notes-23 only, for every agent/);
+  assert.match(frame, /the env var AWS_SESSION_TOKEN in any added line/);
+  assert.match(frame, /by owner on 2026-11-28 \(1d ago\), answering TDM-2/);
+  assert.match(frame, /1 time, last 40m ago \(2026-11-29\)\n.*last stopped TDM-29 in notes-23/);
+  assert.match(frame, /tandem-mcp rules drop deny-token/);
 });

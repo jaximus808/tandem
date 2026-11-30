@@ -12,14 +12,14 @@
  */
 import path from "node:path";
 
-import type { Rule } from "../decisions.js";
+import { strongestVerdict, type Rule, type Verdict } from "../decisions.js";
 import type { DecisionQuestion, RuleFire } from "../vcs.js";
 import type { PaneMarks } from "./alert.js";
 import { matchWords, previewAnswer, ruleScope, rulesNear, type AnswerPreview } from "./answer.js";
-import { fireKey, type PaneState, type PaneWorkingRow } from "./state.js";
+import { fireKey, type PaneRule, type PaneRules, type PaneState, type PaneWorkingRow } from "./state.js";
 
 /** The pane's sections, top to bottom: what `section` can focus. */
-export const PANE_SECTIONS = ["waiting", "working", "recent"] as const;
+export const PANE_SECTIONS = ["waiting", "working", "recent", "rules"] as const;
 export type PaneSection = (typeof PANE_SECTIONS)[number];
 
 export type RenderOptions = {
@@ -46,12 +46,18 @@ export type RenderOptions = {
   fresh?: PaneMarks;
   /** What relative times are measured from. Default: the state's `readAt`. */
   now?: Date | number | string;
-  /** The owner's rules, for the question card (CardOptions.rules). Absent: none. */
+  /** The owner's rules, for the question card (CardOptions.rules). Absent: the state's (`state.rules.rules`). */
   rules?: Rule[];
-  /** Why the rules file cannot be read (CardOptions.rulesError). */
+  /** Why the rules file cannot be read (CardOptions.rulesError). Absent: the state's (`state.rules.error`). */
   rulesError?: string;
   /** Key hints. False for a snapshot (`--once`): no key works there. Default true. */
   keys?: boolean;
+  /**
+   * With "rules" focused, the selected rule is always shown in full under the
+   * list (renderRuleView), tightened on a short screen. True (`i`): at its
+   * fullest, the list giving way to a few rows around the selected one.
+   */
+  ruleFull?: boolean;
 };
 
 // ── width and color ─────────────────────────────────────────────────────────
@@ -76,6 +82,8 @@ const STYLE = {
   repo: "94",
   allow: "1;32",
   deny: "1;31",
+  /** An ask verdict where it is the thing to read: bold yellow. */
+  ask: "1;33",
 } as const;
 type Style = keyof typeof STYLE;
 
@@ -598,18 +606,23 @@ function approveHint(rows: ApprovalRow[], blocked: string | undefined, keys: boo
   return `${paint("bold", "A")} ${paint("dim", "approves the selected one, after a y · or approve on the board")}`;
 }
 
-function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint, level = 0): string[] {
-  const { width } = opts;
-  const focused = (opts.section ?? "waiting") === "waiting";
+/** What the waiting section counts: questions, epics to approve, loose tickets to approve. Zero parts left out. */
+function waitingParts(state: PaneState): string[] {
   const { questions, proposedEpics } = state.waitingOnYou;
   const loose = looseProposedTasks(state);
-  const cards = questionCards(questions);
-  const parts = [
+  return [
     // How many tickets they come from is the card's "n of m".
     questions.length ? plural(questions.length, "question") : "",
     proposedEpics ? `${plural(proposedEpics, "epic")} to approve` : "",
     loose ? `${plural(loose, "task")} to approve` : "",
   ].filter(Boolean);
+}
+
+function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint, level = 0): string[] {
+  const { width } = opts;
+  const focused = (opts.section ?? "waiting") === "waiting";
+  const cards = questionCards(state.waitingOnYou.questions);
+  const parts = waitingParts(state);
   const lines = [fit(heading("Waiting on you", parts.join(" · "), focused, paint), width)];
   if (!parts.length) {
     lines.push(fit(`  ${paint("dim", "Nothing.")}`, width));
@@ -624,8 +637,8 @@ function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint, lev
       answerBlocked: opts.answerBlocked,
       color: opts.color,
       fresh: opts.fresh?.cards,
-      rules: opts.rules,
-      rulesError: opts.rulesError,
+      rules: opts.rules ?? state.rules?.rules,
+      rulesError: opts.rulesError ?? state.rules?.error,
       keys: opts.keys,
       level,
       ...(Number.isFinite(now) ? { now } : {}),
@@ -686,40 +699,357 @@ function workingSection(state: PaneState, opts: RenderOptions, paint: Paint): st
 const workingRef = (r: PaneWorkingRow) => r.ticketId ?? r.taskId.slice(0, 8);
 const minutes = (r: PaneWorkingRow) => (typeof r.minutesHeld === "number" ? `${r.minutesHeld}m` : "");
 
-function recentSection(state: PaneState, opts: RenderOptions, paint: Paint, maxRows: number): string[] {
+// ── Recent ──────────────────────────────────────────────────────────────────
+
+/**
+ * One landing as Recent shows it: every rule that fired on one ticket at one
+ * landing moment (the gate writes them with the same time), as one row.
+ */
+export type RecentRow = {
+  /** The fires in it, in the order the fires file holds them. */
+  fires: RuleFire[];
+  at: string;
+  taskId: string;
+  ticketId?: string;
+  repo: string;
+  /** What happened to the landing: the strongest verdict among its fires (deny refused it, ask parked it). */
+  outcome: Verdict;
+  /** The rules that gave that outcome, by id, in file order. */
+  deciding: string[];
+  /** Rules with a weaker verdict that matched too, by id. */
+  others: string[];
+};
+
+/** The word for what happened: "refused", "asked", "allowed". */
+export const OUTCOME_WORD: Record<Verdict, string> = { deny: "refused", ask: "asked", allow: "allowed" };
+
+/**
+ * The rule fires as Recent rows, newest first. Consecutive fires for the same
+ * ticket at the same moment are one landing and one row, worded by its outcome.
+ */
+export function recentRows(fires: RuleFire[]): RecentRow[] {
+  const groups: RuleFire[][] = [];
+  for (const f of fires) {
+    const last = groups.at(-1);
+    if (last && last[0].taskId === f.taskId && last[0].at === f.at) last.push(f);
+    else groups.push([f]);
+  }
+  return groups
+    .map((g) => {
+      const outcome = strongestVerdict(g) ?? g[0].verdict;
+      const ids = (v: (f: RuleFire) => boolean) => [...new Set(g.filter(v).map((f) => f.ruleId))];
+      return {
+        fires: g,
+        at: g[0].at,
+        taskId: g[0].taskId,
+        ...(g[0].ticketId ? { ticketId: g[0].ticketId } : {}),
+        repo: g[0].repo,
+        outcome,
+        deciding: ids((f) => f.verdict === outcome),
+        others: ids((f) => f.verdict !== outcome),
+      };
+    })
+    .reverse();
+}
+
+/** What the pane knows of a rule id: its sentence while active, its sentence or nothing once retired, nothing once gone. */
+export type RuleLookup =
+  | { status: "active"; say: string; rule: PaneRule }
+  | { status: "retired"; say?: string; retiredAt?: string }
+  | { status: "gone" }
+  /** The rules could not be read: whether it still exists is unknown. */
+  | { status: "unknown" };
+
+export function lookupRule(rules: PaneRules | undefined, id: string): RuleLookup {
+  if (!rules || rules.error) return { status: "unknown" };
+  const rule = rules.active.find((r) => r.id === id);
+  if (rule) return { status: "active", say: rule.say, rule };
+  const old = [...rules.retired].reverse().find((r) => r.id === id);
+  if (old) return { status: "retired", ...(old.say ? { say: old.say } : {}), ...(old.retiredAt ? { retiredAt: old.retiredAt } : {}) };
+  return { status: "gone" };
+}
+
+/**
+ * A rule named by its sentence in quotes, or by its id when the sentence is
+ * unknown, with "(retired)" or "(gone)" in front when it is no longer active:
+ * in front, so cutting a long sentence never cuts the mark.
+ */
+export function ruleWords(rules: PaneRules | undefined, id: string): string {
+  const found = lookupRule(rules, id);
+  const name = "say" in found && found.say ? `"${clean(found.say)}"` : clean(id);
+  return found.status === "retired" ? `(retired) ${name}` : found.status === "gone" ? `(gone) ${name}` : name;
+}
+
+/** Recent rows go on two lines (the sentence under the rest) below this width. */
+const RECENT_ONE_LINE = 80;
+/** Where the sentence starts on a row's second line. */
+const RECENT_INDENT = 4;
+
+/** Text cut to `width`; a quoted sentence is cut inside its quotes, so it still ends with one. */
+function cutQuoted(text: string, width: number): string {
+  if (visibleWidth(text) <= width) return text;
+  const q = text.lastIndexOf('"');
+  if (q > 0 && width > 4 && text.indexOf('"') < q) {
+    // `(retired) "sentence"`: what comes after the closing quote is kept; the sentence gives way.
+    const after = text.slice(q + 1);
+    return `${fit(text.slice(0, q), width - 1 - visibleWidth(after))}"${after}`;
+  }
+  return fit(text, width);
+}
+
+const outcomeStyle = (v: Verdict): Style => (v === "deny" ? "deny" : v === "ask" ? "ask" : "green");
+
+/** The heading line of Recent, alone: what a section without the focus shrinks to. */
+function recentHeading(state: PaneState, opts: RenderOptions, paint: Paint): string {
+  const n = recentRows(state.fires).length;
+  return fit(heading("Recent", n ? plural(n, "landing") : "", opts.section === "recent", paint), opts.width);
+}
+
+function recentSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLines: number): string[] {
   const { width } = opts;
   const focused = opts.section === "recent";
   const now = toMs(opts.now ?? state.readAt);
+  const all = recentRows(state.fires);
+  const twoLines = width < RECENT_ONE_LINE;
   // Newest first, and only as many as there is room for.
-  const fires = [...state.fires].reverse().slice(0, Math.max(0, maxRows));
-  const hidden = state.fires.length - fires.length;
+  const rows = all.slice(0, Math.max(1, Math.floor(maxLines / (twoLines ? 2 : 1))));
+  const hidden = all.length - rows.length;
   const lines = [fit(heading("Recent", hidden > 0 ? `${hidden} older not shown` : "", focused, paint), width)];
-  if (!state.fires.length) {
+  if (!all.length) {
     lines.push(fit(`  ${paint("dim", "No rule has fired.")}`, width));
     return lines;
   }
-  const selected = focused ? clamp(opts.selected ?? 0, 0, Math.max(0, fires.length - 1)) : -1;
-  const ages = fires.map((f) => ago(f.at, now));
+  const selected = focused ? clamp(opts.selected ?? 0, 0, rows.length - 1) : -1;
+  const ages = rows.map((r) => ago(r.at, now));
   const ageWidth = Math.max(0, ...ages.map((a) => a.length));
-  const ruleWidth = Math.min(24, Math.max(0, ...fires.map((f) => visibleWidth(clean(f.ruleId)))));
-  // A column for "new" only while a fire on screen has the mark.
+  const refs = rows.map((r) => clean(r.ticketId ?? r.taskId.slice(0, 8)));
+  const refWidth = Math.max(0, ...refs.map(visibleWidth));
+  const repos = rows.map((r) => (r.repo ? clean(path.basename(r.repo)) : ""));
+  const repoWidth = Math.min(16, Math.max(0, ...repos.map(visibleWidth)));
+  // A column for "new" only while a row on screen has the mark; a row is new when any of its fires is.
   const fresh = new Set(opts.fresh?.fires ?? []);
-  const newCol = fires.some((f) => fresh.has(fireKey(f)));
-  fires.forEach((f, i) => {
-    const row =
+  const isNew = rows.map((r) => r.fires.some((f) => fresh.has(fireKey(f))));
+  const newCol = isNew.some(Boolean);
+  const wordWidth = Math.max(...rows.map((r) => OUTCOME_WORD[r.outcome].length));
+  rows.forEach((r, i) => {
+    const loud = r.outcome !== "allow";
+    // One rule: its sentence. Several: an allow says how many; a refusal or an ask quotes the first and counts the rest.
+    const n = r.deciding.length;
+    const what =
+      n === 1 ? ruleWords(state.rules, r.deciding[0]) : loud ? `${ruleWords(state.rules, r.deciding[0])} and ${n - 1} more` : `by ${n} of your rules`;
+    const weaker = r.fires.filter((f) => f.verdict !== r.outcome).map((f) => f.verdict);
+    const alsoText = weaker.length ? ` · also ${listJoin([...new Set(weaker)].map((v) => plural(weaker.filter((w) => w === v).length, `${v} rule`)))}` : "";
+    /** The rule words in `room` columns, a sentence cut inside its quotes; the "also" note goes first when room is short. */
+    const tail = (room: number) => {
+      const keepAlso = alsoText && room - visibleWidth(alsoText) >= 16;
+      const said = cutQuoted(what, Math.max(1, room - (keepAlso ? visibleWidth(alsoText) : 0)));
+      return `${loud ? said : paint("dim", said)}${keepAlso ? paint("dim", alsoText) : ""}`;
+    };
+    const head =
       rowMark(i === selected, paint) +
       `${paint("dim", pad(ages[i], ageWidth))}  ` +
-      (newCol ? (fresh.has(fireKey(f)) ? `${paint("magenta", "new")}  ` : "     ") : "") +
-      `${paint(verdictStyle(f), pad(clean(f.verdict), 5))}  ` +
-      `${pad(fit(clean(f.ruleId), ruleWidth), ruleWidth)}  ` +
-      `${paint("bold", clean(f.ticketId ?? f.taskId.slice(0, 8)))}` +
-      (f.repo ? `  ${paint("dim", clean(path.basename(f.repo)))}` : "");
-    lines.push(fit(row, width));
+      (newCol ? (isNew[i] ? `${paint("magenta", "new")}  ` : "     ") : "") +
+      `${paint(outcomeStyle(r.outcome), pad(OUTCOME_WORD[r.outcome], wordWidth))}  ` +
+      `${loud ? paint("bold", pad(refs[i], refWidth)) : pad(refs[i], refWidth)}` +
+      (repoWidth ? `  ${paint("repo", pad(fit(repos[i], repoWidth), repoWidth))}` : "");
+    if (!twoLines) lines.push(fit(`${head}  ${tail(width - visibleWidth(head) - 2)}`, width));
+    else {
+      lines.push(fit(head.trimEnd(), width));
+      lines.push(fit(`${" ".repeat(RECENT_INDENT)}${tail(width - RECENT_INDENT)}`, width));
+    }
   });
   return lines;
 }
 
-const verdictStyle = (f: RuleFire): Style => (f.verdict === "deny" ? "red" : f.verdict === "allow" ? "green" : "yellow");
+// ── Your rules ──────────────────────────────────────────────────────────────
+
+/** Rows the rules section shows without the focus; the rest are counted. */
+export const RULES_SUMMARY_ROWS = 3;
+
+const VERDICT_STYLE: Record<Verdict, Style> = { deny: "deny", ask: "ask", allow: "allow" };
+
+/** "2 hits", "1 hit". */
+const hitsWord = (n: number) => plural(n, "hit");
+
+/** The heading of the rules section: its counts by verdict, then the retired ones, each in its colour. */
+function rulesHeading(state: PaneState, focused: boolean, paint: Paint, width: number): string {
+  const book = state.rules;
+  const mark = focused ? paint("cyan", "▸ ") : "  ";
+  const title = `${mark}${paint("bold", "Your rules")}`;
+  if (!book) return fit(title, width);
+  if (book.error) return fit(`${title}  ${paint("yellow", "cannot be read")}`, width);
+  const count = (v: Verdict) => book.active.filter((r) => r.verdict === v).length;
+  const parts = (["deny", "ask", "allow"] as const)
+    .filter((v) => count(v))
+    .map((v) => paint(v === "deny" ? "red" : v === "ask" ? "yellow" : "green", `${count(v)} ${v}`));
+  if (book.retired.length) parts.push(paint("dim", `${book.retired.length} retired`));
+  return fit(`${title}${parts.length ? `  ${parts.join(paint("dim", " · "))}` : ""}`, width);
+}
+
+/** One rule's row: verdict, the sentence in quotes cut to fit, where it applies, hits. */
+function ruleRows(rules: PaneRule[], all: PaneRule[], selected: number, width: number, paint: Paint): string[] {
+  const where = (r: PaneRule) => clean(r.scope ?? "every repo");
+  const scopeWidth = Math.min(16, Math.max(...all.map((r) => visibleWidth(where(r)))));
+  const hitsWidth = Math.max(...all.map((r) => hitsWord(r.hits).length));
+  // As wide as the longest sentence needs, and no wider: the columns after it stay close.
+  const longest = Math.max(...all.map((r) => visibleWidth(clean(r.say)) + 2));
+  const sayWidth = Math.min(longest, Math.max(8, width - 2 - 5 - 2 - 2 - scopeWidth - 2 - hitsWidth));
+  return rules.map((r) => {
+    const say = clean(r.say);
+    const quoted = visibleWidth(say) + 2 <= sayWidth ? `"${say}"` : `"${fit(say, sayWidth - 2)}"`;
+    const scope = pad(fit(where(r), scopeWidth), scopeWidth);
+    return fit(
+      rowMark(all.indexOf(r) === selected, paint) +
+        `${paint(VERDICT_STYLE[r.verdict], pad(r.verdict, 5))}  ` +
+        `${pad(quoted, sayWidth)}  ` +
+        `${r.scope ? paint("repo", scope) : paint("dim", scope)}  ` +
+        paint(r.hits ? "bold" : "dim", hitsWord(r.hits)),
+      width
+    );
+  });
+}
+
+/** How much the rule view leaves out to fit: 0 (blank lines between blocks) or 1 (none). */
+export const RULE_VIEW_LEVELS = 2;
+
+const day = (at: string) => (/^\d{4}-\d{2}-\d{2}/.test(at) ? at.slice(0, 10) : at);
+/** What each verdict does to a landing, under the rule's sentence. */
+const VERDICT_MEANS: Record<Verdict, string> = {
+  deny: "refuses a landing it matches, and the agent is shown this sentence",
+  ask: "parks a landing it matches until you answer",
+  allow: "lets what it matches land without asking you",
+};
+const FIRE_DONE: Record<Verdict, string> = { deny: "stopped", ask: "asked about", allow: "let through" };
+
+/**
+ * One rule in full, in labelled blocks like the decision card: the sentence
+ * in quotes, the verdict and id, APPLIES, MATCHES, EXAMPLE, WRITTEN, FIRED and
+ * TO RETIRE (the command that does it). Every line fits `width`.
+ */
+export function renderRuleView(rule: PaneRule, opts: { width: number; color?: boolean; now?: number; level?: number }): string[] {
+  const paint = painter(opts.color === true);
+  const level = clamp(opts.level ?? 0, 0, RULE_VIEW_LEVELS - 1);
+  const inner = Math.max(1, opts.width - 4);
+  const wrap = (text: string, indent: number, max = 6, style?: Style) =>
+    wrapWords(text, Math.max(1, inner - indent), max).map((l) => `${" ".repeat(indent)}${style ? paint(style, l) : l}`);
+  const label = (text: string) => paint("dim", text);
+  const blocks: string[][] = [];
+
+  blocks.push([
+    ...wrap(`"${clean(rule.say)}"`, 0, 6, "bold"),
+    // The verdict in its colour, and what it does to a landing beside it.
+    ...wrapWords(VERDICT_MEANS[rule.verdict], Math.max(1, inner - rule.verdict.length - 2), 3).map((l, i) =>
+      `${i === 0 ? paint(VERDICT_STYLE[rule.verdict], rule.verdict.toUpperCase()) : " ".repeat(rule.verdict.length)}  ${paint("dim", l)}`
+    ),
+  ]);
+
+  const repos = rule.repos.map((r) => paint("repo", clean(r)));
+  const applies = [...wrap(repos.length ? `in ${listJoin(repos)} only, for every agent` : "in every repo, for every agent", 2)];
+  if (rule.paths.length) applies.push(...wrap(`only to ${listJoin(rule.paths.map(clean))}`, 2, 3));
+  if (rule.except.length) applies.push(...wrap(`never to ${listJoin(rule.except.map(clean))}`, 2, 3));
+  blocks.push([label("APPLIES"), ...applies]);
+
+  blocks.push([label("MATCHES"), ...rule.matches.flatMap((m) => wrap(clean(m), 2, 3))]);
+
+  // As the card shows an added line: the file, then the line, green.
+  blocks.push([
+    label("EXAMPLE"),
+    ...(rule.example.file ? wrap(clean(rule.example.file), 2, 2, "dim") : []),
+    ...wrap(`+ ${clean(rule.example.text)}`, 2, 3, "green"),
+  ]);
+
+  const p = rule.provenance;
+  const now = opts.now;
+  const when = (at: string) => {
+    const age = now !== undefined ? ago(at, now) : "?";
+    return age === "?" ? clean(day(at)) : `${clean(day(at))} (${age})`;
+  };
+  blocks.push([
+    label("WRITTEN"),
+    ...wrap(p ? `by ${clean(p.by)} on ${when(p.at)}${p.ticket ? `, answering ${paint("bold", clean(p.ticket))}` : ""}` : "by hand: the file does not say who or when", 2),
+  ]);
+
+  const lastWhen = (at: string) => {
+    const age = now !== undefined ? ago(at, now) : "?";
+    return age === "?" ? `on ${clean(day(at))}` : `${age} (${clean(day(at))})`;
+  };
+  const f = rule.lastFire;
+  const fired = !rule.hits || !f
+    ? ["never yet"]
+    : [
+        `${plural(rule.hits, "time")}, last ${lastWhen(f.at)}`,
+        `last ${FIRE_DONE[f.verdict]} ${paint("bold", clean(f.ticketId ?? f.taskId.slice(0, 8)))}${f.repo ? ` in ${paint("repo", clean(path.basename(f.repo)))}` : ""}`,
+      ];
+  blocks.push([label("FIRED"), ...fired.flatMap((t) => wrap(t, 2))]);
+
+  blocks.push([label("TO RETIRE"), ...wrap(`tandem-mcp rules drop ${clean(rule.id)}`, 2, 3)]);
+
+  const body = blocks.flatMap((b, i) => (i > 0 && level < 1 ? ["", ...b] : b));
+  return body.map((l, i) => fit(`  ${paint("dim", i === 0 ? "┌ " : i === body.length - 1 ? "└ " : "│ ")}${l}`.trimEnd(), opts.width));
+}
+
+/**
+ * The rules section. Without the focus: the heading and the first few rows.
+ * With it: every row that fits (a window around the selected one), then the
+ * selected rule in full, in `maxLines` lines when given.
+ */
+function rulesSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLines = Infinity): string[] {
+  const { width } = opts;
+  const focused = opts.section === "rules";
+  const lines = [rulesHeading(state, focused, paint, width)];
+  const book = state.rules;
+  if (book?.error) {
+    lines.push(...wrapWords("The rules file cannot be read, so every landing is refused until it is fixed. What is wrong is at the top.", Math.max(1, width - 2), 3).map((l) => fit(`  ${paint("yellow", l)}`, width)));
+    return lines;
+  }
+  const rules = book?.active ?? [];
+  if (!rules.length) {
+    lines.push(fit(`  ${paint("dim", "No rules yet. Each question you answer writes one.")}`, width));
+    return lines;
+  }
+  if (!focused) {
+    lines.push(...ruleRows(rules.slice(0, RULES_SUMMARY_ROWS), rules, -1, width, paint));
+    const more = rules.length - RULES_SUMMARY_ROWS;
+    if (more > 0) lines.push(fit(`  ${paint("dim", `and ${more} more${opts.keys === false ? "" : " · tab here to see them all"}`)}`, width));
+    return lines;
+  }
+
+  const selected = clamp(opts.selected ?? 0, 0, rules.length - 1);
+  const now = toMs(opts.now ?? state.readAt);
+  const view = (level: number) => ["", ...renderRuleView(rules[selected], { width, color: opts.color, level, ...(Number.isFinite(now) ? { now } : {}) })];
+  const room = maxLines - lines.length;
+  // A few rows around the selected one are always kept.
+  const fewest = Math.min(rules.length, 3);
+  // Without `ruleFull`: every row, with the view as spacious as still fits. With it (i):
+  // the spacious view, with as many rows as still fit. Either way the tight view and
+  // the fewest rows when nothing else does.
+  const tries: [number, boolean][] = opts.ruleFull
+    ? [[0, true], [0, false], [RULE_VIEW_LEVELS - 1, false]]
+    : [[0, true], [RULE_VIEW_LEVELS - 1, true], [RULE_VIEW_LEVELS - 1, false]];
+  let shown = view(0);
+  for (const [level, allRows] of tries) {
+    shown = view(level);
+    if ((allRows ? rules.length : fewest) + shown.length <= room) break;
+  }
+  const rowRoom = Math.max(fewest, room - shown.length);
+  let from = 0;
+  let to = rules.length;
+  if (rules.length > rowRoom) {
+    // The window holds the selected row; a line each goes to "more above" and "more below" when there are some.
+    let fitRows = Math.max(1, rowRoom - 1);
+    from = clamp(selected - Math.floor(fitRows / 2), 0, rules.length - fitRows);
+    if (from > 0 && from + fitRows < rules.length) {
+      fitRows = Math.max(1, rowRoom - 2);
+      from = clamp(selected - Math.floor(fitRows / 2), 0, rules.length - fitRows);
+    }
+    to = from + fitRows;
+  }
+  if (from > 0) lines.push(fit(`  ${paint("dim", `↑ ${from} more`)}`, width));
+  lines.push(...ruleRows(rules.slice(from, to), rules, selected, width, paint));
+  if (to < rules.length) lines.push(fit(`  ${paint("dim", `↓ ${rules.length - to} more`)}`, width));
+  lines.push(...shown);
+  return lines;
+}
 
 function header(state: PaneState, paint: Paint): string {
   if (state.canvas) {
@@ -731,15 +1061,19 @@ function header(state: PaneState, paint: Paint): string {
 }
 
 function isEmpty(state: PaneState): boolean {
-  return !state.offline && !waitingCount(state) && !state.working.length && !state.fires.length && !state.problems.length;
+  const rules = state.rules;
+  const hasRules = !!rules && (rules.active.length > 0 || rules.retired.length > 0 || !!rules.error);
+  return !state.offline && !waitingCount(state) && !state.working.length && !state.fires.length && !state.problems.length && !hasRules;
 }
 
 // ── the screen ──────────────────────────────────────────────────────────────
 
 /**
  * The pane's lines, top to bottom: a header, an offline banner and any file
- * problems, then "Waiting on you", "Working" and "Recent". With `height`, the
- * oldest rule fires give way first, then the screen is cut with a count.
+ * problems, then "Waiting on you", "Working", "Recent" and "Your rules". With
+ * `height`, the rules give way to their heading first, then the oldest rule
+ * fires, then the screen is cut with a count. With "rules" focused, the rules
+ * take the screen and the other sections shrink to their heading lines.
  */
 export function renderPane(state: PaneState, opts: RenderOptions): string[] {
   const width = Math.floor(opts.width);
@@ -753,7 +1087,10 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
     wrapWords(why, Math.max(1, width - 9), 3).forEach((l, j) => lines.push(fit(`${j === 0 ? paint("red", "OFFLINE") : " ".repeat(7)}  ${l}`, width)));
     lines.push(fit(paint("dim", "Showing local questions and rule fires only."), width));
   }
-  for (const p of state.problems) lines.push(fit(`${paint("yellow", "!")} ${clean(p)}`, width));
+  // A problem names the file and what in it is wrong (a bad rule by its id): wrapped, not cut.
+  for (const p of state.problems) {
+    wrapWords(clean(p), Math.max(1, width - 2), 4).forEach((l, j) => lines.push(fit(`${j === 0 ? paint("yellow", "!") : " "} ${l}`, width)));
+  }
 
   if (isEmpty(state)) {
     lines.push("");
@@ -766,25 +1103,46 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
   }
 
   const working = workingSection(state, opts, paint);
-  if (opts.height === undefined) {
-    lines.push("", ...waitingSection(state, opts, paint), "", ...working, "", ...recentSection(state, opts, paint, state.fires.length));
+  const h = opts.height === undefined ? undefined : Math.floor(opts.height);
+
+  if (opts.section === "rules") {
+    lines.push("", fit(heading("Waiting on you", waitingParts(state).join(" · "), false, paint), width), working[0], recentHeading(state, opts, paint), "");
+    lines.push(...rulesSection(state, opts, paint, h === undefined ? Infinity : h - lines.length));
+    return cut(lines, h, width, paint);
+  }
+
+  const rulesFull = rulesSection(state, opts, paint);
+  const rulesShort = [rulesHeading(state, false, paint, width)];
+  if (h === undefined) {
+    lines.push("", ...waitingSection(state, opts, paint), "", ...working, "", ...recentSection(state, opts, paint, Infinity), "", ...rulesFull);
     return lines;
   }
-  // A short screen: the card first. Working and Recent shrink to their heading
-  // line (while Waiting on you has the focus), then the card leaves blocks out.
-  const h = Math.floor(opts.height);
-  const compact = ["", working[0], fit(heading("Recent", state.fires.length ? plural(state.fires.length, "rule fire") : "", opts.section === "recent", paint), width)];
+  // A short screen: the card first. Working, Recent and Your rules shrink to
+  // their heading line (while Waiting on you has the focus), then the card
+  // leaves blocks out.
+  const compact = ["", working[0], recentHeading(state, opts, paint), rulesShort[0]];
   const shrink = (opts.section ?? "waiting") === "waiting" && state.waitingOnYou.questions.length > 0;
+  // The lines one Recent row takes, when there is one.
+  const need = state.fires.length ? (width < RECENT_ONE_LINE ? 2 : 1) : 0;
   for (let level = 0; level < CARD_LEVELS; level++) {
     const waiting = waitingSection(state, opts, paint, level);
-    const room = h - lines.length - 1 - waiting.length - 1 - working.length - 2;
+    // Lines left for Recent's rows, with the full rules summary below, else its heading alone.
+    const base = h - lines.length - 1 - waiting.length - 1 - working.length - 2 - 1;
+    let rules = rulesFull;
+    let room = base - rules.length;
+    if (room < need) {
+      rules = rulesShort;
+      room = base - rules.length;
+    }
     const last = level === CARD_LEVELS - 1;
-    if ((room >= Math.min(1, state.fires.length) && (level === 0 || !shrink)) || (!shrink && last)) {
-      lines.push("", ...waiting, "", ...working, "", ...recentSection(state, opts, paint, Math.max(1, room)));
+    if ((room >= need && (level === 0 || !shrink)) || (!shrink && last)) {
+      lines.push("", ...waiting, "", ...working, "", ...recentSection(state, opts, paint, Math.max(1, room)), "", ...rules);
       return cut(lines, h, width, paint);
     }
     if (shrink && (lines.length + 1 + waiting.length + compact.length <= h || last)) {
-      lines.push("", ...waiting, ...compact);
+      // Still a line short at the tightest card: the rules heading goes before the card is cut.
+      const tail = lines.length + 1 + waiting.length + compact.length > h ? compact.slice(0, -1) : compact;
+      lines.push("", ...waiting, ...tail);
       return cut(lines, h, width, paint);
     }
   }

@@ -22,7 +22,7 @@ const PKG_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const press = (ui: PaneUi, ...keys: (string | PaneKey)[]) =>
   keys.reduce<{ ui: PaneUi; intent?: unknown }>((r, k) => reduceKey(r.ui, typeof k === "string" ? { name: k } : k), { ui });
 
-const paneKeysUi = () => withRows(initialUi(), { waiting: 2, working: 3, recent: 0 });
+const paneKeysUi = () => withRows(initialUi(), { waiting: 2, working: 3, recent: 0, rules: 4 });
 
 test("j/k and the arrows move the selection and stop at both ends", () => {
   const ui = paneKeysUi();
@@ -38,16 +38,22 @@ test("j/k and the arrows move the selection and stop at both ends", () => {
 
   // A reload that leaves fewer rows pulls the selection back in.
   const deep = press(working, "j", "j").ui;
-  assert.equal(withRows(deep, { waiting: 2, working: 1, recent: 0 }).selected, 0);
+  assert.equal(withRows(deep, { waiting: 2, working: 1, recent: 0, rules: 4 }).selected, 0);
 });
 
-test("tab and shift-tab switch section, wrapping, and start at the first row", () => {
+test("tab and shift-tab cycle the four sections, wrapping, and start at the first row", () => {
   const ui = press(paneKeysUi(), "j").ui;
   assert.equal(ui.selected, 1);
   const next = press(ui, "tab").ui;
   assert.deepEqual([next.section, next.selected], ["working", 0]);
-  assert.equal(press(ui, "tab", "tab", "tab").ui.section, "waiting", "tab wraps");
-  assert.equal(press(ui, { name: "tab", shift: true }).ui.section, "recent", "shift-tab goes back, wrapping");
+  assert.deepEqual(
+    ["tab", "tab", "tab", "tab"].map((_, i) => press(ui, ...Array(i + 1).fill("tab")).ui.section),
+    ["working", "recent", "rules", "waiting"],
+    "tab goes through all four, then wraps"
+  );
+  assert.equal(press(ui, { name: "tab", shift: true }).ui.section, "rules", "shift-tab goes back, wrapping");
+  const rules = press(ui, { name: "tab", shift: true }).ui;
+  assert.equal(press(rules, "j", "j", "j", "j", "j").ui.selected, 3, "j moves over the 4 rules and stops at the last");
   assert.equal(press(ui, "i").ui.expanded, true, "i expands the row");
   assert.equal(press(ui, "i", "i").ui.expanded, false, "and again collapses it");
   assert.equal(press(ui, "return").ui.expanded, false, "enter no longer does: it answers a card in words");

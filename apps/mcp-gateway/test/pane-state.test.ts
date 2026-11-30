@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { Gateway } from "../src/gateway.js";
+import { renderPane } from "../src/pane/render.js";
 import { findCanvasCode, loadPaneState } from "../src/pane/state.js";
 import { firesPath, writeQuestions, type DecisionQuestion } from "../src/vcs.js";
 
@@ -149,4 +150,73 @@ test("a .mcp.json two directories above cwd supplies the code", async () => {
   assert.equal(bare.code, null);
   assert.equal(bare.offline, false);
   assert.equal(bare.waitingOnYou.questions.length, 1);
+});
+
+/** A rules file with two deny rules, one allow rule and one retired rule, and fires for them. */
+function paneStateRulesEnv() {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tandem-pane-rules-")));
+  const env = { TANDEM_DECISIONS: path.join(root, "decisions.json") };
+  const rule = (id: string, verdict: string, say: string, scope: object | undefined, match: object, at: string) => ({
+    id,
+    say,
+    verdict,
+    ...(scope ? { scope } : {}),
+    match,
+    example: "x",
+    provenance: { by: "owner", at, ticket: "TDM-9" },
+  });
+  fs.writeFileSync(
+    env.TANDEM_DECISIONS,
+    JSON.stringify({
+      rules: [
+        rule("allow-resend", "allow", "Allow the dependency resend in notes-31.", { repos: ["/work/notes-31"] }, { deps: ["resend"] }, "2026-11-29T10:00:00Z"),
+        rule("factory-sdk", "deny", "Use the Factory SDK, not the Claude API.", undefined, { deps: ["@anthropic-ai/sdk"] }, "2026-11-20T10:00:00Z"),
+        rule("deny-token", "deny", "Do not add the env var AWS_SESSION_TOKEN in notes-23.", { repos: ["/work/notes-23"], paths: [".env.example"] }, { env: ["AWS_SESSION_TOKEN"] }, "2026-11-28T10:00:00Z"),
+      ],
+      retired: [{ ...rule("allow-key", "allow", "Allow the env var AWS_SECRET_ACCESS_KEY in notes-23.", { repos: ["/work/notes-23"] }, { env: ["X"] }, "2026-11-27T10:00:00Z"), retiredAt: "2026-11-28" }],
+    })
+  );
+  const fire = (s: number, ruleId: string, verdict: string, n: number) =>
+    JSON.stringify({ at: `2026-11-29T00:00:${String(s).padStart(2, "0")}Z`, ruleId, verdict, repo: "/work/notes-23", taskId: `t-${n}`, ticketId: `TDM-${n}` });
+  // The factory-sdk fires are the oldest: past the newest 20 the pane carries, and still counted.
+  const lines = [fire(0, "factory-sdk", "deny", 3), fire(1, "factory-sdk", "deny", 4)];
+  for (let i = 0; i < 22; i++) lines.push(fire(2 + i, "deny-token", "deny", 5));
+  lines.push(fire(30, "allow-resend", "allow", 31));
+  fs.writeFileSync(firesPath(env), `${lines.join("\n")}\n`);
+  return { root, env };
+}
+
+test("the rules: each one's sentence, scope words and hits from every fire, deny first and newest first, retired kept apart", async () => {
+  const { root, env } = paneStateRulesEnv();
+  const state = await loadPaneState({ gateway: new Gateway({ apiUrl: "http://api.test" }), env, cwd: root });
+  assert.equal(state.fires.length, 20, "the fires shown are still the newest 20");
+  const rules = state.rules.active;
+  assert.deepEqual(rules.map((r) => r.id), ["deny-token", "factory-sdk", "allow-resend"], "deny before allow; the newer deny first");
+  assert.deepEqual(
+    rules.map((r) => [r.say, r.scope, r.hits]),
+    [
+      ["Do not add the env var AWS_SESSION_TOKEN in notes-23.", ".env.example in notes-23", 22],
+      ["Use the Factory SDK, not the Claude API.", undefined, 2],
+      ["Allow the dependency resend in notes-31.", "notes-31", 1],
+    ]
+  );
+  assert.deepEqual(rules[1].matches, ["adding @anthropic-ai/sdk to a manifest"]);
+  assert.equal(rules[1].lastFire?.ticketId, "TDM-4", "the newest fire, though it is older than the newest 20");
+  assert.deepEqual(state.rules.retired, [{ id: "allow-key", verdict: "allow", say: "Allow the env var AWS_SECRET_ACCESS_KEY in notes-23.", scope: "notes-23", retiredAt: "2026-11-28" }]);
+  assert.deepEqual(state.problems, []);
+});
+
+test("a malformed rules file is a problem naming the bad rule, is never rewritten, and the pane still draws", async () => {
+  const { root, env } = paneStateRulesEnv();
+  const bad = JSON.stringify({ rules: [{ id: "broken-rule", say: "Hm.", verdict: "maybe", match: { deps: ["x"] }, example: "x" }] });
+  fs.writeFileSync(env.TANDEM_DECISIONS, bad);
+  const state = await loadPaneState({ gateway: new Gateway({ apiUrl: "http://api.test" }), env, cwd: root });
+  assert.equal(state.problems.length, 1);
+  assert.match(state.problems[0], /rule "broken-rule": "verdict" must be deny, ask or allow.*Every landing is refused until the rules file is fixed/);
+  assert.deepEqual(state.rules.active, []);
+  assert.ok(state.rules.error);
+  assert.equal(fs.readFileSync(env.TANDEM_DECISIONS, "utf8"), bad, "the file is left exactly as it was");
+  const screen = renderPane(state, { width: 60, section: "rules" }).join("\n");
+  assert.match(screen.slice(0, screen.indexOf("Waiting on you")), /\n! [^]*rule "broken-rule"/, "the problem at the top, wrapped, the bad rule named");
+  assert.match(screen.replace(/\n +/g, " "), /Your rules {2}cannot be read The rules file cannot be read, so every landing is refused until it is fixed/);
 });
