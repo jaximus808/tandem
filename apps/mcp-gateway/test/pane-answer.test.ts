@@ -76,14 +76,34 @@ test("y on a two-line card writes two allow rules through answerQuestion, and th
   const { rules } = loadRules(env);
   assert.deepEqual(rules.map((r) => r.id), out.ruleIds);
   assert.deepEqual(rules.map((r) => r.verdict), ["allow", "allow"]);
-  assert.equal(describeOutcome(out), "Allowed AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN in notes-23. u undoes it.");
+  assert.equal(
+    describeOutcome(out),
+    'Allowed in notes-23 only: "Allow the env var AWS_SECRET_ACCESS_KEY in notes-23."\n' +
+      'Allowed in notes-23 only: "Allow the env var AWS_SESSION_TOKEN in notes-23." u undoes both.'
+  );
 
   const state = await load();
   const next = withState(after, state);
   const screen = renderPane(state, { width: 100, card: next.card, color: false }).join("\n");
-  assert.match(screen, /1 of 1 +TDM-5 +notes-21/);
+  assert.match(screen, /DECISION 1 of 1 +TDM-5 Pro plan checkout\n {2}│ in notes-21/);
   assert.match(screen, /STRIPE_SECRET_KEY/);
   assert.ok(!screen.includes("AWS_"), "the answered card is gone");
+});
+
+test("the sentences under ALLOW on the card are the ones y saves to the rules file and the footer then shows", async () => {
+  const { env, load } = paneCardsEnv();
+  const state = await load();
+  const lines = renderPane(state, { width: 100, color: false, rules: loadRules(env).rules });
+  const from = lines.findIndex((l) => /│ y {2}ALLOW$/.test(l));
+  const to = lines.findIndex((l, i) => i > from && /^ {2}│$/.test(l));
+  const onCard = lines.slice(from, to).flatMap((l) => l.match(/"[^"]+"/g) ?? []);
+  assert.equal(onCard.length, 2, lines.slice(from, to).join("\n"));
+
+  const { intent } = press(withState(initialUi(), state), "y");
+  assert.ok(intent?.type === "answer");
+  const out = applyAnswer(intent.ids, intent.answer, { check: ok, env });
+  assert.deepEqual(loadRules(env).rules.map((r) => `"${r.say}"`), onCard, "the rules file holds what the card said");
+  for (const said of onCard) assert.ok(describeOutcome(out).includes(said), `the footer quotes ${said}`);
 });
 
 test("n writes deny rules; a number key first answers that one line alone", async () => {
@@ -95,7 +115,7 @@ test("n writes deny rules; a number key first answers that one line alone", asyn
   assert.ok(one.intent?.type === "answer");
   const out = applyAnswer(one.intent.ids, one.intent.answer, { check: ok, env });
   assert.deepEqual(loadRules(env).rules.map((r) => [r.verdict, r.match.env]), [["deny", ["AWS_SESSION_TOKEN"]]]);
-  assert.equal(describeOutcome(out), "Denied AWS_SESSION_TOKEN in notes-23. u undoes it.");
+  assert.equal(describeOutcome(out), 'Denied in notes-23 only: "Do not add the env var AWS_SESSION_TOKEN in notes-23." u undoes it.');
 
   const left = withState(one.ui, await load());
   assert.deepEqual(left.cards[left.card].ids, ["q-cards001"], "the card stays, with the other line");
@@ -188,7 +208,7 @@ test("Enter and 'no, we send mail through Resend' writes a deny rule whose say i
   const out = applyAnswer(typed.intent.ids, typed.intent.answer, { check: ok, env, by: "owner" });
   const [rule] = loadRules(env).rules;
   assert.deepEqual([rule.id, rule.verdict, rule.say, rule.match.env], ["deny-aws-session-token", "deny", "no, we send mail through Resend", ["AWS_SESSION_TOKEN"]]);
-  assert.equal(describeOutcome(out), `Denied AWS_SESSION_TOKEN in notes-23: "no, we send mail through Resend". u undoes it.`);
+  assert.equal(describeOutcome(out), 'Denied in notes-23 only: "no, we send mail through Resend" u undoes it.');
 
   assert.deepEqual(press(typed.ui, "u").intent, { type: "undo" });
   undoAnswer(out, { check: ok, env });

@@ -18,12 +18,19 @@ From the top:
 | Header | `Tandem`, the canvas name and code, or `no canvas for this folder`. |
 | `OFFLINE` banner | Only when a canvas code was found but the board could not be read. It says why, then `Showing local questions and rule fires only.` The pane keeps polling until the server is back. |
 | Problems | One `!` line per local file that could not be read (a malformed questions file, a `.mcp.json` that is not JSON). |
-| Waiting on you | Your open decision questions as cards, then the proposed epics and the proposed tickets outside a proposed epic, one row each (8 tickets at most, then `and N more`). |
+| Waiting on you | Your open decision questions as cards (below), then the proposed epics and the proposed tickets outside a proposed epic, one row each (8 tickets at most, then `and N more`). |
 | Working | Every claimed ticket: ref, holder, minutes held, title and the newest progress line. A claim past its lease with no heartbeat is marked `stalled`. |
 | Recent | The newest rule fires (20 at most), newest first: age, verdict, rule, ticket, repo. |
 
 When there is nothing at all it says `Nothing waiting on you, nothing in
 flight.` and what it is watching.
+
+When the screen is too short for everything and a question card is on it, the
+card comes first: Working and Recent shrink to their heading line with counts
+(while Waiting on you has the focus), then the card leaves out blocks, in this
+order: your rules near this, what the repo already has, the reason down to its
+first sentence, the reason, the blank lines between blocks, the navigation
+line. The heading, what is new and the choices always stay.
 
 The board is read every 2 seconds (`--interval`) through the same computation
 as the `board_status` tool. The questions and rule fires are local files
@@ -53,7 +60,7 @@ command it runs has a short timeout (1 second in all for tmux, 1.5 for Ghostty).
 |---|---|
 | `--code CODE` | The canvas code. Default: the one in the nearest `.mcp.json`. |
 | `--interval SECONDS` | Seconds between reloads. Default 2, at least 0.5. |
-| `--once` | Print one plain snapshot and exit. Works without a terminal. |
+| `--once` | Print one plain snapshot and exit. Works without a terminal. It has every block of the card but no key hints, since no key works there. |
 | `--line` | Print one summary line and exit, for a status bar. |
 | `--quiet` | No bell and no desktop notification. New things are still marked. |
 | `--open` | Open the pane beside this terminal, then exit. `--code`, `--quiet` and `--interval` carry over. Not with `--once` or `--line`. |
@@ -112,17 +119,85 @@ Approve (after `A`):
 ## Answering a question
 
 Questions are grouped into cards, one ticket per card, in the order each ticket
-first asked. A card shows `n of m`, the ticket and repo, what the ticket wants
-in plain words (for example `Pro plan checkout wants a new secret.`), each thing
-by name with its file and line, the first sentence of the agent's reason, and
-the keys.
+first asked. A card is built downward in blocks, each with an upper-case label:
+
+```text
+  ┌ DECISION 1 of 1  TDM-31 Welcome email
+  │ in notes-31 · asked 4m ago
+  │
+  │ WHAT IS NEW  2 things
+  │   1  package  resend          package.json:11
+  │               + "resend": "^4.0.0",
+  │   2  secret   RESEND_API_KEY  .env.example:3
+  │               + RESEND_API_KEY=
+  │
+  │ THE AGENT'S REASON
+  │   Sends the welcome email through Resend, the simplest hosted mail API.
+  │
+  │ ALREADY IN THIS REPO
+  │   packages (3): express, zod, better-sqlite3
+  │   secrets: none yet
+  │
+  │ y  ALLOW
+  │   Saves 2 rules:
+  │     "Allow the dependency resend in notes-31."
+  │     "Allow the env var RESEND_API_KEY in notes-31."
+  │   Applies in notes-31 only, for every agent and every later ticket.
+  │   Matches adding resend to a manifest or importing it; the env var
+  │   RESEND_API_KEY in any added line.
+  │   This ticket lands on its next try.
+  │
+  │ n  DENY
+  │   Saves 2 rules:
+  │     "Do not add the dependency resend in notes-31."
+  │     "Do not add the env var RESEND_API_KEY in notes-31."
+  │   Applies in notes-31 only, for every agent and every later ticket.
+  │   This ticket is refused until the agent takes resend and
+  │   RESEND_API_KEY out, and the agent is shown these sentences.
+  │
+  │ enter  YOUR WORDS
+  │   What you type becomes the rule's sentence, word for word.
+  │
+  └ 1-2 pick one line · i details · u undo
+```
+
+| Block | What is in it |
+|---|---|
+| Heading | `DECISION n of m`, the ticket and its title, the repo, and how long ago it asked. |
+| What is new | Each thing: its number (on a card with several), a kind word (package, secret, service or datastore, host, path, line), its name and `file:line`, and under it the line the diff added, as a `+` line. When a file does not fit beside its name it goes under it. A question one of your ask rules raised shows that rule's sentence. |
+| The agent's reason | The whole reason the agent gave. One the landing cut mid-word ends at its last whole word with `…`. |
+| Already in this repo | What the repo already has of each kind on the card, or `none yet`. |
+| Your rules near this | Your rules that name the same thing in any repo: verdict, where it applies, sentence. 4 at most. Only when there are some. |
+| Allow, Deny | The rule each answer would save, in quotes, where it applies, and what happens to this ticket. Allow also says what the rule matches. |
+| Your words | What Enter does. |
+| Last line | The navigation keys. |
+
+The rules under Allow and Deny are worked out by the same function that writes
+them (`ruleForAnswer`, before anything is written), so the sentence on the card
+is the sentence that is saved. When a rule you already have outranks any rule an
+answer can write, the card says so for that thing instead of promising an
+outcome. With a line picked (a number key), Allow and Deny speak of that thing
+only, and say which others still wait. Where the terminal check refuses (see
+Limits), the choices are replaced by `Answering is off here:` with the reason.
+
+Colours: the name of each new thing is bold bright yellow, the repo is blue,
+Allow is green and Deny red, added lines are green, and file paths and labels
+are dim. With colour off (`NO_COLOR`, or a snapshot) the labels are still told
+apart by being upper case.
 
 `y` or `n` answers every line on the card at once. Press a number first to
 answer one line alone. Each answer is written as a rule through the same code
-as `tandem-mcp decisions answer`, so it is asked once. The footer says what was
-written (`Allowed STRIPE_SECRET_KEY in notes-21.`) or why nothing was. Where
-the terminal check refuses (see Limits), the answer keys do nothing and the
-card says `answering off:` with the reason.
+as `tandem-mcp decisions answer`, so it is asked once. The footer then shows
+each rule saved, one line each, with where it applies and its sentence in
+quotes, as the rules file holds it:
+
+```text
+Allowed in notes-31 only: "Allow the dependency resend in notes-31."
+Allowed in notes-31 only: "Allow the env var RESEND_API_KEY in notes-31." u undoes both.
+```
+
+Six footer lines at most; past that the last one counts the rest. If nothing
+was written, the footer says why.
 
 Enter opens a prompt for an answer in your own words. What you type becomes the
 rule's sentence, exactly as typed on one line: it is what an agent reads when

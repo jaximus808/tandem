@@ -5,14 +5,17 @@
  * at the clock: "now" comes from the options (default: when the state was read).
  * The live screen draws what this returns.
  *
- * Every line fits `width` in visible columns. A long line is cut with an
- * ellipsis, never wrapped, so the terminal never wraps one either. With `color`
- * on, the escape sequences do not count toward the width.
+ * Every line fits `width` in visible columns, so the terminal never wraps one.
+ * The question card wraps its text over more lines itself; anything else that
+ * is too long is cut with an ellipsis. With `color` on, the escape sequences
+ * do not count toward the width.
  */
 import path from "node:path";
 
+import type { Rule } from "../decisions.js";
 import type { DecisionQuestion, RuleFire } from "../vcs.js";
 import type { PaneMarks } from "./alert.js";
+import { matchWords, previewAnswer, ruleScope, rulesNear, type AnswerPreview } from "./answer.js";
 import { fireKey, type PaneState, type PaneWorkingRow } from "./state.js";
 
 /** The pane's sections, top to bottom: what `section` can focus. */
@@ -43,6 +46,12 @@ export type RenderOptions = {
   fresh?: PaneMarks;
   /** What relative times are measured from. Default: the state's `readAt`. */
   now?: Date | number | string;
+  /** The owner's rules, for the question card (CardOptions.rules). Absent: none. */
+  rules?: Rule[];
+  /** Why the rules file cannot be read (CardOptions.rulesError). */
+  rulesError?: string;
+  /** Key hints. False for a snapshot (`--once`): no key works there. Default true. */
+  keys?: boolean;
 };
 
 // ── width and color ─────────────────────────────────────────────────────────
@@ -61,6 +70,12 @@ const STYLE = {
   yellow: "33",
   magenta: "35",
   cyan: "36",
+  /** The name of each new thing on a card: the one bold, bright colour there. */
+  name: "1;93",
+  /** A repo, everywhere a card names one. */
+  repo: "94",
+  allow: "1;32",
+  deny: "1;31",
 } as const;
 type Style = keyof typeof STYLE;
 
@@ -251,8 +266,6 @@ const KIND_WORDS: Record<string, [string, string]> = {
   datastore: ["a new datastore or service", "new datastores or services"],
 };
 const kindWords = (kind: string): [string, string] => KIND_WORDS[kind] ?? [`a new ${clean(kind)}`, `new ${clean(kind)} findings`];
-/** The short label a thing gets on a card that holds more than one kind. */
-const KIND_LABEL: Record<string, string> = { env: "secret", dependency: "dependency", datastore: "datastore" };
 
 const listJoin = (parts: string[]) =>
   parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
@@ -306,88 +319,261 @@ export type CardOptions = {
   card?: number;
   /** Index of the one line the answer keys act on; absent: every line on the card. */
   picked?: number;
-  /** Why the answer keys do nothing in this process; the key line says it. */
+  /** Why the answer keys do nothing in this process; the choices say it instead. */
   answerBlocked?: string;
   color?: boolean;
   /** Tickets whose card holds a question the owner has not had on screen yet. */
   fresh?: string[];
+  /**
+   * The owner's rules, as the rules file holds them: what the choices preview
+   * their rules against (an existing rule can outrank an answer) and what
+   * "Your rules near this" lists. Absent: none.
+   */
+  rules?: Rule[];
+  /** Why the rules file cannot be read: then no answer can be saved, and the choices say so. */
+  rulesError?: string;
+  /** Key letters and the navigation line. False for a snapshot (`--once`), where no key works. Default true. */
+  keys?: boolean;
+  /** How much the card leaves out to fit a short screen: 0 (nothing) to CARD_LEVELS - 1. */
+  level?: number;
+  /** What "asked 4m ago" is measured from (ms). Absent: no age. */
+  now?: number;
 };
 
-/** The keys that act on the card, one entry each. */
-function cardKeys(card: QuestionCard, cards: number, opts: CardOptions, paint: Paint): string[] {
-  const key = (k: string, what: string) => `${paint("bold", k)} ${paint("dim", what)}`;
-  const flip = cards > 1 ? [key("←/→", "flip")] : [];
-  if (opts.answerBlocked) return [paint("yellow", `answering off: ${clean(opts.answerBlocked)}`), ...flip];
-  const n = card.questions.length;
-  const picked = opts.picked !== undefined ? card.questions[opts.picked] : undefined;
-  // Enter opens the prompt for an answer in the owner's own words, on the same lines y and n act on.
-  const words = key("enter", "answer in words");
-  const keys = picked
-    ? [key("y", `allow ${clean(picked.about.name)}`), key("n", "deny it"), words, key("esc", n === 2 ? "back to both" : `back to all ${n}`)]
-    : n === 1
-      ? [key("y", "allow"), key("n", "deny"), words]
-      : [key("y", n === 2 ? "allow both" : `allow all ${n}`), key("n", n === 2 ? "deny both" : `deny all ${n}`), words, key(`1-${Math.min(9, n)}`, "pick one")];
-  return [...keys, ...flip];
+/**
+ * The card's levels of detail, fullest first. A short screen takes the first
+ * that fits: the rules near this go first, then what the repo already has,
+ * then the reason shrinks to its first sentence and goes, then the blank lines
+ * between blocks, then the navigation line. The heading, what is new and the
+ * choices always stay.
+ */
+export const CARD_LEVELS = 7;
+
+/** The plain kind word a thing gets on the card, one and many. */
+const KIND_NAME: Record<string, [string, string]> = {
+  dependency: ["package", "packages"],
+  deps: ["package", "packages"],
+  imports: ["import", "imports"],
+  datastore: ["service or datastore", "services or datastores"],
+  hosts: ["host", "hosts"],
+  paths: ["path", "paths"],
+  lines: ["line", "lines"],
+};
+function kindName(q: DecisionQuestion): [string, string] {
+  if (q.about.kind === "env") return q.about.source === "detector" ? ["secret", "secrets"] : ["env var", "env vars"];
+  return KIND_NAME[q.about.kind] ?? [clean(q.about.kind), `${clean(q.about.kind)} findings`];
+}
+
+/** The longest reason the landing keeps: one this long with no sentence end was cut there. */
+const REASON_KEPT = 240;
+
+/** The agent's whole reason; one the landing cut mid-word ends at its last whole word, with an ellipsis. */
+function wholeReason(reason: string | undefined): string {
+  const text = clean(reason);
+  if (text.length < REASON_KEPT || /[.!?)"'`]$/.test(text)) return text;
+  const space = text.lastIndexOf(" ");
+  return `${space > 0 ? text.slice(0, space) : text} ${ELLIPSIS}`;
+}
+
+/** One choice's block, built from the rules `previewAnswer` says the answer would write. */
+function choiceBlock(
+  verdict: "allow" | "deny",
+  targets: DecisionQuestion[],
+  others: DecisionQuestion[],
+  rules: Rule[],
+  wrap: (text: string, indent: number, max?: number, style?: Style) => string[],
+  paint: Paint
+): string[] {
+  const previews = previewAnswer(targets, { verdict }, rules);
+  const saved = previews.filter((p): p is AnswerPreview & { rule: Rule } => !!p.rule);
+  const stuck = previews.filter((p) => !p.rule).map((p) => clean(p.question.about.name));
+  const out: string[] = [];
+  const outranked = (names: string[]) =>
+    `A rule you already have outranks any rule this answer can write for ${listJoin(names)}, so ${names.length === 1 ? "it" : "they"} would still wait. Edit the rules file by hand.`;
+  if (!saved.length) return wrap(outranked(stuck), 2);
+
+  out.push(...wrap(saved.length === 1 ? "Saves this rule:" : `Saves ${saved.length} rules:`, 2));
+  for (const p of saved) out.push(...wrap(`"${clean(p.rule.say)}"`, 4));
+
+  // Where: one line when every rule has the same scope, else each scope with its names.
+  const scopes = new Map<string, string[]>();
+  for (const p of saved) {
+    const s = ruleScope(p.rule) ?? "";
+    scopes.set(s, [...(scopes.get(s) ?? []), clean(p.question.about.name)]);
+  }
+  const where = (s: string) => (s ? `in ${paint("repo", clean(s))} only` : "in every repo");
+  const applies =
+    scopes.size === 1
+      ? where([...scopes.keys()][0])
+      : listJoin([...scopes].map(([s, names]) => `${where(s)} (${listJoin(names)})`));
+  out.push(...wrap(`${paint("dim", "Applies")} ${applies}, for every agent and every later ticket.`, 2));
+
+  const names = saved.map((p) => clean(p.question.about.name));
+  if (verdict === "allow") {
+    out.push(...wrap(`${paint("dim", "Matches")} ${saved.flatMap((p) => matchWords(p.rule.match)).map(clean).join("; ")}.`, 2));
+    if (stuck.length) out.push(...wrap(outranked(stuck), 2));
+    else if (others.length) {
+      const rest = others.map((q) => clean(q.about.name));
+      out.push(...wrap(`${listJoin(rest)} still ${rest.length === 1 ? "waits" : "wait"} on you; this ticket lands once ${rest.length === 1 ? "it is" : "they are"} answered.`, 2));
+    } else out.push(...wrap("This ticket lands on its next try.", 2));
+  } else {
+    out.push(
+      ...wrap(
+        `This ticket is refused until the agent takes ${listJoin(names)} out, and the agent is shown ${saved.length === 1 ? "this sentence" : "these sentences"}.`,
+        2
+      )
+    );
+    if (stuck.length) out.push(...wrap(outranked(stuck), 2));
+  }
+  return out;
 }
 
 /**
- * The card on screen: "n of m" with the repo and ticket, what the ticket wants
- * in plain words, each thing by name with its file and line, the first sentence
- * of the agent's reason, and the keys.
+ * The card on screen, in labelled blocks from the top: the heading (which
+ * decision, the ticket, the repo, how long it has waited), what is new (each
+ * thing by kind, name and file:line, with the line the diff added), the
+ * agent's reason, what the repo already has, the owner's rules near this, and
+ * the choices: for `y` and `n`, the rule that answer would save (from
+ * `previewAnswer`, so from the same `ruleForAnswer` the write calls), where it
+ * applies and what happens to this ticket; for Enter, what a typed answer
+ * does. Last, the navigation keys. `level` leaves blocks out to fit.
  */
 export function renderCard(cards: QuestionCard[], opts: CardOptions): string[] {
   const { width } = opts;
   if (!cards.length) return [];
   const paint = painter(opts.color === true);
+  const keys = opts.keys !== false;
+  const level = clamp(opts.level ?? 0, 0, CARD_LEVELS - 1);
   const at = clamp(opts.card ?? 0, 0, cards.length - 1);
   const card = cards[at];
-  const bar = paint("dim", "│ ");
-  const line = (s: string) => fit(`  ${bar}${s}`, width);
+  const rules = opts.rules ?? [];
   const inner = Math.max(1, width - 4);
-  const lines: string[] = [];
+  /** Text wrapped inside the card at `indent`, never cut short of its end unless past `max` lines. */
+  const wrap = (text: string, indent: number, max = 12, style?: Style) =>
+    wrapWords(text, Math.max(1, inner - indent), max).map((l) => `${" ".repeat(indent)}${style ? paint(style, l) : l}`);
+  const label = (text: string, style: Style = "dim") => paint(style, text);
+  const blocks: string[][] = [];
 
-  // "new" on a card not yet seen; "+n new" for the cards behind it that are.
+  // 1. The heading: which decision, "new" marks, the ticket, the repo and the wait.
   const fresh = new Set(opts.fresh ?? []);
   const behind = cards.filter((c, i) => i !== at && fresh.has(c.taskId)).length;
   const news = [fresh.has(card.taskId) ? paint("magenta", "new") : "", behind ? paint("magenta", `+${behind} new`) : ""].filter(Boolean);
-  lines.push(
-    fit(
-      `  ${paint("dim", "┌ ")}${paint("cyan", `${at + 1} of ${cards.length}`)}  ${news.map((n) => `${n}  `).join("")}${paint("bold", card.ref)}  ${paint("dim", card.repo)}`,
-      width
-    )
-  );
-  for (const w of cardWants(card)) wrapWords(w, inner, 2).forEach((l) => lines.push(line(l)));
+  const asked = card.questions.map((q) => q.askedAt).sort()[0];
+  const age = opts.now !== undefined && asked ? ago(asked, opts.now) : "";
+  blocks.push([
+    `${paint("bold", "DECISION")} ${paint("cyan", `${at + 1} of ${cards.length}`)}  ${news.map((n) => `${n}  `).join("")}${paint("bold", card.ref)}${card.title ? ` ${card.title}` : ""}`,
+    `in ${paint("repo", card.repo)}${age && age !== "?" ? paint("dim", ` · asked ${age}`) : ""}`,
+  ]);
 
+  // 2. What is new: kind, name and file:line in aligned columns, the added line under each.
   const several = card.questions.length > 1;
-  const kinds = new Set(card.questions.map((q) => q.about.kind));
-  const label = (q: DecisionQuestion) => (kinds.size > 1 ? `${KIND_LABEL[q.about.kind] ?? clean(q.about.kind)}  ` : "");
-  const names = card.questions.map((q) => label(q) + clean(q.about.name));
+  const kinds = card.questions.map((q) => kindName(q)[0]);
+  const kindWidth = Math.max(...kinds.map(visibleWidth));
+  const numWidth = several ? String(card.questions.length).length + 2 : 0;
+  const lead = 2 + numWidth; // the mark, then the number
+  const names = card.questions.map((q) => clean(q.about.name));
   // The names are what is being decided: they keep their width, and the file is cut first.
-  const nameWidth = Math.min(Math.max(8, inner - 16), Math.max(...names.map(visibleWidth)));
+  const nameWidth = Math.min(Math.max(8, inner - lead - kindWidth - 2 - 2 - 8), Math.max(...names.map(visibleWidth)));
+  const wheres = card.questions.map((q) => clean(q.about.line ? `${q.about.file}:${q.about.line}` : q.about.file));
+  // When a file:line does not fit beside its name, every file goes on its own line under the name.
+  const below = wheres.some((w) => lead + kindWidth + 2 + nameWidth + 2 + visibleWidth(w) > inner);
+  const what = [label(several ? `WHAT IS NEW  ${card.questions.length} things` : "WHAT IS NEW")];
   card.questions.forEach((q, i) => {
     const mark = opts.picked === i ? paint("cyan", "› ") : "  ";
-    const num = several ? `${paint("bold", String(i + 1))}  ` : "";
-    const where = clean(q.about.line ? `${q.about.file}:${q.about.line}` : q.about.file);
-    lines.push(line(`${mark}${num}${paint("yellow", pad(fit(names[i], nameWidth), nameWidth))}  ${paint("dim", where)}`));
+    const num = several ? pad(paint("bold", String(i + 1)), numWidth) : "";
+    const name = paint("name", below ? fit(names[i], nameWidth) : pad(fit(names[i], nameWidth), nameWidth));
+    what.push(`${mark}${num}${pad(kinds[i], kindWidth)}  ${name}${below ? "" : `  ${paint("dim", wheres[i])}`}`);
+    if (below) what.push(...wrap(wheres[i], lead + kindWidth + 2, 2, "dim"));
+    const added = clean(q.about.text);
+    if (added) what.push(...wrap(`+ ${added}`, lead + kindWidth + 2, 2, "green"));
+    const say = clean(q.about.say);
+    if (say) what.push(...wrap(`${paint("dim", "asked by your rule")} "${say}"`, lead + kindWidth + 2, 3));
   });
+  blocks.push(what);
 
-  const reason = firstSentence(card.questions.find((q) => clean(q.reason))?.reason);
-  if (reason) {
-    const LABEL = "Agent said  ";
-    wrapWords(reason, Math.max(1, inner - LABEL.length), 3).forEach((l, j) =>
-      lines.push(line(`${j === 0 ? paint("dim", LABEL) : " ".repeat(LABEL.length)}${l}`))
-    );
+  // 3. The agent's reason: all of it, or its first sentence on a short screen.
+  const rawReason = card.questions.find((q) => clean(q.reason))?.reason;
+  if (rawReason && level < 4) {
+    const reason = level < 3 ? wholeReason(rawReason) : firstSentence(rawReason);
+    blocks.push([label("THE AGENT'S REASON"), ...wrap(reason, 2, level < 3 ? 10 : 3)]);
   }
-  // The keys close the card, laid over as many lines as the width needs: a key is never cut off.
-  const sep = paint("dim", " · ");
-  const rows: string[] = [];
-  for (const k of cardKeys(card, cards.length, opts, paint)) {
-    const last = rows.length - 1;
-    if (last >= 0 && 4 + visibleWidth(rows[last] + sep + k) <= width) rows[last] += sep + k;
-    else rows.push(k);
+
+  // 4. What the repo already has of each kind on the card.
+  if (level < 2) {
+    const has = new Map<string, Set<string>>();
+    for (const q of card.questions) {
+      if (!q.has) continue;
+      const kind = kindName(q)[1];
+      const set = has.get(kind) ?? new Set<string>();
+      for (const h of q.has) set.add(clean(h));
+      has.set(kind, set);
+    }
+    if (has.size) {
+      const lines = [label("ALREADY IN THIS REPO")];
+      for (const [kind, set] of has) {
+        const list = [...set].filter(Boolean);
+        lines.push(...wrap(list.length ? `${kind} (${list.length}): ${list.join(", ")}` : `${kind}: none yet`, 2, 2));
+      }
+      blocks.push(lines);
+    }
   }
-  rows.forEach((r, i) => lines.push(fit(`  ${paint("dim", i === rows.length - 1 ? "└ " : "│ ")}${r}`, width)));
-  return lines;
+
+  // 5. The owner's rules that name the same things, in any repo.
+  if (level < 1) {
+    const near: Rule[] = [];
+    for (const q of card.questions) for (const r of rulesNear(q, rules)) if (!near.includes(r)) near.push(r);
+    if (near.length) {
+      const RULES_SHOWN = 4;
+      const style = (v: string): Style => (v === "deny" ? "red" : v === "allow" ? "green" : "yellow");
+      const lines = [label("YOUR RULES NEAR THIS")];
+      for (const r of near.slice(0, RULES_SHOWN)) {
+        const s = ruleScope(r);
+        lines.push(...wrap(`${paint(style(r.verdict), r.verdict)} ${s ? `in ${paint("repo", clean(s))}` : "in every repo"}: "${clean(r.say)}"`, 2, 2));
+      }
+      if (near.length > RULES_SHOWN) lines.push(`  ${paint("dim", `and ${near.length - RULES_SHOWN} more`)}`);
+      blocks.push(lines);
+    }
+  }
+
+  // 6. The choices, each its own block.
+  const picked = opts.picked !== undefined ? card.questions[opts.picked] : undefined;
+  const targets = picked ? [picked] : card.questions;
+  const others = picked ? card.questions.filter((q) => q !== picked) : [];
+  const key = (k: string) => (keys ? `${paint("bold", k)}  ` : "");
+  const only = picked ? paint("dim", `  ${clean(picked.about.name)} only`) : "";
+  if (opts.answerBlocked && keys) {
+    blocks.push(wrap(`Answering is off here: ${clean(opts.answerBlocked)}. Answer from your own terminal.`, 0, 3, "yellow"));
+  } else if (opts.rulesError) {
+    blocks.push(wrap(`No answer can be saved: the rules file cannot be read. ${clean(opts.rulesError)}`, 0, 4, "yellow"));
+  } else {
+    blocks.push([`${key("y")}${label("ALLOW", "allow")}${only}`, ...choiceBlock("allow", targets, others, rules, wrap, paint)]);
+    blocks.push([`${key("n")}${label("DENY", "deny")}${only}`, ...choiceBlock("deny", targets, others, rules, wrap, paint)]);
+    blocks.push([`${key("enter")}${label("YOUR WORDS", "bold")}`, ...wrap("What you type becomes the rule's sentence, word for word.", 2)]);
+  }
+
+  // 7. Navigation, on the card's last line.
+  const body = blocks.flatMap((b, i) => (i > 0 && level < 5 ? ["", ...b] : b));
+  if (!keys) body.push(...(level < 5 ? [""] : []), paint("dim", "Answer it in the live pane: tandem-mcp pane"));
+  else if (level < 6) {
+    const nav = (k: string, what: string) => `${paint("bold", k)} ${paint("dim", what)}`;
+    const n = card.questions.length;
+    const parts = [
+      cards.length > 1 ? nav("←/→", "next decision") : "",
+      opts.answerBlocked ? "" : picked ? nav("esc", n === 2 ? "back to both" : `back to all ${n}`) : several ? nav(`1-${Math.min(9, n)}`, "pick one line") : "",
+      nav("i", "details"),
+      opts.answerBlocked ? "" : nav("u", "undo"),
+    ].filter(Boolean);
+    // As many lines as the width needs: a key is never cut off.
+    const sep = paint("dim", " · ");
+    const rows: string[] = [];
+    for (const p of parts) {
+      const last = rows.length - 1;
+      if (last >= 0 && visibleWidth(rows[last] + sep + p) <= inner) rows[last] += sep + p;
+      else rows.push(p);
+    }
+    body.push(...(level < 5 ? [""] : []), ...rows);
+  }
+  return body.map((l, i) => fit(`  ${paint("dim", i === 0 ? "┌ " : i === body.length - 1 ? "└ " : "│ ")}${l}`.trimEnd(), width));
 }
 
 function heading(title: string, detail: string, focused: boolean, paint: Paint): string {
@@ -404,14 +590,15 @@ function rowMark(selected: boolean, paint: Paint): string {
  * from the pane; else "Approve on the board.", with the reason when the
  * terminal check is what refuses.
  */
-function approveHint(rows: ApprovalRow[], blocked: string | undefined, paint: Paint): string {
+function approveHint(rows: ApprovalRow[], blocked: string | undefined, keys: boolean, paint: Paint): string {
   const approvable = rows.some((r) => r.kind !== "count");
+  if (!keys) return paint("dim", "Approve on the board.");
   if (approvable && blocked) return paint("dim", `Approve on the board. Approving here is off: ${clean(blocked)}.`);
   if (!approvable) return paint("dim", "Approve on the board.");
   return `${paint("bold", "A")} ${paint("dim", "approves the selected one, after a y · or approve on the board")}`;
 }
 
-function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint): string[] {
+function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint, level = 0): string[] {
   const { width } = opts;
   const focused = (opts.section ?? "waiting") === "waiting";
   const { questions, proposedEpics } = state.waitingOnYou;
@@ -428,7 +615,22 @@ function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint): st
     lines.push(fit(`  ${paint("dim", "Nothing.")}`, width));
     return lines;
   }
-  lines.push(...renderCard(cards, { width, card: opts.card, picked: opts.picked, answerBlocked: opts.answerBlocked, color: opts.color, fresh: opts.fresh?.cards }));
+  const now = toMs(opts.now ?? state.readAt);
+  lines.push(
+    ...renderCard(cards, {
+      width,
+      card: opts.card,
+      picked: opts.picked,
+      answerBlocked: opts.answerBlocked,
+      color: opts.color,
+      fresh: opts.fresh?.cards,
+      rules: opts.rules,
+      rulesError: opts.rulesError,
+      keys: opts.keys,
+      level,
+      ...(Number.isFinite(now) ? { now } : {}),
+    })
+  );
   // The approval rows below the card are what j/k select in this section.
   const rows = approvalRows(state);
   const selected = focused ? clamp(opts.selected ?? 0, 0, Math.max(0, rows.length - 1)) : -1;
@@ -444,7 +646,7 @@ function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint): st
   });
   const hidden = (state.waitingOnYou.proposedTickets?.length ?? 0) - PANE_TICKETS_SHOWN;
   if (hidden > 0) lines.push(fit(`  ${paint("dim", `and ${hidden} more`)}`, width));
-  if (rows.length) lines.push(fit(`  ${approveHint(rows, opts.answerBlocked, paint)}`, width));
+  if (rows.length) lines.push(fit(`  ${approveHint(rows, opts.answerBlocked, opts.keys !== false, paint)}`, width));
   return lines;
 }
 
@@ -563,11 +765,30 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
     return cut(lines, opts.height, width, paint);
   }
 
-  lines.push("", ...waitingSection(state, opts, paint));
-  lines.push("", ...workingSection(state, opts, paint));
-  const room = opts.height === undefined ? state.fires.length : Math.floor(opts.height) - lines.length - 2;
-  lines.push("", ...recentSection(state, opts, paint, Math.max(1, room)));
-  return cut(lines, opts.height, width, paint);
+  const working = workingSection(state, opts, paint);
+  if (opts.height === undefined) {
+    lines.push("", ...waitingSection(state, opts, paint), "", ...working, "", ...recentSection(state, opts, paint, state.fires.length));
+    return lines;
+  }
+  // A short screen: the card first. Working and Recent shrink to their heading
+  // line (while Waiting on you has the focus), then the card leaves blocks out.
+  const h = Math.floor(opts.height);
+  const compact = ["", working[0], fit(heading("Recent", state.fires.length ? plural(state.fires.length, "rule fire") : "", opts.section === "recent", paint), width)];
+  const shrink = (opts.section ?? "waiting") === "waiting" && state.waitingOnYou.questions.length > 0;
+  for (let level = 0; level < CARD_LEVELS; level++) {
+    const waiting = waitingSection(state, opts, paint, level);
+    const room = h - lines.length - 1 - waiting.length - 1 - working.length - 2;
+    const last = level === CARD_LEVELS - 1;
+    if ((room >= Math.min(1, state.fires.length) && (level === 0 || !shrink)) || (!shrink && last)) {
+      lines.push("", ...waiting, "", ...working, "", ...recentSection(state, opts, paint, Math.max(1, room)));
+      return cut(lines, h, width, paint);
+    }
+    if (shrink && (lines.length + 1 + waiting.length + compact.length <= h || last)) {
+      lines.push("", ...waiting, ...compact);
+      return cut(lines, h, width, paint);
+    }
+  }
+  return cut(lines, h, width, paint);
 }
 
 /** At most `height` lines; the last one says how many were cut. */

@@ -19,9 +19,68 @@
  */
 import path from "node:path";
 
-import { answerQuestion, dropRule, type Answer } from "../decisions-cli.js";
+import { answerQuestion, dropRule, ruleForAnswer, type Answer } from "../decisions-cli.js";
+import { matchRules, settleFinding, type Detector, type Rule, type RuleMatch } from "../decisions.js";
+import type { DecisionQuestion } from "../vcs.js";
 
 type Env = Record<string, string | undefined>;
+
+// ── what an answer would write, before it is written ──
+
+/** One question, and the rule an answer would write for it; no rule: an existing rule outranks any it could write. */
+export type AnswerPreview = { question: DecisionQuestion; rule?: Rule };
+
+/**
+ * The rules `applyAnswer` would write for `questions`, without writing
+ * anything: `ruleForAnswer`, the function `answerQuestion` calls, run in the
+ * same order, each rule added to the ones the next question is checked
+ * against, as the real writes would be. The card's choice lines are built
+ * from this, so what the owner reads is what the key writes.
+ */
+export function previewAnswer(questions: DecisionQuestion[], answer: Answer, rules: Rule[], provenance = { by: "owner", at: "" }): AnswerPreview[] {
+  let known = rules;
+  return questions.map((question) => {
+    const rule = ruleForAnswer(question, answer, known, provenance);
+    if (rule) known = [...known, rule];
+    return { question, rule };
+  });
+}
+
+/** Where a rule applies, for "in <this> only": "notes-31", or "package.json in notes-31"; undefined: every repo. */
+export function ruleScope(rule: Rule): string | undefined {
+  const repos = (rule.scope.repos ?? []).map((r) => path.basename(r) || r);
+  if (!repos.length) return undefined;
+  const paths = rule.scope.paths?.length ? `${listJoin(rule.scope.paths)} in ` : "";
+  return `${paths}${listJoin(repos)}`;
+}
+
+/** What a rule's patterns catch, in plain words, one entry per thing. */
+export function matchWords(match: RuleMatch): string[] {
+  const out: string[] = [];
+  const imports = new Set(match.imports ?? []);
+  for (const d of match.deps ?? []) out.push(imports.delete(d) ? `adding ${d} to a manifest or importing it` : `adding ${d} to a manifest`);
+  for (const i of imports) out.push(`importing ${i}`);
+  for (const e of match.env ?? []) out.push(`the env var ${e} in any added line`);
+  for (const p of match.paths ?? []) out.push(`any change to ${p}`);
+  for (const h of match.hosts ?? []) out.push(`calls to the host ${h}`);
+  for (const l of match.lines ?? []) out.push(`added lines matching ${l}`);
+  return out;
+}
+
+/**
+ * The owner's rules that name the same thing as `q`, in any repo (scope set
+ * aside), the rule that raised the question left out: what he decided about
+ * it before, here or elsewhere.
+ */
+export function rulesNear(q: DecisionQuestion, rules: Rule[]): Rule[] {
+  const { source, kind, name, file, line, text, ruleId } = q.about;
+  return rules.filter((r) => {
+    if (r.id === ruleId) return false;
+    const anywhere = { ...r, scope: {} };
+    if (source === "detector") return settleFinding([anywhere], q.repo, { detector: kind as Detector, name, file, reason: "" }).ruleId === r.id;
+    return matchRules([anywhere], { repo: q.repo, files: [file], added: text !== undefined ? [{ file, line: line ?? 1, text }] : [] }).length > 0;
+  });
+}
 
 /** Why this process may not answer; empty for a human at a terminal. */
 export type AnswerCheck = () => string[];
@@ -37,6 +96,11 @@ export type AnswerWritten = {
   repo: string;
   /** The ticket's title (else its ref), which asks again if the answer is undone. */
   ticket: string;
+  /** The rule's verdict and sentence, as the rules file now holds them. */
+  verdict: Rule["verdict"];
+  say: string;
+  /** Where it applies (ruleScope): "notes-31". */
+  scope?: string;
 };
 
 export type AnswerOutcome = {
@@ -78,6 +142,9 @@ export function applyAnswer(
         name: q.about.name,
         repo: path.basename(q.repo || "") || q.repo,
         ticket: q.ticket?.title || q.ticket?.ticketId || q.ticket?.taskId || q.id,
+        verdict: done.rule.verdict,
+        say: done.rule.say,
+        scope: ruleScope(done.rule),
       });
       out.ruleIds.push(done.rule.id);
       out.closed.push(q.id, ...done.alsoClosed);
@@ -127,7 +194,6 @@ export function answerSentence(text: string): string {
 const oneLine = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\s+/g, " ").trim();
 const listJoin = (parts: string[]) =>
   parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
-const unique = (xs: string[]) => [...new Set(xs)];
 /** The longest stretch of the owner's sentence the footer quotes. */
 const QUOTE_MAX = 120;
 const quote = (s: string) => {
@@ -136,22 +202,22 @@ const quote = (s: string) => {
 };
 
 /**
- * One line for the pane's footer: what was written ("Allowed STRIPE_SECRET_KEY
- * in notes-21."), with the owner's sentence in quotes when he typed one, or why
- * nothing was.
+ * The pane's footer after an answer, one line per rule saved: the verdict,
+ * where it applies and the rule's sentence in quotes, as the rules file holds
+ * it ('Allowed in notes-21 only: "Allow the env var STRIPE_SECRET_KEY in
+ * notes-21."'), the last one saying that `u` undoes it. Or why nothing was
+ * written. Lines are joined with "\n".
  */
 export function describeOutcome(o: AnswerOutcome): string {
   if (o.refused.length) return `Not answered: ${o.refused.join(", and ")}.`;
-  const verb = o.answer.use ? "Denied" : o.answer.verdict === "allow" ? "Allowed" : "Denied";
-  const said = o.answer.say?.trim() ? `: ${quote(o.answer.say)}` : o.answer.use ? `: use ${oneLine(o.answer.use)} instead` : "";
-  const parts: string[] = [];
-  for (const repo of unique(o.written.map((w) => w.repo))) {
-    const names = o.written.filter((w) => w.repo === repo).map((w) => oneLine(w.name));
-    parts.push(`${verb} ${listJoin(names)} in ${oneLine(repo)}${said}.`);
-  }
-  if (o.written.length) parts.push("u undoes it.");
-  for (const f of o.failed) parts.push(`${f.questionId}: ${f.error}`);
-  return parts.join(" ") || "Nothing to answer.";
+  const lines = o.written.map((w) => {
+    const where = w.scope ? ` in ${oneLine(w.scope)} only` : " in every repo";
+    return `${w.verdict === "allow" ? "Allowed" : "Denied"}${where}: ${quote(w.say)}`;
+  });
+  const n = lines.length;
+  if (n) lines[n - 1] += ` ${n === 1 ? "u undoes it." : n === 2 ? "u undoes both." : `u undoes all ${n}.`}`;
+  for (const f of o.failed) lines.push(`${f.questionId}: ${f.error}`);
+  return lines.join("\n") || "Nothing to answer.";
 }
 
 export type UndoOutcome = {

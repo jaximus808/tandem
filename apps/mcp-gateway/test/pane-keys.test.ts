@@ -144,8 +144,10 @@ test("--once, --line and the live screen without a terminal print, quietly, and 
 
   const once = pane("--once");
   assert.equal(once.status, 0, once.stderr);
-  assert.match(once.stdout, /1 of 1 +TDM-3 +shop/, "the question card");
-  assert.match(once.stdout, /Add billing wants a new dependency\./);
+  assert.match(once.stdout, /DECISION 1 of 1 +TDM-3 Add billing\n +│ in shop/, "the question card");
+  assert.match(once.stdout, /│ WHAT IS NEW\n +│ +package +stripe +package\.json/);
+  assert.match(once.stdout, /│ ALLOW\n/, "the outcomes, worded without keys");
+  assert.doesNotMatch(once.stdout, /│ (y|n|enter) {2}|u undo|←\/→|i details/, "no key hints in a snapshot");
   assert.match(once.stdout, /OFFLINE/);
   assert.doesNotMatch(once.stdout, /needs a terminal/);
   assert.ok(!once.stdout.includes("\x1b"), "a plain snapshot");

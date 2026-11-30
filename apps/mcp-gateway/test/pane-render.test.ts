@@ -88,28 +88,28 @@ for (const width of [100, 50]) {
     assert.ok(colored.some((l) => l.length > width), "escapes in color output are present and not counted");
 
     const text = plain.join("\n");
-    assert.match(text, /1 of 2 +TDM-7 +shop/, "n of m, the ticket, the repo's folder name");
-    // A card line that wraps continues on the next "│ " line.
-    assert.match(text.replace(/\n {2}│ +/g, " "), /Add billing wants a new dependency and a new secret\./);
-    assert.match(text, /1 +dependency +stripe +package\.json/);
-    assert.match(text, /2 +secret +STRIPE_SECRET_KEY +\.env\.example:4/);
-    assert.ok(text.includes("Agent said  Wired the checkout"), "the agent's reason");
-    assert.ok(!text.includes("card payments"), "only its first sentence");
+    // A card line that wraps continues on the next "│ " line: read the card as one text.
+    const flat = text.replace(/\n {2}│ +/g, " ");
+    assert.match(text, /DECISION 1 of 2 +TDM-7 Add billing\n {2}│ in shop · asked 1h ago/, "n of m, the ticket, the repo's folder name, the wait");
+    assert.match(text, /1 +package +stripe[\s│]+package\.json/);
+    // Too narrow for a file beside its name: each file goes under its name, never cut.
+    assert.match(text, width > 60 ? /2 +secret +STRIPE_SECRET_KEY +\.env\.example:4/ : /2 +secret +STRIPE_SECRET_KEY\n {2}│ {15}\.env\.example:4/);
+    assert.match(flat, /THE AGENT'S REASON Wired the checkout page to Stripe Checkout\. The ticket asks for card payments/, "the whole reason");
+    assert.match(flat, /ALREADY IN THIS REPO packages: none yet secrets: none yet/);
     assert.ok(!text.includes("POSTMARK_TOKEN"), "the other ticket is not on screen");
-    assert.ok(!/Repo (already )?has/.test(text), "what the repo has is not on the card");
-    const keys = plain.slice(plain.findIndex((l) => l.includes("y allow both")), plain.findIndex((l) => l.startsWith("  └ ")) + 1);
-    assert.match(keys.join(" ").replace(/ +[│└] +/g, " · "), /y allow both · n deny both · enter answer in words · 1-2 pick one · ←\/→ flip$/, "the card ends with its keys, none cut");
+    // At a narrow width the keys go on as many lines as they need; read them as one.
+    const nav = plain.slice(plain.findIndex((l) => l.includes("←/→")), plain.findIndex((l) => l.startsWith("  └ ")) + 1);
+    assert.equal(nav.map((l) => l.slice(4)).join(" · "), "←/→ next decision · 1-2 pick one line · i details · u undo", "the card ends with its navigation keys, none cut");
     const stalledRow = plain.find((l) => l.includes("TDM-12"));
     assert.match(stalledRow ?? "", /stalled/);
     assert.ok(!/stalled/.test(plain.find((l) => l.includes("TDM-11")) ?? ""), "the live claim is not marked");
 
     const second = renderPane(state, { width, card: 1, color: false, now: NOW }).join("\n");
-    assert.match(second, /2 of 2 +TDM-9/);
-    assert.match(second, /Send receipts wants a new secret\./);
-    assert.match(second, /POSTMARK_TOKEN +src\/mail\.ts:12/);
+    assert.match(second, /DECISION 2 of 2 +TDM-9 Send receipts/);
+    assert.match(second, /secret +POSTMARK_TOKEN +src\/mail\.ts:12/);
+    assert.match(second.replace(/\n {2}│ +/g, " "), /secrets \(1\): SENDGRID_KEY/, "what the repo already has of that kind");
     assert.ok(!second.includes("STRIPE_SECRET_KEY") && !second.includes("Wired the checkout"));
-    // At a narrow width the keys go on as many lines as they need; read them as one.
-    assert.match(second.replace(/\n {2}[│└] /g, " · "), /y allow · n deny · enter answer in words · ←\/→ flip/, "one line: no number keys");
+    assert.match(second, /└ ←\/→ next decision · i details · u undo/, "one line: no number keys");
   });
 
   test(`at width ${width}: offline shows the banner and keeps the questions`, () => {
@@ -151,11 +151,117 @@ test("the reason: its first sentence, else cut back to a whole word when the lan
   assert.equal(firstSentence(cut), `${"word ".repeat(47).trimEnd()} …`);
 });
 
-test("a picked line, and a pane where answering is off, say so on the key line", () => {
-  const picked = renderPane(paneRenderState(), { width: 100, picked: 1, color: false, now: NOW });
-  assert.match(picked.find((l) => l.includes("STRIPE_SECRET_KEY")) ?? "", /› 2/);
-  assert.ok(picked.some((l) => l.includes("y allow STRIPE_SECRET_KEY · n deny it · enter answer in words · esc back to both")));
-  const off = renderPane(paneRenderState(), { width: 100, answerBlocked: "stdin is not a terminal", color: false, now: NOW }).join("\n");
-  assert.match(off, /answering off: stdin is not a terminal · ←\/→ flip/);
-  assert.ok(!off.includes("y allow"));
+/** The lines of one block of the first card, from its label to the blank line after it, read as one text. */
+function paneRenderBlock(lines: string[], label: RegExp): string {
+  const from = lines.findIndex((l) => label.test(l));
+  assert.ok(from >= 0, `no block ${label}`);
+  const to = lines.findIndex((l, i) => i > from && /^ {2}[│└]$/.test(l));
+  return lines.slice(from, to < 0 ? undefined : to).map((l) => l.replace(/^ {2}[┌│└] ?/, "").trim()).join(" ");
+}
+
+/** The card for TDM-31 "Welcome email" in notes-31: the package resend and the secret RESEND_API_KEY. */
+function paneRenderResend(): PaneState {
+  const about = (kind: string, name: string, file: string, line: number, text: string) => ({ source: "detector" as const, kind, name, file, line, text });
+  const resend = (id: string, a: DecisionQuestion["about"]) =>
+    paneRenderQuestion(id, "TDM-31", "Welcome email", a.name, {
+      repo: "/Users/owner/work/notes-31",
+      reason: "Sends the welcome email through Resend, the simplest hosted mail API. Needs RESEND_API_KEY set in the environment.",
+      has: [],
+      about: a,
+    });
+  return paneRenderState({
+    waitingOnYou: {
+      questions: [
+        resend("q-resend01", about("dependency", "resend", "package.json", 11, '"resend": "^4.0.0",')),
+        resend("q-resend02", about("env", "RESEND_API_KEY", ".env.example", 3, "RESEND_API_KEY=")),
+      ],
+      proposedEpics: 0,
+      proposedTasks: 0,
+    },
+  });
+}
+
+for (const width of [100, 50]) {
+  test(`at width ${width}: the resend card says the decision, aligns the names, and each choice names the things, the repo and its rule`, () => {
+    const plain = renderPane(paneRenderResend(), { width, color: false, now: NOW });
+    const colored = renderPane(paneRenderResend(), { width, color: true, now: NOW });
+    for (const l of [...plain, ...colored]) assert.ok(visible(l) <= width, `too wide (${visible(l)}): ${JSON.stringify(l)}`);
+    assert.match(plain.join("\n"), /Decision 1 of 1/i);
+
+    const resend = plain.find((l) => / resend +package\.json:11/.test(l)) ?? "";
+    const key = plain.find((l) => / RESEND_API_KEY +\.env\.example:3/.test(l)) ?? "";
+    assert.equal(resend.indexOf("resend"), key.indexOf("RESEND_API_KEY"), "both names in one column");
+    assert.equal(resend.indexOf("package.json"), key.indexOf(".env.example"), "and the files in the next");
+
+    const allow = paneRenderBlock(plain, /│ y {2}ALLOW$/);
+    const deny = paneRenderBlock(plain, /│ n {2}DENY$/);
+    for (const block of [allow, deny]) {
+      for (const word of ["resend", "RESEND_API_KEY", "in notes-31 only"]) assert.ok(block.includes(word), `${word} in: ${block}`);
+    }
+    assert.match(allow, /"Allow the dependency resend in notes-31\." "Allow the env var RESEND_API_KEY in notes-31\."/, "the rules y would save");
+    assert.match(allow, /This ticket lands on its next try\./);
+    assert.match(deny, /"Do not add the dependency resend in notes-31\."/);
+    assert.match(deny, /refused until the agent takes resend and RESEND_API_KEY out/);
+
+    // Line 2 picked: the choices speak of that one thing.
+    const picked = renderPane(paneRenderResend(), { width, picked: 1, color: false, now: NOW });
+    const one = paneRenderBlock(picked, /│ y {2}ALLOW {2}RESEND_API_KEY only$/);
+    assert.ok(!one.includes('"Allow the dependency resend'), one);
+    assert.match(one, /resend still waits on you/);
+  });
+}
+
+test("a snapshot (keys: false) keeps the blocks and has no key hints", () => {
+  const lines = renderPane(paneRenderResend(), { width: 80, color: false, now: NOW, keys: false });
+  const text = lines.join("\n");
+  assert.match(text, /│ ALLOW\n/);
+  assert.match(text, /│ DENY\n/);
+  assert.match(text, /"Allow the dependency resend in notes-31\."/);
+  assert.doesNotMatch(text, /│ (y|n|enter) {2}|u undo|←\/→|i details|1-2 pick/);
+});
+
+test("a short screen keeps the heading, what is new and the choices, and Working and Recent shrink to their headings", () => {
+  const lines = renderPane(paneRenderResend(), { width: 62, height: 34, color: false, now: NOW });
+  assert.ok(lines.length <= 34, `${lines.length} lines`);
+  const text = lines.join("\n");
+  for (const part of ["DECISION 1 of 1", "WHAT IS NEW", "y  ALLOW", "n  DENY", "enter  YOUR WORDS"]) assert.ok(text.includes(part), part);
+  assert.match(text, /\n {2}Working {2}1 working · 1 stalled\n {2}Recent {2}3 rule fires$/);
+  assert.ok(!text.includes("worker-checkout"), "no working rows");
+});
+
+test("rules near this, an answer an existing rule outranks, an ask rule's sentence, and answering off", () => {
+  const near = { id: "no-resend", say: "We send mail through Postmark.", verdict: "deny" as const, scope: { repos: ["notes-12"] }, match: { deps: ["resend"] }, example: "resend" };
+  // A deny for RESEND_API_KEY scoped to that very file in notes-31: no answer can outrank it.
+  const pinned = {
+    id: "pin-key",
+    say: "Keep RESEND_API_KEY out of .env.example.",
+    verdict: "deny" as const,
+    scope: { repos: ["/Users/owner/work/notes-31"], paths: [".env.example"] },
+    match: { env: ["RESEND_API_KEY"] },
+    example: { file: ".env.example", text: "RESEND_API_KEY=" },
+  };
+  const lines = renderPane(paneRenderResend(), { width: 100, color: false, now: NOW, rules: [near, pinned] });
+  const text = lines.join("\n");
+  assert.match(text, /YOUR RULES NEAR THIS\n {2}│ {3}deny in notes-12: "We send mail through Postmark\."/);
+  const allow = paneRenderBlock(lines, /│ y {2}ALLOW$/);
+  assert.match(allow, /Saves this rule: "Allow the dependency resend in notes-31\."/);
+  assert.match(allow, /outranks any rule this answer can write for RESEND_API_KEY/);
+  assert.ok(!allow.includes("lands on its next try"), "no promise the ticket lands");
+
+  const asked = paneRenderState({
+    waitingOnYou: {
+      questions: [
+        paneRenderQuestion("q-ask00001", "TDM-4", "Call the API", "host", {
+          about: { source: "rule", kind: "hosts", name: "api.example.com", file: "src/api.ts", line: 3, ruleId: "ask-hosts", say: "Ask me before calling a new host." },
+        }),
+      ],
+      proposedEpics: 0,
+      proposedTasks: 0,
+    },
+  });
+  assert.match(renderPane(asked, { width: 100, color: false, now: NOW }).join("\n"), /host +api\.example\.com +src\/api\.ts:3\n.*asked by your rule "Ask me before calling a new host\."/);
+
+  const off = renderPane(paneRenderResend(), { width: 100, answerBlocked: "stdin is not a terminal", color: false, now: NOW }).join("\n");
+  assert.match(off, /Answering is off here: stdin is not a terminal\. Answer from your own terminal\./);
+  assert.ok(!off.includes("ALLOW") && !off.includes("u undo"));
 });

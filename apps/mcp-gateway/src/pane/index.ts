@@ -35,6 +35,7 @@
 import readline from "node:readline";
 
 import { answerRefusals } from "../decisions-cli.js";
+import { loadRules, type Rule } from "../decisions.js";
 import { Gateway } from "../gateway.js";
 import { DEFAULT_API_URL } from "../server.js";
 import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, type PaneMarks } from "./alert.js";
@@ -310,12 +311,39 @@ function approveLines(ui: PaneUi, width: number, bold: (s: string) => string): s
   return [...asked, fit(`${bold("y approves")}  · any other key cancels`, width)];
 }
 
+/**
+ * The owner's rules, for the question card's previews and its "Your rules near
+ * this". Read on every reload, so a rule just written is what the next card
+ * previews against. Never throws: a file that cannot be read is `error`.
+ */
+export function paneRules(env: Env): { rules: Rule[]; error?: string } {
+  try {
+    return { rules: loadRules(env).rules };
+  } catch (err) {
+    return { rules: [], error: (err as Error).message };
+  }
+}
+
+/** At most this many footer lines for what the last answer wrote; the rest are counted. */
+const NOTICE_LINES = 6;
+
+/** The notice's lines (one per rule an answer saved), each wrapped, capped with a count of the rest. */
+function noticeLines(notice: string, width: number): string[] {
+  const lines = notice.split("\n").flatMap((l) => wrap(oneLine(l), width));
+  if (lines.length <= NOTICE_LINES) return lines;
+  return [...lines.slice(0, NOTICE_LINES - 1), fit(`… ${lines.length - NOTICE_LINES + 1} more lines`, width)];
+}
+
 export type FrameOptions = {
   width: number;
   height: number;
   color: boolean;
-  /** One line above the hint: what the last answer (or undo) wrote, or why not. */
+  /** Above the hint: what the last answer (or undo) wrote, or why not. One line per rule, split on "\n". */
   notice?: string;
+  /** The owner's rules, for the card (paneRules). */
+  rules?: Rule[];
+  /** Why the rules file cannot be read. */
+  rulesError?: string;
   /** What is marked "new". */
   fresh?: PaneMarks;
 };
@@ -337,7 +365,7 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
   } else if (ui.mode === "approve") {
     footer = approveLines(ui, width, bold);
   } else {
-    footer = [...(opts.notice ? wrap(oneLine(opts.notice), width).slice(0, 3).map(bold) : []), fit(dim(KEY_HINT), width)];
+    footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), fit(dim(KEY_HINT), width)];
   }
   // The footer never takes more than half the screen; its last line (the question it asks) is kept.
   if (footer.length > Math.max(1, Math.floor(height / 2))) footer = [...footer.slice(0, Math.max(0, Math.floor(height / 2) - 1)), footer[footer.length - 1]];
@@ -353,6 +381,8 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
           answerBlocked: ui.answerBlocked,
           color,
           fresh: opts.fresh,
+          rules: opts.rules,
+          rulesError: opts.rulesError,
         })
       : [fit(dim("Tandem  reading the board…"), width)];
   if (height < 3) return ui.mode === "browse" ? pane(height).slice(0, height) : footer.slice(-height);
@@ -387,6 +417,7 @@ function runLive(opts: LiveOptions): Promise<number> {
   const blocked = answerRefusals();
   let ui: PaneUi = initialUi({ answerBlocked: blocked.length ? blocked.join(", and ") : undefined });
   let state: PaneState | null = null;
+  let rules = paneRules(opts.env);
   let lastFrame = "";
   let loading = false;
   let loadAgain = false;
@@ -445,6 +476,8 @@ function runLive(opts: LiveOptions): Promise<number> {
       color,
       notice,
       fresh: marks,
+      rules: rules.rules,
+      rulesError: rules.error,
     });
     const frame = lines.map((l, i) => `${CSI}${i + 1};1H${l}${CSI}0m${CSI}K`).join("");
     if (frame === lastFrame) return;
@@ -557,6 +590,7 @@ function runLive(opts: LiveOptions): Promise<number> {
       clearTimeout(timer);
       try {
         const next = await loadPaneState({ gateway: opts.gateway, env: opts.env, cwd: opts.cwd, code: opts.code });
+        rules = paneRules(opts.env);
         if (!ended) applyState(state, next);
       } catch {
         // loadPaneState does not throw; if it ever does, keep the last screen and try again.
@@ -646,7 +680,9 @@ export async function runPane(argv: string[], env: Env = process.env, cwd: strin
   const terminal = process.stdin.isTTY === true && process.stdout.isTTY === true;
   if (args.once || !terminal) {
     const width = process.stdout.columns || Number(env.COLUMNS) || 100;
-    process.stdout.write(`${renderPane(await load(), { width, color: false }).join("\n")}\n`);
+    // A snapshot keeps every block of the card and leaves out the keys: none works here.
+    const { rules, error } = paneRules(env);
+    process.stdout.write(`${renderPane(await load(), { width, color: false, keys: false, rules, rulesError: error }).join("\n")}\n`);
     if (!args.once) {
       process.stdout.write(
         `\nThe live screen needs a terminal: run \`tandem-mcp pane\` in one. ` +
