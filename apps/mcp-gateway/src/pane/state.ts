@@ -1,0 +1,287 @@
+/**
+ * The pane's data layer: one read of everything `tandem-mcp pane` shows.
+ *
+ *   - the board, from the same computation the `board_status` tool makes
+ *     (facade.ts), mapped into the few fields a terminal pane draws;
+ *   - the owner's open decision questions (decisions-cli.ts `openQuestions`);
+ *   - the newest rule fires (vcs.ts `readFires`).
+ *
+ * The board half needs a canvas code and a reachable server. The other two are
+ * local files, so they are read whatever happens to the board: a pane with the
+ * server down still shows the questions waiting on the owner.
+ *
+ * Nothing here writes anything, and nothing here renders: this returns a plain
+ * object for the rendering and the live screen to draw.
+ */
+import fs from "node:fs";
+import path from "node:path";
+
+import { openQuestions } from "../decisions-cli.js";
+import { handleFacadeTool } from "../facade.js";
+import type { Gateway } from "../gateway.js";
+import { MCP_SERVER_KEY, mcpConfigPath, parseMcpConfig, readExistingCode } from "../init.js";
+import { readFires, type DecisionQuestion, type RuleFire } from "../vcs.js";
+
+type Env = Record<string, string | undefined>;
+
+/** How many rule fires the pane carries: the newest ones. */
+export const PANE_FIRES_SHOWN = 20;
+
+export type PaneCanvas = { name: string; code: string; url: string };
+
+/** One in-flight ticket: who holds it, for how long, and what they last said. */
+export type PaneWorkingRow = {
+  taskId: string;
+  /** Absent only for a task made before ticket numbering. */
+  ticketId?: string;
+  title: string;
+  holder: string;
+  /** Whole minutes since the claim; absent when the board did not say. */
+  minutesHeld?: number;
+  /** The holder's newest progress note, as board_status trims it. */
+  lastProgress?: string;
+  /** The claim outlived its lease with no heartbeat (board_status `staleClaim`). */
+  stalled: boolean;
+};
+
+export type PaneEpicRow = {
+  id: string;
+  title: string;
+  state: string;
+  /** Task counts by state, e.g. { approved: 3, done: 2 }. */
+  counts: Record<string, number>;
+  /** Every task in it is finished (from the epic rollup; false when unknown). */
+  drained: boolean;
+};
+
+export type PaneWaiting = {
+  /** Open decision questions, oldest first, as the questions file holds them. */
+  questions: DecisionQuestion[];
+  /** Epics still `proposed`: waiting on the owner's approval. */
+  proposedEpics: number;
+  /** Tasks still `proposed`. */
+  proposedTasks: number;
+};
+
+/** Where the canvas code came from. */
+export type PaneCodeSource =
+  | { kind: "arg" }
+  | { kind: "mcp.json"; file: string }
+  | { kind: "none" };
+
+export type PaneState = {
+  /** The canvas the board was read from; null with no code, or when the read failed. */
+  canvas: PaneCanvas | null;
+  /** The code the pane tried to read, whether or not the read worked. */
+  code: string | null;
+  codeSource: PaneCodeSource;
+  /** A code was found but the board could not be read (see `boardError`). */
+  offline: boolean;
+  /** Why the board read failed, when `offline`. */
+  boardError?: string;
+  waitingOnYou: PaneWaiting;
+  working: PaneWorkingRow[];
+  epics: PaneEpicRow[];
+  /** The newest rule fires, oldest first, at most PANE_FIRES_SHOWN. */
+  fires: RuleFire[];
+  /** Local files that could not be read (a malformed questions file, a bad .mcp.json). */
+  problems: string[];
+  /** When this state was read (ISO). */
+  readAt: string;
+};
+
+export type LoadPaneStateOptions = {
+  /** A Gateway for the API. Connected to `code` here if it is not already. */
+  gateway: Gateway;
+  /** Where TANDEM_DECISIONS is read from. Defaults to process.env. */
+  env?: Env;
+  /** The directory `.mcp.json` is looked for from, walking up. Defaults to process.cwd(). */
+  cwd?: string;
+  /** The canvas code. Wins over `.mcp.json`. */
+  code?: string;
+};
+
+export type FoundCanvasCode = {
+  code: string;
+  /** The `.mcp.json` that holds it. */
+  file: string;
+  /** The tandem server entry's API_URL, when the file pins one. */
+  apiUrl?: string;
+};
+
+/**
+ * The canvas code from the nearest `.mcp.json` at or above `cwd` that has one:
+ * `mcpServers.tandem.env.TANDEM_CANVAS_CODE`, the entry `tandem-mcp init`
+ * writes. A `.mcp.json` with no tandem code (other servers only) does not stop
+ * the walk. One that is not valid JSON is skipped and named in `problems`.
+ */
+export function findCanvasCode(cwd: string, problems: string[] = []): FoundCanvasCode | null {
+  let dir = path.resolve(cwd);
+  for (;;) {
+    const file = mcpConfigPath(dir);
+    let raw: string | undefined;
+    try {
+      raw = fs.readFileSync(file, "utf8");
+    } catch {
+      raw = undefined;
+    }
+    if (raw !== undefined) {
+      try {
+        const config = parseMcpConfig(raw, file);
+        const code = readExistingCode(config);
+        if (code) {
+          const apiUrl = config.mcpServers?.[MCP_SERVER_KEY]?.env?.API_URL;
+          return { code, file, ...(typeof apiUrl === "string" && apiUrl.trim() ? { apiUrl: apiUrl.trim() } : {}) };
+        }
+      } catch (err) {
+        problems.push((err as Error).message);
+      }
+    }
+    const up = path.dirname(dir);
+    if (up === dir) return null;
+    dir = up;
+  }
+}
+
+// What the board_status tool answers, as far as the pane reads it.
+type BoardInFlight = {
+  id: string;
+  ticketId?: string;
+  title?: string;
+  claimedBy?: string;
+  claimAgeMinutes?: number;
+  staleClaim?: boolean;
+  lastProgress?: { note?: string };
+};
+type BoardEpic = {
+  id: string;
+  title?: string;
+  state?: string;
+  // The rollup row gives { total, byState }; the fallback for an older API gives the counts directly.
+  tasks?: { total?: number; byState?: Record<string, number> } | Record<string, number>;
+  drained?: boolean;
+};
+type BoardAnswer = {
+  canvas?: { name?: string; code?: string; url?: string };
+  tasks?: { byState?: Record<string, number> };
+  inFlight?: BoardInFlight[];
+  epics?: BoardEpic[];
+};
+
+function epicCounts(tasks: BoardEpic["tasks"]): Record<string, number> {
+  if (!tasks) return {};
+  const byState = (tasks as { byState?: unknown }).byState;
+  if (byState && typeof byState === "object") return { ...(byState as Record<string, number>) };
+  const out: Record<string, number> = {};
+  for (const [state, n] of Object.entries(tasks)) if (typeof n === "number") out[state] = n;
+  return out;
+}
+
+/** Map one board_status answer into the pane's board fields. */
+export function mapBoardAnswer(board: unknown): {
+  canvas: PaneCanvas;
+  working: PaneWorkingRow[];
+  epics: PaneEpicRow[];
+  proposedEpics: number;
+  proposedTasks: number;
+} {
+  const b = (board ?? {}) as BoardAnswer;
+  const working = (b.inFlight ?? []).map((t) => ({
+    taskId: t.id,
+    ...(t.ticketId ? { ticketId: t.ticketId } : {}),
+    title: t.title ?? "",
+    holder: t.claimedBy ?? "agent",
+    ...(typeof t.claimAgeMinutes === "number" ? { minutesHeld: t.claimAgeMinutes } : {}),
+    ...(t.lastProgress?.note ? { lastProgress: t.lastProgress.note } : {}),
+    stalled: t.staleClaim === true,
+  }));
+  const epics = (b.epics ?? []).map((e) => ({
+    id: e.id,
+    title: e.title ?? "",
+    state: e.state ?? "",
+    counts: epicCounts(e.tasks),
+    drained: e.drained === true,
+  }));
+  return {
+    canvas: { name: b.canvas?.name ?? "", code: b.canvas?.code ?? "", url: b.canvas?.url ?? "" },
+    working,
+    epics,
+    proposedEpics: epics.filter((e) => e.state === "proposed").length,
+    proposedTasks: b.tasks?.byState?.proposed ?? 0,
+  };
+}
+
+/** The board_status answer, connecting the gateway to `code` first if it is not on it. */
+async function readBoard(gateway: Gateway, code: string): Promise<unknown> {
+  const onCode = () => gateway.isConnected() && gateway.getSession().canvasCode.toUpperCase() === code.toUpperCase();
+  const fresh = !onCode();
+  if (fresh) await gateway.connectWithCode(code);
+  try {
+    return await handleFacadeTool(gateway, "board_status", {});
+  } catch (err) {
+    // A pane that has been open for hours outlives its canvas token: connect
+    // again once before calling the board unreachable.
+    if (fresh) throw err;
+    await gateway.connectWithCode(code);
+    return handleFacadeTool(gateway, "board_status", {});
+  }
+}
+
+/**
+ * One read of everything the pane shows. Never throws: a board that cannot be
+ * read sets `offline`, and a local file that cannot be read is named in
+ * `problems`, so the pane always has something to draw.
+ */
+export async function loadPaneState(opts: LoadPaneStateOptions): Promise<PaneState> {
+  const env = opts.env ?? process.env;
+  const problems: string[] = [];
+
+  let questions: DecisionQuestion[] = [];
+  try {
+    questions = openQuestions(env);
+  } catch (err) {
+    problems.push((err as Error).message);
+  }
+  const fires = readFires(env).slice(-PANE_FIRES_SHOWN);
+
+  const given = opts.code?.trim();
+  let code: string | null = null;
+  let codeSource: PaneCodeSource = { kind: "none" };
+  if (given) {
+    code = given.toUpperCase();
+    codeSource = { kind: "arg" };
+  } else {
+    const found = findCanvasCode(opts.cwd ?? process.cwd(), problems);
+    if (found) {
+      code = found.code;
+      codeSource = { kind: "mcp.json", file: found.file };
+    }
+  }
+
+  const state: PaneState = {
+    canvas: null,
+    code,
+    codeSource,
+    offline: false,
+    waitingOnYou: { questions, proposedEpics: 0, proposedTasks: 0 },
+    working: [],
+    epics: [],
+    fires,
+    problems,
+    readAt: new Date().toISOString(),
+  };
+  if (!code) return state;
+
+  try {
+    const board = mapBoardAnswer(await readBoard(opts.gateway, code));
+    state.canvas = board.canvas;
+    state.working = board.working;
+    state.epics = board.epics;
+    state.waitingOnYou.proposedEpics = board.proposedEpics;
+    state.waitingOnYou.proposedTasks = board.proposedTasks;
+  } catch (err) {
+    state.offline = true;
+    state.boardError = (err as Error).message;
+  }
+  return state;
+}
