@@ -6,8 +6,8 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -60,6 +60,16 @@ test("parseInitArgs: flags, = form, and defaults", () => {
   assert.equal(parseInitArgs(["--help"], "/proj").help, true);
   assert.equal(bare.pane, false);
   assert.equal(parseInitArgs(["--pane"], "/proj").pane, true);
+  assert.deepEqual([bare.gate, bare.remove], [false, false]);
+  const gate = parseInitArgs(["--gate", "--remove", "--dir", "sub"], "/proj");
+  assert.deepEqual([gate.gate, gate.remove, gate.dir], [true, true, "/proj/sub"]);
+});
+
+test("parseInitArgs: --remove needs --gate, and --gate takes no canvas flag", () => {
+  assert.throws(() => parseInitArgs(["--remove"], "/p"), /--remove goes with --gate/);
+  for (const other of [["--pane"], ["--write"], ["--force"], ["--code", "ABCD1234"], ["--name", "x"]]) {
+    assert.throws(() => parseInitArgs(["--gate", ...other], "/p"), /--gate only installs the git hook/, other.join(" "));
+  }
 });
 
 test("parseInitArgs: unknown flags and missing values are usage errors", () => {
@@ -240,6 +250,8 @@ const opts = (over: Partial<InitOptions> = {}): InitOptions => ({
   write: false,
   force: false,
   pane: false,
+  gate: false,
+  remove: false,
   help: false,
   ...over,
 });
@@ -418,6 +430,54 @@ test("init without --pane writes and prints exactly what it did before", async (
     // --pane only adds its own file and its own lines after the usual output.
     assert.equal(withPane.text().slice(0, plain.text().length), plain.text());
     for (const [p, c] of Object.entries(plain.files)) assert.equal(withPane.files[p], c);
+  }
+});
+
+// ── --gate: the git pre-commit hook (the commits themselves: gate-hook.test.ts) ──
+
+/** A throwaway git repo, for the steps that read where its hooks live. */
+function tempRepo(): { dir: string; hooks: string; done: () => void } {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "tandem-init-repo-")));
+  execFileSync("git", ["init", "-q", dir]);
+  return { dir, hooks: join(dir, ".git", "hooks"), done: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+test("init --gate installs only the hook: no canvas, no .mcp.json, with or without one; --remove only removes", async () => {
+  const repo = tempRepo();
+  try {
+    for (const files of [{}, { [`${repo.dir}/.mcp.json`]: serializeMcpConfig(mergeMcpConfig(null, { code: "K3P9TQXR" })) }]) {
+      const h = harness({ ...files });
+      h.deps.createCanvas = h.deps.connectCanvas = async () => assert.fail("no canvas for --gate");
+      assert.equal(await runInit(opts({ dir: repo.dir, gate: true }), h.deps), 0);
+      assert.deepEqual(h.writes, [], "init's own files are not touched");
+      assert.ok(existsSync(join(repo.hooks, "pre-commit")));
+      assert.match(h.text(), /pre-commit.*before every commit in this repo/);
+      assert.doesNotMatch(h.text(), /Canvas|Code|Board/);
+    }
+    const h = harness();
+    assert.equal(await runInit(opts({ dir: repo.dir, gate: true, remove: true }), h.deps), 0);
+    assert.match(h.text(), /Removed \.git\/hooks\/pre-commit/);
+    const before = readdirSync(repo.hooks).sort();
+    const again = harness();
+    await runInit(opts({ dir: repo.dir, gate: true, remove: true }), again.deps);
+    assert.match(again.text(), /Nothing changed/);
+    assert.deepEqual(readdirSync(repo.hooks).sort(), before, "a second --remove creates nothing");
+  } finally {
+    repo.done();
+  }
+});
+
+test("init without --gate puts no hook in the repo", async () => {
+  const repo = tempRepo();
+  try {
+    const before = readdirSync(repo.hooks).sort();
+    const h = harness();
+    await runInit(opts({ dir: repo.dir }), h.deps);
+    assert.deepEqual(readdirSync(repo.hooks).sort(), before);
+    assert.deepEqual(h.writes, [`${repo.dir}/.mcp.json`]);
+    assert.doesNotMatch(h.text(), /pre-commit|decision gate/);
+  } finally {
+    repo.done();
   }
 });
 

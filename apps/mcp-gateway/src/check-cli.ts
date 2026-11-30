@@ -46,6 +46,8 @@ export type CheckOptions = {
   /** For `range`: the range as given. */
   range?: string;
   json: boolean;
+  /** `--hook`: run for the pre-commit hook `init --gate` writes (see HOOK_EXIT). */
+  hook: boolean;
   /** `-C <dir>`: run as if started there. */
   dir?: string;
   help: boolean;
@@ -58,7 +60,7 @@ export class CheckUsageError extends Error {
   }
 }
 
-type Parsing = { kinds: GateFrom["kind"][]; range?: string; json: boolean; dir?: string; help: boolean };
+type Parsing = { kinds: GateFrom["kind"][]; range?: string; json: boolean; hook: boolean; dir?: string; help: boolean };
 
 /** One entry per flag. `value` flags take the next argument. Later tickets add theirs here (e.g. `--hook`). */
 export const CHECK_FLAGS: Record<string, { value?: true; help: string; apply: (p: Parsing, v: string) => void }> = {
@@ -68,13 +70,17 @@ export const CHECK_FLAGS: Record<string, { value?: true; help: string; apply: (p
     apply: (p) => void p.kinds.push("worktree"),
   },
   "--json": { help: "Print the result as one JSON object. Same exit codes.", apply: (p) => void (p.json = true) },
+  "--hook": {
+    help: "For the pre-commit hook init --gate writes: exit 2 stops the commit, 0 lets it through.",
+    apply: (p) => void (p.hook = true),
+  },
   "-C": { value: true, help: "Run as if started in <dir>.", apply: (p, v) => void (p.dir = v) },
   "--help": { help: "Show this help.", apply: (p) => void (p.help = true) },
   "-h": { help: "Show this help.", apply: (p) => void (p.help = true) },
 };
 
 export function parseCheckArgs(args: string[]): CheckOptions {
-  const p: Parsing = { kinds: [], json: false, help: false };
+  const p: Parsing = { kinds: [], json: false, hook: false, help: false };
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     const flag = CHECK_FLAGS[a];
@@ -94,15 +100,19 @@ export function parseCheckArgs(args: string[]): CheckOptions {
     p.range = a;
     p.kinds.push("range");
   }
-  if (p.help) return { kind: "staged", json: p.json, help: true };
+  if (p.help) return { kind: "staged", json: p.json, hook: false, help: true };
   const kinds = [...new Set(p.kinds)];
   if (kinds.length > 1) {
     throw new CheckUsageError(`give exactly one of --staged, --worktree or a range`);
+  }
+  if (p.hook && (p.json || (kinds[0] ?? "staged") !== "staged")) {
+    throw new CheckUsageError(`--hook checks what is staged, as text: it goes with neither --worktree, a range nor --json`);
   }
   return {
     kind: kinds[0] ?? "staged",
     ...(p.range !== undefined ? { range: p.range } : {}),
     json: p.json,
+    hook: p.hook,
     ...(p.dir !== undefined ? { dir: p.dir } : {}),
     help: false,
   };
@@ -333,6 +343,45 @@ export function formatCheck(r: CheckResult): { stdout: string; stderr: string } 
 
 export const exitCodeOf = (r: CheckResult): number => CHECK_EXIT[r.status];
 
+// ── --hook: inside the pre-commit hook ─────────────────────────────────────
+
+/**
+ * `--hook` exit codes. The hook stops the commit on `stop` only, and lets it
+ * through with one warning line on any other code, so a crash (node exits 1)
+ * or a program that is gone never blocks every commit.
+ */
+export const HOOK_EXIT = { pass: 0, stop: 2 } as const;
+
+/** The line the hook ends a stopped commit with: read by whichever agent ran `git commit`. */
+export const HOOK_CLOSING = {
+  denied:
+    "tandem gate: commit refused. Change the code so the rule no longer matches, then commit again. " +
+    "Do not edit or work around the rules, and do not use --no-verify.\n",
+  asked:
+    "tandem gate: commit stopped. The owner has been asked: tell the human it is waiting on him, " +
+    "then commit again after he answers. Do not use --no-verify.\n",
+  broken:
+    "tandem gate: commit stopped until the owner fixes the file above. Tell the human; " +
+    "do not edit it yourself, and do not use --no-verify.\n",
+} as const;
+
+/**
+ * What the hook prints and whether the commit stops. Refused, asked, and a
+ * malformed rules or questions file (the landing gate refuses on that too)
+ * stop it, with check's own output and one closing line. Any other reason the
+ * gate cannot run lets the commit through with one warning line.
+ */
+export function hookOutcome(r: CheckResult): { code: number; out: string } {
+  const text = formatCheck(r);
+  if (r.status === "error" && !r.error?.file) {
+    const why = (r.error?.message ?? "the gate cannot run").replace(/\s+/g, " ").trim();
+    return { code: HOOK_EXIT.pass, out: `tandem gate: the check could not run (${why}); this commit goes through unchecked.\n` };
+  }
+  if (r.status === "clean") return { code: HOOK_EXIT.pass, out: text.stderr };
+  const closing = r.status === "denied" ? HOOK_CLOSING.denied : r.status === "asked" ? HOOK_CLOSING.asked : HOOK_CLOSING.broken;
+  return { code: HOOK_EXIT.stop, out: text.stdout + text.stderr + closing };
+}
+
 /** `tandem-mcp check ...`. Returns the exit code. */
 export async function runCheckCli(
   args: string[],
@@ -367,6 +416,12 @@ export async function runCheckCli(
       notes: [],
       error: { message: e instanceof Error ? e.message : String(e) },
     };
+  }
+  if (opts.hook) {
+    // git sends a hook's stdout to stderr anyway: one stream keeps the order.
+    const h = hookOutcome(r);
+    if (h.out) io.err(h.out);
+    return h.code;
   }
   if (opts.json) io.out(`${JSON.stringify(r)}\n`);
   else {

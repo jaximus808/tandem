@@ -173,6 +173,56 @@ the same repo that the new rule settles the same way is closed with it: the same
 thing asked from another branch, or by a ticket, in that repo. The pane shows
 these questions as one card per repo and branch (PANE.md).
 
+#### Before every commit: `tandem-mcp init --gate`
+
+`tandem-mcp init --gate`, run in a repo, installs a git `pre-commit` hook that
+runs `check --staged --hook` with the same program that ran init. git is the
+one thing every agent shares (Claude Code, Codex, Cursor, a person), so this is
+how the gate reaches all of them. It needs no canvas, no server and no
+`.mcp.json`, and changes nothing else. A second run changes nothing;
+`init --gate --remove` takes it out. `git commit --no-verify` skips it, which
+is the same honesty rail as the terminal check.
+
+```text
+  Wrote .git/hooks/pre-commit: the decision gate (check --staged) runs before every commit in this repo.
+  Remove it with init --gate --remove. git commit --no-verify skips it for one commit.
+```
+
+The hook checks exactly what the commit is about to record: the index git
+hands it, so `git commit -a` and `git commit <path>` are checked as committed,
+and a file that is not in the commit is not checked. A deny stops the commit
+with the rule's sentence and tells the agent to change the code, not the
+rules, and not to use `--no-verify`. An ask stops it with the question and
+tells the agent to tell you it is waiting on you and to commit again after you
+answer. A malformed rules or questions file stops every commit, naming the bad
+rule, as it refuses every landing. Anything else that goes wrong (the program
+moved or was deleted, a crash, a git failure) prints one warning line and lets
+the commit through: a broken tool never blocks every commit. The check adds
+about 0.2 seconds (node starting) and makes no network call.
+
+Where it goes: wherever git runs this repo's hooks (`git rev-parse --git-path
+hooks`), so a linked worktree uses its main checkout's hook. A `core.hooksPath`
+in the repo (`.githooks`, `.husky`) is written to, and init says so: a tool
+that manages that folder may rewrite it. A `core.hooksPath` outside the repo
+(a shared hooks folder) is refused with the line to add yourself. Git config is
+only read, never written.
+
+An existing `pre-commit` is kept byte for byte. A shell script gets the gate as
+one block between `# >>> tandem gate >>>` and `# <<< tandem gate <<<`, right
+after its first line, so the gate runs first and the rest of the hook still
+runs and still decides; either one can stop the commit. Any other hook (a
+binary, or a script for another interpreter) is not edited: it is renamed to
+`pre-commit.local`, and a small shell `pre-commit` runs the gate, then it.
+`--remove` puts back exactly what was there, with its mode. A symlinked or
+non-executable `pre-commit` is refused with what to do.
+
+What it does not see: git runs no `pre-commit` hook for a merge that resolves
+cleanly, and runs it during a rebase only in some modes (not for commits a
+rebase replays as they were), so those commits are not checked. For
+`git commit --amend` it checks what the amend changes against the commit being
+amended, not that commit's own changes, which its own commit already checked. A
+ticket landing and `tandem-mcp check <base>..<head>` check all of these.
+
 `rule` saves only if its own patterns catch the example, and only after it
 replays the rule over the repo's last 300 non-merge commits, prints how many it
 would have stopped, and you type `y`. `--dry-run` checks and replays without

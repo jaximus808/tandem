@@ -237,7 +237,7 @@ async function runInitCommand(): Promise<number> {
   const opts = parseInitArgs(cliArgs.slice(1), process.cwd());
   return runInit(opts, {
     ...fsDeps(),
-    // `--pane`'s hook starts this same program again: the published tandem-mcp may not have `pane`.
+    // `--pane`'s and `--gate`'s hooks start this same program again: the published tandem-mcp may not have `pane` or `check`.
     self: selfCommand(),
     webUrl: WEB_URL,
     // Only pin API_URL into .mcp.json when it isn't the package default —

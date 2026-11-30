@@ -16,6 +16,10 @@
  * prints a Codex hook block and a status line for the owner to add himself.
  * See docs/PANE.md.
  *
+ * `--gate` does only one thing: it installs a git pre-commit hook that runs
+ * `check --staged` (gate-hook.ts); `--gate --remove` takes it out. No canvas,
+ * no server, no .mcp.json. See docs/DECISIONS.md.
+ *
  * Re-running is a NO-OP: the canvas code lives in `.mcp.json`, so a second run
  * reprints it and touches nothing (exit 0). `--force` creates a fresh canvas.
  *
@@ -27,7 +31,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
-import { selfCommand, shellQuote } from "./pane/open.js";
+import { runGate } from "./gate-hook.js";
+import { programThere, selfCommand, shellLine, shellQuote } from "./pane/open.js";
 
 // ── Config shapes ────────────────────────────────────────────────────────────
 
@@ -70,6 +75,10 @@ export interface InitOptions {
   force: boolean;
   /** Also add the session-start hook that opens `tandem-mcp pane` to .claude/settings.json. */
   pane: boolean;
+  /** Only install the git pre-commit hook that runs `check --staged`: no canvas step. */
+  gate: boolean;
+  /** With `gate`: take the hook out instead. */
+  remove: boolean;
   help: boolean;
 }
 
@@ -81,7 +90,7 @@ export class InitUsageError extends Error {}
  * user with a canvas called the wrong thing and no signal.
  */
 export function parseInitArgs(argv: string[], cwd: string): InitOptions {
-  const opts: InitOptions = { dir: cwd, write: false, force: false, pane: false, help: false };
+  const opts: InitOptions = { dir: cwd, write: false, force: false, pane: false, gate: false, remove: false, help: false };
 
   const valueOf = (flag: string, next: string | undefined): string => {
     if (next === undefined || next.startsWith("-")) {
@@ -117,6 +126,12 @@ export function parseInitArgs(argv: string[], cwd: string): InitOptions {
       case "--pane":
         opts.pane = true;
         break;
+      case "--gate":
+        opts.gate = true;
+        break;
+      case "--remove":
+        opts.remove = true;
+        break;
       case "--help":
       case "-h":
         opts.help = true;
@@ -128,6 +143,10 @@ export function parseInitArgs(argv: string[], cwd: string): InitOptions {
 
   if (opts.name === "") delete opts.name;
   if (opts.code === "") delete opts.code;
+  if (opts.remove && !opts.gate) throw new InitUsageError("--remove goes with --gate: init --gate --remove");
+  if (opts.gate && (opts.name !== undefined || opts.code !== undefined || opts.write || opts.force || opts.pane)) {
+    throw new InitUsageError("--gate only installs the git hook: run init --gate on its own, and init without it for the canvas");
+  }
   return opts;
 }
 
@@ -321,15 +340,6 @@ export function guardedCommand(self: string[], args: string[], missingExit: numb
   return `${programThere(self)} || { echo ${shellQuote(missing)} >&2; exit ${missingExit}; }; ${shellLine(self, args)}`;
 }
 
-/** The shell test that `self` is still there: node and its script, or a command on PATH. */
-function programThere(self: string[]): string {
-  return self.length >= 2
-    ? `[ -x ${shellQuote(self[0])} ] && [ -f ${shellQuote(self[1])} ]`
-    : `command -v ${shellQuote(self[0])} >/dev/null 2>&1`;
-}
-
-const shellLine = (self: string[], args: string[]) => [...self, ...args].map(shellQuote).join(" ");
-
 /**
  * The Claude Code hook command. A program that is gone exits 2: for
  * SessionStart, Claude Code shows that stderr line to the user as a hook error
@@ -499,6 +509,9 @@ export function initHelp(): string {
     "  --pane          Also open `tandem-mcp pane` when a Claude Code session starts",
     "                  (a hook in .claude/settings.json); prints the Codex hook and",
     "                  a status line to add yourself.",
+    "  --gate          Only install a git pre-commit hook that runs the decision gate",
+    "                  (check --staged) before every commit in this repo. No canvas.",
+    "  --gate --remove Take that hook out again.",
     "  --dir <path>    Project directory to configure. Default: cwd.",
     "  -h, --help      Show this help.",
     "",
@@ -516,6 +529,8 @@ export async function runInit(opts: InitOptions, deps: InitDeps): Promise<number
     deps.out(initHelp());
     return 0;
   }
+  // The hook needs no canvas, no server and no .mcp.json: nothing below runs.
+  if (opts.gate) return runGate({ dir: opts.dir, remove: opts.remove, self: deps.self ?? selfCommand(), out: deps.out });
 
   const configPath = mcpConfigPath(opts.dir);
   const raw = deps.readFile(configPath);

@@ -54,6 +54,16 @@ export function shellQuote(s: string): string {
   return /^[A-Za-z0-9_\/.,:=@%+-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
 }
 
+/** The shell test that `self` is still there: node and its script, or a command on PATH. */
+export function programThere(self: string[]): string {
+  return self.length >= 2
+    ? `[ -x ${shellQuote(self[0])} ] && [ -f ${shellQuote(self[1])} ]`
+    : `command -v ${shellQuote(self[0])} >/dev/null 2>&1`;
+}
+
+/** `self` and `args` as one shell command line. */
+export const shellLine = (self: string[], args: string[]) => [...self, ...args].map(shellQuote).join(" ");
+
 /** An AppleScript string literal. */
 export function appleString(s: string): string {
   return `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
