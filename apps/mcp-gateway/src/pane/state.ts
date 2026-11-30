@@ -27,6 +27,9 @@ type Env = Record<string, string | undefined>;
 /** How many rule fires the pane carries: the newest ones. */
 export const PANE_FIRES_SHOWN = 20;
 
+/** A rule fire has no id: it is its time, its rule and its task. */
+export const fireKey = (f: RuleFire): string => `${f.at}\n${f.ruleId}\n${f.taskId}`;
+
 export type PaneCanvas = { name: string; code: string; url: string };
 
 /** One in-flight ticket: who holds it, for how long, and what they last said. */

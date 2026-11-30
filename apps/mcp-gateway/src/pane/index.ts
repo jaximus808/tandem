@@ -5,10 +5,14 @@
  *   tandem-mcp pane              the live screen (needs a terminal)
  *   tandem-mcp pane --once       one plain snapshot, then exit
  *   tandem-mcp pane --line       one summary line (renderLine), then exit
+ *   tandem-mcp pane --quiet      the live screen, without the bell or notifications
  *
  * The live screen takes the alternate screen, reads raw keys through the
  * reducer in keys.ts, reloads the state every `--interval` seconds and redraws
- * when the frame changed or the terminal was resized. However it ends (q,
+ * when the frame changed or the terminal was resized. A reload that brings a
+ * new question, a refused landing or a newly stalled claim rings the bell and
+ * sends a desktop notification (pane/alert.ts), and marks it "new" on screen.
+ * However it ends (q,
  * Ctrl-C, a signal, an uncaught error) it leaves the alternate screen, shows the
  * cursor and turns raw mode off.
  *
@@ -28,6 +32,7 @@ import readline from "node:readline";
 import { answerRefusals } from "../decisions-cli.js";
 import { Gateway } from "../gateway.js";
 import { DEFAULT_API_URL } from "../server.js";
+import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, type PaneMarks } from "./alert.js";
 import { applyAnswer, describeOutcome, describeUndo, undoAnswer, type AnswerOutcome } from "./answer.js";
 import { initialUi, reduceKey, withState, type PaneIntent, type PaneKey, type PaneUi } from "./keys.js";
 import { fit, questionCards, renderLine, renderPane, visibleWidth } from "./render.js";
@@ -50,6 +55,8 @@ export type PaneArgs = {
   interval: number;
   once: boolean;
   line: boolean;
+  /** No bell and no desktop notification; the screen still marks what is new. */
+  quiet: boolean;
   help: boolean;
 };
 
@@ -81,12 +88,13 @@ const FLAGS: Record<string, FlagSpec> = {
   },
   "--once": { help: "Print one plain snapshot and exit. Works without a terminal.", set: (a) => (a.once = true) },
   "--line": { help: "Print one summary line and exit, for a status bar.", set: (a) => (a.line = true) },
+  "--quiet": { help: "No bell and no desktop notification. New things are still marked.", set: (a) => (a.quiet = true) },
   "--help": { help: "Show this help.", set: (a) => (a.help = true) },
 };
 const ALIASES: Record<string, string> = { "-h": "--help" };
 
 export function parsePaneArgs(argv: string[]): PaneArgs {
-  const args: PaneArgs = { interval: 2, once: false, line: false, help: false };
+  const args: PaneArgs = { interval: 2, once: false, line: false, quiet: false, help: false };
   for (let i = 0; i < argv.length; i++) {
     const raw = argv[i];
     const eq = raw.startsWith("--") ? raw.indexOf("=") : -1;
@@ -126,7 +134,13 @@ export function paneHelp(): string {
     `Enter answers in your own words instead: what you type is the sentence an\n` +
     `agent reads when the rule refuses it. Start with yes, ok, sure, fine, allow\n` +
     `or go ahead to allow; no, nope, deny, don't, never, stop, use or instead to\n` +
-    `refuse. Anything else asks once, y or n. Esc cancels and writes nothing.\n`
+    `refuse. Anything else asks once, y or n. Esc cancels and writes nothing.\n` +
+    `\n` +
+    `A new question, a landing one of your rules refused, or a claim gone stalled\n` +
+    `rings the bell and sends a desktop notification (OSC 9), and is marked new\n` +
+    `until you have seen it. --quiet turns the bell and notification off. In\n` +
+    `tmux the notification needs \`set -g allow-passthrough on\`; the bell works\n` +
+    `anyway.\n`
   );
 }
 
@@ -263,6 +277,8 @@ export type FrameOptions = {
   color: boolean;
   /** One line above the hint: what the last answer (or undo) wrote, or why not. */
   notice?: string;
+  /** What is marked "new". */
+  fresh?: PaneMarks;
 };
 
 /**
@@ -295,6 +311,7 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
           picked: ui.picked,
           answerBlocked: ui.answerBlocked,
           color,
+          fresh: opts.fresh,
         })
       : [fit(dim("Tandem  reading the board…"), width)];
   if (height < 3) return ui.mode === "browse" ? pane(height).slice(0, height) : footer.slice(-height);
@@ -315,7 +332,7 @@ const LEAVE_SCREEN = `${CSI}0m${CSI}?7h${CSI}?25h${CSI}?1049l`; // reset style, 
 const SYNC_ON = `${CSI}?2026h`; // synchronized output: ignored by terminals without it
 const SYNC_OFF = `${CSI}?2026l`;
 
-type LiveOptions = { env: Env; cwd: string; code?: string; intervalMs: number; gateway: Gateway };
+type LiveOptions = { env: Env; cwd: string; code?: string; intervalMs: number; quiet: boolean; gateway: Gateway };
 
 const SIGNAL_EXIT: Partial<Record<NodeJS.Signals, number>> = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 };
 
@@ -336,6 +353,8 @@ function runLive(opts: LiveOptions): Promise<number> {
   let notice: string | undefined;
   /** The newest answer of this run that wrote a rule: what `u` undoes. */
   let lastAnswer: AnswerOutcome | undefined;
+  /** What is marked "new" on screen, until the owner has seen it. */
+  let marks: PaneMarks = NO_MARKS;
   let ended = false;
   let timer: NodeJS.Timeout | undefined;
 
@@ -382,6 +401,7 @@ function runLive(opts: LiveOptions): Promise<number> {
       height: stdout.rows || 24,
       color,
       notice,
+      fresh: marks,
     });
     const frame = lines.map((l, i) => `${CSI}${i + 1};1H${l}${CSI}0m${CSI}K`).join("");
     if (frame === lastFrame) return;
@@ -435,11 +455,19 @@ function runLive(opts: LiveOptions): Promise<number> {
       }
     };
 
-    /** A fresh state arrived. `prev` is what was on screen before it (null on the first read). */
-    const applyState = (_prev: PaneState | null, next: PaneState) => {
+    /**
+     * A fresh state arrived. `prev` is what was on screen before it (null on
+     * the first read). Whatever is new in it is marked, and, unless --quiet,
+     * rings: one bell, and a notification per ticket, after the frame.
+     */
+    const applyState = (prev: PaneState | null, next: PaneState) => {
+      const alerts = alertsFor(prev, next);
+      marks = markAlerts(marks, alerts);
       state = next;
       ui = withState(ui, next);
       draw();
+      const bytes = alertBytes(alerts, { quiet: opts.quiet, env: opts.env });
+      if (bytes && !ended) stdout.write(bytes);
     };
 
     const reload = async () => {
@@ -466,6 +494,8 @@ function runLive(opts: LiveOptions): Promise<number> {
     function onKey(_str: string | undefined, key: PaneKey | undefined) {
       if (!key) return;
       notice = undefined;
+      // A key means the owner is here: what he could see is no longer new.
+      marks = seenOnKey(marks, ui.cards[ui.card]?.taskId);
       const out = reduceKey(ui, key);
       ui = out.ui;
       if (out.intent) handleIntent(out.intent);
@@ -539,5 +569,5 @@ export async function runPane(argv: string[], env: Env = process.env, cwd: strin
     }
     return 0;
   }
-  return runLive({ env, cwd, code: args.code, intervalMs: args.interval * 1000, gateway });
+  return runLive({ env, cwd, code: args.code, intervalMs: args.interval * 1000, quiet: args.quiet, gateway });
 }

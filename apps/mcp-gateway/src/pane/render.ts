@@ -12,7 +12,8 @@
 import path from "node:path";
 
 import type { DecisionQuestion, RuleFire } from "../vcs.js";
-import type { PaneState, PaneWorkingRow } from "./state.js";
+import type { PaneMarks } from "./alert.js";
+import { fireKey, type PaneState, type PaneWorkingRow } from "./state.js";
 
 /** The pane's sections, top to bottom: what `section` can focus. */
 export const PANE_SECTIONS = ["waiting", "working", "recent"] as const;
@@ -38,6 +39,8 @@ export type RenderOptions = {
   answerBlocked?: string;
   /** ANSI colors. Default false. */
   color?: boolean;
+  /** What is marked "new" (alert.ts): cards, working rows, rule fires. */
+  fresh?: PaneMarks;
   /** What relative times are measured from. Default: the state's `readAt`. */
   now?: Date | number | string;
 };
@@ -56,6 +59,7 @@ const STYLE = {
   red: "31",
   green: "32",
   yellow: "33",
+  magenta: "35",
   cyan: "36",
 } as const;
 type Style = keyof typeof STYLE;
@@ -228,7 +232,7 @@ const listJoin = (parts: string[]) =>
  * secret." A question one of the owner's rules raised is that rule's own
  * sentence instead.
  */
-function cardWants(card: QuestionCard): string[] {
+export function cardWants(card: QuestionCard): string[] {
   const who = card.title || card.ref;
   const counts = new Map<string, number>();
   const says: string[] = [];
@@ -275,6 +279,8 @@ export type CardOptions = {
   /** Why the answer keys do nothing in this process; the key line says it. */
   answerBlocked?: string;
   color?: boolean;
+  /** Tickets whose card holds a question the owner has not had on screen yet. */
+  fresh?: string[];
 };
 
 /** The keys that act on the card, one entry each. */
@@ -310,9 +316,13 @@ export function renderCard(cards: QuestionCard[], opts: CardOptions): string[] {
   const inner = Math.max(1, width - 4);
   const lines: string[] = [];
 
+  // "new" on a card not yet seen; "+n new" for the cards behind it that are.
+  const fresh = new Set(opts.fresh ?? []);
+  const behind = cards.filter((c, i) => i !== at && fresh.has(c.taskId)).length;
+  const news = [fresh.has(card.taskId) ? paint("magenta", "new") : "", behind ? paint("magenta", `+${behind} new`) : ""].filter(Boolean);
   lines.push(
     fit(
-      `  ${paint("dim", "┌ ")}${paint("cyan", `${at + 1} of ${cards.length}`)}  ${paint("bold", card.ref)}  ${paint("dim", card.repo)}`,
+      `  ${paint("dim", "┌ ")}${paint("cyan", `${at + 1} of ${cards.length}`)}  ${news.map((n) => `${n}  `).join("")}${paint("bold", card.ref)}  ${paint("dim", card.repo)}`,
       width
     )
   );
@@ -376,7 +386,7 @@ function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint): st
     lines.push(fit(`  ${paint("dim", "Nothing.")}`, width));
     return lines;
   }
-  lines.push(...renderCard(cards, { width, card: opts.card, picked: opts.picked, answerBlocked: opts.answerBlocked, color: opts.color }));
+  lines.push(...renderCard(cards, { width, card: opts.card, picked: opts.picked, answerBlocked: opts.answerBlocked, color: opts.color, fresh: opts.fresh?.cards }));
   // The approval rows below the card are what j/k select in this section.
   const selected = focused ? clamp(opts.selected ?? 0, 0, Math.max(0, waitingRows(state) - 1)) : -1;
   let row = 0;
@@ -407,7 +417,8 @@ function workingSection(state: PaneState, opts: RenderOptions, paint: Paint): st
   const minWidth = Math.max(...rows.map((r) => minutes(r).length));
   rows.forEach((r, i) => {
     const note = clean(r.lastProgress);
-    const mark = r.stalled ? paint("yellow", "stalled") + "  " : "";
+    const isNew = opts.fresh?.working.includes(r.taskId) ? paint("magenta", "new") + "  " : "";
+    const mark = isNew + (r.stalled ? paint("yellow", "stalled") + "  " : "");
     const what = [clean(r.title), note ? paint("dim", note) : r.stalled ? paint("dim", "no report") : ""].filter(Boolean).join(paint("dim", " · "));
     const row =
       rowMark(i === selected, paint) +
@@ -440,10 +451,14 @@ function recentSection(state: PaneState, opts: RenderOptions, paint: Paint, maxR
   const ages = fires.map((f) => ago(f.at, now));
   const ageWidth = Math.max(0, ...ages.map((a) => a.length));
   const ruleWidth = Math.min(24, Math.max(0, ...fires.map((f) => visibleWidth(clean(f.ruleId)))));
+  // A column for "new" only while a fire on screen has the mark.
+  const fresh = new Set(opts.fresh?.fires ?? []);
+  const newCol = fires.some((f) => fresh.has(fireKey(f)));
   fires.forEach((f, i) => {
     const row =
       rowMark(i === selected, paint) +
       `${paint("dim", pad(ages[i], ageWidth))}  ` +
+      (newCol ? (fresh.has(fireKey(f)) ? `${paint("magenta", "new")}  ` : "     ") : "") +
       `${paint(verdictStyle(f), pad(clean(f.verdict), 5))}  ` +
       `${pad(fit(clean(f.ruleId), ruleWidth), ruleWidth)}  ` +
       `${paint("bold", clean(f.ticketId ?? f.taskId.slice(0, 8)))}` +

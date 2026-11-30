@@ -94,6 +94,7 @@ test("flags: unknown ones and bad values are usage errors", () => {
     interval: 5,
     once: true,
     line: false,
+    quiet: false,
     help: false,
   });
   assert.throws(() => parsePaneArgs(["--nope"]), PaneUsageError);
