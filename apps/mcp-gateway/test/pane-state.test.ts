@@ -11,7 +11,7 @@ import path from "node:path";
 
 import { Gateway } from "../src/gateway.js";
 import { renderPane } from "../src/pane/render.js";
-import { findCanvasCode, loadPaneState } from "../src/pane/state.js";
+import { findCanvasCode, loadPaneState, loadTicket } from "../src/pane/state.js";
 import { firesPath, writeQuestions, type DecisionQuestion } from "../src/vcs.js";
 
 const CODE = "PANECODE";
@@ -222,4 +222,168 @@ test("a malformed rules file is a problem naming the bad rule, is never rewritte
   const screen = renderPane(state, { width: 60, section: "rules" }).join("\n");
   assert.match(screen.slice(0, screen.indexOf("Waiting on you")), /\n! [^]*rule "broken-rule"/, "the problem at the top, wrapped, the bad rule named");
   assert.match(screen.replace(/\n +/g, " "), /Your rules {2}cannot be read The rules file cannot be read, so every landing is refused until it is fixed/);
+});
+
+// ── every ticket on the board, and one read in full ─────────────────────────
+
+/** A board with two epics, a loose ticket and one whose epic is gone; counts the requests. */
+function installTicketBoard() {
+  const real = globalThis.fetch;
+  const now = Date.now();
+  const requests: string[] = [];
+  const task = (n: number, state: string, epicId: string | undefined, extra: Record<string, unknown> = {}, payload: Record<string, unknown> = {}) => ({
+    id: `t-${n}`,
+    ticketId: `TDM-${n}`,
+    ticket: n,
+    state,
+    payload: { title: `Ticket ${n}`, assignee: "agent", ...(epicId ? { epicId } : {}), ...payload },
+    ...extra,
+  });
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = new URL(String(input));
+    requests.push(`${url.pathname}${url.search}`);
+    if (url.pathname === "/api/mcp/auth") return json({ token: "t", canvasId: "canvas-1", canvasName: "Shop", canvasCode: CODE });
+    if (url.pathname === "/api/canvas/epics") {
+      return json({
+        epics: [
+          { id: "e-1", title: "Billing", state: "approved", tasks: { total: 3, byState: { done: 1, executing: 1, failed: 1 } }, done: [], drained: false, summaryNeeded: false },
+          { id: "e-2", title: "Search", state: "proposed", tasks: { total: 2, byState: { proposed: 2 } }, done: [], drained: false, summaryNeeded: false },
+        ],
+      });
+    }
+    if (url.pathname === "/api/canvas/actions" && url.searchParams.get("type") === "epic") return json({ actions: [] });
+    if (url.pathname === "/api/canvas/actions") {
+      // Listed out of ticket order, as a server may.
+      return json({
+        actions: [
+          task(12, "proposed", "e-2", {}, { requiresApproval: true }),
+          task(3, "failed", "e-1"),
+          task(2, "executing", "e-1", { claimedBy: "worker-a", claimedAt: new Date(now - 7 * 60_000).toISOString() }, {
+            body: "Surface: x. Show 'Done when' or 'no done condition'.\n\nDone when the checkout page charges a card.\nCheck: `pnpm test`",
+            progress: [{ at: new Date(now).toISOString(), agent: "worker-a", note: "wired checkout" }],
+          }),
+          task(1, "done", "e-1", { result: "\n  Billing landed in a1b2c3.\nFiles: billing.ts" }),
+          task(11, "proposed", "e-2"),
+          task(7, "approved", undefined),
+          task(5, "blocked", "e-gone"),
+        ],
+      });
+    }
+    throw new Error(`unexpected request: ${url.pathname}`);
+  }) as typeof globalThis.fetch;
+  return { requests, restore: () => (globalThis.fetch = real) };
+}
+
+test("every ticket maps through under its epic by ticket number, loose ones apart, in three requests", async () => {
+  const { root, env } = decisionsEnv();
+  const { requests, restore } = installTicketBoard();
+  try {
+    const gateway = new Gateway({ apiUrl: "http://api.test" });
+    const state = await loadPaneState({ gateway, env, cwd: root, code: CODE });
+    const shape = (rows: { ticketId?: string; state: string }[]) => rows.map((t) => `${t.ticketId} ${t.state}`);
+    assert.deepEqual(state.tickets.epics.map((e) => [e.id, e.title, e.state, shape(e.tickets)]), [
+      ["e-1", "Billing", "approved", ["TDM-1 done", "TDM-2 executing", "TDM-3 failed"]],
+      ["e-2", "Search", "proposed", ["TDM-11 proposed", "TDM-12 proposed"]],
+    ]);
+    assert.deepEqual(shape(state.tickets.loose), ["TDM-5 blocked", "TDM-7 approved"], "an unknown state is kept; a missing epic's ticket is loose");
+    const [done, executing, failed] = state.tickets.epics[0].tickets;
+    assert.deepEqual(executing, {
+      id: "t-2",
+      ticketId: "TDM-2",
+      title: "Ticket 2",
+      state: "executing",
+      epicId: "e-1",
+      holder: "worker-a",
+      minutesHeld: 7,
+      stalled: false,
+      hasCheck: true,
+      doneWhen: "Done when the checkout page charges a card.",
+    });
+    assert.equal(done.resultLine, "Billing landed in a1b2c3.");
+    assert.equal(failed.hasCheck, false);
+    assert.equal(failed.holder, undefined, "only an executing ticket has a holder");
+    assert.equal(state.tickets.epics[1].tickets[1].requiresApproval, true);
+    assert.equal(state.tickets.loose[0].epicId, "e-gone");
+    // The waiting list is what it was: the proposed tickets outside a proposed epic (none here).
+    assert.deepEqual(state.waitingOnYou.proposedTickets, []);
+    assert.equal(state.waitingOnYou.proposedTasks, 2);
+
+    // One board read, already connected: the task list once, the two epic reads, nothing per ticket.
+    requests.length = 0;
+    await loadPaneState({ gateway, env, cwd: root, code: CODE });
+    assert.deepEqual([...requests].sort(), [
+      "/api/canvas/actions?type=epic",
+      "/api/canvas/actions?type=task&assignee=agent",
+      "/api/canvas/epics",
+    ]);
+  } finally {
+    restore();
+  }
+});
+
+test("offline: the ticket lists are empty and the local questions are still there", async () => {
+  const { root, env } = decisionsEnv();
+  const real = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+  }) as typeof globalThis.fetch;
+  try {
+    const state = await loadPaneState({ gateway: new Gateway({ apiUrl: "http://api.test" }), env, cwd: root, code: CODE });
+    assert.equal(state.offline, true);
+    assert.deepEqual(state.tickets, { epics: [], loose: [] });
+    assert.deepEqual(state.waitingOnYou.questions.map((q) => q.id), ["q-open"]);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+/** A fake gateway that answers one ticket read, or fails it. */
+const ticketGateway = (answer: unknown) =>
+  ({
+    get: async (p: string) => {
+      if (answer instanceof Error) throw answer;
+      assert.equal(p, "/api/canvas/actions/TDM-4");
+      return answer;
+    },
+  }) as unknown as Gateway;
+
+test("loadTicket reads one ticket in full, progress newest first; a failed read is an error, not a throw", async () => {
+  const got = await loadTicket(
+    ticketGateway({
+      action: {
+        id: "t-4",
+        ticketId: "TDM-4",
+        state: "approved",
+        proposedBy: "2f84",
+        authoredBy: "agent:planner",
+        approvedBy: "human",
+        result: "",
+        payload: {
+          title: "Export",
+          epicId: "e-1",
+          body: "Surface: export.ts.\nDone when it exports.\nCheck: `pnpm exec tsx --test test/export.test.ts`",
+          progress: [
+            { at: "2026-11-29T10:00:00Z", agent: "worker-a", note: "first" },
+            { at: "2026-11-29T11:00:00Z", agent: "worker-a", note: "second" },
+          ],
+          links: ["https://github.com/o/r/commit/abc"],
+        },
+      },
+      epic: { id: "e-1", title: "Billing", state: "approved" },
+      review: { outcome: "rework", reason: "The export drops the header.", by: "agent:reviewer", at: "2026-11-29T12:00:00Z", state: "approved" },
+    }),
+    "TDM-4"
+  );
+  assert.ok(got.ok);
+  assert.equal(got.body, "Surface: export.ts.\nDone when it exports.\nCheck: `pnpm exec tsx --test test/export.test.ts`");
+  assert.equal(got.check, "pnpm exec tsx --test test/export.test.ts");
+  assert.deepEqual(got.progress.map((p) => p.note), ["second", "first"]);
+  assert.deepEqual(got.progress[0], { at: "2026-11-29T11:00:00Z", by: "worker-a", note: "second" });
+  assert.deepEqual(got.review, { outcome: "rework", reason: "The export drops the header.", by: "agent:reviewer", at: "2026-11-29T12:00:00Z" });
+  assert.deepEqual(got.links, ["https://github.com/o/r/commit/abc"]);
+  assert.deepEqual(got.epic, { id: "e-1", title: "Billing" });
+  assert.deepEqual([got.proposedBy, got.approvedBy, got.result], ["agent:planner", "human", undefined]);
+
+  const failed = await loadTicket(ticketGateway(new Error("404 task_not_found")), "TDM-4");
+  assert.deepEqual(failed, { ok: false, id: "TDM-4", error: "404 task_not_found" });
 });

@@ -40,6 +40,11 @@ Without a card on screen, Your rules gives way to its heading line before
 Recent loses rows.
 
 The board is read through the same computation as the `board_status` tool.
+One board read is three requests: the agent task list, the epic rollup and the
+epic list. Every ticket on the board, grouped under its epic, and the proposed
+tickets you can approve both come from that same task list, so a board with
+many tickets costs no more to read than a small one. A single ticket's body,
+progress and review are read only when one is opened, one request each.
 The questions, rule fires and rules are local files (see
 [DECISIONS.md](DECISIONS.md)), so they show even with the server down and even
 with no canvas.

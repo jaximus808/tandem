@@ -2,7 +2,9 @@
  * The pane's data layer: one read of everything `tandem-mcp pane` shows.
  *
  *   - the board, from the same computation the `board_status` tool makes
- *     (facade.ts), mapped into the few fields a terminal pane draws;
+ *     (facade.ts), mapped into the few fields a terminal pane draws, plus
+ *     every ticket under its epic, from the task list that computation read;
+ *     `loadTicket` reads one ticket in full, on demand;
  *   - the owner's open decision questions (decisions-cli.ts `openQuestions`);
  *   - the newest rule fires (vcs.ts `readFires`);
  *   - the owner's rules (decisions.ts `loadRules`), each with its hits and last
@@ -28,7 +30,7 @@ import { loadRules, VERDICTS, type Provenance, type Rule, type RuleExample, type
 import { handleFacadeTool } from "../facade.js";
 import type { Gateway } from "../gateway.js";
 import { MCP_SERVER_KEY, mcpConfigPath, parseMcpConfig, readExistingCode } from "../init.js";
-import { readFires, type DecisionQuestion, type RuleFire } from "../vcs.js";
+import { checkFromBody, readFires, type DecisionQuestion, type RuleFire } from "../vcs.js";
 import { matchWords, ruleScope } from "./answer.js";
 
 type Env = Record<string, string | undefined>;
@@ -242,6 +244,83 @@ export type PaneProposedTicket = {
   title: string;
 };
 
+/**
+ * One ticket as a board row: what a list of tickets draws, and no more. The
+ * board half is rebuilt on every change, so bodies, progress logs and results
+ * stay out of it; `loadTicket` reads one ticket in full.
+ */
+export type PaneTicketRow = {
+  id: string;
+  /** Absent only for a task made before ticket numbering. */
+  ticketId?: string;
+  title: string;
+  /** The server's state word, as it sent it: proposed, approved, executing, done, rejected, failed, or another. */
+  state: string;
+  /** The epic it was filed under; absent for a loose ticket. Kept when that epic is not on the board. */
+  epicId?: string;
+  /** It needs an approval of its own even under an approved epic. */
+  requiresApproval?: true;
+  /** When executing: who holds it, for how long, and whether the claim outlived its lease (as `working` has them). */
+  holder?: string;
+  minutesHeld?: number;
+  stalled?: boolean;
+  /** Its body has a `Check:` command the gate runs (vcs.ts `checkFromBody`). */
+  hasCheck: boolean;
+  /** The body's "Done when" sentence, when it has one. */
+  doneWhen?: string;
+  /** When done: the first line of its result. */
+  resultLine?: string;
+};
+
+/** One epic with its tickets, by ticket number. */
+export type PaneEpicTickets = {
+  id: string;
+  title: string;
+  state: string;
+  tickets: PaneTicketRow[];
+};
+
+/** Every ticket on the board: under their epics in board order, and the loose ones. */
+export type PaneTickets = {
+  /** In the order board_status lists them (oldest first). */
+  epics: PaneEpicTickets[];
+  /** Tickets with no epic, or whose epic is not on the board, by ticket number. */
+  loose: PaneTicketRow[];
+};
+
+/** One progress entry on a ticket. */
+export type PaneTicketProgress = { at?: string; by?: string; note: string };
+
+/** Why a ticket came back: rejected at the gate, or sent back for rework. */
+export type PaneTicketReview = { outcome: string; reason?: string; by?: string; at?: string };
+
+/** One ticket read in full (`loadTicket`). */
+export type PaneTicket = {
+  ok: true;
+  id: string;
+  ticketId?: string;
+  title: string;
+  state: string;
+  body: string;
+  /** The `Check:` command in the body (vcs.ts `checkFromBody`). */
+  check?: string;
+  result?: string;
+  /** Newest first. */
+  progress: PaneTicketProgress[];
+  /** Present when it came back rejected or bounced. */
+  review?: PaneTicketReview;
+  links: string[];
+  epic?: { id: string; title: string };
+  requiresApproval?: true;
+  /** Who proposed it: the server's own record ("agent:<name>", "human") when it has one, else the label the proposer sent. */
+  proposedBy?: string;
+  /** Who approved it: "human", "policy:epic", an agent. */
+  approvedBy?: string;
+};
+
+/** A ticket that could not be read: the view shows `error`. */
+export type PaneTicketError = { ok: false; id: string; error: string };
+
 export type PaneWaiting = {
   /** Open decision questions, oldest first, as the questions file holds them. */
   questions: DecisionQuestion[];
@@ -275,6 +354,8 @@ export type PaneState = {
   waitingOnYou: PaneWaiting;
   working: PaneWorkingRow[];
   epics: PaneEpicRow[];
+  /** Every ticket on the board, grouped by epic; empty with no code or when offline. */
+  tickets: PaneTickets;
   /** The newest rule fires, oldest first, at most PANE_FIRES_SHOWN. */
   fires: RuleFire[];
   /** The owner's rules and the ones he retired. A rules file that cannot be read is `rules.error`, and in `problems`. */
@@ -406,36 +487,243 @@ export function mapBoardAnswer(board: unknown): {
   };
 }
 
-/** The board_status answer, connecting the gateway to `code` first if it is not on it. */
-async function readBoard(gateway: Gateway, code: string): Promise<unknown> {
+/**
+ * The task list board_status reads (facade.ts `listAgentTasks`): every agent
+ * task on the canvas, with its payload. The pane's ticket board and its
+ * proposed tickets come from this same answer rather than a second read.
+ */
+const AGENT_TASKS_PATH = "/api/canvas/actions?type=task&assignee=agent";
+
+/**
+ * `gateway`, with every GET answer it gives also kept in `seen` by path. The
+ * board read runs board_status through this, so the task list board_status
+ * fetched is at hand afterwards without fetching it again. Everything else is
+ * the real gateway, called on itself.
+ */
+function recordingGateway(gateway: Gateway): { gateway: Gateway; seen: Map<string, unknown> } {
+  const seen = new Map<string, unknown>();
+  const recording = new Proxy(gateway, {
+    get(target, prop) {
+      if (prop === "get") {
+        return async (p: string) => {
+          const answer = await target.get(p);
+          seen.set(p, answer);
+          return answer;
+        };
+      }
+      const v = Reflect.get(target, prop, target);
+      return typeof v === "function" ? v.bind(target) : v;
+    },
+  });
+  return { gateway: recording, seen };
+}
+
+/**
+ * The board_status answer and the task list it was computed from, connecting
+ * the gateway to `code` first if it is not on it.
+ */
+async function readBoard(gateway: Gateway, code: string): Promise<{ board: unknown; tasks: TaskListRow[] }> {
   const onCode = () => gateway.isConnected() && gateway.getSession().canvasCode.toUpperCase() === code.toUpperCase();
   const fresh = !onCode();
   if (fresh) await gateway.connectWithCode(code);
+  const rec = recordingGateway(gateway);
+  let board: unknown;
   try {
-    return await handleFacadeTool(gateway, "board_status", {});
+    board = await handleFacadeTool(rec.gateway, "board_status", {});
   } catch (err) {
     // A pane that has been open for hours outlives its canvas token: connect
     // again once before calling the board unreachable.
     if (fresh) throw err;
     await gateway.connectWithCode(code);
-    return handleFacadeTool(gateway, "board_status", {});
+    board = await handleFacadeTool(rec.gateway, "board_status", {});
   }
+  // Should board_status ever stop reading this list, read it here: one more request, never a wrong board.
+  const listed = rec.seen.has(AGENT_TASKS_PATH) ? rec.seen.get(AGENT_TASKS_PATH) : await gateway.get(AGENT_TASKS_PATH);
+  const tasks = (listed as { actions?: TaskListRow[] } | null)?.actions;
+  return { board, tasks: Array.isArray(tasks) ? tasks : [] };
 }
 
-type ProposedRow = { id?: string; ticketId?: string; state?: string; payload?: { title?: string; epicId?: string } };
+/** One task as GET /api/canvas/actions lists it, as far as the pane reads it. */
+type TaskListRow = {
+  id?: string;
+  ticketId?: string;
+  ticket?: number;
+  state?: string;
+  result?: string;
+  createdAt?: string;
+  payload?: { title?: string; body?: string; epicId?: string; requiresApproval?: unknown };
+};
 
 /**
- * The proposed agent tickets that are not under a proposed epic: the same
- * tasks board_status counts (`assignee=agent`), as id, ref and title. A ticket
- * under an approved epic that is still proposed (one that needs its own
- * approval) is one of these. Throws when the read fails.
+ * The proposed tickets that are not under a proposed epic, as id, ref and
+ * title, in list order. A ticket under an approved epic that is still proposed
+ * (one that needs its own approval) is one of these.
  */
-export async function readProposedTickets(gateway: Gateway, epics: PaneEpicRow[]): Promise<PaneProposedTicket[]> {
-  const res = (await gateway.get("/api/canvas/actions?type=task&state=proposed&assignee=agent")) as { actions?: ProposedRow[] };
+export function proposedTicketsOf(tasks: TaskListRow[], epics: PaneEpicRow[]): PaneProposedTicket[] {
   const proposedEpics = new Set(epics.filter((e) => e.state === "proposed").map((e) => e.id));
-  return (res.actions ?? [])
+  return tasks
     .filter((a) => a.state === "proposed" && typeof a.id === "string" && a.id && !proposedEpics.has(a.payload?.epicId ?? ""))
     .map((a) => ({ id: a.id as string, ...(a.ticketId ? { ticketId: a.ticketId } : {}), title: a.payload?.title ?? "" }));
+}
+
+/**
+ * The proposed agent tickets that are not under a proposed epic, read on their
+ * own: the same tasks board_status counts (`assignee=agent`). The board read
+ * no longer needs this (it uses `proposedTicketsOf` on the list it already
+ * has); it is kept for a caller that has only the epics. Throws when the read fails.
+ */
+export async function readProposedTickets(gateway: Gateway, epics: PaneEpicRow[]): Promise<PaneProposedTicket[]> {
+  const res = (await gateway.get("/api/canvas/actions?type=task&state=proposed&assignee=agent")) as { actions?: TaskListRow[] };
+  return proposedTicketsOf(res.actions ?? [], epics);
+}
+
+// ── tickets ─────────────────────────────────────────────────────────────────
+
+/** How long a "Done when" sentence or a result's first line may be in a board row. */
+const ROW_TEXT_CHARS = 300;
+
+const clip = (s: string) => (s.length > ROW_TEXT_CHARS ? `${s.slice(0, ROW_TEXT_CHARS - 1)}…` : s);
+
+/** The first non-empty line of `text`, clipped; undefined when there is none. */
+function firstLine(text: string | undefined): string | undefined {
+  const line = (text ?? "").split("\n").find((l) => l.trim());
+  return line ? clip(line.trim()) : undefined;
+}
+
+/**
+ * The body's "Done when" sentence: a line that starts with "Done when", to its
+ * end, clipped. A ticket body states its done condition there (the ticket
+ * contract); the words quoted inside another line are not it.
+ */
+export function doneWhenOf(body: string | undefined): string | undefined {
+  const m = /^[ \t]*(done when\b[^\n]*)/im.exec(body ?? "");
+  return m ? clip(m[1].trim()) : undefined;
+}
+
+/** The ticket's number, for ordering: `ticket`, else the digits of its ref; none sorts last. */
+function ticketNumber(t: TaskListRow): number {
+  if (typeof t.ticket === "number") return t.ticket;
+  const m = /(\d+)$/.exec(t.ticketId ?? "");
+  return m ? Number(m[1]) : Number.POSITIVE_INFINITY;
+}
+
+/** By ticket number; the unnumbered after, oldest first. Stable. */
+function byTicket(a: TaskListRow, b: TaskListRow): number {
+  const na = ticketNumber(a);
+  const nb = ticketNumber(b);
+  if (na !== nb) return na < nb ? -1 : 1;
+  return (a.createdAt ?? "").localeCompare(b.createdAt ?? "");
+}
+
+/** One task as a board row. Holder, minutes and stalled come from `working`, the board_status in-flight rows. */
+function ticketRowOf(t: TaskListRow & { id: string }, working: Map<string, PaneWorkingRow>): PaneTicketRow {
+  const state = typeof t.state === "string" ? t.state : "";
+  const held = state === "executing" ? working.get(t.id) : undefined;
+  const doneWhen = doneWhenOf(t.payload?.body);
+  const resultLine = state === "done" ? firstLine(t.result) : undefined;
+  return {
+    id: t.id,
+    ...(t.ticketId ? { ticketId: t.ticketId } : {}),
+    title: t.payload?.title ?? "",
+    state,
+    ...(t.payload?.epicId ? { epicId: t.payload.epicId } : {}),
+    ...(t.payload?.requiresApproval === true ? { requiresApproval: true as const } : {}),
+    ...(state === "executing"
+      ? {
+          holder: held?.holder ?? "agent",
+          ...(held?.minutesHeld !== undefined ? { minutesHeld: held.minutesHeld } : {}),
+          stalled: held?.stalled === true,
+        }
+      : {}),
+    hasCheck: checkFromBody(t.payload?.body) !== undefined,
+    ...(doneWhen ? { doneWhen } : {}),
+    ...(resultLine ? { resultLine } : {}),
+  };
+}
+
+/**
+ * Every ticket in `tasks`, under its epic in `epics` order, by ticket number;
+ * the loose ones apart. A ticket whose epic is not in `epics` is loose, never dropped.
+ */
+export function ticketsOf(tasks: TaskListRow[], epics: PaneEpicRow[], working: PaneWorkingRow[]): PaneTickets {
+  const held = new Map(working.map((w) => [w.taskId, w]));
+  const under = new Map<string, PaneTicketRow[]>(epics.map((e) => [e.id, []]));
+  const loose: PaneTicketRow[] = [];
+  const rows = tasks.filter((t): t is TaskListRow & { id: string } => typeof t.id === "string" && t.id !== "");
+  for (const t of [...rows].sort(byTicket)) {
+    const row = ticketRowOf(t, held);
+    const list = row.epicId ? under.get(row.epicId) : undefined;
+    (list ?? loose).push(row);
+  }
+  return { epics: epics.map((e) => ({ id: e.id, title: e.title, state: e.state, tickets: under.get(e.id) ?? [] })), loose };
+}
+
+/** What GET /api/canvas/actions/{id} answers, as far as the full ticket view reads it. */
+type TicketAnswer = {
+  action?: TaskListRow & {
+    proposedBy?: string;
+    authoredBy?: string;
+    approvedBy?: string;
+    payload?: { progress?: unknown; links?: unknown };
+  };
+  epic?: { id?: string; title?: string };
+  review?: { outcome?: string; reason?: string; by?: string; at?: string };
+};
+
+const text = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+
+/**
+ * One ticket in full, by uuid or ticket ref ("TDM-31"): one read of
+ * GET /api/canvas/actions/{id}, the read task_get makes. The gateway must
+ * already be on the canvas (the board read connects it). Never throws: a
+ * failed read is a `PaneTicketError` naming why.
+ */
+export async function loadTicket(gateway: Gateway, id: string): Promise<PaneTicket | PaneTicketError> {
+  let got: TicketAnswer;
+  try {
+    got = (await gateway.get(`/api/canvas/actions/${encodeURIComponent(id)}`)) as TicketAnswer;
+  } catch (err) {
+    return { ok: false, id, error: (err as Error).message };
+  }
+  const a = got?.action;
+  if (!a || typeof a.id !== "string") return { ok: false, id, error: "The server answered with no ticket." };
+  const body = a.payload?.body ?? "";
+  const check = checkFromBody(body);
+  const raw = Array.isArray(a.payload?.progress) ? (a.payload.progress as { at?: unknown; agent?: unknown; note?: unknown }[]) : [];
+  const progress: PaneTicketProgress[] = [];
+  for (const p of raw) {
+    const note = text(p?.note);
+    if (!note) continue;
+    const at = text(p.at);
+    const by = text(p.agent);
+    progress.unshift({ ...(at ? { at } : {}), ...(by ? { by } : {}), note });
+  }
+  const links = Array.isArray(a.payload?.links) ? (a.payload.links as unknown[]).filter((l): l is string => typeof l === "string" && l !== "") : [];
+  const r = got.review;
+  const review: PaneTicketReview | undefined = r && text(r.outcome)
+    ? { outcome: r.outcome as string, ...(text(r.reason) ? { reason: r.reason } : {}), ...(text(r.by) ? { by: r.by } : {}), ...(text(r.at) ? { at: r.at } : {}) }
+    : undefined;
+  const epicId = text(got.epic?.id) ?? text(a.payload?.epicId);
+  const proposedBy = text(a.authoredBy) ?? text(a.proposedBy);
+  const approvedBy = text(a.approvedBy);
+  const result = text(a.result);
+  return {
+    ok: true,
+    id: a.id,
+    ...(a.ticketId ? { ticketId: a.ticketId } : {}),
+    title: a.payload?.title ?? "",
+    state: typeof a.state === "string" ? a.state : "",
+    body,
+    ...(check ? { check } : {}),
+    ...(result ? { result } : {}),
+    progress,
+    ...(review ? { review } : {}),
+    links,
+    ...(epicId ? { epic: { id: epicId, title: got.epic?.title ?? "" } } : {}),
+    ...(a.payload?.requiresApproval === true ? { requiresApproval: true as const } : {}),
+    ...(proposedBy ? { proposedBy } : {}),
+    ...(approvedBy ? { approvedBy } : {}),
+  };
 }
 
 // ── the two halves ──────────────────────────────────────────────────────────
@@ -466,6 +754,7 @@ export type PaneBoard = {
   boardError?: string;
   working: PaneWorkingRow[];
   epics: PaneEpicRow[];
+  tickets: PaneTickets;
   proposedEpics: number;
   proposedTasks: number;
   proposedTickets?: PaneProposedTicket[];
@@ -501,31 +790,31 @@ export function resolvePaneCode(opts: { code?: string; cwd?: string }): { code: 
 
 /** The board half before (or without) any server read: the code, nothing from the board. */
 export function emptyPaneBoard(resolved: { code: string | null; codeSource: PaneCodeSource; problems: string[] }): PaneBoard {
-  return { ...resolved, canvas: null, offline: false, working: [], epics: [], proposedEpics: 0, proposedTasks: 0, readAt: new Date().toISOString() };
+  return { ...resolved, canvas: null, offline: false, working: [], epics: [], tickets: { epics: [], loose: [] }, proposedEpics: 0, proposedTasks: 0, readAt: new Date().toISOString() };
 }
 
 /** One read of the board half. Never throws: a board that cannot be read sets `offline`. */
 export async function loadPaneBoard(opts: LoadPaneStateOptions): Promise<PaneBoard> {
   const out = emptyPaneBoard(resolvePaneCode(opts));
   if (!out.code) return out;
+  let read: Awaited<ReturnType<typeof readBoard>>;
   try {
-    const board = mapBoardAnswer(await readBoard(opts.gateway, out.code));
-    out.canvas = board.canvas;
-    out.working = board.working;
-    out.epics = board.epics;
-    out.proposedEpics = board.proposedEpics;
-    out.proposedTasks = board.proposedTasks;
+    read = await readBoard(opts.gateway, out.code);
   } catch (err) {
     out.offline = true;
     out.boardError = (err as Error).message;
     return out;
   }
-  // Their ids are what lets the pane approve one; without them it shows the count.
-  try {
-    out.proposedTickets = await readProposedTickets(opts.gateway, out.epics);
-  } catch {
-    /* the count from the board read stands */
-  }
+  const board = mapBoardAnswer(read.board);
+  out.canvas = board.canvas;
+  out.working = board.working;
+  out.epics = board.epics;
+  out.proposedEpics = board.proposedEpics;
+  out.proposedTasks = board.proposedTasks;
+  // Both from the task list board_status itself read: no request of their own.
+  // The proposed tickets' ids are what lets the pane approve one.
+  out.tickets = ticketsOf(read.tasks, board.epics, board.working);
+  out.proposedTickets = proposedTicketsOf(read.tasks, board.epics);
   return out;
 }
 
@@ -545,6 +834,7 @@ export function mergePaneState(local: PaneLocal, board: PaneBoard): PaneState {
     },
     working: board.working,
     epics: board.epics,
+    tickets: board.tickets,
     fires: local.fires,
     rules: local.rules,
     problems: [...local.problems, ...board.problems],
