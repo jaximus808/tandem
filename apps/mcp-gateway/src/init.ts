@@ -11,6 +11,11 @@
  * (4) prints an AGENTS.md/CLAUDE.md snippet teaching the queue-first workflow
  * (`--write` appends it for you).
  *
+ * `--pane` also adds a SessionStart hook that opens `tandem-mcp pane` to the
+ * project's `.claude/settings.json` (merged, never under the home folder), and
+ * prints a Codex hook block and a status line for the owner to add himself.
+ * See docs/PANE.md.
+ *
  * Re-running is a NO-OP: the canvas code lives in `.mcp.json`, so a second run
  * reprints it and touches nothing (exit 0). `--force` creates a fresh canvas.
  *
@@ -19,8 +24,10 @@
  * without touching either.
  */
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+
+import { selfCommand, shellQuote } from "./pane/open.js";
 
 // ── Config shapes ────────────────────────────────────────────────────────────
 
@@ -61,6 +68,8 @@ export interface InitOptions {
   write: boolean;
   /** Create a new canvas even if this project is already wired up. */
   force: boolean;
+  /** Also add the session-start hook that opens `tandem-mcp pane` to .claude/settings.json. */
+  pane: boolean;
   help: boolean;
 }
 
@@ -72,7 +81,7 @@ export class InitUsageError extends Error {}
  * user with a canvas called the wrong thing and no signal.
  */
 export function parseInitArgs(argv: string[], cwd: string): InitOptions {
-  const opts: InitOptions = { dir: cwd, write: false, force: false, help: false };
+  const opts: InitOptions = { dir: cwd, write: false, force: false, pane: false, help: false };
 
   const valueOf = (flag: string, next: string | undefined): string => {
     if (next === undefined || next.startsWith("-")) {
@@ -104,6 +113,9 @@ export function parseInitArgs(argv: string[], cwd: string): InitOptions {
         break;
       case "--force":
         opts.force = true;
+        break;
+      case "--pane":
+        opts.pane = true;
         break;
       case "--help":
       case "-h":
@@ -275,6 +287,163 @@ export function appendSnippet(existing: string, snippet: string, code: string): 
   return body ? `${body}\n\n${snippet}` : snippet;
 }
 
+// ── --pane: the session-start hook, the Codex block, the status line ─────────
+
+/** Path of the project's own Claude Code settings, the one file `--pane` writes. */
+export function claudeSettingsPath(dir: string): string {
+  return join(dir, ".claude", "settings.json");
+}
+
+/**
+ * Which SessionStart sources open the pane: a new session and a resumed one.
+ * Not `clear`, `compact` or `fork`, so a pane the owner closed does not come
+ * back by itself in the middle of a session (compaction runs on its own).
+ */
+export const PANE_HOOK_MATCHER = "startup|resume";
+
+/** Seconds the agent CLI waits on the hook. `pane --open` itself gives up after 1.5. */
+export const PANE_HOOK_TIMEOUT = 10;
+
+/** True for a hook command that opens the pane: the one `--pane` writes, whatever program path it names. */
+export function isPaneHookCommand(command: unknown): boolean {
+  return typeof command === "string" && /(^|\s)pane --open(\s|;|$)/.test(command);
+}
+
+/**
+ * A shell command that runs `self` with `args`, but first checks that the
+ * program is still there. A Node upgrade moves `process.execPath` and npx
+ * clears its cache, so the path written today can be gone tomorrow. When it
+ * is, the command prints one line on stderr and exits `missingExit`, instead
+ * of the shell's "not found" and the exit code that comes with it.
+ */
+export function guardedCommand(self: string[], args: string[], missingExit: number): string {
+  const missing = `tandem pane: ${self.join(" ")} is not there any more; run init --pane in this project again`;
+  return `${programThere(self)} || { echo ${shellQuote(missing)} >&2; exit ${missingExit}; }; ${shellLine(self, args)}`;
+}
+
+/** The shell test that `self` is still there: node and its script, or a command on PATH. */
+function programThere(self: string[]): string {
+  return self.length >= 2
+    ? `[ -x ${shellQuote(self[0])} ] && [ -f ${shellQuote(self[1])} ]`
+    : `command -v ${shellQuote(self[0])} >/dev/null 2>&1`;
+}
+
+const shellLine = (self: string[], args: string[]) => [...self, ...args].map(shellQuote).join(" ");
+
+/**
+ * The Claude Code hook command. A program that is gone exits 2: for
+ * SessionStart, Claude Code shows that stderr line to the user as a hook error
+ * notice, does not show it to Claude, and the session goes on.
+ */
+export const claudePaneHookCommand = (self: string[]) => guardedCommand(self, ["pane", "--open"], 2);
+
+/** The Codex hook command. Codex does not document exit 2 for SessionStart, so a missing program exits 0. */
+export const codexPaneHookCommand = (self: string[]) => guardedCommand(self, ["pane", "--open"], 0);
+
+/** The status line command: prints nothing at all when the program is gone. */
+export const statusLineCommand = (self: string[]) => `${programThere(self)} && ${shellLine(self, ["pane", "--line"])}`;
+
+type HookHandler = { type?: unknown; command?: unknown; [key: string]: unknown };
+type HookGroup = { matcher?: unknown; hooks?: unknown; [key: string]: unknown };
+export type ClaudeSettings = { hooks?: Record<string, unknown>; [key: string]: unknown };
+
+/** One SessionStart group with the pane hook: the shape Claude Code and Codex both read. */
+export function paneHookGroup(command: string): HookGroup {
+  return { matcher: PANE_HOOK_MATCHER, hooks: [{ type: "command", command, timeout: PANE_HOOK_TIMEOUT }] };
+}
+
+export type PaneHookMerge = {
+  /** `added`: a new group; `updated`: our hook's command changed; `unchanged`: nothing to write. */
+  change: "added" | "updated" | "unchanged";
+  settings: ClaudeSettings;
+};
+
+/**
+ * Put the pane hook into Claude Code settings, keeping every other key and
+ * every other hook, other SessionStart hooks included. Our hook is recognized
+ * by its parsed command (`isPaneHookCommand`), not by the file's text, so a
+ * reformatted file is still recognized and one written from another program
+ * path is updated in place rather than added twice. A `hooks` or
+ * `hooks.SessionStart` of the wrong type is an error: nothing is changed.
+ */
+export function mergePaneHook(existing: ClaudeSettings | null | undefined, command: string, path = ".claude/settings.json"): PaneHookMerge {
+  const settings: ClaudeSettings = existing ? { ...existing } : {};
+  const hooks = settings.hooks;
+  if (hooks !== undefined && (!hooks || typeof hooks !== "object" || Array.isArray(hooks))) {
+    throw new Error(`${path}: "hooks" is not an object, so the pane hook can't be added safely. Fix it and re-run.`);
+  }
+  const start = hooks?.SessionStart;
+  if (start !== undefined && !Array.isArray(start)) {
+    throw new Error(`${path}: "hooks.SessionStart" is not a list, so the pane hook can't be added safely. Fix it and re-run.`);
+  }
+  const groups = (start ?? []) as HookGroup[];
+
+  for (let g = 0; g < groups.length; g++) {
+    const list = groups[g]?.hooks;
+    if (!Array.isArray(list)) continue;
+    for (let h = 0; h < list.length; h++) {
+      const handler = list[h] as HookHandler;
+      if (!handler || typeof handler !== "object" || !isPaneHookCommand(handler.command)) continue;
+      if (handler.command === command) return { change: "unchanged", settings: existing ?? {} };
+      const nextList = list.map((x, i) => (i === h ? { ...handler, command } : x));
+      const nextGroups = groups.map((x, i) => (i === g ? { ...x, hooks: nextList } : x));
+      return { change: "updated", settings: { ...settings, hooks: { ...hooks, SessionStart: nextGroups } } };
+    }
+  }
+  return { change: "added", settings: { ...settings, hooks: { ...(hooks ?? {}), SessionStart: [...groups, paneHookGroup(command)] } } };
+}
+
+/** The `.codex/hooks.json` file `--pane` prints for Codex (never writes). */
+export function codexHooksBlock(self: string[]): string {
+  return JSON.stringify({ hooks: { SessionStart: [paneHookGroup(codexPaneHookCommand(self))] } }, null, 2);
+}
+
+/** The `statusLine` settings `--pane` prints for Claude Code (never writes). */
+export function statusLineBlock(self: string[]): string {
+  return JSON.stringify({ statusLine: { type: "command", command: statusLineCommand(self), refreshInterval: 10 } }, null, 2);
+}
+
+/** What `--pane` will write, worked out before anything else is written. */
+type PanePlan = { path: string; merge: PaneHookMerge; self: string[] };
+
+function planPane(opts: InitOptions, deps: InitDeps): PanePlan {
+  const path = claudeSettingsPath(opts.dir);
+  const self = deps.self ?? selfCommand();
+  const raw = deps.readFile(path);
+  // Same parse and message as .mcp.json: a file that is not valid JSON is left alone.
+  const existing = raw === null ? null : (parseMcpConfig(raw, path) as ClaudeSettings);
+  return { path, self, merge: mergePaneHook(existing, claudePaneHookCommand(self), path) };
+}
+
+function applyPane(plan: PanePlan, deps: InitDeps): void {
+  const { path, merge, self } = plan;
+  if (merge.change !== "unchanged") {
+    deps.makeDir?.(dirname(path));
+    deps.writeFile(path, serializeMcpConfig(merge.settings as McpConfig));
+  }
+  // The output before this already ends in a blank line.
+  if (merge.change === "unchanged") deps.out(`  ${path} already opens the pane when a session starts. Nothing changed.`);
+  else {
+    deps.out(
+      merge.change === "added"
+        ? `  Wrote ${path} (hooks.SessionStart): Claude Code opens the pane when a session starts.`
+        : `  Updated the pane hook in ${path} to run ${self.join(" ")}.`
+    );
+    deps.out("  Start a new Claude Code session in this folder to use it. The pane opens in tmux, or in Ghostty on macOS.");
+  }
+  deps.out("");
+  deps.out("  Codex: add this to .codex/hooks.json yourself (init does not write it).");
+  deps.out("  Codex runs a project's hooks only in a trusted project, after you review them in /hooks.");
+  deps.out("");
+  for (const line of codexHooksBlock(self).split("\n")) deps.out(`  ${line}`);
+  deps.out("");
+  deps.out("  Status line (optional, not written: a project has one status line and you may have your own).");
+  deps.out("  Add this to .claude/settings.json to show what waits on you under the Claude Code prompt:");
+  deps.out("");
+  for (const line of statusLineBlock(self).split("\n")) deps.out(`  ${line}`);
+  deps.out("");
+}
+
 // ── Flow ─────────────────────────────────────────────────────────────────────
 
 export interface CanvasHandle {
@@ -297,15 +466,20 @@ export interface InitDeps {
   readFile(path: string): string | null;
   writeFile(path: string, content: string): void;
   exists(path: string): boolean;
+  /** Create a directory and its parents (`--pane`'s `.claude/`). */
+  makeDir?(path: string): void;
+  /** How the hook starts this program again (`--pane`). Default: selfCommand(). */
+  self?: string[];
   out(line: string): void;
 }
 
 /** Real deps backed by node:fs + stdout. Network deps are supplied by index.ts. */
-export function fsDeps(): Pick<InitDeps, "readFile" | "writeFile" | "exists" | "out"> {
+export function fsDeps(): Pick<InitDeps, "readFile" | "writeFile" | "exists" | "makeDir" | "out"> {
   return {
     readFile: (p) => (existsSync(p) ? readFileSync(p, "utf8") : null),
     writeFile: (p, c) => writeFileSync(p, c, "utf8"),
     exists: (p) => existsSync(p),
+    makeDir: (p) => mkdirSync(p, { recursive: true }),
     out: (line) => process.stdout.write(`${line}\n`),
   };
 }
@@ -322,6 +496,9 @@ export function initHelp(): string {
     "  --code <CODE>   Use an EXISTING canvas instead of creating one.",
     "  --write         Append the agent snippet to AGENTS.md / CLAUDE.md.",
     "  --force         Create a new canvas even if this project is already wired.",
+    "  --pane          Also open `tandem-mcp pane` when a Claude Code session starts",
+    "                  (a hook in .claude/settings.json); prints the Codex hook and",
+    "                  a status line to add yourself.",
     "  --dir <path>    Project directory to configure. Default: cwd.",
     "  -h, --help      Show this help.",
     "",
@@ -344,6 +521,8 @@ export async function runInit(opts: InitOptions, deps: InitDeps): Promise<number
   const raw = deps.readFile(configPath);
   const config = raw === null ? null : parseMcpConfig(raw, configPath);
   const decision = decideInit(config, { force: opts.force, code: opts.code });
+  // Read and check .claude/settings.json before anything is created or written.
+  const pane = opts.pane ? planPane(opts, deps) : null;
 
   // ── Already wired: print and get out without touching disk or the network.
   if (decision.action === "reuse") {
@@ -357,6 +536,7 @@ export async function runInit(opts: InitOptions, deps: InitDeps): Promise<number
     deps.out(`  .mcp.json already points the "${MCP_SERVER_KEY}" MCP server at it — nothing changed.`);
     deps.out("  Re-run with --force to create a NEW canvas, or --code <CODE> to point at another.");
     deps.out("");
+    if (pane) applyPane(pane, deps);
     return 0;
   }
 
@@ -414,5 +594,6 @@ export async function runInit(opts: InitOptions, deps: InitDeps): Promise<number
     deps.out("");
     for (const line of snippet.split("\n")) deps.out(`  ${line}`);
   }
+  if (pane) applyPane(pane, deps);
   return 0;
 }

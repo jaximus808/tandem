@@ -1,0 +1,269 @@
+# The terminal pane
+
+`tandem-mcp pane` shows the board and your open decision questions in a
+terminal, so you can watch the fleet and answer it beside the agent's session
+without opening the web page. It runs in any terminal and works beside any
+agent, because it reads Tandem, not the agent.
+
+It is a viewer. It never starts the Tandem server: start that with
+`tandem-mcp up`. The only things it writes are your answers to decision
+questions (as rules) and, in local mode, an approval you confirm.
+
+## What it shows
+
+From the top:
+
+| Part | What is in it |
+|---|---|
+| Header | `Tandem`, the canvas name and code, or `no canvas for this folder`. |
+| `OFFLINE` banner | Only when a canvas code was found but the board could not be read. It says why, then `Showing local questions and rule fires only.` The pane keeps polling until the server is back. |
+| Problems | One `!` line per local file that could not be read (a malformed questions file, a `.mcp.json` that is not JSON). |
+| Waiting on you | Your open decision questions as cards, then the proposed epics and the proposed tickets outside a proposed epic, one row each (8 tickets at most, then `and N more`). |
+| Working | Every claimed ticket: ref, holder, minutes held, title and the newest progress line. A claim past its lease with no heartbeat is marked `stalled`. |
+| Recent | The newest rule fires (20 at most), newest first: age, verdict, rule, ticket, repo. |
+
+When there is nothing at all it says `Nothing waiting on you, nothing in
+flight.` and what it is watching.
+
+The board is read every 2 seconds (`--interval`) through the same computation
+as the `board_status` tool. The questions and rule fires are local files
+(see [DECISIONS.md](DECISIONS.md)), so they show even with the server down
+and even with no canvas.
+
+Which canvas: `--code` if given, else the nearest `.mcp.json` at or above the
+folder you run it in that has `mcpServers.tandem.env.TANDEM_CANVAS_CODE` (the
+entry `tandem-mcp init` writes). The server is `API_URL` if set, else that
+entry's `API_URL`, else `http://127.0.0.1:7891`.
+
+## Opening it
+
+| How | What happens |
+|---|---|
+| By hand | Run `tandem-mcp pane` in any terminal. Without a terminal it prints one snapshot instead. |
+| `--open` in tmux | Splits the agent's tmux pane: the pane goes on the right, 38% wide, started in the same folder, and the focus stays on the agent. If this tmux window already has a pane that `--open` started, it does nothing. Needs tmux 3.1 or later. |
+| `--open` in Ghostty | On macOS, outside tmux, with `TERM_PROGRAM=ghostty`: splits the focused terminal to the right through Ghostty's AppleScript, titles the split `tandem pane`, and gives the focus back. If the current tab already has a split with that title, it does nothing. |
+| `--open` anywhere else | Prints the command to run, on stderr. |
+| From the agent's session start | `tandem-mcp init --pane` (below) adds a hook that runs `pane --open`. |
+
+tmux wins when both apply (tmux inside Ghostty). `--open` prints nothing when it
+worked, one line on stderr when it did not, and exits 0 either way. Every
+command it runs has a short timeout (1 second in all for tmux, 1.5 for Ghostty).
+
+| Flag | What it does |
+|---|---|
+| `--code CODE` | The canvas code. Default: the one in the nearest `.mcp.json`. |
+| `--interval SECONDS` | Seconds between reloads. Default 2, at least 0.5. |
+| `--once` | Print one plain snapshot and exit. Works without a terminal. |
+| `--line` | Print one summary line and exit, for a status bar. |
+| `--quiet` | No bell and no desktop notification. New things are still marked. |
+| `--open` | Open the pane beside this terminal, then exit. `--code`, `--quiet` and `--interval` carry over. Not with `--once` or `--line`. |
+
+`--line` prints something like `2 waiting on you · 3 working · 1 stalled`, or
+`board offline`. Parts that are zero are left out, so it prints an empty line
+when nothing needs you.
+
+## Keys
+
+The pane starts in browse mode. Ctrl-C quits from any mode.
+
+Browse:
+
+| Key | What it does |
+|---|---|
+| `j` / `k`, down / up | Move over the rows of the focused section. In Waiting on you these are the epic and ticket rows under the card. |
+| tab / shift-tab | Next / previous section. |
+| left / right, `h` / `l` | Previous / next question card (wraps around). |
+| `y` | Allow everything on the card, or the one picked line. |
+| `n` | Deny everything on the card, or the one picked line. |
+| `1` to `9` | On a card with several lines: pick that line, so `y`, `n` and Enter act on it alone. The same number again un-picks it. |
+| Enter | Answer in your own words (prompt mode). |
+| `u` | Undo the last answer. |
+| `A` (capital) | Approve the selected epic or ticket, after asking (approve mode). Lowercase `a` does nothing. |
+| `i` | Show the selected row (or the card) in full. Again to hide it. |
+| Esc | Un-pick the picked line and hide the details. |
+| `r` | Reload now. |
+| `q` | Quit. |
+
+Prompt (typing an answer):
+
+| Key | What it does |
+|---|---|
+| Any printable key | Types it. 200 characters at most. |
+| Backspace | Deletes the last character. |
+| Enter | Submits. Empty text submits nothing. |
+| Esc | Cancels. Nothing is written. |
+
+Confirm (the typed answer did not say allow or refuse):
+
+| Key | What it does |
+|---|---|
+| `y` | Allow, with your sentence. |
+| `n` | Refuse, with your sentence. |
+| Esc | Cancels. Nothing is written. |
+| Anything else | Nothing. |
+
+Approve (after `A`):
+
+| Key | What it does |
+|---|---|
+| `y` | Approves. |
+| Any other key | Cancels. Nothing is approved. |
+
+## Answering a question
+
+Questions are grouped into cards, one ticket per card, in the order each ticket
+first asked. A card shows `n of m`, the ticket and repo, what the ticket wants
+in plain words (for example `Pro plan checkout wants a new secret.`), each thing
+by name with its file and line, the first sentence of the agent's reason, and
+the keys.
+
+`y` or `n` answers every line on the card at once. Press a number first to
+answer one line alone. Each answer is written as a rule through the same code
+as `tandem-mcp decisions answer`, so it is asked once. The footer says what was
+written (`Allowed STRIPE_SECRET_KEY in notes-21.`) or why nothing was. Where
+the terminal check refuses (see Limits), the answer keys do nothing and the
+card says `answering off:` with the reason.
+
+Enter opens a prompt for an answer in your own words. What you type becomes the
+rule's sentence, exactly as typed on one line: it is what an agent reads when
+the rule refuses it. The first words decide the verdict:
+
+| Verdict | First word (or first two) |
+|---|---|
+| Allow | yes, yeah, yep, ok, okay, sure, fine, allow, go ahead |
+| Refuse | no, nope, deny, don't, do not, never, stop, use, instead |
+
+They are matched as whole words, ignoring case and leading punctuation. No model
+is called and nothing is matched loosely. When the first words are not on
+either list, the pane asks once, `Allow or refuse? y / n`, and keeps your
+sentence. The leading yes or no stays in the sentence.
+
+`u` undoes the last answer written since the pane opened, one level: it retires
+the rules that answer wrote (as `tandem-mcp rules drop` does) and leaves the
+questions file alone. The ticket asks again the next time it tries to land.
+A second `u` says there is nothing to undo.
+
+## Approving from the pane
+
+`A` on a proposed epic or ticket row under Waiting on you shows what would be
+approved (for an epic, how many proposed tickets it has) and asks: `y`
+approves, any other key cancels. Approving an epic releases its proposed
+tickets, except a ticket that needs its own approval. Reject is not offered,
+nor approving several at once. Both stay on the web page.
+
+It works only in local mode. After `y` the pane, in this order:
+
+1. runs the terminal check (below). If it refuses, no request is made;
+2. reads `/api/config` again. Anything but `local: true` refuses, with no
+   other request;
+3. loads the board page, `/c/<code>`, for the owner cookie the server hands to
+   whoever loads it;
+4. calls `POST /api/canvas/actions/<id>/approve` with the canvas token and that
+   cookie, as the owner, and without the agent marker (`X-Tandem-Agent`) the
+   gateway normally sends on every call.
+
+The cookie is held only for that one call. It is never stored, printed or
+logged. The server's answer, or its refusal, is the footer line, and the board
+is reloaded to show what the server now has.
+
+The trade-off: in local mode any process on this machine can already get that
+cookie by loading the board page, and so approve. This does not add that power.
+It gives it a terminal command, behind the terminal check and a confirm.
+
+## Alerts
+
+Each reload compares with the one before. Three things ring:
+
+- a new open question (an agent's landing parked with it);
+- a new rule fire with verdict `deny` (one of your rules refused a landing);
+- a claim that has just gone stalled.
+
+The first read is not an alert, and nothing you do yourself is one. A reload
+with any of these rings the bell once, however many there are, and sends a
+desktop notification (OSC 9) per ticket: 3 at most, the last one counting the
+rest. Each starts `Tandem:`, has control characters removed and is cut to 120
+characters. Ghostty, iTerm2, WezTerm and kitty show OSC 9. What rang is marked
+`new` on screen until you have seen it: a key press clears the marks on rows,
+and a card's mark clears when you press a key while that card is on screen.
+
+In tmux the notification is wrapped for passthrough and only gets through with
+`set -g allow-passthrough on`. The bell works anyway. `--quiet` turns off the
+bell and the notification. `--once` and `--line` never ring.
+
+## Setup: `tandem-mcp init --pane`
+
+Run in the project folder. On top of what `init` always does, it adds a
+`SessionStart` hook to the project's own `.claude/settings.json`, so starting
+Claude Code there opens the pane. It writes nothing under your home folder.
+
+- `.claude/` is created if missing. Every other key and every other hook in the
+  file is kept, other `SessionStart` hooks included.
+- The hook is recognized by its command, not by the file's text. A second run
+  changes nothing and leaves the file byte for byte as it was. A hook written
+  from another program path (after a Node upgrade) is updated in place, not
+  added twice.
+- If the file is not valid JSON, init changes nothing at all, not even
+  `.mcp.json`, and says so.
+- Without `--pane`, `init` writes and prints exactly what it did before.
+
+The hook runs the same program that ran `init` (the `node` binary and the
+script path, as `pane --open` itself does), because the published
+`tandem-mcp` may not have `pane` yet. It uses the matcher `startup|resume`: a
+new or resumed session opens the pane, but `/clear`, compaction and fork do
+not, so a pane you closed does not come back in the middle of a session.
+
+The command first checks that the program is still there. A Node upgrade can
+remove the `node` path (Homebrew's is versioned), and npm can clear its `npx`
+cache. When it is gone, the hook prints one line,
+`tandem pane: <path> is not there any more; run init --pane in this project
+again`, and exits 2. For `SessionStart`, Claude Code shows that line to you as a
+hook error notice, does not show it to Claude, and the session starts as
+usual. When the program is there, the hook prints nothing on stdout (Claude Code
+adds a `SessionStart` hook's stdout to Claude's context) and the pane opens.
+`pane --open`'s own failure line goes to stderr with exit 0, which Claude Code
+does not show; run `pane --open` by hand to see it.
+
+### Codex
+
+`init --pane` prints a block for `.codex/hooks.json` and does not write it. The
+block is the same hook, except that a missing program exits 0, because the
+Codex docs do not say what exit 2 means for `SessionStart`. Status, from the
+Codex hooks page as read on 2026-11-29: hooks are on by default
+(`[features] hooks = false` turns them off), and a project's `.codex/hooks.json`
+loads only in a trusted project, with each new or changed hook skipped until you
+review it in `/hooks`. The page does not say which shell runs the command; the
+block uses POSIX `sh` syntax and has not been run under Codex.
+
+### Status line
+
+`init --pane` also prints a `statusLine` setting that runs `pane --line`. It is
+not written, because a project has one status line and you may have your own.
+Paste it into `.claude/settings.json` to see what waits on you under the
+Claude Code prompt. It sets `refreshInterval: 10`, so the count stays current
+while the session is idle. When the program is gone it prints nothing. Each run
+reads the board (a few local HTTP calls).
+
+## Limits
+
+- **The terminal check is an honesty rail, not a guarantee.** Answering, undo
+  and approving work only when stdin is a terminal and the process is not
+  inside a Claude Code session (`CLAUDECODE` or `CLAUDE_CODE_CHILD_SESSION`
+  set). A process running as you can open its own terminal pane, type into one
+  (`tmux send-keys`), or edit the rules file directly.
+- **Ghostty has no plugin API.** `--open` uses its AppleScript interface, which
+  Ghostty marks as a preview. `--help` says Ghostty 1.3 or later. The script was
+  compiled against Ghostty 1.4's dictionary but, as of this writing, never run.
+  Ghostty splits 50/50 (no size is set), and the duplicate check only covers
+  the current tab.
+- **The tmux duplicate check only sees panes that `--open` started**, in the
+  agent's window. A pane you started by hand is not counted.
+- **Wide characters** (emoji, CJK) count as one column, so a line holding them
+  can overflow.
+- **A pasted newline submits a typed answer early**: the pane reads it as Enter.
+- **Status line and hook paths go stale.** They name the program path at the
+  time of `init --pane`. Run it again after moving Node or the package.
+- **Tested by script only.** As of this writing the live screen, the keys, the
+  bell, the notification, both `--open` paths (tmux and Ghostty), the
+  session-start hook in Claude Code and Codex, and approving against a real
+  server have been tested only by scripts and unit tests. Nobody has run them
+  at a real terminal yet.

@@ -38,6 +38,7 @@ import {
 import { runDecisionsCli, runRuleCli, runRulesCli } from "./decisions-cli.js";
 import { ListenUsageError, listenHelp, parseListenArgs, runListen } from "./listen/index.js";
 import { runPane } from "./pane/index.js";
+import { selfCommand } from "./pane/open.js";
 import { nodeSetupDeps, parseSetupArgs, runSetup } from "./setup.js";
 import {
   UpUsageError,
@@ -230,6 +231,8 @@ async function runInitCommand(): Promise<number> {
   const opts = parseInitArgs(cliArgs.slice(1), process.cwd());
   return runInit(opts, {
     ...fsDeps(),
+    // `--pane`'s hook starts this same program again: the published tandem-mcp may not have `pane`.
+    self: selfCommand(),
     webUrl: WEB_URL,
     // Only pin API_URL into .mcp.json when it isn't the package default —
     // a local/self-hosted setup needs it, the hosted one must stay unpinned.

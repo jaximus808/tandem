@@ -6,6 +6,10 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import {
   AGENT_DOC_FILES,
@@ -15,12 +19,15 @@ import {
   SNIPPET_MARKER,
   agentSnippet,
   appendSnippet,
+  claudePaneHookCommand,
   decideInit,
   defaultCanvasName,
   mergeMcpConfig,
   parseInitArgs,
   parseMcpConfig,
   readExistingCode,
+  guardedCommand,
+  isPaneHookCommand,
   runInit,
   serializeMcpConfig,
   type CanvasHandle,
@@ -51,6 +58,8 @@ test("parseInitArgs: flags, = form, and defaults", () => {
   assert.equal(parseInitArgs(["--name=Inline Name"], "/proj").name, "Inline Name");
   assert.equal(parseInitArgs(["--dir", "sub"], "/proj").dir, "/proj/sub");
   assert.equal(parseInitArgs(["--help"], "/proj").help, true);
+  assert.equal(bare.pane, false);
+  assert.equal(parseInitArgs(["--pane"], "/proj").pane, true);
 });
 
 test("parseInitArgs: unknown flags and missing values are usage errors", () => {
@@ -191,6 +200,8 @@ test("appendSnippet is idempotent and preserves existing content", () => {
 
 function harness(files: Record<string, string> = {}) {
   const out: string[] = [];
+  const writes: string[] = [];
+  const dirs: string[] = [];
   const created: string[] = [];
   const connected: string[] = [];
   const deps: InitDeps = {
@@ -210,18 +221,25 @@ function harness(files: Record<string, string> = {}) {
     },
     readFile: (p) => files[p] ?? null,
     writeFile: (p, c) => {
+      writes.push(p);
       files[p] = c;
     },
     exists: (p) => p in files,
+    makeDir: (p) => dirs.push(p),
+    self: PANE_SELF,
     out: (l) => out.push(l),
   };
-  return { deps, files, out, created, connected, text: () => out.join("\n") };
+  return { deps, files, out, writes, dirs, created, connected, text: () => out.join("\n") };
 }
+
+/** The program the pane tests' hooks start: a fixed node and script, never this process. */
+const PANE_SELF = ["/opt/node/bin/node", "/opt/tandem/dist/index.js"];
 
 const opts = (over: Partial<InitOptions> = {}): InitOptions => ({
   dir: "/proj/my-app",
   write: false,
   force: false,
+  pane: false,
   help: false,
   ...over,
 });
@@ -305,6 +323,123 @@ test("runInit surfaces a corrupt .mcp.json instead of overwriting it", async () 
   const h = harness({ "/proj/my-app/.mcp.json": "{ oops" });
   await assert.rejects(() => runInit(opts(), h.deps), /not valid JSON/);
   assert.equal(h.files["/proj/my-app/.mcp.json"], "{ oops", "left exactly as it was");
+});
+
+// ── --pane: the session-start hook ───────────────────────────────────────────
+
+const SETTINGS = "/proj/my-app/.claude/settings.json";
+const sessionStart = (text: string) => (JSON.parse(text) as { hooks: { SessionStart: { matcher?: string; hooks: { command: string }[] }[] } }).hooks.SessionStart;
+const paneHooks = (text: string) => sessionStart(text).flatMap((g) => g.hooks).filter((h) => isPaneHookCommand(h.command));
+
+test("init --pane adds the hook once, to the project's .claude/settings.json only", async () => {
+  const h = harness();
+  assert.equal(await runInit(opts({ pane: true }), h.deps), 0);
+
+  assert.deepEqual(Object.keys(h.files).sort(), ["/proj/my-app/.claude/settings.json", "/proj/my-app/.mcp.json"]);
+  assert.deepEqual(h.dirs, ["/proj/my-app/.claude"], ".claude/ is created");
+  const groups = sessionStart(h.files[SETTINGS]);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].matcher, "startup|resume");
+  assert.equal(groups[0].hooks[0].command, claudePaneHookCommand(PANE_SELF));
+  assert.match(groups[0].hooks[0].command, /'?\/opt\/node\/bin\/node'? '?\/opt\/tandem\/dist\/index\.js'? pane --open$/, "runs the program that ran init");
+  // The Codex block and the status line are printed, never written.
+  assert.match(h.text(), /\.codex\/hooks\.json/);
+  assert.match(h.text(), /"SessionStart"/);
+  assert.match(h.text(), /"statusLine"/);
+  assert.match(h.text(), /pane --line/);
+  assert.doesNotMatch(h.files[SETTINGS], /statusLine/);
+});
+
+test("init --pane a second time leaves the file byte-identical, even reformatted", async () => {
+  const h = harness();
+  await runInit(opts({ pane: true }), h.deps);
+  const once = h.files[SETTINGS];
+
+  // The second run takes the "already set up" path; it must still not touch the hook file.
+  const h2 = harness({ ...h.files });
+  assert.equal(await runInit(opts({ pane: true }), h2.deps), 0);
+  assert.deepEqual(h2.writes, [], "nothing written at all");
+  assert.equal(h2.files[SETTINGS], once);
+  assert.match(h2.text(), /already opens the pane/);
+
+  const squashed = JSON.stringify(JSON.parse(once));
+  const h3 = harness({ ...h.files, [SETTINGS]: squashed });
+  await runInit(opts({ pane: true }), h3.deps);
+  assert.deepEqual(h3.writes, []);
+  assert.equal(h3.files[SETTINGS], squashed, "recognized by its parsed command, not its text");
+});
+
+test("init --pane keeps every existing key and hook, and updates its own in place", async () => {
+  const theirs = {
+    permissions: { allow: ["Bash(npm test)"] },
+    statusLine: { type: "command", command: "my-status" },
+    hooks: {
+      SessionStart: [{ matcher: "startup", hooks: [{ type: "command", command: "echo hello" }] }],
+      PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "guard.sh" }] }],
+    },
+  };
+  const h = harness({ [SETTINGS]: JSON.stringify(theirs, null, 4) });
+  await runInit(opts({ pane: true }), h.deps);
+  const merged = JSON.parse(h.files[SETTINGS]);
+  assert.deepEqual(merged.permissions, theirs.permissions);
+  assert.deepEqual(merged.statusLine, theirs.statusLine, "their status line is left alone");
+  assert.deepEqual(merged.hooks.PreToolUse, theirs.hooks.PreToolUse);
+  assert.deepEqual(merged.hooks.SessionStart[0], theirs.hooks.SessionStart[0], "the other SessionStart hook survives");
+  assert.equal(paneHooks(h.files[SETTINGS]).length, 1);
+
+  // A hook written from another program path (Node upgraded) is replaced, not doubled.
+  const h2 = harness({ ...h.files, "/proj/my-app/.mcp.json": h.files["/proj/my-app/.mcp.json"] });
+  h2.deps.self = ["/new/node", "/opt/tandem/dist/index.js"];
+  await runInit(opts({ pane: true }), h2.deps);
+  const hooks = paneHooks(h2.files[SETTINGS]);
+  assert.equal(hooks.length, 1);
+  assert.match(hooks[0].command, /\/new\/node/);
+  assert.deepEqual(JSON.parse(h2.files[SETTINGS]).hooks.SessionStart[0], theirs.hooks.SessionStart[0]);
+});
+
+test("init --pane with a settings.json that is not JSON changes nothing, not even .mcp.json", async () => {
+  const h = harness({ [SETTINGS]: "{ oops" });
+  await assert.rejects(() => runInit(opts({ pane: true }), h.deps), /settings\.json is not valid JSON/);
+  assert.deepEqual(h.writes, []);
+  assert.deepEqual(h.created, [], "no canvas created");
+  assert.equal(h.files[SETTINGS], "{ oops");
+});
+
+test("init without --pane writes and prints exactly what it did before", async () => {
+  for (const over of [{}, { write: true }]) {
+    const plain = harness({ "/proj/my-app/CLAUDE.md": "# Rules\n" });
+    const withPane = harness({ "/proj/my-app/CLAUDE.md": "# Rules\n" });
+    await runInit(opts(over), plain.deps);
+    await runInit(opts({ ...over, pane: true }), withPane.deps);
+
+    assert.deepEqual(plain.dirs, []);
+    assert.ok(!plain.writes.some((p) => p.includes(".claude")), "no .claude file");
+    assert.doesNotMatch(plain.text(), /\.claude|pane|Codex|statusLine/);
+    // --pane only adds its own file and its own lines after the usual output.
+    assert.equal(withPane.text().slice(0, plain.text().length), plain.text());
+    for (const [p, c] of Object.entries(plain.files)) assert.equal(withPane.files[p], c);
+  }
+});
+
+test("the hook command: a missing program is one line on stderr, not a shell error", () => {
+  const gone = spawnSync("sh", ["-c", claudePaneHookCommand(["/nonexistent-tdm19/node", "/nonexistent-tdm19/index.js"])], { encoding: "utf8" });
+  assert.equal(gone.status, 2, "Claude Code shows exit-2 stderr to the user and the session goes on");
+  assert.equal(gone.stdout, "", "nothing reaches the agent's context");
+  assert.equal(gone.stderr.trim().split("\n").length, 1);
+  assert.match(gone.stderr, /is not there any more; run init --pane/);
+  assert.equal(spawnSync("sh", ["-c", guardedCommand(["/nonexistent-tdm19/tool"], ["pane", "--open"], 0)]).status, 0);
+
+  // A program that is there runs with its arguments, through quoting a space in the path.
+  const dir = mkdtempSync(join(tmpdir(), "tandem init pane "));
+  try {
+    const script = join(dir, "echo args.js");
+    writeFileSync(script, "process.stdout.write(process.argv.slice(2).join(' '))");
+    const ran = spawnSync("sh", ["-c", claudePaneHookCommand([process.execPath, script])], { encoding: "utf8" });
+    assert.equal(ran.status, 0);
+    assert.equal(ran.stdout, "pane --open");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // ── Manifest side of the env binding ─────────────────────────────────────────
