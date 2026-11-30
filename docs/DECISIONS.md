@@ -2,7 +2,8 @@
 
 Off by default. It is part of the ticket landing in [VCS.md](VCS.md) and runs
 only with `TANDEM_VCS=1` on the gateway. With the flag off, nothing here reads
-a file or changes an answer.
+a file or changes an answer, except `tandem-mcp check` and the hooks in
+"Without a board", which need no flag.
 
 You write your decisions once, as rules. A script checks every ticket against
 them. A diff that breaks a `deny` rule cannot land. Something new that no rule
@@ -139,90 +140,6 @@ for every flag.
 | `tandem-mcp decisions answer <id> deny` | Refuses it from now on. |
 | `tandem-mcp decisions answer <id> use <text>` | Refuses it, with your text as what to use instead. |
 
-### Without a ticket: `tandem-mcp check`
-
-`tandem-mcp check` runs the same gate over any diff, with no board, ticket,
-server or `TANDEM_VCS`. `--staged` (the default) checks the index against
-HEAD, `--worktree` the working tree with untracked files that are not
-ignored, `<base>..<head>` a range. `--json` prints one object, `-C <dir>`
-runs elsewhere. It exits 0 and prints nothing when clean, 1 on a deny (each
-rule's sentence and every `file:line`), 2 when it asked you (the question is
-written once per repo, branch and thing, and resolved when a later check on
-that branch no longer finds it), 3 when the gate cannot run (a malformed rules
-file, not a git repo), 64 on a usage error. Notes go to stderr and never
-change the exit code. It builds the trees in a scratch index outside the repo,
-so the index, working tree, HEAD, refs and config are not changed. Its
-questions carry `from` (the kind and branch) instead of `ticket`, and its
-fires carry `branch` and `from` (and `range`, for a range) instead of
-`taskId`.
-
-Such a question reads with its repo and branch where a ticket question names
-the ticket:
-
-```text
-q-4deb39bb  shop on main, uncommitted work: new dependency stripe in package.json (package.json:4). Allow it?
-```
-
-`a commit being made` for a staged check, `the commits in main..feature` for a
-range. `tandem-mcp decisions answer <id> ...` answers it exactly as it answers a
-ticket's: the rule is scoped to the repo, and its provenance records the branch
-and the kind of check where a ticket's records the ticket. After an allow the
-next check there passes; after a deny the next check is refused with your
-sentence. As for any answer, every other open question about the same thing in
-the same repo that the new rule settles the same way is closed with it: the same
-thing asked from another branch, or by a ticket, in that repo. The pane shows
-these questions as one card per repo and branch (PANE.md).
-
-#### Before every commit: `tandem-mcp init --gate`
-
-`tandem-mcp init --gate`, run in a repo, installs a git `pre-commit` hook that
-runs `check --staged --hook` with the same program that ran init. git is the
-one thing every agent shares (Claude Code, Codex, Cursor, a person), so this is
-how the gate reaches all of them. It needs no canvas, no server and no
-`.mcp.json`, and changes nothing else. A second run changes nothing;
-`init --gate --remove` takes it out. `git commit --no-verify` skips it, which
-is the same honesty rail as the terminal check.
-
-```text
-  Wrote .git/hooks/pre-commit: the decision gate (check --staged) runs before every commit in this repo.
-  Remove it with init --gate --remove. git commit --no-verify skips it for one commit.
-```
-
-The hook checks exactly what the commit is about to record: the index git
-hands it, so `git commit -a` and `git commit <path>` are checked as committed,
-and a file that is not in the commit is not checked. A deny stops the commit
-with the rule's sentence and tells the agent to change the code, not the
-rules, and not to use `--no-verify`. An ask stops it with the question and
-tells the agent to tell you it is waiting on you and to commit again after you
-answer. A malformed rules or questions file stops every commit, naming the bad
-rule, as it refuses every landing. Anything else that goes wrong (the program
-moved or was deleted, a crash, a git failure) prints one warning line and lets
-the commit through: a broken tool never blocks every commit. The check adds
-about 0.2 seconds (node starting) and makes no network call.
-
-Where it goes: wherever git runs this repo's hooks (`git rev-parse --git-path
-hooks`), so a linked worktree uses its main checkout's hook. A `core.hooksPath`
-in the repo (`.githooks`, `.husky`) is written to, and init says so: a tool
-that manages that folder may rewrite it. A `core.hooksPath` outside the repo
-(a shared hooks folder) is refused with the line to add yourself. Git config is
-only read, never written.
-
-An existing `pre-commit` is kept byte for byte. A shell script gets the gate as
-one block between `# >>> tandem gate >>>` and `# <<< tandem gate <<<`, right
-after its first line, so the gate runs first and the rest of the hook still
-runs and still decides; either one can stop the commit. Any other hook (a
-binary, or a script for another interpreter) is not edited: it is renamed to
-`pre-commit.local`, and a small shell `pre-commit` runs the gate, then it.
-`--remove` puts back exactly what was there, with its mode. A symlinked or
-non-executable `pre-commit` is refused with what to do.
-
-What it does not see: git runs no `pre-commit` hook for a merge that resolves
-cleanly, and runs it during a rebase only in some modes (not for commits a
-rebase replays as they were), so those commits are not checked. For
-`git commit --amend` it checks what the amend changes against the commit being
-amended, not that commit's own changes, which its own commit already checked. A
-ticket landing and `tandem-mcp check <base>..<head>` check all of these.
-
 `rule` saves only if its own patterns catch the example, and only after it
 replays the rule over the repo's last 300 non-merge commits, prints how many it
 would have stopped, and you type `y`. `--dry-run` checks and replays without
@@ -257,6 +174,216 @@ repo already has, the next `task_complete` lands it. That run was done end to
 end against a throwaway server and repo. The rule was saved through the
 function the command calls after its terminal check, because the run had no
 terminal.
+
+## Without a board
+
+For everyday work with no ticket and no board, the same gate runs on the diff
+in the repo, whichever agent wrote it. It needs no canvas, no server, no
+`.mcp.json` and no `TANDEM_VCS`. The rules and questions are the same files.
+
+### Setting a project up
+
+Run once, in the repo:
+
+```bash
+tandem-mcp init --gate          # or tandem-mcp init --pane --gate, to open the pane too
+```
+
+It installs two hooks, each running the same program that ran init:
+
+| Hook | Where it goes | Runs |
+|---|---|---|
+| git `pre-commit` | wherever git runs this repo's hooks | `check --staged --hook` before every commit |
+| Claude Code `Stop` | the project's `.claude/settings.json` | `check --worktree --hook claude` when a turn ends |
+
+```text
+  Wrote .git/hooks/pre-commit: the decision gate (check --staged) runs before every commit in this repo.
+  Remove it with init --gate --remove. git commit --no-verify skips it for one commit.
+  Wrote .claude/settings.json (hooks.Stop): when a Claude Code turn ends, the decision gate (check --worktree) runs over the uncommitted work.
+  Start a new Claude Code session in this folder to use it.
+
+  Codex: add this to .codex/hooks.json yourself (init does not write it).
+  Codex runs a project's hooks only in a trusted project, and skips a new or changed hook until you review it in /hooks.
+```
+
+followed by the Codex block (below). With `--pane` it also adds the pane's
+session-start hook to the same file and prints the status line (PANE.md).
+
+A second run changes nothing. `init --gate --remove` takes both hooks out and
+leaves the rest of both files as they were; the settings file is written back
+as 2-space JSON, and deleted when the hook was all it held. In
+`.claude/settings.json` every other key and hook is kept, other `Stop` hooks
+included, and the hook is recognized by its command, so one written from an old
+program path is updated in place. A folder that is not a git repo is refused in
+one line, and so is your home folder, whose `.claude/settings.json` is your
+settings for every project. A settings file that is not valid JSON is refused
+before anything is written.
+
+### When an agent commits
+
+The `pre-commit` hook checks exactly what the commit is about to record: the
+index git hands it, so `git commit -a` and `git commit <path>` are checked as
+committed, and a file that is not in the commit is not checked. A deny stops the
+commit with the rule's sentence and tells the agent to change the code, not the
+rules, and not to use `--no-verify`. An ask stops it with the question and tells
+the agent to tell you it is waiting on you and to commit again after you answer.
+A malformed rules or questions file stops every commit, naming the bad rule, as
+it refuses every landing. Anything else that goes wrong (the program moved or
+was deleted, a crash, a git failure) prints one warning line and lets the commit
+through. The check adds about 0.2 seconds and makes no network call.
+
+The hook goes wherever git runs this repo's hooks (`git rev-parse --git-path
+hooks`), so a linked worktree uses its main checkout's hook. A `core.hooksPath`
+in the repo (`.githooks`, `.husky`) is written to, and init says so: a tool that
+manages that folder may rewrite it. One outside the repo is refused with the
+line to add yourself. Git config is only read. An existing shell `pre-commit`
+gets the gate as one block between `# >>> tandem gate >>>` and
+`# <<< tandem gate <<<` after its first line, so the gate runs first and the
+rest still runs and still decides. Any other hook is renamed to
+`pre-commit.local` and run after the gate by a small shell `pre-commit`.
+`--remove` puts back exactly what was there, with its mode. A symlinked or
+non-executable `pre-commit` is refused with what to do.
+
+### When an agent ends a turn
+
+Agents usually leave small work uncommitted, which a commit hook never sees.
+Claude Code runs the `Stop` hook each time Claude finishes responding (not
+after you interrupt it). The hook checks the uncommitted work: the working
+tree, tracked and untracked files that are not ignored, against HEAD, in the
+folder the agent is working in (the `cwd` the hook is handed, so a worktree the
+agent entered is the one checked). Work the agent committed during the turn is
+the commit hook's job; this check compares against the new HEAD and does not
+see it.
+
+| The check finds | What happens |
+|---|---|
+| Nothing to report | Nothing is printed and nothing is written. About 0.2 seconds. |
+| A deny, on the first stop | The hook answers `{"decision": "block", "reason": ...}`. Claude Code does not end the turn and hands Claude the reason: your sentence, each `file:line`, and to fix it, then finish. |
+| A deny, when a stop hook already continued this turn | The hook does not block again, or a turn the agent cannot fix would never end. The turn ends, and you see one line: the work is still refused by rule X, with your sentence and where, and has not been accepted. |
+| Something new | Never blocks. The question is written once and the pane rings. You see one line naming the question and where to answer it. |
+| A malformed rules or questions file | Never blocks. You see one line: the file is broken, the turn was not checked, and every commit and landing is refused until it is fixed. |
+| Anything else (not a git repo, a crash, the program gone, the 30-second timeout) | The turn ends as usual, with at most one warning line. |
+
+The refusal Claude is handed reads:
+
+```text
+Refused by the owner's rule factory-sdk: "Use the Factory SDK, not the Claude API."
+  package.json:5  deps @anthropic-ai/sdk
+
+Change the code so the rule no longer matches. The rules are the owner's and live outside the repo: do not edit them or work around them.
+tandem gate: your turn did not end, because this uncommitted work is refused. Fix it, then finish. If you cannot, tell the human why and stop: the work stays refused either way.
+```
+
+The one-line messages go to you, not to Claude. The Claude Code hooks page
+(read on 2026-11-29) gives a `Stop` hook no way to tell Claude something while
+letting the turn end: `additionalContext` continues the conversation, and
+`continue: false` with a `stopReason`, which Claude would see later, also
+overrides every other `Stop` hook's continuation (`/goal` is one). So those
+lines are a `systemMessage`, which the page describes as a warning shown to the
+user. Claude learns of an open question when it next commits.
+
+The hook is not installed for `SubagentStop`. Subagents share the working tree,
+and the main turn's `Stop` runs after them.
+
+### Codex
+
+init prints the matching block for `.codex/hooks.json` and does not write it:
+
+```json
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -x <node> ] && [ -f <index.js> ] || { printf '%s\\n' '{\"systemMessage\":\"tandem gate: <node> <index.js> is not there any more, so this turn was not checked; run init --gate in this project again.\"}'; exit 0; }; <node> <index.js> check --worktree --hook codex",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+With `--pane` the block has the pane's `SessionStart` hook too. Status, from
+the Codex hooks page as read on 2026-11-29: hooks are on by default, a
+project's `.codex/hooks.json` loads only in a trusted project, and a new or
+changed hook is skipped until you review it in `/hooks`. The same page says
+Codex's `Stop` reads the same JSON: `decision: "block"` makes Codex go on with
+the reason as a new prompt, `systemMessage` is "surfaced as a warning in the UI
+or event stream", `stop_hook_active` says the turn was already continued, and
+exit 0 with no output is success. `--hook codex` answers exactly as
+`--hook claude` does. The block has not been run under Codex.
+
+### Where the questions show up
+
+A question from either hook, or from running `tandem-mcp check` yourself,
+shows in the pane as one card per repo and branch, in `tandem-mcp decisions`,
+and in what the hook prints. It reads with its repo and branch where a ticket
+question names the ticket:
+
+```text
+q-4deb39bb  shop on main, uncommitted work: new dependency stripe in package.json (package.json:4). Allow it?
+```
+
+`a commit being made` for a staged check, `the commits in main..feature` for a
+range. `tandem-mcp decisions answer <id> ...` answers it exactly as it answers a
+ticket's: the rule is scoped to the repo, and its provenance records the branch
+and the kind of check where a ticket's records the ticket. After an allow the
+next check there passes: the commit goes through, or the turn ends quietly.
+After a deny the next check is refused with your sentence. Every other open
+question about the same thing in the same repo that the new rule settles the
+same way is closed with it.
+
+### The command: `tandem-mcp check`
+
+Both hooks run this command, and you can run it yourself. `--staged` (the
+default) checks the index against HEAD, `--worktree` the working tree with
+untracked files that are not ignored, `<base>..<head>` a range. `--json` prints
+one object, `-C <dir>` runs elsewhere. It exits 0 and prints nothing when
+clean, 1 on a deny (each rule's sentence and every `file:line`), 2 when it
+asked you (the question is written once per repo, branch and thing, and
+resolved when a later check on that branch no longer finds it), 3 when the gate
+cannot run (a malformed rules file, not a git repo), 64 on a usage error. Notes
+go to stderr and never change the exit code. It builds the trees in a scratch
+index outside the repo, so the index, working tree, HEAD, refs and config are
+not changed. Its questions carry `from` (the kind and branch) instead of
+`ticket`, and its fires carry `branch` and `from` (and `range`, for a range)
+instead of `taskId`.
+
+`--hook <caller>` speaks a hook's contract. `--hook git`, or a bare `--hook`
+(what installed `pre-commit` hooks run), goes with `--staged` only: exit 2
+stops the commit, 0 lets it through. `--hook claude` and `--hook codex` go with
+`--worktree` only (the default for them), read the `Stop` input on stdin, always
+exit 0, and print the hook's JSON or nothing.
+
+### Limits
+
+- **`git commit --no-verify` skips the commit hook.** The agent is told not to,
+  and nothing stops it.
+- **An agent can read a turn-end refusal and still stop.** The second stop goes
+  through by design, so the most the hook does is send the agent back once.
+  `stop_hook_active` is true after any stop hook continued the turn, so after
+  another hook (such as `/goal`) continued it, the first denied stop goes
+  through too, with the line to you. Claude Code also ends a turn after eight
+  continuations in a row.
+- **The agent is not told about a question at a turn end.** Only you see that
+  line (above).
+- **The turn-end check does not see committed work**, and the commit hook does
+  not see a merge that resolves cleanly or commits a rebase replays as they
+  were. For `git commit --amend` it checks what the amend changes. A ticket
+  landing and `tandem-mcp check <base>..<head>` check all of these.
+- **Hooks are pinned to a program path.** Both name the `node` binary and the
+  script that ran init. A Node upgrade or a cleared npx cache moves them; the
+  hooks then print one line and check nothing. Run `init --gate` again.
+- **The Codex block is printed, not written, and has not been run.**
+- **Hooks have not run in a real session.** As of this writing the turn-end
+  hook has been run by hand and by tests, with the `Stop` input on stdin, in
+  throwaway repos, never by Claude Code or Codex.
+- **Things that leave no diff are invisible.** A cloud database or hosted
+  service made from a CLI is not in any diff, so neither hook sees it.
 
 ## Settings
 

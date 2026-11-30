@@ -7,9 +7,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
   AGENT_DOC_FILES,
@@ -21,6 +22,8 @@ import {
   appendSnippet,
   claudePaneHookCommand,
   decideInit,
+  gateStopCommand,
+  isGateStopCommand,
   defaultCanvasName,
   mergeMcpConfig,
   parseInitArgs,
@@ -35,6 +38,7 @@ import {
   type InitOptions,
   type McpConfig,
 } from "../src/init.js";
+import { readQuestions } from "../src/vcs.js";
 import { withConfiguredCanvasCode } from "../src/server.js";
 
 // ── Args ─────────────────────────────────────────────────────────────────────
@@ -65,11 +69,14 @@ test("parseInitArgs: flags, = form, and defaults", () => {
   assert.deepEqual([gate.gate, gate.remove, gate.dir], [true, true, "/proj/sub"]);
 });
 
-test("parseInitArgs: --remove needs --gate, and --gate takes no canvas flag", () => {
+test("parseInitArgs: --remove needs --gate alone, --gate takes no canvas flag, and goes with --pane", () => {
   assert.throws(() => parseInitArgs(["--remove"], "/p"), /--remove goes with --gate/);
-  for (const other of [["--pane"], ["--write"], ["--force"], ["--code", "ABCD1234"], ["--name", "x"]]) {
-    assert.throws(() => parseInitArgs(["--gate", ...other], "/p"), /--gate only installs the git hook/, other.join(" "));
+  assert.throws(() => parseInitArgs(["--pane", "--gate", "--remove"], "/p"), /--remove goes with --gate alone/);
+  for (const other of [["--write"], ["--force"], ["--code", "ABCD1234"], ["--name", "x"]]) {
+    assert.throws(() => parseInitArgs(["--gate", ...other], "/p"), /--gate only installs hooks, with no canvas/, other.join(" "));
   }
+  const both = parseInitArgs(["--pane", "--gate"], "/p");
+  assert.deepEqual([both.pane, both.gate, both.remove], [true, true, false]);
 });
 
 test("parseInitArgs: unknown flags and missing values are usage errors", () => {
@@ -233,6 +240,10 @@ function harness(files: Record<string, string> = {}) {
     writeFile: (p, c) => {
       writes.push(p);
       files[p] = c;
+    },
+    removeFile: (p) => {
+      writes.push(`rm ${p}`);
+      delete files[p];
     },
     exists: (p) => p in files,
     makeDir: (p) => dirs.push(p),
@@ -442,17 +453,17 @@ function tempRepo(): { dir: string; hooks: string; done: () => void } {
   return { dir, hooks: join(dir, ".git", "hooks"), done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
-test("init --gate installs only the hook: no canvas, no .mcp.json, with or without one; --remove only removes", async () => {
+test("init --gate installs only its hooks: no canvas, no .mcp.json, with or without one; --remove only removes", async () => {
   const repo = tempRepo();
   try {
     for (const files of [{}, { [`${repo.dir}/.mcp.json`]: serializeMcpConfig(mergeMcpConfig(null, { code: "K3P9TQXR" })) }]) {
       const h = harness({ ...files });
       h.deps.createCanvas = h.deps.connectCanvas = async () => assert.fail("no canvas for --gate");
       assert.equal(await runInit(opts({ dir: repo.dir, gate: true }), h.deps), 0);
-      assert.deepEqual(h.writes, [], "init's own files are not touched");
+      assert.deepEqual(h.writes, [`${repo.dir}/.claude/settings.json`], "init's own files are not touched: only the turn-end hook's");
       assert.ok(existsSync(join(repo.hooks, "pre-commit")));
       assert.match(h.text(), /pre-commit.*before every commit in this repo/);
-      assert.doesNotMatch(h.text(), /Canvas|Code|Board/);
+      assert.doesNotMatch(h.text(), /^ {2}(Canvas|Code|Board) /m, "no canvas lines");
     }
     const h = harness();
     assert.equal(await runInit(opts({ dir: repo.dir, gate: true, remove: true }), h.deps), 0);
@@ -499,6 +510,123 @@ test("the hook command: a missing program is one line on stderr, not a shell err
     assert.equal(ran.stdout, "pane --open");
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ── --gate: the turn-end hook (its output: check-cli.test.ts) ─────────────────
+
+type HookList = { matcher?: string; hooks: { type: string; command: string; timeout?: number }[] }[];
+const hooksOf = (text: string, event: string) => (JSON.parse(text) as { hooks: Record<string, HookList> }).hooks[event];
+
+test("init --gate writes the turn-end hook once, keeps every existing hook, a second run changes nothing, and --remove takes out only it", async () => {
+  const repo = tempRepo();
+  try {
+    const settings = `${repo.dir}/.claude/settings.json`;
+    const theirs = {
+      permissions: { allow: ["Bash(npm test)"] },
+      hooks: {
+        Stop: [{ hooks: [{ type: "command", command: "say done" }] }],
+        PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "guard.sh" }] }],
+      },
+    };
+    const h = harness({ [settings]: JSON.stringify(theirs, null, 4) });
+    assert.equal(await runInit(opts({ dir: repo.dir, gate: true }), h.deps), 0);
+    const stop = hooksOf(h.files[settings], "Stop");
+    assert.deepEqual(stop[0], theirs.hooks.Stop[0], "their Stop hook is kept, first");
+    assert.deepEqual(stop[1], { hooks: [{ type: "command", command: gateStopCommand(PANE_SELF, "claude"), timeout: 30 }] });
+    assert.match(stop[1].hooks[0].command, /index\.js'? check --worktree --hook claude$/);
+    assert.deepEqual(JSON.parse(h.files[settings]).permissions, theirs.permissions);
+    assert.deepEqual(hooksOf(h.files[settings], "PreToolUse"), theirs.hooks.PreToolUse);
+    assert.match(h.text(), /Wrote \.claude\/settings\.json \(hooks\.Stop\): when a Claude Code turn ends/);
+    assert.match(h.text(), /Codex: add this to \.codex\/hooks\.json yourself/);
+    assert.match(h.text(), /check --worktree --hook codex/);
+    assert.ok(existsSync(join(repo.hooks, "pre-commit")), "and the git hook");
+
+    const h2 = harness({ ...h.files });
+    await runInit(opts({ dir: repo.dir, gate: true }), h2.deps);
+    assert.deepEqual(h2.writes, [], "a second run writes nothing");
+    assert.match(h2.text(), /already runs the decision gate when a Claude Code turn ends\. Nothing changed\./);
+
+    const h3 = harness({ ...h.files });
+    await runInit(opts({ dir: repo.dir, gate: true, remove: true }), h3.deps);
+    assert.deepEqual(JSON.parse(h3.files[settings]), theirs, "the rest of the file is as it was");
+    assert.equal(existsSync(join(repo.hooks, "pre-commit")), false, "the git hook is out too");
+    assert.match(h3.text(), /Took the turn-end hook out of \.claude\/settings\.json/);
+
+    // A file that held only our hook goes with it.
+    const h4 = harness();
+    await runInit(opts({ dir: repo.dir, gate: true }), h4.deps);
+    await runInit(opts({ dir: repo.dir, gate: true, remove: true }), h4.deps);
+    assert.equal(h4.files[settings], undefined);
+    assert.ok(h4.writes.includes(`rm ${settings}`));
+  } finally {
+    repo.done();
+  }
+});
+
+test("init --pane --gate sets up the pane hook, the turn-end hook and the git hook in one run, with no canvas", async () => {
+  const repo = tempRepo();
+  try {
+    const h = harness();
+    h.deps.createCanvas = h.deps.connectCanvas = async () => assert.fail("no canvas for --gate");
+    assert.equal(await runInit(opts({ dir: repo.dir, pane: true, gate: true }), h.deps), 0);
+    const settings = `${repo.dir}/.claude/settings.json`;
+    assert.deepEqual(h.writes, [settings], "one write, no .mcp.json");
+    assert.equal(hooksOf(h.files[settings], "SessionStart")[0].hooks[0].command, claudePaneHookCommand(PANE_SELF));
+    assert.ok(isGateStopCommand(hooksOf(h.files[settings], "Stop")[0].hooks[0].command));
+    assert.ok(existsSync(join(repo.hooks, "pre-commit")));
+    const codex = h.text().slice(h.text().indexOf("Codex: add this"));
+    assert.match(codex, /"SessionStart"[\s\S]*pane --open[\s\S]*"Stop"[\s\S]*--hook codex/);
+
+    const again = harness({ ...h.files });
+    await runInit(opts({ dir: repo.dir, pane: true, gate: true }), again.deps);
+    assert.deepEqual(again.writes, []);
+  } finally {
+    repo.done();
+  }
+});
+
+test("init --gate refuses with one line and changes nothing: not a git repo, or a folder whose settings are your user settings", async () => {
+  const plain = realpathSync(mkdtempSync(join(tmpdir(), "tandem-init-plain-")));
+  const repo = tempRepo();
+  try {
+    const h = harness();
+    await assert.rejects(() => runInit(opts({ dir: plain, gate: true }), h.deps), /^Error: \S+ is not in a git working tree, so there is no commit to put a hook before\.$/);
+    const home = harness();
+    home.deps.home = repo.dir;
+    await assert.rejects(() => runInit(opts({ dir: repo.dir, gate: true }), home.deps), /is your home folder: .*does not write it/);
+    assert.deepEqual([...h.writes, ...home.writes], []);
+    assert.equal(existsSync(join(repo.hooks, "pre-commit")), false, "no git hook either");
+  } finally {
+    rmSync(plain, { recursive: true, force: true });
+    repo.done();
+  }
+});
+
+test("the turn-end hook command, run by sh with the Stop input on stdin: blocks a denied dependency; a missing program is one JSON line and exit 0", () => {
+  const pkg = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const self = [join(pkg, "node_modules", ".bin", "tsx"), join(pkg, "src", "index.ts")];
+  const repo = tempRepo();
+  try {
+    const decisions = join(repo.dir, "..", `${repo.dir.split("/").pop()}-tandem`, "decisions.json");
+    mkdirSync(dirname(decisions), { recursive: true });
+    writeFileSync(decisions, JSON.stringify({ rules: [{ id: "no-left-pad", say: "No left-pad.", verdict: "deny", match: { deps: ["left-pad"] }, example: '"left-pad": "^1.0.0"' }] }));
+    writeFileSync(join(repo.dir, "package.json"), JSON.stringify({ name: "app", dependencies: { "left-pad": "^1.3.0" } }, null, 2));
+    const input = JSON.stringify({ hook_event_name: "Stop", cwd: repo.dir, stop_hook_active: false });
+    const env = { ...process.env, TANDEM_DECISIONS: decisions };
+    // Started from elsewhere: the input's cwd is where it checks.
+    const ran = spawnSync("sh", ["-c", gateStopCommand(self, "claude")], { cwd: tmpdir(), env, input, encoding: "utf8" });
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.equal(JSON.parse(ran.stdout).decision, "block");
+    assert.match(JSON.parse(ran.stdout).reason, /No left-pad\./);
+    assert.deepEqual(readQuestions(env).questions, []);
+    rmSync(dirname(decisions), { recursive: true, force: true });
+
+    const gone = spawnSync("sh", ["-c", gateStopCommand(["/nonexistent-tdm30/node", "/nonexistent-tdm30/index.js"], "claude")], { input, encoding: "utf8" });
+    assert.deepEqual([gone.status, gone.stderr], [0, ""]);
+    assert.match(JSON.parse(gone.stdout).systemMessage, /^tandem gate: \/nonexistent-tdm30\/node \/nonexistent-tdm30\/index\.js is not there any more, so this turn was not checked; run init --gate in this project again\.$/);
+  } finally {
+    repo.done();
   }
 });
 

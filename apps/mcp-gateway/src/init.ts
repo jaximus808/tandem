@@ -16,9 +16,13 @@
  * prints a Codex hook block and a status line for the owner to add himself.
  * See docs/PANE.md.
  *
- * `--gate` does only one thing: it installs a git pre-commit hook that runs
- * `check --staged` (gate-hook.ts); `--gate --remove` takes it out. No canvas,
- * no server, no .mcp.json. See docs/DECISIONS.md.
+ * `--gate` sets up the decision gate with no board: a git pre-commit hook that
+ * runs `check --staged --hook` (gate-hook.ts), and a Claude Code `Stop` hook in
+ * the project's `.claude/settings.json` that runs `check --worktree --hook
+ * claude` when a turn ends, merged the way `--pane` merges its hook. It prints
+ * the Codex block and writes no Codex file. `--gate --remove` takes both out.
+ * No canvas, no server, no .mcp.json. With `--pane` it also adds the pane's
+ * SessionStart hook, still with no canvas. See docs/DECISIONS.md.
  *
  * Re-running is a NO-OP: the canvas code lives in `.mcp.json`, so a second run
  * reprints it and touches nothing (exit 0). `--force` creates a fresh canvas.
@@ -28,10 +32,11 @@
  * without touching either.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
-import { runGate } from "./gate-hook.js";
+import { hooksPlace, runGate } from "./gate-hook.js";
 import { programThere, selfCommand, shellLine, shellQuote } from "./pane/open.js";
 
 // ── Config shapes ────────────────────────────────────────────────────────────
@@ -75,9 +80,9 @@ export interface InitOptions {
   force: boolean;
   /** Also add the session-start hook that opens `tandem-mcp pane` to .claude/settings.json. */
   pane: boolean;
-  /** Only install the git pre-commit hook that runs `check --staged`: no canvas step. */
+  /** Install the gate's hooks (git pre-commit, Claude Code turn end): no canvas step. */
   gate: boolean;
-  /** With `gate`: take the hook out instead. */
+  /** With `gate` alone: take its hooks out instead. */
   remove: boolean;
   help: boolean;
 }
@@ -143,9 +148,11 @@ export function parseInitArgs(argv: string[], cwd: string): InitOptions {
 
   if (opts.name === "") delete opts.name;
   if (opts.code === "") delete opts.code;
-  if (opts.remove && !opts.gate) throw new InitUsageError("--remove goes with --gate: init --gate --remove");
-  if (opts.gate && (opts.name !== undefined || opts.code !== undefined || opts.write || opts.force || opts.pane)) {
-    throw new InitUsageError("--gate only installs the git hook: run init --gate on its own, and init without it for the canvas");
+  if (opts.remove && (!opts.gate || opts.pane)) throw new InitUsageError("--remove goes with --gate alone: init --gate --remove");
+  if (opts.gate && (opts.name !== undefined || opts.code !== undefined || opts.write || opts.force)) {
+    throw new InitUsageError(
+      "--gate only installs hooks, with no canvas: run init --gate (or init --pane --gate) without --name, --code, --write or --force, and init without it for the canvas"
+    );
   }
   return opts;
 }
@@ -377,30 +384,153 @@ export type PaneHookMerge = {
  * `hooks.SessionStart` of the wrong type is an error: nothing is changed.
  */
 export function mergePaneHook(existing: ClaudeSettings | null | undefined, command: string, path = ".claude/settings.json"): PaneHookMerge {
-  const settings: ClaudeSettings = existing ? { ...existing } : {};
+  return mergeHook(existing, { event: "SessionStart", what: "the pane hook", isOurs: isPaneHookCommand, command, group: paneHookGroup(command) }, path);
+}
+
+type OurHook = {
+  event: string;
+  /** For the error messages: "the pane hook". */
+  what: string;
+  isOurs: (command: unknown) => boolean;
+  command: string;
+  /** The group to append when none of ours is there. */
+  group: HookGroup;
+};
+
+/** The groups of `settings.hooks[event]`, after checking the shapes. Throws, changing nothing, on a wrong one. */
+function hookGroups(settings: ClaudeSettings, event: string, what: string, path: string, doing = "added"): HookGroup[] {
   const hooks = settings.hooks;
   if (hooks !== undefined && (!hooks || typeof hooks !== "object" || Array.isArray(hooks))) {
-    throw new Error(`${path}: "hooks" is not an object, so the pane hook can't be added safely. Fix it and re-run.`);
+    throw new Error(`${path}: "hooks" is not an object, so ${what} can't be ${doing} safely. Fix it and re-run.`);
   }
-  const start = hooks?.SessionStart;
-  if (start !== undefined && !Array.isArray(start)) {
-    throw new Error(`${path}: "hooks.SessionStart" is not a list, so the pane hook can't be added safely. Fix it and re-run.`);
+  const list = hooks?.[event];
+  if (list !== undefined && !Array.isArray(list)) {
+    throw new Error(`${path}: "hooks.${event}" is not a list, so ${what} can't be ${doing} safely. Fix it and re-run.`);
   }
-  const groups = (start ?? []) as HookGroup[];
+  return (list ?? []) as HookGroup[];
+}
+
+/** Put one of our hooks into Claude Code settings: see mergePaneHook, which is this for SessionStart. */
+function mergeHook(existing: ClaudeSettings | null | undefined, ours: OurHook, path: string): PaneHookMerge {
+  const settings: ClaudeSettings = existing ? { ...existing } : {};
+  const hooks = settings.hooks;
+  const groups = hookGroups(settings, ours.event, ours.what, path);
+  const { command } = ours;
 
   for (let g = 0; g < groups.length; g++) {
     const list = groups[g]?.hooks;
     if (!Array.isArray(list)) continue;
     for (let h = 0; h < list.length; h++) {
       const handler = list[h] as HookHandler;
-      if (!handler || typeof handler !== "object" || !isPaneHookCommand(handler.command)) continue;
+      if (!handler || typeof handler !== "object" || !ours.isOurs(handler.command)) continue;
       if (handler.command === command) return { change: "unchanged", settings: existing ?? {} };
       const nextList = list.map((x, i) => (i === h ? { ...handler, command } : x));
       const nextGroups = groups.map((x, i) => (i === g ? { ...x, hooks: nextList } : x));
-      return { change: "updated", settings: { ...settings, hooks: { ...hooks, SessionStart: nextGroups } } };
+      return { change: "updated", settings: { ...settings, hooks: { ...hooks, [ours.event]: nextGroups } } };
     }
   }
-  return { change: "added", settings: { ...settings, hooks: { ...(hooks ?? {}), SessionStart: [...groups, paneHookGroup(command)] } } };
+  return { change: "added", settings: { ...settings, hooks: { ...(hooks ?? {}), [ours.event]: [...groups, ours.group] } } };
+}
+
+/**
+ * Take our hooks out of `hooks[event]`, keeping everything else. A group left
+ * with no handler goes, then an empty event list, then an empty `hooks`.
+ */
+export function removeHook(
+  existing: ClaudeSettings | null | undefined,
+  event: string,
+  isOurs: (command: unknown) => boolean,
+  path = ".claude/settings.json"
+): { removed: boolean; settings: ClaudeSettings } {
+  const settings: ClaudeSettings = existing ? { ...existing } : {};
+  const groups = hookGroups(settings, event, "the gate's hook", path, "taken out");
+  let removed = false;
+  const kept: HookGroup[] = [];
+  for (const group of groups) {
+    const list = group?.hooks;
+    if (!Array.isArray(list)) {
+      kept.push(group);
+      continue;
+    }
+    const rest = list.filter((h) => !(h && typeof h === "object" && isOurs((h as HookHandler).command)));
+    if (rest.length === list.length) kept.push(group);
+    else {
+      removed = true;
+      if (rest.length) kept.push({ ...group, hooks: rest });
+    }
+  }
+  if (!removed) return { removed, settings: existing ?? {} };
+  const hooks: Record<string, unknown> = { ...(settings.hooks ?? {}) };
+  if (kept.length) hooks[event] = kept;
+  else delete hooks[event];
+  const next: ClaudeSettings = { ...settings, hooks };
+  if (!Object.keys(hooks).length) delete next.hooks;
+  return { removed, settings: next };
+}
+
+// ── --gate: the turn-end hook ────────────────────────────────────────────────
+
+/**
+ * Seconds Claude Code and Codex wait on the turn-end check before cancelling
+ * it, which ends the turn with no decision. A clean check takes well under a
+ * second; the default (600) would hold a turn for ten minutes.
+ */
+export const GATE_STOP_TIMEOUT = 30;
+
+/** True for the turn-end hook `--gate` writes, whatever program path it names. */
+export function isGateStopCommand(command: unknown): boolean {
+  return typeof command === "string" && /(^|\s)check --worktree --hook (claude|codex)(\s|;|$)/.test(command);
+}
+
+/**
+ * The turn-end hook command. A program that is gone prints the Stop hook's
+ * JSON with one `systemMessage` line for the user and exits 0: never exit 2,
+ * which both agents read as "keep working".
+ */
+export function gateStopCommand(self: string[], caller: "claude" | "codex"): string {
+  const missing = `tandem gate: ${self.join(" ")} is not there any more, so this turn was not checked; run init --gate in this project again.`;
+  return (
+    `${programThere(self)} || { printf '%s\\n' ${shellQuote(JSON.stringify({ systemMessage: missing }))}; exit 0; }; ` +
+    shellLine(self, ["check", "--worktree", "--hook", caller])
+  );
+}
+
+/** One Stop group: Stop takes no matcher in Claude Code or Codex. */
+export function gateStopGroup(command: string): HookGroup {
+  return { hooks: [{ type: "command", command, timeout: GATE_STOP_TIMEOUT }] };
+}
+
+/** The `.codex/hooks.json` block `--gate` prints (never writes); with `--pane`, the pane's hook too. */
+export function codexGateBlock(self: string[], withPane: boolean): string {
+  const hooks: Record<string, HookGroup[]> = {};
+  if (withPane) hooks.SessionStart = [paneHookGroup(codexPaneHookCommand(self))];
+  hooks.Stop = [gateStopGroup(gateStopCommand(self, "codex"))];
+  return JSON.stringify({ hooks }, null, 2);
+}
+
+/**
+ * The project settings file `--gate` may write. Refused when it would be your
+ * user settings (`~/.claude/settings.json`, which every project reads) or
+ * inside `~/.claude`.
+ */
+export function gateSettingsPath(dir: string, home: string = homedir()): string {
+  const real = (p: string) => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return resolve(p);
+    }
+  };
+  const d = real(dir);
+  const h = real(home);
+  const userDir = join(h, ".claude");
+  if (d === h || d === userDir || d.startsWith(userDir + sep)) {
+    throw new Error(
+      `${dir} is ${d === h ? "your home folder" : "inside ~/.claude"}: its .claude/settings.json would be your settings for every project, ` +
+        `so init --gate does not write it. Run it in a project folder.`
+    );
+  }
+  return claudeSettingsPath(dir);
 }
 
 /** The `.codex/hooks.json` file `--pane` prints for Codex (never writes). */
@@ -454,6 +584,84 @@ function applyPane(plan: PanePlan, deps: InitDeps): void {
   deps.out("");
 }
 
+// ── --gate: the flow ─────────────────────────────────────────────────────────
+
+/**
+ * `init --gate [--pane] [--remove]`. Everything is read and checked before
+ * anything is written: not a git repo, a hooks folder init may not write, a
+ * settings file that is not JSON or is your user settings, each refuses with
+ * one line and changes nothing.
+ */
+function runGateInit(opts: InitOptions, deps: InitDeps): number {
+  const self = deps.self ?? selfCommand();
+  hooksPlace(opts.dir, self);
+  const path = gateSettingsPath(opts.dir, deps.home);
+  const shown = relative(opts.dir, path) || path;
+  const raw = deps.readFile(path);
+  const existing = raw === null ? null : (parseMcpConfig(raw, path) as ClaudeSettings);
+
+  if (opts.remove) {
+    const removal = removeHook(existing, "Stop", isGateStopCommand, path);
+    runGate({ dir: opts.dir, remove: true, self, out: deps.out });
+    if (!removal.removed) {
+      deps.out(raw === null ? `  There is no ${shown} here. Nothing changed.` : `  ${shown} has no turn-end gate hook in it. Nothing changed.`);
+    } else if (!Object.keys(removal.settings).length && deps.removeFile) {
+      deps.removeFile(path);
+      deps.removeDirIfEmpty?.(dirname(path));
+      deps.out(`  Removed ${shown}: the turn-end hook was all it held.`);
+    } else {
+      deps.writeFile(path, serializeMcpConfig(removal.settings as McpConfig));
+      deps.out(`  Took the turn-end hook out of ${shown} (hooks.Stop); the rest of the file is as it was.`);
+    }
+    return 0;
+  }
+
+  const pane = opts.pane ? mergePaneHook(existing, claudePaneHookCommand(self), path) : null;
+  const command = gateStopCommand(self, "claude");
+  const stop = mergeHook(
+    pane ? pane.settings : existing,
+    { event: "Stop", what: "the turn-end hook", isOurs: isGateStopCommand, command, group: gateStopGroup(command) },
+    path
+  );
+  runGate({ dir: opts.dir, remove: false, self, out: deps.out });
+  if (stop.change !== "unchanged" || (pane && pane.change !== "unchanged")) {
+    deps.makeDir?.(dirname(path));
+    deps.writeFile(path, serializeMcpConfig(stop.settings as McpConfig));
+  }
+  const said = {
+    added: `  Wrote ${shown} (hooks.Stop): when a Claude Code turn ends, the decision gate (check --worktree) runs over the uncommitted work.`,
+    updated: `  Updated the turn-end hook in ${shown} to run ${self.join(" ")}.`,
+    unchanged: `  ${shown} already runs the decision gate when a Claude Code turn ends. Nothing changed.`,
+  };
+  deps.out(said[stop.change]);
+  if (pane) {
+    deps.out(
+      pane.change === "added"
+        ? `  Wrote ${shown} (hooks.SessionStart): Claude Code opens the pane when a session starts.`
+        : pane.change === "updated"
+          ? `  Updated the pane hook in ${shown} to run ${self.join(" ")}.`
+          : `  ${shown} already opens the pane when a session starts. Nothing changed.`
+    );
+  }
+  if (stop.change !== "unchanged" || (pane && pane.change !== "unchanged")) {
+    deps.out("  Start a new Claude Code session in this folder to use it.");
+  }
+  deps.out("");
+  deps.out("  Codex: add this to .codex/hooks.json yourself (init does not write it).");
+  deps.out("  Codex runs a project's hooks only in a trusted project, and skips a new or changed hook until you review it in /hooks.");
+  deps.out("");
+  for (const line of codexGateBlock(self, opts.pane).split("\n")) deps.out(`  ${line}`);
+  deps.out("");
+  if (opts.pane) {
+    deps.out("  Status line (optional, not written: a project has one status line and you may have your own).");
+    deps.out("  Add this to .claude/settings.json to show what waits on you under the Claude Code prompt:");
+    deps.out("");
+    for (const line of statusLineBlock(self).split("\n")) deps.out(`  ${line}`);
+    deps.out("");
+  }
+  return 0;
+}
+
 // ── Flow ─────────────────────────────────────────────────────────────────────
 
 export interface CanvasHandle {
@@ -478,18 +686,32 @@ export interface InitDeps {
   exists(path: string): boolean;
   /** Create a directory and its parents (`--pane`'s `.claude/`). */
   makeDir?(path: string): void;
-  /** How the hook starts this program again (`--pane`). Default: selfCommand(). */
+  /** How the hook starts this program again (`--pane`, `--gate`). Default: selfCommand(). */
   self?: string[];
+  /** Delete a file (`--gate --remove`, when the turn-end hook was all the settings file held). */
+  removeFile?(path: string): void;
+  /** Delete a folder if it is empty, else leave it (`--gate --remove`'s `.claude/`). */
+  removeDirIfEmpty?(path: string): void;
+  /** The home folder `--gate` never writes settings under. Default: os.homedir(). */
+  home?: string;
   out(line: string): void;
 }
 
 /** Real deps backed by node:fs + stdout. Network deps are supplied by index.ts. */
-export function fsDeps(): Pick<InitDeps, "readFile" | "writeFile" | "exists" | "makeDir" | "out"> {
+export function fsDeps(): Pick<InitDeps, "readFile" | "writeFile" | "exists" | "makeDir" | "removeFile" | "removeDirIfEmpty" | "out"> {
   return {
     readFile: (p) => (existsSync(p) ? readFileSync(p, "utf8") : null),
     writeFile: (p, c) => writeFileSync(p, c, "utf8"),
     exists: (p) => existsSync(p),
     makeDir: (p) => mkdirSync(p, { recursive: true }),
+    removeFile: (p) => rmSync(p),
+    removeDirIfEmpty: (p) => {
+      try {
+        rmdirSync(p);
+      } catch {
+        // Not empty, or not there: left as it is.
+      }
+    },
     out: (line) => process.stdout.write(`${line}\n`),
   };
 }
@@ -509,9 +731,12 @@ export function initHelp(): string {
     "  --pane          Also open `tandem-mcp pane` when a Claude Code session starts",
     "                  (a hook in .claude/settings.json); prints the Codex hook and",
     "                  a status line to add yourself.",
-    "  --gate          Only install a git pre-commit hook that runs the decision gate",
-    "                  (check --staged) before every commit in this repo. No canvas.",
-    "  --gate --remove Take that hook out again.",
+    "  --gate          Only install the decision gate's hooks, with no canvas: a git",
+    "                  pre-commit hook (check --staged before every commit) and a",
+    "                  Claude Code turn-end hook in .claude/settings.json (check",
+    "                  --worktree when a turn ends); prints the Codex hook to add",
+    "                  yourself. With --pane, also the pane's session-start hook.",
+    "  --gate --remove Take both hooks out again.",
     "  --dir <path>    Project directory to configure. Default: cwd.",
     "  -h, --help      Show this help.",
     "",
@@ -529,8 +754,8 @@ export async function runInit(opts: InitOptions, deps: InitDeps): Promise<number
     deps.out(initHelp());
     return 0;
   }
-  // The hook needs no canvas, no server and no .mcp.json: nothing below runs.
-  if (opts.gate) return runGate({ dir: opts.dir, remove: opts.remove, self: deps.self ?? selfCommand(), out: deps.out });
+  // The hooks need no canvas, no server and no .mcp.json: nothing below runs.
+  if (opts.gate) return runGateInit(opts, deps);
 
   const configPath = mcpConfigPath(opts.dir);
   const raw = deps.readFile(configPath);

@@ -15,6 +15,13 @@
  * Exit codes: 0 clean (and prints nothing), 1 a deny rule refuses it, 2 the
  * owner has been asked, 3 the gate cannot run (a malformed rules or questions
  * file, not a git repo, a range that does not resolve), 64 a usage error.
+ *
+ * `--hook <caller>` runs it inside a hook and speaks that caller's contract:
+ *   git     (also a bare `--hook`) the pre-commit hook: exit 2 stops the commit
+ *   claude  the Claude Code `Stop` hook, over the uncommitted work
+ *   codex   the Codex `Stop` hook, the same
+ * A turn-end hook never blocks on a failure and never twice in a row; see
+ * agentHookOutcome.
  */
 import { execFile } from "node:child_process";
 import fs from "node:fs";
@@ -41,13 +48,18 @@ export const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 // ── arguments ───────────────────────────────────────────────────────────────
 
+/** Who runs `check --hook`: the git pre-commit hook, or an agent's turn-end hook. */
+export const HOOK_CALLERS = ["git", "claude", "codex"] as const;
+export type HookCaller = (typeof HOOK_CALLERS)[number];
+const isAgentHook = (c: HookCaller | undefined): c is "claude" | "codex" => c === "claude" || c === "codex";
+
 export type CheckOptions = {
   kind: GateFrom["kind"];
   /** For `range`: the range as given. */
   range?: string;
   json: boolean;
-  /** `--hook`: run for the pre-commit hook `init --gate` writes (see HOOK_EXIT). */
-  hook: boolean;
+  /** `--hook <caller>`: run inside that caller's hook (git: HOOK_EXIT; claude, codex: agentHookOutcome). */
+  hook?: HookCaller;
   /** `-C <dir>`: run as if started there. */
   dir?: string;
   help: boolean;
@@ -60,10 +72,18 @@ export class CheckUsageError extends Error {
   }
 }
 
-type Parsing = { kinds: GateFrom["kind"][]; range?: string; json: boolean; hook: boolean; dir?: string; help: boolean };
+type Parsing = { kinds: GateFrom["kind"][]; range?: string; json: boolean; hook?: HookCaller; dir?: string; help: boolean };
 
-/** One entry per flag. `value` flags take the next argument. Later tickets add theirs here (e.g. `--hook`). */
-export const CHECK_FLAGS: Record<string, { value?: true; help: string; apply: (p: Parsing, v: string) => void }> = {
+/**
+ * One entry per flag. `value` flags take the next argument. `choices` flags
+ * take the next argument only when it is one of them (or `--flag=<choice>`),
+ * so a bare `--hook`, which the pre-commit hooks already installed run, still
+ * means git.
+ */
+export const CHECK_FLAGS: Record<
+  string,
+  { value?: true; choices?: readonly string[]; help: string; apply: (p: Parsing, v: string) => void }
+> = {
   "--staged": { help: "Check what is staged, against HEAD. The default.", apply: (p) => void p.kinds.push("staged") },
   "--worktree": {
     help: "Check the working tree, tracked and untracked (not ignored), against HEAD.",
@@ -71,8 +91,11 @@ export const CHECK_FLAGS: Record<string, { value?: true; help: string; apply: (p
   },
   "--json": { help: "Print the result as one JSON object. Same exit codes.", apply: (p) => void (p.json = true) },
   "--hook": {
-    help: "For the pre-commit hook init --gate writes: exit 2 stops the commit, 0 lets it through.",
-    apply: (p) => void (p.hook = true),
+    choices: HOOK_CALLERS,
+    help:
+      "Run inside a hook init --gate writes. git (the default): the pre-commit hook, exit 2 stops the commit. " +
+      "claude, codex: the turn-end hook, over --worktree, answering with the Stop hook's JSON.",
+    apply: (p, v) => void (p.hook = (v || "git") as HookCaller),
   },
   "-C": { value: true, help: "Run as if started in <dir>.", apply: (p, v) => void (p.dir = v) },
   "--help": { help: "Show this help.", apply: (p) => void (p.help = true) },
@@ -80,12 +103,23 @@ export const CHECK_FLAGS: Record<string, { value?: true; help: string; apply: (p
 };
 
 export function parseCheckArgs(args: string[]): CheckOptions {
-  const p: Parsing = { kinds: [], json: false, hook: false, help: false };
+  const p: Parsing = { kinds: [], json: false, help: false };
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
+    const eq = a.startsWith("--") ? a.indexOf("=") : -1;
+    const choice = eq > 0 ? CHECK_FLAGS[a.slice(0, eq)] : undefined;
+    if (choice?.choices) {
+      const [name, v] = [a.slice(0, eq), a.slice(eq + 1)];
+      if (!choice.choices.includes(v)) throw new CheckUsageError(`${name} takes one of ${choice.choices.join(", ")}, not "${v}"`);
+      choice.apply(p, v);
+      continue;
+    }
     const flag = CHECK_FLAGS[a];
     if (flag) {
-      if (flag.value) {
+      if (flag.choices) {
+        const next = args[i + 1];
+        flag.apply(p, next !== undefined && flag.choices.includes(next) ? args[++i] : "");
+      } else if (flag.value) {
         const v = args[++i];
         if (v === undefined || v === "") throw new CheckUsageError(`${a} needs a value`);
         flag.apply(p, v);
@@ -100,19 +134,24 @@ export function parseCheckArgs(args: string[]): CheckOptions {
     p.range = a;
     p.kinds.push("range");
   }
-  if (p.help) return { kind: "staged", json: p.json, hook: false, help: true };
+  if (p.help) return { kind: "staged", json: p.json, help: true };
   const kinds = [...new Set(p.kinds)];
   if (kinds.length > 1) {
     throw new CheckUsageError(`give exactly one of --staged, --worktree or a range`);
   }
-  if (p.hook && (p.json || (kinds[0] ?? "staged") !== "staged")) {
-    throw new CheckUsageError(`--hook checks what is staged, as text: it goes with neither --worktree, a range nor --json`);
+  // git's hook checks what is being committed; an agent's turn-end hook, the uncommitted work.
+  const kind = kinds[0] ?? (isAgentHook(p.hook) ? "worktree" : "staged");
+  if (p.hook === "git" && (p.json || kind !== "staged")) {
+    throw new CheckUsageError(`--hook git checks what is staged, as text: it goes with neither --worktree, a range nor --json`);
+  }
+  if (isAgentHook(p.hook) && (p.json || kind !== "worktree")) {
+    throw new CheckUsageError(`--hook ${p.hook} checks the uncommitted work (--worktree) and prints its own JSON: it goes with neither --staged, a range nor --json`);
   }
   return {
-    kind: kinds[0] ?? "staged",
+    kind,
     ...(p.range !== undefined ? { range: p.range } : {}),
     json: p.json,
-    hook: p.hook,
+    ...(p.hook ? { hook: p.hook } : {}),
     ...(p.dir !== undefined ? { dir: p.dir } : {}),
     help: false,
   };
@@ -121,9 +160,13 @@ export function parseCheckArgs(args: string[]): CheckOptions {
 export function checkHelp(): string {
   const flags = Object.entries(CHECK_FLAGS)
     .filter(([name]) => name !== "-h")
-    .map(([name, f]) => `  ${`${name}${f.value ? " <dir>" : ""}`.padEnd(16)}${f.help}`);
+    .map(([name, f]) => {
+      const usage = `${name}${f.value ? " <dir>" : f.choices ? ` [${f.choices.join("|")}]` : ""}`;
+      return `  ${usage.padEnd(16)}${usage.length >= 16 ? `\n${" ".repeat(18)}` : ""}${f.help}`;
+    });
   return (
     `Usage: tandem-mcp check [--staged | --worktree | <base>..<head>] [--json] [-C <dir>]\n` +
+    `       tandem-mcp check --hook [git | claude | codex]   (inside the hooks init --gate writes)\n` +
     `\n` +
     `Runs the owner's decision rules and the built-in detectors (a new dependency,\n` +
     `datastore or service, or secret-shaped env var) over a diff, with no ticket,\n` +
@@ -138,6 +181,8 @@ export function checkHelp(): string {
     `  2   something new: the owner has been asked, and answers in their terminal\n` +
     `  3   the gate cannot run (a malformed rules file, not a git repo, a bad range)\n` +
     `  64  a usage error\n` +
+    `With --hook git: 2 stops the commit, 0 lets it through. With --hook claude or\n` +
+    `codex: 0, with the Stop hook's JSON on stdout, or nothing when clean.\n` +
     `Notes (new outside hosts, weakened tests or CI, shortcut markers) go to\n` +
     `stderr and never change the exit code.\n`
   );
@@ -382,11 +427,134 @@ export function hookOutcome(r: CheckResult): { code: number; out: string } {
   return { code: HOOK_EXIT.stop, out: text.stdout + text.stderr + closing };
 }
 
+// ── --hook claude | codex: at the end of an agent's turn ────────────────────
+
+/**
+ * What a turn-end hook is handed on stdin. Both Claude Code and Codex send one
+ * JSON object with `cwd` (where the agent is working, a worktree included) and
+ * `stop_hook_active` (true when this turn was already continued by a stop
+ * hook: the field exists to stop hooks from looping). Anything unreadable is
+ * an empty input: a turn end is never refused for it.
+ */
+export type HookInput = { cwd?: string; stopHookActive: boolean };
+
+export function parseHookInput(raw: string): HookInput {
+  let v: unknown;
+  try {
+    v = JSON.parse(raw);
+  } catch {
+    return { stopHookActive: false };
+  }
+  if (!v || typeof v !== "object") return { stopHookActive: false };
+  const o = v as { cwd?: unknown; stop_hook_active?: unknown };
+  return { ...(typeof o.cwd === "string" && o.cwd ? { cwd: o.cwd } : {}), stopHookActive: o.stop_hook_active === true };
+}
+
+/** stdin, read to its end, or "" at a terminal or after `ms` (a hook that never closes stdin must not hang). */
+export function readStdin(ms = 2000): Promise<string> {
+  const stdin = process.stdin;
+  if (stdin.isTTY) return Promise.resolve("");
+  return new Promise((resolve) => {
+    let data = "";
+    const done = () => {
+      clearTimeout(timer);
+      stdin.removeListener("data", onData);
+      stdin.pause();
+      resolve(data);
+    };
+    const onData = (chunk: string) => {
+      data += chunk;
+      if (data.length > 1 << 20) done();
+    };
+    const timer = setTimeout(done, ms);
+    stdin.setEncoding("utf8");
+    stdin.on("data", onData);
+    stdin.once("end", done);
+    stdin.once("error", done);
+  });
+}
+
+/** The last line of the reason a refused turn end hands the agent. */
+export const AGENT_CLOSING =
+  "tandem gate: your turn did not end, because this uncommitted work is refused. Fix it, then finish. " +
+  "If you cannot, tell the human why and stop: the work stays refused either way.\n";
+
+const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
+
+/** `rule factory-sdk ("Use ...") at package.json:5`, one per deny rule, for a one-line message. */
+function refusedBy(r: CheckResult): string {
+  const rules = new Map<string, { say: string; at: string }>();
+  for (const h of r.hits) if (!rules.has(h.ruleId)) rules.set(h.ruleId, { say: h.say, at: place(h) });
+  for (const f of r.findings) {
+    const id = f.ruleId ?? f.detector;
+    if (!rules.has(id)) rules.set(id, { say: f.say ?? f.reason, at: place(f) });
+  }
+  const list = [...rules].map(([id, x]) => `${id} ("${oneLine(x.say)}") at ${x.at}`);
+  return `the owner's rule${list.length === 1 ? "" : "s"} ${list.join("; ")}`;
+}
+
+/**
+ * What a turn-end hook prints on stdout: one JSON object, or nothing. Its exit
+ * code is always 0, so every outcome below goes through the JSON the
+ * Claude Code and Codex `Stop` contracts read the same way:
+ *
+ *   clean                       nothing: the turn ends silently
+ *   denied, first stop          {decision: "block", reason}: the agent keeps
+ *                               working, with the rule's sentence and where
+ *   denied, stop_hook_active    {systemMessage}: the turn ends, and the user is
+ *                               told the work is still refused and not accepted
+ *                               (blocking again could loop for ever)
+ *   asked                       {systemMessage}: never blocks; the owner is told
+ *                               he has been asked (the question is written and
+ *                               the pane rings)
+ *   cannot run                  {systemMessage}: one warning line, never blocks;
+ *                               a malformed rules file says commits and
+ *                               landings are refused until it is fixed
+ *
+ * `systemMessage` reaches the user, not the agent: neither contract has a way
+ * to tell the agent something at a turn end without continuing the turn
+ * (Claude Code's `additionalContext` continues it; `continue: false` would
+ * also cancel every other Stop hook's continuation).
+ */
+export function agentHookOutcome(r: CheckResult, input: Pick<HookInput, "stopHookActive">): { stdout: string } {
+  const json = (o: Record<string, string>) => ({ stdout: `${JSON.stringify(o)}\n` });
+  switch (r.status) {
+    case "clean":
+      return { stdout: "" };
+    case "denied": {
+      if (input.stopHookActive) {
+        return json({
+          systemMessage:
+            `tandem gate: the turn ended, but its uncommitted work is still refused by ${refusedBy(r)}. ` +
+            `It has not been accepted.`,
+        });
+      }
+      const text = formatCheck(r);
+      return json({ decision: "block", reason: text.stdout + text.stderr + AGENT_CLOSING });
+    }
+    case "asked":
+      return json({
+        systemMessage:
+          `tandem gate: you have been asked about this turn's uncommitted work: ` +
+          r.questions.map((q) => `[${q.id}] ${oneLine(q.question)}`).join(" ") +
+          ` Answer in tandem-mcp pane or with tandem-mcp decisions answer <id>. The agent's turn ended; it was not held.`,
+      });
+    case "error": {
+      const why = oneLine(r.error?.message ?? "the gate cannot run");
+      return json({
+        systemMessage: r.error?.file
+          ? `tandem gate: ${why.replace(/[.\s]*$/, ".")} This turn was not checked, and every commit and landing is refused until the file is fixed.`
+          : `tandem gate: the check could not run (${why}); this turn was not checked.`,
+      });
+    }
+  }
+}
+
 /** `tandem-mcp check ...`. Returns the exit code. */
 export async function runCheckCli(
   args: string[],
   env: Env = process.env,
-  io: { out: (s: string) => void; err: (s: string) => void } = {
+  io: { out: (s: string) => void; err: (s: string) => void; stdin?: () => Promise<string> } = {
     out: (s) => process.stdout.write(s),
     err: (s) => process.stderr.write(s),
   }
@@ -403,8 +571,14 @@ export async function runCheckCli(
     io.out(checkHelp());
     return 0;
   }
+  let input: HookInput = { stopHookActive: false };
   let r: CheckResult;
   try {
+    if (isAgentHook(opts.hook)) {
+      input = parseHookInput(await (io.stdin ?? readStdin)());
+      // Where the agent is working, unless -C says otherwise.
+      if (opts.dir === undefined && input.cwd) opts = { ...opts, dir: input.cwd };
+    }
     r = await runCheck(opts, env);
   } catch (e) {
     // A git failure mid-gate: the gate could not run.
@@ -417,7 +591,13 @@ export async function runCheckCli(
       error: { message: e instanceof Error ? e.message : String(e) },
     };
   }
-  if (opts.hook) {
+  if (isAgentHook(opts.hook)) {
+    // Exit 0 always: the JSON decides, and a failure never blocks a turn end.
+    const h = agentHookOutcome(r, input);
+    if (h.stdout) io.out(h.stdout);
+    return 0;
+  }
+  if (opts.hook === "git") {
     // git sends a hook's stdout to stderr anyway: one stream keeps the order.
     const h = hookOutcome(r);
     if (h.out) io.err(h.out);

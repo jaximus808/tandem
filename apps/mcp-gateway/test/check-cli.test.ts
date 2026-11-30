@@ -12,7 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { runCheckCli } from "../src/check-cli.js";
+import { CheckUsageError, parseCheckArgs, runCheckCli } from "../src/check-cli.js";
 import { answerQuestion, formatQuestion, listText } from "../src/decisions-cli.js";
 import { loadRules } from "../src/decisions.js";
 import { applyAnswer, describeOutcome, describeUndo, undoAnswer } from "../src/pane/answer.js";
@@ -250,4 +250,78 @@ test("a check's questions: one card headed by repo and branch, listed by `decisi
   ]);
   assert.equal((await check(env, "--worktree", "-C", cwd)).code, 0, "the next check passes");
   assert.match(describeUndo(undoAnswer(out, { check: () => [], env })), /The next check in shop on main asks again\.$/);
+});
+
+// ── --hook claude | codex: the turn-end hook ────────────────────────────────
+
+/** The turn-end check as the agent's hook runs it: the Stop input on stdin, `cwd` naming the repo. */
+async function turnEnd(env: NodeJS.ProcessEnv, cwd: string, stopHookActive: boolean, caller = "claude") {
+  let stdout = "";
+  let stderr = "";
+  const input = JSON.stringify({ session_id: "s", hook_event_name: "Stop", cwd, stop_hook_active: stopHookActive });
+  const code = await runCheckCli(["--worktree", "--hook", caller], env, {
+    out: (s) => (stdout += s),
+    err: (s) => (stderr += s),
+    stdin: async () => input,
+  });
+  return { code, stdout, stderr, json: stdout ? JSON.parse(stdout) : undefined };
+}
+
+test("--hook: bare means git (the installed pre-commit hooks run it), claude and codex check the worktree, and nothing else mixes", () => {
+  assert.equal(parseCheckArgs(["--staged", "--hook"]).hook, "git");
+  assert.deepEqual([parseCheckArgs(["--hook", "claude"]).kind, parseCheckArgs(["--hook=codex"]).hook], ["worktree", "codex"]);
+  for (const bad of [["--hook", "claude", "--staged"], ["--hook", "codex", "--json"], ["--hook", "--worktree"], ["--hook=cursor"], ["--hook", "claude", "a..b"]]) {
+    assert.throws(() => parseCheckArgs(bad), CheckUsageError, bad.join(" "));
+  }
+});
+
+test("--worktree --hook claude: a denied dependency blocks the first stop with the rule's sentence, and lets the second through, saying it is still refused", async () => {
+  const { cwd, env, writeRules } = makeShop();
+  writeRules([FACTORY]);
+  fs.writeFileSync(path.join(cwd, "package.json"), manifest({ react: "^18.0.0", "@anthropic-ai/sdk": "^0.30.0" }));
+
+  const first = await turnEnd(env, cwd, false);
+  assert.deepEqual([first.code, first.stderr, Object.keys(first.json)], [0, "", ["decision", "reason"]]);
+  assert.equal(first.json.decision, "block");
+  assert.match(first.json.reason, /Refused by the owner's rule factory-sdk: "Use the Factory SDK, not the Claude API\."\n  package\.json:5  deps @anthropic-ai\/sdk\n/);
+  assert.match(first.json.reason, /your turn did not end/);
+
+  const again = await turnEnd(env, cwd, true);
+  assert.equal(again.code, 0);
+  assert.deepEqual(Object.keys(again.json), ["systemMessage"], "no decision: the turn ends");
+  assert.match(again.json.systemMessage, /still refused by the owner's rule factory-sdk \("Use the Factory SDK, not the Claude API\."\) at package\.json:5\. It has not been accepted\.$/);
+  assert.equal(fs.existsSync(questionsPath(env)), false, "a deny asks nothing");
+});
+
+test("--worktree --hook claude and codex: an unknown dependency never blocks, and names the question it wrote", async () => {
+  const { cwd, env } = makeShop();
+  fs.writeFileSync(path.join(cwd, "package.json"), manifest({ react: "^18.0.0", "left-pad": "^1.3.0" }));
+  for (const caller of ["claude", "codex"]) {
+    for (const active of [false, true]) {
+      const r = await turnEnd(env, cwd, active, caller);
+      const [q] = readQuestions(env).questions.filter((x) => x.status === "open");
+      assert.equal(r.code, 0);
+      assert.deepEqual(Object.keys(r.json), ["systemMessage"], `${caller}: no decision, the turn ends`);
+      assert.ok(r.json.systemMessage.includes(`[${q.id}] shop on main, uncommitted work: new dependency left-pad in package.json`));
+      assert.match(r.json.systemMessage, /tandem-mcp pane/);
+    }
+  }
+  assert.equal(readQuestions(env).questions.length, 1, "asked once");
+});
+
+test("--worktree --hook claude: a clean tree prints nothing and writes nothing; a failure warns and never blocks", async () => {
+  const { cwd, env, root, writeRules } = makeShop();
+  assert.deepEqual(await turnEnd(env, cwd, false), { code: 0, stdout: "", stderr: "", json: undefined }, "nothing changed at all");
+  fs.writeFileSync(path.join(cwd, "a.txt"), "hello\n");
+  assert.deepEqual(await turnEnd(env, cwd, false), { code: 0, stdout: "", stderr: "", json: undefined }, "a change the gate has nothing to say about");
+  assert.equal(fs.existsSync(path.join(root, "tandem")), false, "no question, no fire, no file");
+
+  writeRules([{ id: "broken", say: "x", verdict: "deny", match: {} }]);
+  const broken = await turnEnd(env, cwd, false);
+  assert.deepEqual([broken.code, Object.keys(broken.json)], [0, ["systemMessage"]]);
+  assert.match(broken.json.systemMessage, /rule "broken".* This turn was not checked, and every commit and landing is refused until the file is fixed\.$/);
+
+  const outside = await turnEnd(env, root, false);
+  assert.deepEqual([outside.code, Object.keys(outside.json)], [0, ["systemMessage"]]);
+  assert.match(outside.json.systemMessage, /^tandem gate: the check could not run \(.*is not in a git repository\); this turn was not checked\.$/);
 });

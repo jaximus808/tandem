@@ -420,9 +420,11 @@ A second `u` says there is nothing to undo.
 ### Questions from a check
 
 `tandem-mcp check` runs the same gate over a diff with no ticket (a commit being
-made, uncommitted work, or a range of commits; see DECISIONS.md). Its questions
-are asked once per repo, branch and thing, and the open ones of one repo and one
-branch are one card. Two repos with a branch of the same name are two cards.
+made, uncommitted work, or a range of commits; see DECISIONS.md). The hooks
+`init --gate` installs run it before every commit and at the end of every agent
+turn, so questions about work done with no board appear here as cards, and the
+pane rings for them as for a ticket's. Its questions are asked once per repo,
+branch and thing, and the open ones of one repo and one branch are one card. Two repos with a branch of the same name are two cards.
 The card has the same blocks, the same choices and the same keys as a ticket's,
 with three differences:
 
@@ -552,6 +554,19 @@ usual. When the program is there, the hook prints nothing on stdout (Claude Code
 adds a `SessionStart` hook's stdout to Claude's context) and the pane opens.
 `pane --open`'s own failure line goes to stderr with exit 0, which Claude Code
 does not show; run `pane --open` by hand to see it.
+
+### With the gate: `init --pane --gate`
+
+`tandem-mcp init --pane --gate` sets up the pane and the decision gate in one
+run, with no canvas and no `.mcp.json`: the pane's `SessionStart` hook and the
+gate's turn-end `Stop` hook go into the same `.claude/settings.json`, merged as
+above, and the git `pre-commit` hook into the repo (DECISIONS.md, "Without a
+board"). Opening Claude Code in the project then opens the pane, and every
+commit and every turn end is checked against your rules; their questions are
+cards here. It prints one Codex block with both hooks, and the status line. A
+second run changes nothing. `init --pane` and `init --gate` each still work
+alone; `init --gate --remove` takes out the gate's two hooks and leaves the
+pane's. The folder must be a git repo.
 
 ### Codex
 
