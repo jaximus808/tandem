@@ -399,24 +399,29 @@ const back: Binding = (ui) => {
 
 // ── the cards ──
 
-/** Show the card `by` away, wrapping at both ends. */
+/** Show the card `by` away, wrapping at both ends. Only in "Waiting on you": the card's keys belong to it. */
 const flip = (by: number): Binding => (ui) => {
   const n = ui.cards.length;
-  if (n < 2) return { ui };
+  if (ui.section !== "waiting" || n < 2) return { ui };
   return { ui: { ...ui, card: (ui.card + by + n) % n, picked: undefined } };
 };
 
-/** Number key `n`: the answer keys act on line n alone; again, on the whole card. Only on a card with several lines. */
+/** Number key `n`: the answer keys act on line n alone; again, on the whole card. Only on a card with several lines, in "Waiting on you". */
 const pick = (n: number): Binding => (ui) => {
-  if (ui.section === "board") return { ui };
+  if (ui.section !== "waiting") return { ui };
   const card = ui.cards[ui.card];
   if (!card || card.ids.length < 2 || n > card.ids.length) return { ui };
   return { ui: { ...ui, picked: ui.picked === n - 1 ? undefined : n - 1 } };
 };
 
-/** The questions the answer keys act on: the picked line, else the whole card. None when answering is off here, or on the Board, where no card is on screen. */
+/**
+ * The questions the answer keys act on: the picked line, else the whole card.
+ * None when answering is off here, or when another section than "Waiting on
+ * you" has the focus: in "Your rules" and on the Board no card is on screen, and
+ * a `y` there (a second one after a retire) must not allow what is not shown.
+ */
 export function answerIds(ui: PaneUi): string[] {
-  if (ui.answerBlocked || ui.section === "board") return [];
+  if (ui.answerBlocked || ui.section !== "waiting") return [];
   const card = ui.cards[ui.card];
   if (!card) return [];
   if (ui.picked !== undefined) return card.ids[ui.picked] ? [card.ids[ui.picked]] : [];

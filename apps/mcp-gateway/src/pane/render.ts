@@ -394,6 +394,11 @@ export type CardOptions = {
   rulesError?: string;
   /** Key letters and the navigation line. False for a snapshot (`--once`), where no key works. Default true. */
   keys?: boolean;
+  /**
+   * The card is drawn in the live pane while another section has the focus, so
+   * none of its keys work: no key letters, and the last line says to tab here.
+   */
+  elsewhere?: boolean;
   /** How much the card leaves out to fit a short screen: 0 (nothing) to CARD_LEVELS - 1. */
   level?: number;
   /** What "asked 4m ago" is measured from (ms). Absent: no age. */
@@ -514,7 +519,7 @@ export function renderCard(cards: QuestionCard[], opts: CardOptions): string[] {
   const { width } = opts;
   if (!cards.length) return [];
   const paint = painter(opts.color === true);
-  const keys = opts.keys !== false;
+  const keys = opts.keys !== false && !opts.elsewhere;
   const level = clamp(opts.level ?? 0, 0, CARD_LEVELS - 1);
   const at = clamp(opts.card ?? 0, 0, cards.length - 1);
   const card = cards[at];
@@ -632,7 +637,9 @@ export function renderCard(cards: QuestionCard[], opts: CardOptions): string[] {
 
   // 7. Navigation, on the card's last line.
   const body = blocks.flatMap((b, i) => (i > 0 && level < 5 ? ["", ...b] : b));
-  if (!keys) body.push(...(level < 5 ? [""] : []), paint("dim", "Answer it in the live pane: tandem-mcp pane"));
+  const away = opts.answerBlocked ? `Answering is off here: ${clean(opts.answerBlocked)}.` : "Tab here to answer it.";
+  if (opts.elsewhere) body.push(...(level < 5 ? [""] : []), ...wrap(away, 0, 3, "dim"));
+  else if (!keys) body.push(...(level < 5 ? [""] : []), paint("dim", "Answer it in the live pane: tandem-mcp pane"));
   else if (level < 6) {
     const nav = (k: string, what: string) => `${paint("bold", k)} ${paint("dim", what)}`;
     const n = card.questions.length;
@@ -711,6 +718,8 @@ function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint, lev
       rules: opts.rules ?? state.rules?.rules,
       rulesError: opts.rulesError ?? state.rules?.error,
       keys: opts.keys,
+      // Focused elsewhere, the card's keys do nothing: drawn without them.
+      ...(opts.keys !== false && !focused ? { elsewhere: true } : {}),
       level,
       ...(Number.isFinite(now) ? { now } : {}),
     })

@@ -223,6 +223,32 @@ test("a snapshot (keys: false) keeps the blocks and has no key hints", () => {
   assert.doesNotMatch(text, /│ (y|n|enter) {2}|u undo|←\/→|i details|1-2 pick/);
 });
 
+for (const width of [100, 50]) {
+  test(`at width ${width}: a card drawn while Working or Recent has the focus shows no key letters and names tab`, () => {
+    for (const section of ["working", "recent"] as const) {
+      for (const color of [false, true]) {
+        const lines = renderPane(paneRenderState(), { width, section, color, now: NOW });
+        for (const l of lines) assert.ok(visible(l) <= width, `${section}: too wide (${visible(l)}): ${JSON.stringify(l)}`);
+      }
+      const lines = renderPane(paneRenderState(), { width, section, color: false, now: NOW });
+      const text = lines.join("\n");
+      assert.match(text, /DECISION 1 of 2 +TDM-7 Add billing/, `${section}: the card is still drawn`);
+      assert.match(text, /│ ALLOW\n/, `${section}: its choices, worded without keys`);
+      assert.match(text, /│ DENY\n/);
+      assert.doesNotMatch(text, /│ (y|n|enter) {2}|u undo|←\/→|i details|1-2 pick/, `${section}: no key that does nothing here`);
+      assert.equal(lines.find((l) => l.startsWith("  └ ")), "  └ Tab here to answer it.", `${section}: the last line names tab`);
+    }
+    const off = renderPane(paneRenderState(), { width, section: "working", color: false, now: NOW, answerBlocked: "stdin is not a terminal" });
+    // The card's last block, from the blank line before its end, read as one text.
+    const end = off.findIndex((l) => l.startsWith("  └ "));
+    const from = off.slice(0, end).findLastIndex((l) => /^ {2}│$/.test(l));
+    const tail = off.slice(from + 1, end + 1).map((l) => l.slice(4)).join(" ");
+    assert.equal(tail, "Answering is off here: stdin is not a terminal.", "answering off: it says so, not tab");
+    // Focused, the same card keeps its keys.
+    assert.match(renderPane(paneRenderState(), { width, color: false, now: NOW }).join("\n"), /│ y {2}ALLOW\n/);
+  });
+}
+
 test("a short screen keeps the heading, what is new and the choices, and Working, Recent and Your rules shrink to their headings", () => {
   // One line more than the tightest card needs with the three headings under it.
   const lines = renderPane(paneRenderResend(), { width: 62, height: 35, color: false, now: NOW });

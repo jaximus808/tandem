@@ -172,6 +172,58 @@ test("with the terminal check failing, no answer key writes anything and u retir
   for (const k of ["y", "n", "u"]) assert.equal(press(blocked, k).intent, undefined, `${k} does nothing when answering is off`);
 });
 
+/** The ui with `section` focused, reached by tab from "Waiting on you". */
+const paneFocus = (ui: PaneUi, section: PaneUi["section"]) => {
+  let at = ui;
+  for (let i = 0; i < 5 && at.section !== section; i++) at = press(at, "tab").ui;
+  assert.equal(at.section, section);
+  return at;
+};
+
+test("the answer keys act only while Waiting on you has the focus: elsewhere y, n, Enter, numbers and flips do nothing", async () => {
+  const { env, load } = paneCardsEnv();
+  const ui = withState(initialUi(), await load());
+  for (const section of ["board", "working", "recent", "rules"] as const) {
+    const there = paneFocus(ui, section);
+    for (const keys of [["y"], ["n"], ["return"], ["1"], ["2"], ["1", "y"], ["2", "n"], ["2", "return"], ["right"], ["l"], ["left"], ["h"], ["right", "y"]]) {
+      const r = press(there, ...keys);
+      assert.equal(r.intent, undefined, `${section} ${keys.join(" ")}: no intent`);
+      assert.equal(r.ui.mode, "browse", `${section} ${keys.join(" ")}: no prompt`);
+      assert.equal(r.ui.prompt, undefined);
+      assert.equal(r.ui.picked, undefined, `${section} ${keys.join(" ")}: nothing picked`);
+      assert.equal(r.ui.card, there.card, `${section} ${keys.join(" ")}: the card stays`);
+    }
+    // u is unchanged in every section.
+    assert.deepEqual(press(there, "u").intent, { type: "undo" }, `${section}: u still undoes`);
+  }
+  assert.equal(fs.existsSync(env.TANDEM_DECISIONS), false, "no rules file: nothing was answered");
+
+  // Back on Waiting on you, the same keys behave exactly as before.
+  const back = paneFocus(paneFocus(ui, "rules"), "waiting");
+  assert.deepEqual(press(back, "y").intent, { type: "answer", ids: ["q-cards001", "q-cards002"], answer: { verdict: "allow" } });
+  assert.deepEqual(press(back, "n").intent, { type: "answer", ids: ["q-cards001", "q-cards002"], answer: { verdict: "deny" } });
+  assert.deepEqual(press(back, "2", "y").intent, { type: "answer", ids: ["q-cards002"], answer: { verdict: "allow" } });
+  assert.equal(press(back, "return").ui.mode, "prompt");
+  assert.equal(press(back, "1").ui.picked, 0);
+  assert.equal(press(back, "right").ui.card, 1);
+});
+
+test("in Your rules, y confirms a retire and a second y allows nothing", async () => {
+  const { env, load } = paneCardsEnv();
+  applyAnswer(["q-cards003"], { verdict: "allow" }, { check: ok, env });
+  const before = fs.readFileSync(env.TANDEM_DECISIONS, "utf8");
+  const rules = paneFocus(withState(initialUi(), await load()), "rules");
+  assert.ok(rules.cards.length > 0, "a card is still waiting, off screen");
+  const asked = press(rules, "x").ui;
+  assert.equal(asked.mode, "rule");
+  const retire = press(asked, "y");
+  assert.equal(retire.intent?.type, "rule", "y in rule mode still confirms");
+  const again = press(retire.ui, "y");
+  assert.equal(again.intent, undefined, "the second y answers nothing");
+  assert.equal(again.ui.mode, "browse");
+  assert.equal(fs.readFileSync(env.TANDEM_DECISIONS, "utf8"), before, "the rules file is untouched by the keys");
+});
+
 test("the one-line prompt still types, deletes, cancels and submits a `use` answer", () => {
   const ui = { ...initialUi(), cards: [{ taskId: "task-5", ids: ["q-cards003"] }] };
   const open = openPrompt(ui, "Use instead", { kind: "use", ids: ["q-cards003"] });

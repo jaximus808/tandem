@@ -119,7 +119,7 @@ Browse:
 | `j` / `k`, down / up | Move over the rows of the focused section. In Waiting on you these are the epic and ticket rows under the card. On the Board, the epic headings and ticket rows; with a ticket open, they scroll it a line. |
 | tab / shift-tab | Next / previous section: Waiting on you, Board, Working, Recent, Your rules, and round again. The Board keeps its selected row (and an open ticket) while you are elsewhere. |
 | left / right, `h` / `l` | Previous / next question card (wraps around). |
-| `y` | Allow everything on the card, or the one picked line. Not on the Board, where no card is on screen: there `y`, `n`, Enter and `1` to `9` do nothing. |
+| `y` | Allow everything on the card, or the one picked line. |
 | `n` | Deny everything on the card, or the one picked line. |
 | `1` to `9` | On a card with several lines: pick that line, so `y`, `n` and Enter act on it alone. The same number again un-picks it. |
 | Enter | Answer in your own words (prompt mode). |
@@ -130,6 +130,11 @@ Browse:
 | `i` | Show the selected row (or the card) in full. Again to hide it. In Your rules, the selected rule is already in full under the list; `i` gives it its roomiest layout, the list shrinking to a few rows around it. On the Board: on a ticket, open it in full in place of the list; on an epic heading, fold or unfold it; with a ticket open, back to the list. |
 | Esc | Un-pick the picked line and hide the details. When neither is showing, in Your rules: clear the filter. So with `i` on and a filter kept, the first Esc closes `i` and the second brings every rule back. On the Board: close the open ticket, back on the same row; with none open, clear the filter. |
 | `q` | Quit. |
+
+The answer keys (`y`, `n`, Enter, `1` to `9`, and left / right or `h` / `l`) work
+only while Waiting on you has the focus. In any other section they do nothing,
+and a card drawn there shows no key letters and says to tab here to answer it;
+`u` works in every section.
 
 Prompt (typing an answer, or the filter for Your rules or the Board):
 
