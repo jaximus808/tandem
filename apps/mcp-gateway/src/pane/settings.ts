@@ -21,8 +21,15 @@
  * the figure is drawn plain, no colour and no bar, and never without the
  * server's caveat and definition. A gate answer that carries no caveat is not
  * shown at all.
+ *
+ * CHANGING THE POLICY (`P` in the view, `setPolicyFromPane`) is an owner write:
+ * `PATCH /api/canvases/{code}/approval-policy` with `{"approvalPolicy": ...}`,
+ * the web's ShareDialog body, through approve.ts `ownerPatch` with
+ * `cookieOnly` (the route takes the session cookie and nothing else). Moving to
+ * `auto` or `peer` takes the policy's name typed out, not a `y`: both let work
+ * reach an agent without the owner seeing it first.
  */
-import { ownerGet, plain, request, serverReason } from "./approve.js";
+import { ownerGet, ownerPatch, plain, request, serverReason, type ApproveOptions } from "./approve.js";
 import { docLine, wrapText } from "./docs.js";
 import { heading, plural, screenHead } from "./render.js";
 import type { PaneState } from "./state.js";
@@ -306,7 +313,79 @@ export function renderSettings(state: PaneState | null, view: SettingsView, opts
 
 /** The key hint under the view. `q quit` goes first on a narrow screen. */
 export function settingsHint(view: SettingsView, width = Infinity): string {
-  const parts = [...(view.read ? ["j/k scroll"] : []), "esc back", "q quit"];
+  const parts = [...(view.read ? ["j/k scroll"] : []), ...(view.read?.policy.ok ? ["P change policy"] : []), "esc back", "q quit"];
   const hint = parts.join(" · ");
   return hint.length > width ? parts.filter((p) => p !== "q quit").join(" · ") : hint;
+}
+
+// ── changing the policy ─────────────────────────────────────────────────────
+
+/** Moving to these lets work reach an agent without the owner seeing it first: confirmed by typing the policy's name. */
+export const typedToConfirm = (p: ApprovalPolicy): boolean => p === "auto" || p === "peer";
+
+/** The question before the confirmation. */
+export const policyQuestion = (from: ApprovalPolicy, to: ApprovalPolicy) => `Change this board's approval policy from ${from} to ${to}?`;
+
+/**
+ * What changes, in plain words, for work proposed from now on (the server's
+ * create and approve handlers: action_handler.go policyApproval and
+ * policyCascadesToEpicTasks), and that nothing on the board moves (the PATCH
+ * stores the policy and touches no ticket).
+ */
+export function policyConsequence(to: ApprovalPolicy): string {
+  const kept = "Tickets already on the board keep the state they are in now.";
+  switch (to) {
+    case "strict":
+      return `From now on every ticket an agent proposes waits for your approval, and approving an epic no longer releases its tickets. ${kept}`;
+    case "epic":
+      return `From now on a ticket an agent proposes under an epic you approved is born approved, and approving an epic releases its proposed tickets; anything else waits for you. ${kept}`;
+    case "auto":
+      return `From now on every ticket an agent proposes is born approved and goes straight to the ready queue, unless it asks for approval itself: work can reach an agent without you seeing it first. ${kept}`;
+    case "peer":
+      return `From now on tickets agents propose wait for approval, and a reviewer agent other than the proposer can give it: work can reach an agent without you seeing it first. Epics and rejecting stay yours, and approving an epic no longer releases its tickets. ${kept}`;
+  }
+}
+
+export type PolicyOutcome = { from: ApprovalPolicy; to: ApprovalPolicy; changed: boolean; refused?: string };
+
+const POLICY_ON_THE_WEB = "change it on the web page";
+
+/**
+ * Change the board's approval policy as the owner. In order: the terminal
+ * check, a fresh `/api/config` that must say local mode, the policy read again
+ * (`GET /api/canvases/{code}`; anything but `from` refuses, so a policy that
+ * moved since the view was read is never overwritten blind), the board page
+ * for the cookie, then `PATCH /api/canvases/{code}/approval-policy` with
+ * `{"approvalPolicy": to}`, the cookie and no canvas token. A step that refuses
+ * makes no later request. Never throws.
+ */
+export async function setPolicyFromPane(from: ApprovalPolicy, to: ApprovalPolicy, opts: ApproveOptions): Promise<PolicyOutcome> {
+  const refuse = (refused: string): PolicyOutcome => ({ from, to, changed: false, refused });
+  if (from === to) return refuse(`the policy is already ${to}`);
+  const call = await ownerPatch(`/api/canvases/${encodeURIComponent(opts.code)}/approval-policy`, { approvalPolicy: to }, {
+    ...opts,
+    onTheWeb: POLICY_ON_THE_WEB,
+    cookieOnly: true,
+    before: async (base, _token, timeoutMs) => {
+      const now = await readPolicy(base, opts.code, timeoutMs);
+      if (!now.ok) return `the policy could not be read again first: ${now.why}`;
+      return now.policy === from ? undefined : `the policy is ${now.policy} on the server now, not ${from}: nothing was sent`;
+    },
+  });
+  if (!call.ok) return refuse(call.refused);
+  if (!call.res.ok) return refuse(`the server said: ${await serverReason(call.res)}`);
+  let said: unknown;
+  try {
+    said = obj(await call.res.json()).approvalPolicy;
+  } catch {
+    said = undefined;
+  }
+  if (said !== to) return refuse(`the server answered ${isPolicy(said) ? `"${said}"` : "without the policy"}; the view below shows what it has`);
+  return { from, to, changed: true };
+}
+
+/** The footer after the change. */
+export function describePolicyChange(o: PolicyOutcome): string {
+  if (!o.changed) return `Not changed: ${o.refused ?? "unknown"}.`;
+  return `Approval policy changed from ${o.from} to ${o.to}. ${policySentence(o.to)}`;
 }

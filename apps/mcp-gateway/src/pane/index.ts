@@ -130,7 +130,7 @@ import { startWatch, type WatchData, type Watcher } from "./watch.js";
 import { spawn } from "node:child_process";
 import { describeNoteEdit, describeSavedNote, docsHint, editNote, keptSentence, loadDocList, loadDocTab, renderDocs, saveNoteFromPane, saveNoteQuestion, shellEditor, type NoteToEdit } from "./docs.js";
 import { composePromptLine, composeQuestion, createTaskFromPane, describeCreated } from "./compose.js";
-import { loadSettings, renderSettings, settingsHint } from "./settings.js";
+import { describePolicyChange, loadSettings, policyConsequence, policyQuestion, policySentence, POLICIES, renderSettings, setPolicyFromPane, settingsHint } from "./settings.js";
 import {
   boardChanges,
   createBoardFlashes,
@@ -282,7 +282,9 @@ export function paneHelp(): string {
     `or vi; a changed note is saved after a y, unless it changed on the server.\n` +
     `s shows the board's settings: its approval policy, the gate record (with\n` +
     `the server's caveat) and how many webhooks it has. Read once when opened;\n` +
-    `j/k scroll, esc goes back.\n` +
+    `j/k scroll, esc goes back. P there changes the approval policy: 1-4 picks\n` +
+    `one, then y for strict or epic, or the policy's name typed out and Enter\n` +
+    `for auto or peer. The same checks as A.\n` +
     `Board lists your own todos first (tasks for you, not the agents), then every\n` +
     `epic and its tickets; finished epics fold to one line saying when each\n` +
     `drained and what it delivered. The heading names the oldest open ticket.\n` +
@@ -485,7 +487,7 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number, at?: n
 }
 
 /** What an owner call on its way is, in words. */
-const OWNER_CALL_WORD = { approve: "an approval", reject: "a rejection", move: "a move", batch: "a batch", create: "a new task", edit: "a note's save" } as const;
+const OWNER_CALL_WORD = { approve: "an approval", reject: "a rejection", move: "a move", batch: "a batch", create: "a new task", edit: "a note's save", policy: "a policy change" } as const;
 
 /** The browse hint. The answer keys are listed on the question card itself. On a narrow screen `q quit` goes first. */
 const KEY_HINT = "j/k move · tab section · i details · b boards · d docs · s settings · q quit";
@@ -601,6 +603,21 @@ function composeLines(ui: PaneUi, width: number, bold: (s: string) => string): s
 function noteEditLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
   const asked = ui.noteEdit ? wrap(oneLine(saveNoteQuestion(ui.noteEdit)), width).slice(0, 4) : [];
   return [...asked, fit(`${bold("y saves")}  · any other key keeps your text in its file`, width)];
+}
+
+/**
+ * The policy footer. On the list: the policy in force, then the four, numbered,
+ * one sentence each (the one in force marked `now`). Once one is picked that a
+ * `y` confirms: the question, what changes, then `y`.
+ */
+function policyLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
+  const c = ui.policyChange;
+  if (!c) return [fit("any key closes", width)];
+  if (!c.to) {
+    const list = POLICIES.flatMap((p, i) => wrap(`${bold(String(i + 1))} ${p}${p === c.from ? " (now)" : ""}: ${policySentence(p)}`, width).slice(0, 2));
+    return [fit(`Approval policy now: ${c.from}. Change it to:`, width), ...list, fit(`${bold("1-4 pick one")}  · any other key cancels`, width)];
+  }
+  return [...wrap(oneLine(policyQuestion(c.from, c.to)), width).slice(0, 2), ...wrap(oneLine(policyConsequence(c.to)), width).slice(0, 4), fit(`${bold("y changes it")}  · any other key cancels`, width)];
 }
 
 /** The approve footer: what `y` would approve, then the question. */
@@ -783,6 +800,8 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
             ? wrap(oneLine(notePromptLine(purpose.target, purpose.move)), width).slice(0, 3)
             : purpose?.kind === "batchReason"
               ? wrap(oneLine(batchReasonLine(purpose.tickets)), width).slice(0, 3)
+              : purpose?.kind === "policyName"
+                ? [...wrap(oneLine(policyQuestion(purpose.from, purpose.to)), width).slice(0, 2), ...wrap(oneLine(policyConsequence(purpose.to)), width).slice(0, 5)]
               : purpose?.kind === "title" || purpose?.kind === "body"
                 ? [
                     ...(purpose.kind === "body" ? wrap(`Title: "${oneLine(purpose.title)}"`, width).slice(0, 2) : []),
@@ -804,6 +823,8 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     footer = composeLines(ui, width, bold);
   } else if (ui.mode === "edit") {
     footer = noteEditLines(ui, width, bold);
+  } else if (ui.mode === "policy") {
+    footer = policyLines(ui, width, bold);
   } else if (ui.mode === "move") {
     // A refused move offers the moves again: its refusal stays above the list.
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), ...moveLines(ui, width, bold)];
@@ -1042,7 +1063,7 @@ function runLive(opts: LiveOptions): Promise<number> {
   let marks: PaneMarks = NO_MARKS;
   let ended = false;
   /** An approval, a rejection, a move or a new task is on its way: a second one waits for it. */
-  let ownerCall: "approve" | "reject" | "move" | "batch" | "create" | "edit" | undefined;
+  let ownerCall: keyof typeof OWNER_CALL_WORD | undefined;
   /** The ticket open on the Board and what its last read returned (absent: the first read is on its way). */
   let opened: { id: string; read?: PaneTicket | PaneTicketError } | undefined;
   /** The debounced re-read of the open ticket after a board change. */
@@ -1410,7 +1431,7 @@ function runLive(opts: LiveOptions): Promise<number> {
       });
     };
 
-    const busyNotice = (what: "approve" | "reject" | "move" | "batch" | "create" | "edit") => `${OWNER_CALL_WORD[what].replace(/^a/, "A")} is already on its way.`;
+    const busyNotice = (what: keyof typeof OWNER_CALL_WORD) => `${OWNER_CALL_WORD[what].replace(/^a/, "A")} is already on its way.`;
 
     /** What the screen does for an intent from the reducer. */
     const handleIntent = (intent: PaneIntent) => {
@@ -1483,6 +1504,37 @@ function runLive(opts: LiveOptions): Promise<number> {
         }
         case "doc": {
           readDoc(intent.id);
+          return;
+        }
+        case "policyMismatch": {
+          notice = `Not changed: you typed "${oneLine(intent.typed).slice(0, 40)}", not "${intent.to}". Nothing was sent.`;
+          return;
+        }
+        case "policy": {
+          const code = state?.canvas?.code || state?.code;
+          if (switching) {
+            notice = "Not changed: the pane is switching boards.";
+            return;
+          }
+          if (ownerCall || !code) {
+            notice = ownerCall ? busyNotice(ownerCall) : "Not changed: no canvas is open here.";
+            return;
+          }
+          ownerCall = "policy";
+          notice = "Changing the approval policy…";
+          void setPolicyFromPane(intent.from, intent.to, ownerOptions(code))
+            .then((out) => {
+              notice = describePolicyChange(out);
+            })
+            .catch(() => {
+              notice = "Not changed: change it on the web page.";
+            })
+            .finally(() => {
+              ownerCall = undefined;
+              // What the server has now, in the view still open.
+              if (ui.settings) handleIntent({ type: "settings" });
+              draw();
+            });
           return;
         }
         case "settings": {

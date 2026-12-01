@@ -31,6 +31,11 @@
  * `ownerPatch` and `ownerDelete` take the same steps and end in a PATCH or a
  * DELETE (a note saved from the pane, docs.ts `saveNoteFromPane`).
  *
+ * A route under `/api/canvases/{code}/...` (a board's approval policy, its
+ * name, deleting it, and `POST /api/canvases` to make one) sits behind the
+ * server's RequireUser, which reads the session cookie and nothing else: those
+ * calls pass `cookieOnly`, and send the cookie with no canvas token at all.
+ *
  * Reject (pane/reject.ts) takes the same steps through `ownerPost`. The board
  * list (state.ts `loadBoardList`) reads through `ownerGet`: the config and
  * cookie steps alone, for one GET.
@@ -145,16 +150,20 @@ async function pageCookie(base: string, page: string, timeoutMs: number): Promis
 export type OwnerWriteOptions = ApproveOptions & {
   /** Where to go instead, in the refusals: "approve it on the web page". */
   onTheWeb: string;
-  /** After the token, before the cookie: a reason not to go on, or nothing. */
+  /** After the token, before the cookie: a reason not to go on, or nothing. With `cookieOnly` it is handed no token (""). */
   before?: (base: string, token: string, timeoutMs: number) => Promise<string | undefined>;
+  /** The route takes the session cookie alone (RequireUser): no canvas token is fetched or sent. */
+  cookieOnly?: boolean;
+  /** The page loaded for the cookie. Default: the board's, `/c/{code}`. */
+  page?: string;
 };
 
 /**
  * The owner steps approve and reject share, in order: the terminal check, a
- * fresh `/api/config` that must say `local: true`, the canvas token, `before`
- * (a last read that may refuse), the board page for the owner cookie, then
- * `POST {path}` with the token, the cookie and `body` (JSON), and without the
- * agent header. A step that refuses makes no later request. Never throws. The
+ * fresh `/api/config` that must say `local: true`, the canvas token (not with
+ * `cookieOnly`), `before` (a last read that may refuse), the board page (or
+ * `page`) for the owner cookie, then `POST {path}` with the token, the cookie
+ * and `body` (JSON), and without the agent header. A step that refuses makes no later request. Never throws. The
  * cookie lives in a local variable for this one call and is dropped after it.
  */
 export function ownerPost(path: string, body: unknown, opts: OwnerWriteOptions): Promise<OwnerCall> {
@@ -184,11 +193,13 @@ async function ownerSend(method: "POST" | "PATCH" | "DELETE", path: string, body
   const notLocal = await localModeRefusal(base, timeoutMs, opts.onTheWeb);
   if (notLocal) return refuse(notLocal.refused);
 
-  let token: string;
-  try {
-    token = await opts.canvasToken();
-  } catch {
-    return refuse(`the canvas could not be reached: ${opts.onTheWeb}`);
+  let token = "";
+  if (!opts.cookieOnly) {
+    try {
+      token = await opts.canvasToken();
+    } catch {
+      return refuse(`the canvas could not be reached: ${opts.onTheWeb}`);
+    }
   }
 
   if (opts.before) {
@@ -196,11 +207,12 @@ async function ownerSend(method: "POST" | "PATCH" | "DELETE", path: string, body
     if (stop) return refuse(stop);
   }
 
-  let cookie = await pageCookie(base, `/c/${encodeURIComponent(opts.code)}`, timeoutMs);
+  let cookie = await pageCookie(base, opts.page ?? `/c/${encodeURIComponent(opts.code)}`, timeoutMs);
   if (!cookie) return refuse(`the board page gave no owner cookie: ${opts.onTheWeb}`);
 
   try {
-    const headers: Record<string, string> = { Accept: "application/json", Authorization: `Bearer ${token}`, Cookie: `${OWNER_COOKIE}=${cookie}` };
+    const headers: Record<string, string> = { Accept: "application/json", Cookie: `${OWNER_COOKIE}=${cookie}` };
+    if (!opts.cookieOnly) headers.Authorization = `Bearer ${token}`;
     if (body !== undefined) headers["Content-Type"] = "application/json";
     // No X-Tandem-Agent: the server would take the caller for that agent, not the owner.
     const res = await request(`${base}${path}`, { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) }, timeoutMs);

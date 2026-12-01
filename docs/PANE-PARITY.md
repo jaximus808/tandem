@@ -33,7 +33,7 @@ websocket state instead, the REST read the pane can use is named too.
 | Edit a note | Writes or fixes a doc | Yes: `e` on a note in an open tab, in your own editor, saved after a `y` unless it changed on the server | Web: websocket op `note.update`. Pane: PATCH `/api/canvas/notes/{id}` through the owner path |
 | Create, rename, reorder, delete, folder a document tab (DocumentTabs, DocumentExplorer) | Arranges docs | No | Websocket ops `document.add`, `document.update`, `document.reorder`, `document.delete` |
 | Approval policy shown (SettingsPanel) | Knows what the gate does | Yes: `s` opens the settings, the policy and its sentence at the top | GET `/api/canvases/{code}` |
-| Change the approval policy (SettingsPanel points to the ShareDialog control) | Sets strict, epic, auto or peer | No | PATCH `/api/canvases/{code}/approval-policy` |
+| Change the approval policy (SettingsPanel points to the ShareDialog control) | Sets strict, epic, auto or peer | Yes: `P` in the settings; auto and peer take the name typed out | PATCH `/api/canvases/{code}/approval-policy` through the owner path, cookie only |
 | Gate record: share of proposals rejected, with the caveat (GateRecord) | Checks the gate is real | Yes: in the settings (`s`), plain, always with the server's caveat and definition | GET `/api/canvas/gate?days=30` |
 | Webhooks summary (SettingsPanel) | Sees endpoints and failed deliveries | Yes: in the settings (`s`), `2 webhooks · 1 failed delivery`, read as the owner | GET `/api/canvases/{code}/webhooks`, GET `/api/canvases/{code}/webhooks/deliveries?status=dead` |
 | Webhooks: add, edit, rotate secret, delete, retry a delivery (WebhooksModal) | Wires the board to his own server | No | POST, PATCH, DELETE `/api/canvases/{code}/webhooks[/{id}]`, POST `.../{id}/rotate`, POST `.../deliveries/{id}/retry` |
@@ -44,7 +44,7 @@ websocket state instead, the REST read the pane can use is named too.
 | Bell, log of agent changes, mute (NotificationBell) | Hears that something happened | Partly: bell and OSC 9 for a new question, a deny, a stalled claim, a new plan, a new proposed ticket outside a plan, a failed ticket; `--quiet` mutes. Activity strip in the header. No log of past alerts | Websocket `activity` |
 | Live GitHub status per link (TaskLinks) | Sees merged, open, checks failing | Partly: ticket in full lists the links, no status | GET `/api/canvas/github/status?url=` |
 
-Of 34 rows, 20 are in the pane, 5 partly, 1 is being built (TDM-44), and 8
+Of 34 rows, 21 are in the pane, 5 partly, 1 is being built (TDM-44), and 7
 have no pane equivalent today.
 
 Left out as browser only: landing and marketing pages, sign-in, account and

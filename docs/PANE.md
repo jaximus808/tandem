@@ -9,7 +9,8 @@ It is a viewer. It never starts the Tandem server: start that with
 `tandem-mcp up`. The only things it writes are your answers to decision
 questions (as rules), the undo of the last one, a rule you retire or bring back
 from Your rules, and, in local mode, an approval, a rejection or a move of a
-ticket, a task you add, or a document's note you edit, once you confirm it.
+ticket, a task you add, a document's note you edit, or the board's approval
+policy, once you confirm it.
 Watching an agent's session (`w`, below) writes nothing either, nor does
 reading the board's documents (`d`, below) or its settings (`s`, below).
 Listing and filtering your rules writes nothing, and so does the Board: reading
@@ -376,9 +377,22 @@ Settings (after `s`). These are the only keys while they are open:
 |---|---|
 | `j` / `k`, down / up | Scroll a line. The approval policy stays on screen; the rest scrolls under it. |
 | `g`, Home / `G` (capital), End | To the top / to the end. |
+| `P` (capital) | Change the approval policy, once it is read (policy mode, below). |
 | Esc, `s` | Close them. Everything under them is as it was. |
 | `q` | Quit. |
 | Anything else | Nothing. No answer, approve, reject or move key acts while they are open. |
+
+Policy (after `P` in the settings):
+
+| Key | What it does |
+|---|---|
+| `1` to `4` | On the list: pick strict, epic, auto or peer. The one in force cancels. Strict and epic then ask for a `y`; auto and peer open the prompt for the policy's name. |
+| `y` | Once strict or epic is picked: changes it. On the list it cancels. |
+| Any other key | Cancels. Nothing is changed. |
+
+To move to auto or peer you type the policy's name in the prompt and press
+Enter (any case). Any other text sends nothing and the footer says what you
+typed; Esc cancels.
 
 Edit (a note came back changed from your editor):
 
@@ -642,6 +656,57 @@ close it and press `s` to read them again. A read that fails says so on its
 own line (`Could not read the webhooks: the server is not in local mode: ...`)
 and the others still show. With no board on screen nothing is read and the
 view says so. A private board answers the policy read with `canvas not found`.
+
+### Changing the approval policy
+
+`P` in the settings lists the four policies, numbered, one sentence each, the
+one in force marked `now`. The policy in force stays on screen above.
+
+```text
+Approval policy now: epic. Change it to:
+1 strict: Every agent-proposed task waits for your approval.
+2 epic (now): Approve an epic once; its tasks flow without per-task approval.
+3 auto: Agent tasks are ready immediately: no approval gate.
+4 peer: Agent tasks wait for approval, but another agent can give it, not just
+you.
+1-4 pick one  · any other key cancels
+```
+
+A number says what changes for work proposed from now on, and that tickets
+already on the board keep the state they are in now (the server stores the
+policy and moves no ticket):
+
+| To | What the confirmation says |
+|---|---|
+| strict | Every ticket an agent proposes waits for your approval, and approving an epic no longer releases its tickets. |
+| epic | A ticket an agent proposes under an epic you approved is born approved, and approving an epic releases its proposed tickets; anything else waits for you. |
+| auto | Every ticket an agent proposes is born approved and goes straight to the ready queue, unless it asks for approval itself: work can reach an agent without you seeing it first. |
+| peer | Tickets agents propose wait for approval, and a reviewer agent other than the proposer can give it: work can reach an agent without you seeing it first. Epics and rejecting stay yours, and approving an epic no longer releases its tickets. |
+
+Strict and epic then take a `y`. Auto and peer take the policy's name typed out
+and Enter, because both let work reach an agent without you seeing it first:
+
+```text
+Change this board's approval policy from epic to auto?
+From now on every ticket an agent proposes is born approved and goes straight to
+the ready queue, unless it asks for approval itself: work can reach an agent
+without you seeing it first. Tickets already on the board keep the state they
+are in now.
+Type auto to confirm: au█  enter answers · esc cancels
+```
+
+Sending takes the owner's steps, in this order: the terminal check (inside a
+Claude Code session it refuses and sends nothing); a fresh `/api/config` that
+must say `local: true`; the policy read again (`GET /api/canvases/<code>`), and
+when it is no longer the one the view showed nothing is sent (`Not changed: the
+policy is strict on the server now, not epic: nothing was sent.`); the board
+page for the owner cookie; then `PATCH /api/canvases/<code>/approval-policy`
+with `{"approvalPolicy": "auto"}` and the cookie alone: no canvas token (the
+route takes the session cookie and nothing else) and no agent marker. A step
+that refuses makes no later request. The footer gives the server's answer
+(`Approval policy changed from epic to auto. Agent tasks are ready immediately:
+no approval gate.`) and the view reads its settings again. The peer policy's
+cross-model setting is not sent, so the server leaves it as it was.
 
 ## Board
 
@@ -1710,7 +1775,7 @@ reads the board (a few local HTTP calls).
 ## Limits
 
 - **The terminal check is an honesty rail, not a guarantee.** Answering, undo,
-  retiring or bringing back a rule, approving, rejecting and moving a ticket, adding a task and editing a note work only when stdin is a terminal and the process is not
+  retiring or bringing back a rule, approving, rejecting and moving a ticket, adding a task, editing a note and changing the approval policy work only when stdin is a terminal and the process is not
   inside a Claude Code session (`CLAUDECODE` or `CLAUDE_CODE_CHILD_SESSION`
   set). A process running as you can open its own terminal pane, type into one
   (`tmux send-keys`), or edit the rules file directly.
@@ -1754,6 +1819,6 @@ reads the board (a few local HTTP calls).
   bell, the notification, both `--open` paths (tmux and Ghostty), the
   session-start hook in Claude Code and Codex, approving, rejecting, moving, adding a task and editing a note in a real editor against a real
   server, the Board and its ticket view against a real board, the plan view
-  against a real board, the board list and switching against a real server, the documents and the settings against a real board, the Fleet against a real fleet, watching an agent's session against a real server, and the live updates (the folder watch and the websocket against a
+  against a real board, the board list and switching against a real server, the documents, the settings and a policy change against a real board, the Fleet against a real fleet, watching an agent's session against a real server, and the live updates (the folder watch and the websocket against a
   real server) have been tested only by scripts and unit tests with fakes.
   Nobody has run them at a real terminal yet.

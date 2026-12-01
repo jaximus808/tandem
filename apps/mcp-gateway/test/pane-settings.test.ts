@@ -13,7 +13,7 @@ import path from "node:path";
 
 import { renderFrame } from "../src/pane/index.js";
 import { initialUi, reduceKey, withSettings, withState, type PaneKey, type PaneUi } from "../src/pane/keys.js";
-import { loadSettings, type SettingsRead } from "../src/pane/settings.js";
+import { describePolicyChange, loadSettings, setPolicyFromPane, type SettingsRead } from "../src/pane/settings.js";
 import { visibleWidth } from "../src/pane/theme.js";
 import type { PaneState } from "../src/pane/state.js";
 
@@ -23,16 +23,17 @@ const CODE = "SETCODE1";
 const COOKIE = "sess-set-0123456789";
 const NOW = Date.parse("2026-11-30T12:00:00Z");
 
-type Seen = { method: string; path: string; headers: http.IncomingHttpHeaders };
+type Seen = { method: string; path: string; headers: http.IncomingHttpHeaders; body: string };
 type Reply = { status: number; body: string; headers?: Record<string, string> };
 const json = (body: unknown, status = 200): Reply => ({ status, body: JSON.stringify(body), headers: { "content-type": "application/json" } });
 
 async function fakeServer(routes: Record<string, Reply>) {
   const seen: Seen[] = [];
   const server = http.createServer((req, res) => {
-    req.resume();
+    let body = "";
+    req.on("data", (c) => (body += c));
     req.on("end", () => {
-      seen.push({ method: req.method ?? "", path: req.url ?? "", headers: req.headers });
+      seen.push({ method: req.method ?? "", path: req.url ?? "", headers: req.headers, body });
       const reply = routes[`${req.method} ${req.url}`] ?? json({ error: "not found" }, 404);
       res.writeHead(reply.status, reply.headers ?? {});
       res.end(reply.body);
@@ -181,4 +182,83 @@ test("a failed read says so on its own line and leaves the rest; a gate answer w
   } finally {
     await srv.close();
   }
+});
+
+test("changing the policy: one PATCH with the cookie and no canvas token, after the policy is read again; nothing sent when a check refuses", async () => {
+  const srv = await fakeServer({ ...ROUTES, [`PATCH /api/canvases/${CODE}/approval-policy`]: json({ approvalPolicy: "auto", requireCrossModelReview: false }) });
+  let tokens = 0;
+  const opts = (check: () => string[] = () => []) => ({ check, apiUrl: srv.apiUrl, code: CODE, canvasToken: async () => (tokens++, "jwt-set") });
+  try {
+    const out = await setPolicyFromPane("strict", "auto", opts());
+    assert.equal(out.changed, true);
+    assert.deepEqual(srv.seen.map((x) => `${x.method} ${x.path}`), ["GET /api/config", `GET /api/canvases/${CODE}`, `GET /c/${CODE}`, `PATCH /api/canvases/${CODE}/approval-policy`]);
+    const patch = srv.seen.at(-1)!;
+    assert.deepEqual(JSON.parse(patch.body), { approvalPolicy: "auto" });
+    assert.equal(patch.headers.cookie, `tandem_session=${COOKIE}`);
+    assert.equal(patch.headers.authorization, undefined, "the route takes the cookie and nothing else");
+    assert.equal(patch.headers["x-tandem-agent"], undefined);
+    assert.equal(tokens, 0, "no canvas token is even fetched");
+    assert.match(describePolicyChange(out), /^Approval policy changed from strict to auto\. Agent tasks are ready immediately: no approval gate\.$/);
+
+    // The policy moved on the server since the view was read: nothing is sent.
+    srv.seen.length = 0;
+    const moved = await setPolicyFromPane("epic", "auto", opts());
+    assert.equal(moved.changed, false);
+    assert.equal(srv.seen.some((x) => x.method === "PATCH"), false);
+    assert.match(describePolicyChange(moved), /the policy is strict on the server now, not epic: nothing was sent/);
+
+    // The terminal check refuses: no request at all.
+    srv.seen.length = 0;
+    const refused = await setPolicyFromPane("strict", "auto", opts(() => ["this process runs inside a Claude Code session"]));
+    assert.equal(refused.changed, false);
+    assert.equal(srv.seen.length, 0);
+  } finally {
+    await srv.close();
+  }
+
+  // Not local mode: the config is read, and nothing else.
+  const signed = await fakeServer({ ...ROUTES, "GET /api/config": json({ auth: "google", local: false, version: "0.0.0" }) });
+  try {
+    const out = await setPolicyFromPane("strict", "epic", { check: () => [], apiUrl: signed.apiUrl, code: CODE, canvasToken: async () => "jwt-set" });
+    assert.equal(out.changed, false);
+    assert.deepEqual(signed.seen.map((x) => `${x.method} ${x.path}`), ["GET /api/config"]);
+    assert.match(describePolicyChange(out), /not in local mode: change it on the web page/);
+  } finally {
+    await signed.close();
+  }
+});
+
+test("P lists the four policies; strict and epic take a y, auto and peer their name typed out", () => {
+  const read: SettingsRead = {
+    policy: { ok: true, policy: "epic" },
+    gate: { ok: false, why: "x" },
+    webhooks: { ok: false, why: "x" },
+  };
+  const ui = withSettings(press(withState(initialUi(), state()), "s").ui, read);
+  const listing = press(ui, "p", "P").ui;
+  assert.equal(listing.mode, "policy");
+  const listed = frame(listing).join("\n");
+  for (const p of ["1 strict", "2 epic \\(now\\)", "3 auto", "4 peer"]) assert.match(listed, new RegExp(p));
+  assert.match(listed, /Approval policy {2}epic/, "the policy in force stays on screen");
+
+  // strict: a y sends it, with what changes and that the board stays as it is said first.
+  const strict = press(listing, "1").ui;
+  assert.match(frame(strict, 240).join("\n"), /Tickets already on the board keep the state they are in now\./);
+  assert.deepEqual(press(strict, "y").intent, { type: "policy", from: "epic", to: "strict" });
+  assert.equal(press(strict, "n").intent, undefined);
+  // The one in force picks nothing.
+  assert.equal(press(listing, "2").ui.mode, "browse");
+
+  // auto: y does nothing; the name typed out does, and anything else is refused.
+  const auto = press(listing, "3").ui;
+  assert.equal(auto.mode, "prompt");
+  assert.match(frame(auto, 240).join("\n"), /work can reach an agent without you seeing it first/);
+  assert.equal(press(auto, "y").intent, undefined);
+  const typed = (u: PaneUi, text: string) => [...text].reduce((acc, ch) => press(acc, ch).ui, u);
+  assert.deepEqual(press(typed(auto, "Auto"), "return").intent, { type: "policy", from: "epic", to: "auto" });
+  assert.deepEqual(press(typed(auto, "yes"), "return").intent, { type: "policyMismatch", typed: "yes", to: "auto" });
+  const peer = press(listing, "4").ui;
+  assert.deepEqual(press(typed(peer, "peer"), "return").intent, { type: "policy", from: "epic", to: "peer" });
+  // Before the policy is read there is nothing to change from.
+  assert.equal(press(press(withState(initialUi(), state()), "s").ui, "p", "P").ui.mode, "browse");
 });
