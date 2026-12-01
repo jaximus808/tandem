@@ -221,7 +221,8 @@ test("a malformed rules file is a problem naming the bad rule, is never rewritte
   assert.ok(state.rules.error);
   assert.equal(fs.readFileSync(env.TANDEM_DECISIONS, "utf8"), bad, "the file is left exactly as it was");
   const screen = renderPane(state, { width: 60, section: "rules" }).join("\n");
-  assert.match(screen.slice(0, screen.indexOf("Waiting on you")), /\n! [^]*rule "broken-rule"/, "the problem at the top, wrapped, the bad rule named");
+  // Wrapped lines are joined before matching: where the wrap falls depends on how long the temp dir's path is (short on Linux, long on macOS).
+  assert.match(screen.slice(0, screen.indexOf("Waiting on you")).replace(/\n +/g, " "), /\n! [^]*rule "broken-rule"/, "the problem at the top, wrapped, the bad rule named");
   assert.match(screen.replace(/\n +/g, " "), /Your rules {2}cannot be read The rules file cannot be read, so every landing is refused until it is fixed/);
 });
 
