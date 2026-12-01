@@ -95,10 +95,14 @@ The live screen is drawn in frames:
   is drawn for its column's width. The Board without the focus lists its epics
   and tickets there when it has the room (4 rows more than its summary), else
   its summary, else its heading. A section that takes the screen in one column
-  takes its own column here: the Board, a plan and a ticket in full take the
-  left one (Waiting on you shrinks to its heading line above them), the Fleet
-  the right one, and Recent and Your rules shrink to their heading lines. Your
-  rules focused takes the whole screen, as in one column. Recent shows at most
+  takes its own column here: the Board and a ticket in full take the left one
+  (Waiting on you shrinks to its heading line above them), the Fleet the right
+  one, and Recent and Your rules shrink to their heading lines. A ticket reads
+  fine in a column, and the Fleet beside it stays useful. Your rules focused
+  takes the whole screen, as in one column. An open plan does too: while it is
+  open the screen is one column, the plan the whole width and the Fleet, Recent
+  and Your rules shrunk to their heading lines under it, so its Flow diagram
+  has the room; Esc closes it and the two columns come back. Recent shows at most
   4 rows across the bottom. Tab order and the keys are the same. When a
   decision card does not fit its column even with its blocks left out, the
   screen is one column for that frame, so the card has the whole width.
@@ -273,7 +277,7 @@ Browse:
 
 | Key | What it does |
 |---|---|
-| down / up, `j` / `k` | Move over the rows of the focused section. In Waiting on you these are the epic and ticket rows under the card. On the Board, the epic headings and ticket rows. In the Fleet, its cards: the planner's, then the others as the grid reads. Past a section's last row, or in a section with no rows, down moves the focus to the next section in tab order, on its first row; up past the first row moves to the previous section, on its last row. At the first section's top and the last section's bottom they stop: no wrap. A section shrunk to its heading takes the focus and opens, as it does with tab. They never leave a ticket open in full on the Board (they scroll it a line), a plan (they move through it: its landmarks, then its tickets), or a card with a picked line (they move over the rows under it). On the two-column screen the order is still the tab order. |
+| down / up, `j` / `k` | Move over the rows of the focused section. In Waiting on you these are the epic and ticket rows under the card. On the Board, the epic headings and ticket rows. In the Fleet, its cards: the planner's, then the others as the grid reads. Past a section's last row, or in a section with no rows, down moves the focus to the next section in tab order, on its first row; up past the first row moves to the previous section, on its last row. At the first section's top and the last section's bottom they stop: no wrap. A section shrunk to its heading takes the focus and opens, as it does with tab. They never leave a ticket open in full on the Board (they scroll it a line), a plan (they move through it: its landmarks, then its tickets; a block taller than the view is scrolled through before they move on), or a card with a picked line (they move over the rows under it). On the two-column screen the order is still the tab order. |
 | tab / shift-tab | Next / previous section: Waiting on you, Board, Working (the Fleet on the live screen), Recent, Your rules, and round again. The Board keeps its selected row (and an open ticket) while you are elsewhere, and the Fleet its selected card. Arrowing into the Board lands on its first or last row instead, unless a ticket or a plan is open there. |
 | left / right, `h` / `l` | Previous / next question card (wraps around). |
 | `y` | Allow everything on the card, or the one picked line. |
@@ -1126,7 +1130,9 @@ the order it runs in, how far it has got, then its tickets. `i` on a proposed ep
 Board, or on its row under Waiting on you, opens it; `p` opens the plan of an
 epic in any state, from its heading or from one of its tickets on the Board.
 The plan takes the section's height; the other sections shrink to their
-heading lines.
+heading lines. It takes the whole width too: on the two-column screen the
+screen is one column while the plan is open (and while one of its tickets is
+open in full from it), the Fleet shrunk to its heading line.
 
 ```text
   ┌ PLAN  Billing · approved
@@ -1167,9 +1173,7 @@ heading lines.
   │    2  TDM-82  Invoice API  done
   │    3  TDM-83  Stripe checkout  ◆ ASK · executing
   │    ...
-  │   10  TDM-90  Dunning  ◆ DENY · needs its own approval
-  │
-  └ This epic is approved now: there is nothing to approve here.
+  └   10  TDM-90  Dunning  ◆ DENY · needs its own approval
 ```
 
 The plan is a document of blocks, top to bottom:
@@ -1184,7 +1188,7 @@ The plan is a document of blocks, top to bottom:
 | Flow | The order the tickets' `After:` lines declare, as waves (Flow, below). With no `After:` line in the plan, one dim line: no order declared, everything can run at once. |
 | Progress | The epic's bar (as on the Board), done out of total, and the count per state. |
 | Tickets | One line each, in ticket order: the number, the ref, the title cut to fit, then `◆ DENY` or `◆ ASK` when it has a decision, `chart error` in yellow, `needs its own approval`, and its state when not proposed. The selected one is open under its line with everything the plan knows of it: the `Done when` sentence or `no done condition` in yellow; the check or `no check` in yellow (or why a `Check:` that does not start its line does not count); what it touches (2 surfaces, then `+N`) and its ticket-quality warnings in yellow; its statechart drawn with its problems. |
-| If you approve | Under the blocks, kept on screen. For a proposed epic: how many tickets go to agents now, how many still wait for their own approval, which tickets with a deny hit will be refused when they land unless changed, then the keys. For an epic in another state it says there is nothing to approve. |
+| If you approve | Under the blocks, kept on screen. For a proposed epic: how many tickets go to agents now, how many still wait for their own approval, which tickets with a deny hit will be refused when they land unless changed, then the keys. Only on a proposed epic: in any other state there is no such row, and the keys are in the footer. |
 
 From 100 columns inside the plan, Decisions and Touches sit side by side, each
 half the width.
@@ -1213,7 +1217,11 @@ view and marked `›` at the box's edge, then to the first ticket, and from ther
 over the tickets, the selected one open; `k` goes back the same way. Up and
 down stay inside the plan. When the plan is taller than the screen it says how
 many lines are above and below, and which block the top of the view is in (`↑
-27 more lines · in PROGRESS`). `i` opens the selected ticket in full (as on the
+27 more lines · in PROGRESS`). A block taller than the view (a long Flow
+diagram) is read through before `j` moves on: at its landmark, `j` scrolls it
+down a view at a time (two lines kept from the last view) until its last line
+is on screen, then moves to the next landmark; `k` scrolls back up to its
+heading first. `i` opens the selected ticket in full (as on the
 Board) and Esc comes back to the plan on the same ticket. Esc closes the plan,
 back on the row you opened it from.
 
@@ -1241,8 +1249,8 @@ TDM-91 ● failed──────┤ Dunning         │
                      ╰ ● blocked ──────╯
 ```
 
-- From 88 columns inside the plan (a screen of 96 or more in one column, 193
-  or more in two) the waves are columns left to right. Each ticket is a box: its ref in
+- From 88 columns inside the plan (a screen of 96 or more; the plan has the
+  whole width on any screen) the waves are columns left to right. Each ticket is a box: its ref in
   the top border, its title, and in the bottom border a dot in its state's
   colour and the state, or who holds it while it runs. A line runs from a
   ticket's right edge to each ticket that waits on it. Tickets fed by the same
@@ -1262,7 +1270,8 @@ TDM-91 ● failed──────┤ Dunning         │
   line with its state and holder, and `waits on TDM-41, TDM-42` under each
   ticket that waits on something (the state too for one that failed, or is
   outside the plan).
-- A wave taller than the view is scrolled like the rest of the plan.
+- A Flow taller than the view: `j` at Flow scrolls through it before it moves
+  to the tickets (above).
 
 `A` then `y` approves a proposed epic, exactly as on its row under Waiting on
 you (below). The plan stays open: once the board has been read again, `If you

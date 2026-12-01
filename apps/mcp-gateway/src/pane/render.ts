@@ -134,6 +134,12 @@ export type PaneLayout = {
   docNoteId?: string;
   /** With the settings open (`s`): the largest scroll that still moves the view. */
   settingsScrollMax?: number;
+  /**
+   * With a plan open at a landmark: how many lines of that block are still
+   * below the view (`more`), and how far one j scrolls (`step`). j scrolls
+   * through the block before it moves on (keys.ts withPlanBlock).
+   */
+  planBlock?: { more: number; step: number };
 };
 
 // ── width and color ─────────────────────────────────────────────────────────
@@ -2570,6 +2576,8 @@ export type PlanRenderView = {
   selected?: number;
   /** Where the view is (keys.ts PanePlan `at`): absent, the plan's top; a landmark; or `tickets`, following the selected ticket. */
   at?: PlanStop;
+  /** At a landmark: how many lines the view is scrolled into that block (a block taller than the view). Default 0. */
+  into?: number;
   /** The epic and its tickets read whole (state.ts `loadPlan`); absent while reading. */
   read?: PlanRead;
   /** The owner's rules over that text (state.ts `planDecisions`); absent while reading. */
@@ -2797,7 +2805,8 @@ function planActionLines(epic: BoardEpic, view: PlanRenderView, opts: RenderOpti
     );
     return out;
   }
-  if (epic.state !== "proposed") return wrap(`This epic is ${clean(epic.state) || "not proposed"} now: there is nothing to approve here.`, 0, 2, "dim");
+  // Nothing to approve: no pinned block (the key hints are in the footer).
+  if (epic.state !== "proposed") return [];
 
   const proposed = tickets.filter((t) => t.state === "proposed");
   const go = proposed.filter((t) => !t.requiresApproval);
@@ -3317,7 +3326,8 @@ function planSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLin
   const blockAt = (line: number) => [...landmarks].reverse().find((m) => m.line <= line)?.name;
   /** The landmark the view is at; TOUCHES beside DECISIONS on a wide screen is that one block. */
   const at = view.at && view.at !== "tickets" ? (landmarks.find((m) => m.name === view.at) ?? (view.at === "TOUCHES" ? landmarks.find((m) => m.name === "DECISIONS") : undefined)) : undefined;
-  const room = Math.max(1, maxLines - 1 - action.length - 1);
+  // What `A` will do is pinned under the body, a blank line between; with nothing to approve there is no such row.
+  const room = Math.max(1, maxLines - 1 - (action.length ? action.length + 1 : 0));
   let shown = body;
   if (body.length > room) {
     // Keep the selected ticket's entry in view, from the top while it fits there.
@@ -3329,7 +3339,8 @@ function planSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLin
     // At a landmark: that block's heading at the top of the view (as far down as the plan goes).
     const mark = at;
     const top = (!view.at || (view.at !== "tickets" && !at)) && (view.selected ?? 0) <= 0;
-    let start = mark ? Math.min(mark.line, Math.max(0, body.length - take)) : top || to <= take + 1 ? 0 : Math.min(to - take, body.length - take);
+    // Scrolled into a block taller than the view (`into`): that many lines further down.
+    let start = mark ? Math.min(mark.line + Math.max(0, view.into ?? 0), Math.max(0, body.length - take)) : top || to <= take + 1 ? 0 : Math.min(to - take, body.length - take);
     if (!top && !mark && from < start) start = from;
     // Cut between entries, never inside one: start after a blank line, end at one, the selected entry kept whole.
     if (start > 0 && !mark) {
@@ -3338,13 +3349,19 @@ function planSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLin
     }
     // Folded tickets are one line each: the cut at the bottom can fall between any two of them.
     const end = Math.min(body.length, start === 0 ? room - 1 : start + take);
+    if (mark && opts.layout) {
+      // The block's lines still below the view: j scrolls through them before it moves to the next landmark.
+      const next = landmarks.find((m) => m.line > mark.line);
+      const blockEnd = next ? next.line - 1 : body.length;
+      opts.layout.planBlock = { more: Math.max(0, blockEnd - end), step: Math.max(1, take - 2) };
+    }
     shown = [
       ...(start > 0 ? [paint("dim", `↑ ${plural(start, "more line")}${blockAt(start) ? ` · in ${blockAt(start)}` : ""}`)] : []),
       ...body.slice(start, end),
       ...(end < body.length ? [paint("dim", `↓ ${plural(body.length - end, "more line")} · j moves`)] : []),
     ];
   }
-  const all = [...shown, "", ...action];
+  const all = action.length ? [...shown, "", ...action] : shown;
   // The landmark the view is at: its heading marked in the box's edge, so j shows where it went even when all fits.
   const marked = at ? all.indexOf(body[at.line]) : -1;
   return [head, ...all.map((l, i) => fit(`  ${i === marked && i > 0 && i < all.length - 1 ? paint("cyan", "› ") : paint("dim", i === 0 ? "┌ " : i === all.length - 1 ? "└ " : "│ ")}${l}`.trimEnd(), width))];
@@ -3770,10 +3787,12 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
     return cut(lay([...top, ...asSection(rulesSection(state, o, paint, room(top)), true, room(top) + boxRow)]), h, width, paint);
   }
 
-  const wide = framed && fleetFull && h !== undefined && width >= TWO_COLUMN_MIN ? twoColumns(state, opts, paint, { pre, o, h }) : undefined;
+  // A plan open takes the whole width, two columns or not: the Fleet gives way to its heading while it is open.
+  const planShown = !!opts.plan && (opts.section === "board" || (opts.section ?? "waiting") === "waiting");
+  const wide = framed && fleetFull && h !== undefined && width >= TWO_COLUMN_MIN && !planShown ? twoColumns(state, opts, paint, { pre, o, h }) : undefined;
   if (wide) return wide;
 
-  if (opts.plan && (opts.section === "board" || (opts.section ?? "waiting") === "waiting")) {
+  if (planShown) {
     // A plan takes the focused section's height; the other sections shrink to their heading lines.
     const onBoard = opts.section === "board";
     const below = [GAP, ...(onBoard ? [] : boardSummary(state, o, paint).slice(0, 1).map(asHead)), asHead(workHead), asHead(recentHeading(state, o, paint)), asHead(rulesHeading(state, false, paint, o.width))];
@@ -3904,10 +3923,11 @@ const BOARD_LIST_MORE = 4;
  * The budget is the single column's: the decision card first (Your rules goes
  * to its heading, then Recent loses rows, then the card leaves blocks out),
  * and the Board gives way to its heading before Recent does. A section that
- * takes the screen in one column (the Board, a plan, a ticket in full, the
- * Fleet) takes its own column here, at the full height, and Recent and Your
- * rules shrink to their heading lines. Your rules focused is not drawn here:
- * it takes the whole screen as in one column. Undefined when not even the
+ * takes the screen in one column (the Board, a ticket in full, the Fleet)
+ * takes its own column here, at the full height, and Recent and Your rules
+ * shrink to their heading lines. Your rules focused and an open plan are not
+ * drawn here: they take the whole screen as in one column (a plan's FLOW
+ * diagram needs the width). Undefined when not even the
  * tightest decision card fits its column: the screen is then one column, where
  * the card has the whole width.
  */
@@ -3921,9 +3941,8 @@ function twoColumns(state: PaneState, opts: RenderOptions, paint: Paint, at: { p
   const ro: RenderOptions = { ...opts, width: rightW - BOX_INSET, inset: BOX_INSET };
   const cost = (pieces: Piece[]) => piecesCost(pieces, true);
   const focus = opts.section ?? "waiting";
-  const plan = !!opts.plan && (focus === "board" || focus === "waiting");
   // A section that takes its column: the bottom shrinks to its heading lines.
-  const takes = plan || focus === "board" || focus === "working";
+  const takes = focus === "board" || focus === "working";
 
   const waitingHead = asHead(fit(heading("Waiting on you", waitingParts(state).join(" · "), false, paint), lo.width));
   const summary = boardSummary(state, lo, paint);
@@ -3943,13 +3962,6 @@ function twoColumns(state: PaneState, opts: RenderOptions, paint: Paint, at: { p
 
   /** The left column in `rows`: what is focused there, else Waiting on you and the Board under it, the Board reaching down. */
   const leftPieces = (rows: number, waiting: string[]): Piece[] | undefined => {
-    if (plan) {
-      const onBoard = focus === "board";
-      const rest = onBoard ? [waitingHead] : summary.slice(0, 1).map(asHead);
-      const room = rows - cost(rest) - 1;
-      const section = asSection(planSection(state, lo, paint, room), true, room + 1);
-      return onBoard ? [...rest, ...section] : [...section, ...rest];
-    }
     if (focus === "board") {
       const room = rows - 1 - 1;
       return [waitingHead, ...asSection(boardSection(state, lo, paint, room), true, room + 1)];

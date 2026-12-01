@@ -126,6 +126,7 @@ import {
   askSaveNote,
   withDocList,
   withDocTab,
+  withPlanBlock,
   withSettings,
   withOffer,
   askDeleteBoard,
@@ -1141,6 +1142,7 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
                   epicId: plan.epicId,
                   selected: plan.selected,
                   ...(plan.at ? { at: plan.at } : {}),
+                  ...(plan.into ? { into: plan.into } : {}),
                   ...(data?.read ? { read: data.read } : {}),
                   ...(data?.decisions ? { decisions: data.decisions } : {}),
                   ...(data?.approved ? { approved: data.approved } : {}),
@@ -1576,6 +1578,8 @@ function runLive(opts: LiveOptions): Promise<number> {
     if (ui.docs?.open && layout.docScrollMax !== undefined && ui.docs.open.scroll > layout.docScrollMax) ui = { ...ui, docs: { ...ui.docs, open: { ...ui.docs.open, scroll: layout.docScrollMax } } };
     // The same for the settings scrolled past their last line.
     if (ui.settings && layout.settingsScrollMax !== undefined && ui.settings.scroll > layout.settingsScrollMax) ui = { ...ui, settings: { ...ui.settings, scroll: layout.settingsScrollMax } };
+    // A plan at a landmark: whether its block goes on below the view, so j scrolls through it first.
+    if (ui.plan) ui = withPlanBlock(ui, layout.planBlock);
     // The same for a session scrolled back past its oldest line.
     if (ui.watch && layout.watchScrollMax !== undefined && ui.watch.scroll > layout.watchScrollMax) ui = { ...ui, watch: { ...ui.watch, scroll: layout.watchScrollMax } };
     writeFrame(lines);

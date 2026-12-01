@@ -12,7 +12,7 @@ import path from "node:path";
 
 import type { Gateway } from "../src/gateway.js";
 import { renderFrame } from "../src/pane/index.js";
-import { initialUi, reduceKey, withState, type PaneKey, type PaneUi } from "../src/pane/keys.js";
+import { initialUi, reduceKey, withPlanBlock, withState, type PaneKey, type PaneUi } from "../src/pane/keys.js";
 import { renderPane, renderPlanView, renderTicketView } from "../src/pane/render.js";
 import { loadPlan, planDecisions, ticketsOf, type PaneState, type PaneTicket, type PaneTicketRow, type PlanRead } from "../src/pane/state.js";
 
@@ -483,4 +483,100 @@ test("FLOW draws the After: order as waves: a ticket waiting on two others is in
   // j walks DECISIONS, TOUCHES, FLOW, then the tickets.
   const ui = press(withState(initialUi(), planState(rows)), "tab", "p").ui;
   assert.deepEqual([1, 2, 3, 4].map((n) => press(ui, ...Array(n).fill("j")).ui.plan?.at), ["DECISIONS", "TOUCHES", "FLOW", "tickets"]);
+});
+
+// ── the plan on a wide screen ──
+
+/** The row and column where the section whose heading starts `title` begins: its box's top corner, or its rule. */
+function sectionAt(lines: string[], title: string) {
+  for (const [row, l] of lines.entries()) {
+    const col = l.search(new RegExp(`[╭─]─ (▸ )?${title}`));
+    if (col >= 0) return { row, col };
+  }
+  return undefined;
+}
+
+/** "Billing" with an order: TDM-43 waits on TDM-41 and TDM-42, TDM-44 on TDM-40 (failed), TDM-45 on TDM-43. */
+function orderedRows(): PaneTicketRow[] {
+  return [
+    { ...planRow(41, "Invoice table", "x"), state: "done" },
+    { ...planRow(42, "Invoice API", "x"), state: "approved" },
+    { ...planRow(43, "Invoice page", "x"), state: "approved", after: ["TDM-41", "TDM-42"] },
+    { ...planRow(40, "Retry spike", "x"), state: "failed" },
+    { ...planRow(44, "Dunning", "x"), state: "approved", after: ["TDM-40"] },
+    { ...planRow(45, "Receipts", "x"), state: "approved", after: ["TDM-43"] },
+  ];
+}
+
+test("an open plan takes the whole width from 120 columns: FLOW is the diagram, the Fleet is its heading line; closing it brings the two columns back; a ticket in full from the Board keeps its column", () => {
+  const state = planState(orderedRows(), "approved");
+  const plan = { epicId: "e-bill", decisions: { hits: [] } };
+  const frame = (ui: PaneUi, width = 140, height = 40) => {
+    const lines = renderFrame(state, ui, { width, height, color: false, frames: true, plan }).map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
+    for (const l of lines) assert.ok(visible(l) <= width, `over ${width}: ${l}`);
+    return lines;
+  };
+  const onBoard = press(withState(initialUi(), state), "tab").ui;
+  const opened = press(onBoard, "p").ui;
+  for (const [width, height] of [[120, 40], [140, 40]]) {
+    const lines = frame(opened, width, height);
+    const text = lines.join("\n");
+    assert.match(text, /╭ TDM-43 ─/, `a ticket's box at ${width}`);
+    assert.match(text, /├─+┬─+┤|├─+┤/, `a connector at ${width}`);
+    assert.doesNotMatch(text, /wave 1 {2}\d+ at once/, `not the stacked list at ${width}`);
+    // The Fleet gives way to its heading line, across the whole width under the plan.
+    const fleet = sectionAt(lines, "Fleet");
+    assert.ok(fleet && fleet.row > sectionAt(lines, "Board")!.row, `the Fleet under the plan at ${width}`);
+    assert.match(lines[fleet.row], /^── Fleet.*─$/);
+    assert.match(lines[sectionAt(lines, "Board")!.row], /^╭─ ▸ Board.*╮$/, `the plan the whole width at ${width}`);
+  }
+  // Esc closes the plan: the Board in its column again, the Fleet beside it.
+  const closed = frame(press(opened, "escape").ui);
+  assert.deepEqual([sectionAt(closed, "Board")?.col, sectionAt(closed, "Fleet")?.col], [0, 70]);
+  // A ticket in full from the Board reads in its column; the Fleet stays beside it.
+  const ticket = press(onBoard, "j", "i").ui;
+  assert.ok(ticket.boardOpen, "a ticket is open");
+  const full = frame(ticket);
+  assert.deepEqual([sectionAt(full, "Board")?.col, sectionAt(full, "Fleet")?.col], [0, 70]);
+});
+
+test("j on a FLOW taller than the view scrolls through it before it moves to the tickets, k scrolls back; the pinned IF YOU APPROVE block is only on a proposed epic", () => {
+  const state = planState(orderedRows(), "approved");
+  const plan = { epicId: "e-bill", decisions: { hits: [] } };
+  /** Draw, then keep what the screen drew of the block on the plan, as the live pane does. */
+  const draw = (ui: PaneUi) => {
+    const layout: { planBlock?: { more: number; step: number } } = {};
+    const lines = renderFrame(state, ui, { width: 80, height: 18, color: false, frames: true, plan, layout }).map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
+    return { lines, ui: withPlanBlock(ui, layout.planBlock) };
+  };
+  let ui = draw(press(withState(initialUi(), state), "tab", "p").ui).ui;
+  for (const _ of [1, 2, 3]) ui = draw(press(ui, "j").ui).ui;
+  assert.equal(ui.plan?.at, "FLOW");
+  assert.ok((ui.plan?.block?.more ?? 0) > 0, "FLOW goes on below the view");
+  const seen = new Set<string>();
+  const shown = (lines: string[]) => lines.forEach((l) => /TDM-4\d/.test(l) && seen.add(/TDM-4\d/.exec(l)![0]));
+  shown(draw(ui).lines);
+  let presses = 0;
+  while (ui.plan?.at === "FLOW" && presses < 20) {
+    const d = draw(press(ui, "j").ui);
+    if (d.ui.plan?.at === "FLOW") shown(d.lines);
+    ui = d.ui;
+    presses++;
+  }
+  assert.ok(presses > 1, "j scrolled within FLOW first");
+  assert.equal(ui.plan?.at, "tickets", "then moved on to the tickets");
+  for (const ref of ["TDM-40", "TDM-41", "TDM-42", "TDM-43", "TDM-44", "TDM-45"]) assert.ok(seen.has(ref), `${ref} was on screen in FLOW`);
+  // k: back to FLOW at its top, then to TOUCHES; scrolled into FLOW, k first scrolls back.
+  const back = draw(press(ui, "k").ui).ui;
+  assert.deepEqual([back.plan?.at, back.plan?.into ?? 0], ["FLOW", 0]);
+  const into = draw(press(back, "j").ui).ui;
+  assert.ok((into.plan?.into ?? 0) > 0);
+  assert.deepEqual([press(into, "k").ui.plan?.at, press(into, "k").ui.plan?.into], ["FLOW", 0]);
+  assert.equal(press(back, "k").ui.plan?.at, "TOUCHES");
+
+  // IF YOU APPROVE: pinned on a proposed epic, absent on an approved one (no "nothing to approve" line either).
+  const approvedText = renderPane(state, { width: 80, height: 40, section: "board", plan: { epicId: "e-bill" } }).join("\n");
+  assert.doesNotMatch(approvedText, /IF YOU APPROVE|nothing to approve/);
+  const proposedText = renderPane(planState(), { width: 80, height: 40, section: "board", plan: { epicId: "e-bill" } }).join("\n");
+  assert.match(proposedText, /IF YOU APPROVE/);
 });

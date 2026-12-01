@@ -274,6 +274,10 @@ export type PanePlan = {
    * once j reaches the first ticket, where `selected` moves. k walks back.
    */
   at?: PlanStop;
+  /** At a landmark whose block is taller than the view: how many lines j has scrolled into it. */
+  into?: number;
+  /** At a landmark: the block's lines below the view and one j's scroll, as the screen last drew it (withPlanBlock). */
+  block?: { more: number; step: number };
   /** The plan's ticket opened in full, by id; absent: the plan. Its scroll is `boardScroll`. */
   open?: string;
 };
@@ -586,6 +590,18 @@ function openPlan(ui: PaneUi, epicId: string, from: PanePlan["from"]): KeyResult
 const withPlan = (ui: PaneUi, plan: PanePlan | undefined): PaneUi => ({ ...ui, plan });
 
 /**
+ * What the screen last drew of the plan's block at a landmark (render.ts
+ * PaneLayout `planBlock`): kept on the plan so j knows whether the block goes
+ * on below the view. Absent (not at a landmark, or it all fits): cleared.
+ */
+export function withPlanBlock(ui: PaneUi, block: { more: number; step: number } | undefined): PaneUi {
+  const p = ui.plan;
+  if (!p || (!block && !p.block) || (block && p.block && block.more === p.block.more && block.step === p.block.step)) return ui;
+  const { block: _was, ...rest } = p;
+  return withPlan(ui, block && p.at && p.at !== "tickets" && !p.open ? { ...rest, block } : rest);
+}
+
+/**
  * `p`: open the plan of an epic in any state: the selected epic heading on the
  * Board, the epic of the selected ticket there, or the selected epic row under
  * Waiting on you. Nothing elsewhere, or with a plan already open here.
@@ -773,9 +789,17 @@ const move = (by: number): Binding => (ui) => {
     const marks = PLAN_LANDMARKS.filter((m) => m !== "FLOW" || planDeclaresOrder(planTickets(ui)));
     const stops: (PlanStop | undefined)[] = [undefined, ...marks, ...(planTickets(ui).length ? ["tickets" as const] : [])];
     const here = stops.indexOf(p.at);
+    // A block taller than the view (a long FLOW diagram): j scrolls through it, k back, before moving on.
+    const into = p.into ?? 0;
+    if (p.at && p.at !== "tickets" && p.block) {
+      const n = by > 0 ? Math.min(p.block.more, p.block.step) : Math.min(into, p.block.step);
+      if (n > 0) return { ui: withPlan(ui, { ...p, into: into + Math.sign(by) * n, block: { ...p.block, more: p.block.more - Math.sign(by) * n } }) };
+    } else if (p.at && p.at !== "tickets" && by < 0 && into > 0) {
+      return { ui: withPlan(ui, { ...p, into: 0 }) };
+    }
     if (p.at !== "tickets" || (by < 0 && p.selected === 0)) {
       const to = stops[Math.max(0, Math.min(stops.length - 1, here + by))];
-      const { at: _was, ...rest } = p;
+      const { at: _was, into: _into, block: _block, ...rest } = p;
       return { ui: withPlan(ui, to ? { ...rest, at: to, selected: 0 } : { ...rest, selected: 0 }) };
     }
     return { ui: withPlan(ui, { ...p, selected: Math.max(0, Math.min(planTickets(ui).length - 1, p.selected + by)) }) };
