@@ -1075,9 +1075,11 @@ export async function loadPlan(gateway: Gateway, epicId: string, ticketIds: stri
 export async function planDecisions(plan: PlanText, env: Env = process.env): Promise<PlanDecisions> {
   const checked = await vcsProposalCheck({ tickets: plan.tickets.map((t) => ({ title: t.title, body: t.body })), ...(plan.epic ? { epic: plan.epic } : {}) }, env);
   if (!checked) return { hits: [] };
-  const hits: PlanHit[] = checked.warnings.map((w) => {
+  // Rule hits only: a built-in detector's reason has no rule to show here yet.
+  const hits: PlanHit[] = checked.warnings.flatMap((w) => {
+    if (w.source !== "rule" || !w.ruleId || !w.say) return [];
     const taskId = w.index !== undefined ? plan.tickets[w.index]?.id : undefined;
-    return {
+    return [{
       verdict: w.verdict,
       ruleId: w.ruleId,
       say: w.say,
@@ -1085,7 +1087,7 @@ export async function planDecisions(plan: PlanText, env: Env = process.env): Pro
       text: w.text,
       ...(taskId ? { taskId } : {}),
       ...(w.epic ? { epic: true as const } : {}),
-    };
+    }];
   });
   // Deny first, then ask; the sort is stable, so each keeps its text order.
   hits.sort((a, b) => VERDICTS.indexOf(a.verdict) - VERDICTS.indexOf(b.verdict));

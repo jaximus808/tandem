@@ -12,6 +12,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { execFileSync } from "node:child_process";
+
 import { Gateway, serializeSession } from "../src/gateway.js";
 import { handleFacadeTool } from "../src/facade.js";
 
@@ -47,7 +49,7 @@ const UNRELATED_TICKET = {
 type Recorded = { method: string; path: string; body: any };
 
 /** Fetch recorder answering the epic POST, the task POSTs and any GET. */
-async function recorded<T>(run: (calls: Recorded[]) => Promise<T>): Promise<T> {
+async function recorded<T>(run: (calls: Recorded[]) => Promise<T>, policy: "epic" | "auto" = "epic"): Promise<T> {
   const calls: Recorded[] = [];
   const real = globalThis.fetch;
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -62,7 +64,8 @@ async function recorded<T>(run: (calls: Recorded[]) => Promise<T>): Promise<T> {
         actions: (body.actions as any[]).map((a, i) => ({
           id: `task-${i + 1}`,
           ticketId: `TDM-${i + 1}`,
-          state: "proposed",
+          // 'auto' births a task approved unless it asks for the human gate.
+          state: policy === "auto" && !a.payload?.requiresApproval ? "approved" : "proposed",
           payload: a.payload,
         })),
       });
@@ -91,18 +94,35 @@ function gateway(): Gateway {
   return gw;
 }
 
-/** Run with TANDEM_VCS set or not, and a temp rules file holding `rules` (raw text if a string). */
-async function withRules<T>(vcs: boolean, rules: unknown, run: () => Promise<T>): Promise<T> {
+/** A throwaway git repo with `files` committed at HEAD. */
+function repoWith(files: Record<string, string>): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "decisions-propose-repo-"));
+  for (const [name, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+    fs.writeFileSync(path.join(dir, name), text);
+  }
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: dir, stdio: "ignore" });
+  git("init", "-q");
+  git("add", "-A");
+  git("commit", "-q", "-m", "init");
+  return dir;
+}
+
+const pkg = (deps: Record<string, string>) => JSON.stringify({ name: "shop", dependencies: deps }, null, 2);
+
+/** Run with TANDEM_VCS set or not, and a temp rules file holding `rules` (raw text if a string; null: no file). */
+async function withRules<T>(vcs: boolean, rules: unknown, run: () => Promise<T>, repo?: string): Promise<T> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "decisions-propose-"));
   const file = path.join(dir, "decisions.json");
-  fs.writeFileSync(file, typeof rules === "string" ? rules : JSON.stringify({ rules }));
+  if (rules !== null) fs.writeFileSync(file, typeof rules === "string" ? rules : JSON.stringify({ rules }));
   const keys = ["TANDEM_VCS", "TANDEM_DECISIONS", "TANDEM_DATA_DIR", "TANDEM_VCS_REPO"] as const;
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   if (vcs) process.env.TANDEM_VCS = "1";
   else delete process.env.TANDEM_VCS;
   process.env.TANDEM_DECISIONS = file;
   process.env.TANDEM_DATA_DIR = dir;
-  process.env.TANDEM_VCS_REPO = dir;
+  process.env.TANDEM_VCS_REPO = repo ?? dir;
   try {
     return await run();
   } finally {
@@ -111,6 +131,7 @@ async function withRules<T>(vcs: boolean, rules: unknown, run: () => Promise<T>)
       else process.env[k] = saved[k];
     }
     fs.rmSync(dir, { recursive: true, force: true });
+    if (repo) fs.rmSync(repo, { recursive: true, force: true });
   }
 }
 
@@ -181,4 +202,123 @@ test("a malformed rules file names the bad rule and does not stop the proposal",
     assert.equal(res.decisionsError.ruleId, "one-database");
     assert.match(res.decisionsError.error, /verdict/);
   });
+});
+
+// ── what is held back (TDM-65) ──
+
+const proposeOne = (title: string, body: string) =>
+  recorded(async (calls) => {
+    const res = (await handleFacadeTool(gateway(), "task_propose", { title, body })) as Record<string, any>;
+    const post = calls.find((c) => c.method === "POST");
+    return { res, sent: post?.body.payload ?? {} };
+  });
+
+const SQLITE_REPO = { "package.json": pkg({ "better-sqlite3": "^11.0.0" }), "src/db.ts": "export const db = 1;\n" };
+
+test("an ask rule hit holds the ticket back", async () => {
+  const noRedis = {
+    id: "no-redis",
+    say: "Ask before adding a cache server.",
+    verdict: "ask",
+    match: { deps: ["redis"] },
+    example: { file: "package.json", text: '"redis": "^4.0.0",' },
+  };
+  await withRules(true, [noRedis], async () => {
+    const { res, sent } = await proposeOne("Cache scores", "Use Redis for the score cache in src/db.ts.");
+    assert.equal(sent.requiresApproval, true);
+    assert.deepEqual(res.decisionWarnings.map((w: any) => [w.source, w.ruleId, w.verdict]), [["rule", "no-redis", "ask"]]);
+  }, repoWith(SQLITE_REPO));
+});
+
+test("a rule on a plain word does not fire on the English word", async () => {
+  const requests = {
+    id: "no-requests",
+    say: "Use httpx.",
+    verdict: "ask",
+    match: { deps: ["requests"] },
+    example: { file: "requirements.txt", text: "requests==2.0" },
+  };
+  await withRules(true, [requests], async () => {
+    const quiet = await proposeOne("Retry", "Retry failed requests in src/db.ts. Done when a 503 is retried once.");
+    assert.equal("decisionWarnings" in quiet.res, false);
+    const loud = await proposeOne("Fetch", "Install `requests` and fetch the feed in src/db.ts.");
+    assert.equal(loud.sent.requiresApproval, true);
+  });
+});
+
+test("Supabase in a repo with only sqlite is held back as a new datastore", async () => {
+  await withRules(true, null, async () => {
+    const { res, sent } = await proposeOne("Store scores", "Add Supabase for the scores table.");
+    assert.equal(sent.requiresApproval, true);
+    const [w] = res.decisionWarnings;
+    assert.deepEqual([w.source, w.kind, w.name, w.verdict], ["detector", "datastore", "supabase", "ask"]);
+    assert.match(w.reason, /^New datastore or service supabase: .* has no file or dependency for it\.$/);
+    assert.ok(w.has.includes("sqlite"), "the reason shows what the repo already has");
+  }, repoWith(SQLITE_REPO));
+});
+
+test("a new dependency is held back; the same ticket where the repo has it is not", async () => {
+  const ticket = ["Charge cards", "Add `stripe` to package.json and charge in src/db.ts."] as const;
+  await withRules(true, null, async () => {
+    const { res, sent } = await proposeOne(...ticket);
+    assert.equal(sent.requiresApproval, true);
+    assert.deepEqual(res.decisionWarnings.map((w: any) => [w.kind, w.name]), [["dependency", "stripe"]]);
+  }, repoWith(SQLITE_REPO));
+  await withRules(true, null, async () => {
+    const { res, sent } = await proposeOne(...ticket);
+    assert.equal("requiresApproval" in sent, false);
+    assert.equal("decisionWarnings" in res, false);
+  }, repoWith({ ...SQLITE_REPO, "package.json": pkg({ "better-sqlite3": "^11.0.0", stripe: "^14.0.0" }) }));
+});
+
+test("a ticket that only edits existing files, or removes a thing, is not held back", async () => {
+  await withRules(true, null, async () => {
+    for (const body of [
+      "Point the header in src/db.ts at `requiresApproval` and use the ink token. Done when it renders.",
+      "Remove `lodash` from package.json; it is unused.",
+      "Keep SQLite. Do not add Postgres.",
+      "Check: `pnpm add stripe && pnpm test`",
+      "Done when test/db.test.ts shows a diff adding `stripe` to package.json refused.",
+    ]) {
+      const { res, sent } = await proposeOne("Tidy", body);
+      assert.equal("requiresApproval" in sent, false, body);
+      assert.equal("decisionWarnings" in res, false, body);
+    }
+  }, repoWith(SQLITE_REPO));
+});
+
+test("an owner allow rule naming the dependency silences it", async () => {
+  const allowStripe = {
+    id: "allow-stripe",
+    say: "Stripe is fine here.",
+    verdict: "allow",
+    match: { deps: ["stripe"] },
+    example: { file: "package.json", text: '"stripe": "^14.0.0",' },
+  };
+  await withRules(true, [allowStripe], async () => {
+    const { res, sent } = await proposeOne("Charge cards", "Add `stripe` to package.json and charge in src/db.ts.");
+    assert.equal("requiresApproval" in sent, false);
+    assert.equal("decisionWarnings" in res, false);
+  }, repoWith(SQLITE_REPO));
+});
+
+test("under auto, tellHuman asks only about the held ticket, and says nothing when none is held", async () => {
+  const propose = (tickets: object[]) =>
+    recorded(
+      async () =>
+        (await handleFacadeTool(gateway(), "epic_propose", { title: "Billing", body: "Charge for Pro.", tasks: tickets })) as Record<string, any>,
+      "auto"
+    );
+  const plain = { title: "Price page", body: "Show the Pro price in src/db.ts. Done when it renders." };
+  await withRules(true, null, async () => {
+    const res = await propose([plain, { title: "Charge cards", body: "Add `stripe` to package.json and charge in src/db.ts." }]);
+    assert.deepEqual(res.tasks.map((t: any) => t.state), ["approved", "proposed"]);
+    assert.match(res.tellHuman, /^1 task in epic "Billing" \(TDM-2\) is waiting for YOUR approval/);
+    assert.match(res.tellHuman, /the other 1 started without you/);
+    assert.match(res.tellHuman, /Heads up: TDM-2: New dependency stripe: no manifest in .* lists it\.$/);
+
+    const quiet = await propose([plain, { ...plain, title: "Price badge" }]);
+    assert.equal("tellHuman" in quiet, false, "nothing waits on the owner");
+    assert.match(quiet._next, /born APPROVED/);
+  }, repoWith(SQLITE_REPO));
 });

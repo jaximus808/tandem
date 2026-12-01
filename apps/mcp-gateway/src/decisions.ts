@@ -31,8 +31,9 @@
  * rule scoped to one path is an exception there and nowhere else, and among
  * equally scoped rules the stricter verdict holds.
  */
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
+import { builtinModules } from "node:module";
 import path from "node:path";
 
 import { defaultDataDir } from "./up.js";
@@ -489,30 +490,51 @@ export type TextHit = Omit<Hit, "file" | "line"> & { text: string };
 
 const NAME_TOKEN = /[A-Za-z0-9@][A-Za-z0-9@/._-]*/g;
 
-/** The package-like names in a line of prose. */
-function namesIn(line: string): string[] {
+type Named = { name: string; at: number };
+
+/** The package-like names in a line of prose, with where each starts. */
+function namesIn(line: string): Named[] {
   return [...line.matchAll(NAME_TOKEN)]
-    .map((m) => m[0].replace(/(?<=.)@[^@/]*$/, "").replace(/[./_-]+$/, ""))
-    .filter(Boolean);
+    .map((m) => ({ name: m[0].replace(/(?<=.)@[^@/]*$/, "").replace(/[./_-]+$/, ""), at: m.index ?? 0 }))
+    .filter((n) => n.name);
 }
 
-function matchProse(rule: Rule, line: string, names: string[]): Pick<Hit, "kind" | "pattern" | "found"> | undefined {
+/**
+ * A plain word such as `requests` or `redis` is also English. In prose it counts
+ * as a package name only when the text treats it as one: in backticks, written
+ * with a capital (`Supabase`), right after a verb that brings a thing in (`add`,
+ * `install`, `use`, ...), in an install command, or in a sentence that names a
+ * manifest. "failed requests" is none of these.
+ */
+function namedAsPackage(line: string, n: Named): boolean {
+  if (!/^[A-Za-z][A-Za-z0-9]*$/.test(n.name)) return true;
+  if (line[n.at - 1] === "`" || /[A-Z]/.test(n.name)) return true;
+  if (TRIGGER_BEFORE.test(line.slice(Math.max(0, n.at - 40), n.at))) return true;
+  const clause = clauseAround(line, n.at);
+  return MANIFEST_NAME.test(clause) || new RegExp(INSTALL_CMD.source, "i").test(clause);
+}
+
+function matchProse(rule: Rule, line: string, names: Named[]): Pick<Hit, "kind" | "pattern" | "found"> | undefined {
   const { match } = rule;
+  // A thing named to take it out is not a thing being added; a `Check:` line is a command, not a plan.
+  const adds = (at: number) => !removedAt(line, at);
+  const prose = !notPlan(line);
+  const named = prose ? names.filter((n) => adds(n.at) && namedAsPackage(line, n)) : [];
   for (const pattern of match.deps ?? []) {
-    const found = names.find((n) => nameRe(pattern, "i").test(n));
-    if (found) return { kind: "deps", pattern, found };
+    const found = named.find((n) => nameRe(pattern, "i").test(n.name));
+    if (found) return { kind: "deps", pattern, found: found.name };
   }
   for (const pattern of match.imports ?? []) {
-    const found = names.find((n) => importMatches(pattern.toLowerCase(), n.toLowerCase()));
-    if (found) return { kind: "imports", pattern, found };
+    const found = named.find((n) => importMatches(pattern.toLowerCase(), n.name.toLowerCase()));
+    if (found) return { kind: "imports", pattern, found: found.name };
   }
   for (const pattern of match.hosts ?? []) {
-    const m = hostRe(pattern).exec(line);
-    if (m) return { kind: "hosts", pattern, found: m[1] };
+    const m = new RegExp(hostRe(pattern).source, "gi");
+    for (const hit of line.matchAll(m)) if (adds(hit.index ?? 0)) return { kind: "hosts", pattern, found: hit[1] };
   }
   for (const pattern of match.env ?? []) {
-    const m = envRe(pattern).exec(line);
-    if (m) return { kind: "env", pattern, found: m[1] };
+    const m = new RegExp(envRe(pattern).source, "g");
+    for (const hit of line.matchAll(m)) if (adds(hit.index ?? 0)) return { kind: "env", pattern, found: hit[1] };
   }
   for (const pattern of match.lines ?? []) {
     const m = new RegExp(pattern).exec(line);
@@ -1070,4 +1092,506 @@ export async function detectDecisions(input: {
   const hits = matchRules(rules, change);
   const verdict = strongestVerdict([...hits, ...findings]);
   return { change, hits, findings, ...(verdict ? { verdict } : {}) };
+}
+
+// ── proposal text: what a ticket says it will bring in ──────────────────────
+//
+// The landing detectors read a diff. At proposal there is only prose, so the
+// same three questions are asked of the text, with the same definitions of
+// "new": a dependency that no manifest of the repo lists (the manifest readers
+// above), a datastore or service kind the repo has no file or dependency for
+// (the infra kinds above, plus common datastores), a secret-shaped env var
+// (SECRET_ENV) the repo never mentions. "The repo" is its main checkout at HEAD.
+//
+// Prose is noisy, so each detector reads only what the text says it ADDS:
+//   - a name after a verb that brings a thing in (add, install, use, adopt,
+//     switch to, integrate, ...), in an install command (`pnpm add x`), in an
+//     import line, or in a sentence that names a manifest;
+//   - never a name the clause takes out ("remove x", "instead of x", "not x");
+//   - never a `Check:` line, which is a command the worker runs, not a plan;
+//   - a backticked identifier, a file path or a command is not a package name.
+// A missed mention costs little (the landing gate reads the real diff); a false
+// alarm puts the owner back to approving everything. So when in doubt, no.
+
+/** Why a proposal is held back: a rule hit, or a built-in detector's finding. */
+export type ProposalReason = {
+  source: "rule" | "detector";
+  /** A rule's match kind (`deps`, `hosts`, ...) or the detector (`dependency`, `datastore`, `env`). */
+  kind: MatchKind | Detector;
+  /** The thing: a dependency, a datastore kind, an env var, or what the rule caught. */
+  name: string;
+  /** The line of the ticket text it was found in (an excerpt). */
+  text: string;
+  verdict: "deny" | "ask";
+  /** One plain sentence for the owner. */
+  reason: string;
+  ruleId?: string;
+  say?: string;
+  pattern?: string;
+  /** What the repo already has of this kind, for a detector finding. */
+  has?: string[];
+};
+
+const CHECK_LINE = /^\W*check\s*:/i;
+/** A done condition that names a test file describes a test case ("a diff adding x is refused"), not the plan. */
+const TEST_CASE_LINE = /^\W*done when\b.*(\btests?\/|\.(?:test|spec)\.[cm]?[jt]sx?\b|_test\.(?:go|py)\b|\btests?\s+(?:show|prove|cover|pin|check)s?\b)/i;
+const notPlan = (line: string) => CHECK_LINE.test(line) || TEST_CASE_LINE.test(line);
+const MANIFEST_NAME = /(?<![\w.-])(package\.json|go\.mod|pyproject\.toml|Cargo\.toml|requirements[\w.-]*\.(?:txt|in)|Gemfile)(?![\w-])/;
+const INSTALL_CMD =
+  /\b(?:(?:npm|pnpm|yarn|bun)(?:\s+--?[\w=./-]+)*\s+(?:add|install|i)|go\s+get|pip3?\s+install|uv\s+(?:add|pip\s+install)|poetry\s+add|cargo\s+add|gem\s+install|bundle\s+add)((?:\s+[^\s`'"|;&)]+)+)/g;
+const TRIGGER =
+  "(?:add(?:s|ed|ing)?|install(?:s|ed|ing)?|use[sd]?|using|adopt(?:s|ed|ing)?|switch(?:es|ed|ing)?\\s+to|integrat(?:e|es|ed|ing)(?:\\s+with)?|depend(?:s|ing)?\\s+on|pull(?:s|ing)?\\s+in|bring(?:s|ing)?\\s+in|migrat(?:e|es|ed|ing)\\s+to|mov(?:e|es|ed|ing)\\s+to|introduc(?:e|es|ed|ing)|replac\\w*\\s+.{1,40}?\\s+with)";
+/** Up to three filler words between the verb and the name: "add the npm package `x`". */
+const FILLER = "(?:\\s+(?:a|an|the|new|our|its|their|npm|go|python|pip|rust|package|library|lib|dependency|dep|module|crate|gem|sdk|client|on|in))*";
+const TRIGGER_BEFORE = new RegExp(`\\b${TRIGGER}${FILLER}\\s+\`?$`, "i");
+const TRIGGER_AT = new RegExp(`\\b${TRIGGER}${FILLER}\\s+`, "gi");
+/** A word after the name that says it is a package, or that it is not. */
+const PACKAGE_NOUN = /^\W{0,2}\s*(package|library|lib|dependency|dep|module|crate|gem|sdk|client|driver)s?\b/i;
+const NOT_PACKAGE_NOUN =
+  /^\W{0,2}\s*(column|field|key|flag|option|section|table|line|test|file|function|method|type|tab|state|block|rule|command|prop|param|parameter|argument|arg|hook|button|card|row|event|value|variable|setting|policy|mode|status|label|key|case|branch|tool|step|answer|call|route|endpoint|handler|component|view|page|screen|panel|pane|entry|list|array|map|set|object|string|check|helper|ref|id)s?\b/i;
+/** package.json keys a ticket names next to the manifest, which are not dependencies. */
+const MANIFEST_KEYS = new Set([
+  "name", "version", "scripts", "bin", "main", "exports", "files", "type", "engines", "workspaces", "private",
+  "dependencies", "devdependencies", "peerdependencies", "optionaldependencies", "module", "types", "license",
+  "description", "repository", "keywords", "author", "publishconfig", "packagemanager", "overrides", "pnpm",
+  "resolutions", "require", "replace", "tool", "project", "build-system",
+]);
+
+/** The clause around `at`: split at sentence ends and semicolons, not at the dot in `package.json`. */
+function clauseAround(line: string, at: number): string {
+  const ends = /[.;!?](?=\s|$)|;/g;
+  let start = 0;
+  let end = line.length;
+  for (const m of line.matchAll(ends)) {
+    const i = m.index ?? 0;
+    if (i < at) start = i + 1;
+    else {
+      end = i;
+      break;
+    }
+  }
+  return line.slice(start, end);
+}
+
+/** Words that take a thing out (or keep it out) of the clause after them. */
+const REMOVAL = /\b(remov\w*|drop(?:s|ped|ping)?|delet\w*|rip(?:s|ped)?\s+out|get(?:s|ting)?\s+rid\s+of|no\s+longer|instead\s+of|rather\s+than|not|never|without|avoid\w*|stop(?:s|ped)?\s+using|deprecat\w*|retir\w*|replac\w*|away\s+from|off\s+of)\b|n't\b|\b(?:switch\w*|mov\w*|migrat\w*|port\w*)\b[^.;]*\bfrom\b/gi;
+/** Words that bring the next thing back in after a removal word: "replace x WITH y", "switch from x TO y". */
+const REENTRY = /\b(with|to|by|for)\b/gi;
+
+/** Is the thing at `at` named in order to take it out? */
+function removedAt(line: string, at: number): boolean {
+  const clause = clauseAround(line, at);
+  const offset = line.indexOf(clause);
+  const before = clause.slice(0, Math.max(0, at - offset));
+  let lastRemoval = -1;
+  for (const m of before.matchAll(REMOVAL)) lastRemoval = (m.index ?? 0) + m[0].length;
+  if (lastRemoval < 0) return false;
+  const after = before.slice(lastRemoval);
+  // "replace x with y", "switch from x to y", "instead of x, use y": the later name is the one added.
+  if (/\b(replac|switch|mov|migrat|port)/i.test(before) && new RegExp(REENTRY.source, "i").test(after)) return false;
+  // "remove x and add y": an adding verb after the removed name starts over. "do not add y" and
+  // "not to use y" do not: nothing but the verb follows the removal word.
+  const verb = new RegExp(`\\b${TRIGGER}`, "i").exec(after);
+  if (verb) {
+    const between = after.slice(0, verb.index).replace(/\b(to|be|ever|even|also|just|need(?:s|ed)?|should|must|will|we|you|it)\b/gi, "");
+    if (/[A-Za-z0-9`@]/.test(between)) return false;
+  }
+  return true;
+}
+
+const BUILTINS = new Set(builtinModules.map((m) => m.toLowerCase()));
+const FILE_EXT = /\.(?:[cm]?[jt]sx?|go|md|mdx|json|jsonc|sql|py|rs|toml|ya?ml|txt|css|scss|html|sh|lock|env|svg|png|csv)$/i;
+
+/** A token as a package name, or undefined when it is an identifier, a path, a command or a word. */
+function asPackage(raw: string, backticked: boolean): string | undefined {
+  let t = raw.trim().replace(/^["'(]+|["'),:.]+$/g, "");
+  t = t.replace(/(?<=.)@[\^~<>=]*[\w.*-]*$/, ""); // a trailing @version
+  if (t.length < 2 || /[\s()=:;,<>{}[\]"'$#!?*|\\+]/.test(t)) return undefined;
+  if (!/^[@A-Za-z]/.test(t)) return undefined;
+  if (FILE_EXT.test(t) || t.includes("_")) return undefined;
+  if (t.startsWith("@")) {
+    if (!/^@[a-z0-9][\w.~-]*\/[a-z0-9][\w.~-]*$/.test(t)) return undefined;
+  } else if (t.includes("/")) {
+    // A Go module path names a host first: github.com/x/y. Anything else with a slash is a path.
+    if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+\/[\w.~-]+(\/[\w.~-]+)*$/.test(t)) return undefined;
+  } else if (backticked && /[A-Z]/.test(t)) {
+    return undefined; // camelCase or CONSTANT: an identifier
+  }
+  const name = t.startsWith("@") || t.includes("/") ? t : t.toLowerCase();
+  if (BUILTINS.has(name) || name.startsWith("node:")) return undefined;
+  if (/^v?\d/.test(name)) return undefined;
+  return name;
+}
+
+// ── the repo at HEAD, read once per root for a short while ──
+
+type RepoInventory = {
+  root: string;
+  /** Every dependency a manifest at HEAD lists, lowercased, and its Python form. */
+  deps: Set<string>;
+  depNames: string[];
+  /** The repo's own package and module names. */
+  local: Set<string>;
+  /** Datastore and service kinds the repo has a file or dependency for. */
+  kinds: Set<string>;
+  /** Secret-shaped names mentioned anywhere at HEAD. */
+  secrets: Set<string>;
+  /** Whole words looked up in the repo's code (not docs, tests or lockfiles): present or not. */
+  words: Map<string, boolean>;
+};
+
+const INVENTORY_TTL_MS = 30_000;
+const inventories = new Map<string, { at: number; inv: RepoInventory | undefined }>();
+
+function gitSync(root: string, args: string[], input?: string): string | undefined {
+  try {
+    return execFileSync("git", ["-C", root, ...args], {
+      encoding: "utf8",
+      maxBuffer: 256 * 1024 * 1024,
+      stdio: ["pipe", "pipe", "ignore"],
+      ...(input !== undefined ? { input } : {}),
+    });
+  } catch (err) {
+    // git grep answers 1 for "no match": that is an empty answer, not a failure.
+    const e = err as { status?: number; stdout?: string };
+    if (e.status === 1 && typeof e.stdout === "string") return e.stdout;
+    return undefined;
+  }
+}
+
+/** Every file's text at HEAD, in one `git cat-file --batch`. */
+function showAll(root: string, files: string[]): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!files.length) return out;
+  let buf: Buffer;
+  try {
+    buf = execFileSync("git", ["-C", root, "cat-file", "--batch"], {
+      input: files.map((f) => `HEAD:${f}`).join("\n") + "\n",
+      maxBuffer: 256 * 1024 * 1024,
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+  } catch {
+    return out;
+  }
+  let pos = 0;
+  for (const f of files) {
+    const nl = buf.indexOf(10, pos);
+    if (nl < 0) break;
+    const header = buf.subarray(pos, nl).toString("utf8");
+    const m = /^\S+ \S+ (\d+)$/.exec(header);
+    if (!m) {
+      pos = nl + 1; // "<ref> missing"
+      continue;
+    }
+    const size = Number(m[1]);
+    out.set(f, buf.subarray(nl + 1, nl + 1 + size).toString("utf8"));
+    pos = nl + 1 + size + 1;
+  }
+  return out;
+}
+
+type StoreKind = { kind: string; text: RegExp; deps?: RegExp; infra?: true };
+
+/**
+ * Datastores and outside services a ticket can name. The first five are the
+ * landing detector's infra kinds, recognised in the repo by the same file
+ * patterns; the rest by a dependency, or a tracked path naming them.
+ */
+const STORE_KINDS: StoreKind[] = [
+  { kind: "docker", text: /\bdocker(?:file)?\b|\bdocker-compose\b/i, infra: true },
+  { kind: "vercel", text: /\bvercel\b/i, deps: /^(vercel|@vercel\/.+)$/, infra: true },
+  { kind: "supabase", text: /\bsupabase\b/i, deps: /supabase/, infra: true },
+  { kind: "fly", text: /\bfly\.io\b|\bflyctl\b|\bfly\.toml\b/i, infra: true },
+  { kind: "terraform", text: /\bterraform\b/i, infra: true },
+  { kind: "postgres", text: /\bpostgres(?:ql)?\b|\bpsql\b|\bpgvector\b/i, deps: /^(pg|pg-promise|postgres|psycopg2?(-binary)?|psycopg|asyncpg|@neondatabase\/.+|@vercel\/postgres|github\.com\/jackc\/pgx.*|github\.com\/lib\/pq)$|postgres/ },
+  { kind: "mysql", text: /\bmysql\b|\bmariadb\b/i, deps: /mysql|mariadb/ },
+  { kind: "sqlite", text: /\bsqlite3?\b/i, deps: /sqlite/ },
+  { kind: "mongodb", text: /\bmongo(?:db|ose)?\b/i, deps: /mongo/ },
+  { kind: "redis", text: /\bredis\b|\bvalkey\b|\bupstash\b/i, deps: /redis|valkey|upstash/ },
+  { kind: "dynamodb", text: /\bdynamo(?:db)?\b/i, deps: /dynamodb/ },
+  { kind: "firebase", text: /\bfirebase\b|\bfirestore\b/i, deps: /firebase/ },
+  { kind: "elasticsearch", text: /\belasticsearch\b|\bopensearch\b/i, deps: /elastic|opensearch/ },
+  { kind: "kafka", text: /\bkafka\b/i, deps: /kafka/ },
+  { kind: "rabbitmq", text: /\brabbitmq\b/i, deps: /amqp|rabbit/ },
+  { kind: "s3", text: /\bS3\b/, deps: /client-s3|aws-sdk|boto3|minio/ },
+  { kind: "cloudflare", text: /\bcloudflare\b|\bwrangler\b/i, deps: /wrangler|@cloudflare\// },
+  { kind: "netlify", text: /\bnetlify\b/i, deps: /netlify/ },
+  { kind: "heroku", text: /\bheroku\b/i },
+  { kind: "kubernetes", text: /\bkubernetes\b|\bk8s\b/i },
+  { kind: "clickhouse", text: /\bclickhouse\b/i, deps: /clickhouse/ },
+  { kind: "pinecone", text: /\bpinecone\b/i, deps: /pinecone/ },
+  { kind: "qdrant", text: /\bqdrant\b/i, deps: /qdrant/ },
+  { kind: "weaviate", text: /\bweaviate\b/i, deps: /weaviate/ },
+  { kind: "planetscale", text: /\bplanetscale\b/i, deps: /planetscale/ },
+];
+
+function readInventory(root: string): RepoInventory | undefined {
+  const listed = gitSync(root, ["ls-tree", "-r", "--name-only", "-z", "HEAD"]);
+  if (listed === undefined) return undefined;
+  const tree = listed.split("\0").filter(Boolean);
+
+  const deps = new Set<string>();
+  const local = new Set<string>();
+  const texts = showAll(root, tree.filter((f) => isManifest(f) && !LOCKFILE.test(f)));
+  for (const [file, text] of texts) {
+    const m = parseManifest(file, text);
+    for (const d of m.deps) {
+      deps.add(d.name.toLowerCase());
+      deps.add(pyName(d.name));
+    }
+    for (const n of m.names) local.add(n.toLowerCase());
+  }
+
+  const services = tree.filter((f) => !notAService(f));
+  const kinds = new Set<string>(services.map(infraKind).filter((k): k is string => !!k));
+  for (const k of STORE_KINDS) {
+    if (kinds.has(k.kind)) continue;
+    const inPath = services.some((f) => f.toLowerCase().includes(k.kind));
+    const inDeps = k.deps ? [...deps].some((d) => k.deps!.test(d)) : false;
+    if (inPath || inDeps) kinds.add(k.kind);
+  }
+
+  const grep = gitSync(root, [
+    "grep", "-h", "-o", "-I", "-E", "-e", "[A-Z0-9_]*(_KEY|_TOKEN|_SECRET|_DSN|CLIENT_ID|PROJECT_ID|DATABASE_URL)", "HEAD",
+  ]);
+  const secrets = new Set((grep ?? "").split("\n").filter((n) => /^[A-Z][A-Z0-9_]{2,}$/.test(n) && SECRET_ENV.test(n)));
+
+  const depNames = [...new Set([...texts].flatMap(([f, t]) => parseManifest(f, t).deps.filter((d) => !d.local).map((d) => d.name)))];
+  return { root, deps, depNames, local, kinds, secrets, words: new Map() };
+}
+
+/** The repo's inventory at HEAD, cached per root for INVENTORY_TTL_MS. Undefined outside a git repo. */
+function inventoryOf(root: string, now: number): RepoInventory | undefined {
+  const hit = inventories.get(root);
+  if (hit && now - hit.at < INVENTORY_TTL_MS) return hit.inv;
+  const inv = readInventory(root);
+  inventories.set(root, { at: now, inv });
+  return inv;
+}
+
+/** Forget cached inventories (tests, or after the repo moved). */
+export function clearProposalCache(): void {
+  inventories.clear();
+}
+
+/** The code files a word is looked up in: source and config, not docs, tests, lockfiles or dot-dirs. */
+const CODE_PATHSPEC = [
+  "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.go", "*.py", "*.rs", "*.rb", "*.java", "*.kt",
+  "*.swift", "*.vue", "*.svelte", "*.json", "*.toml", "*.yaml", "*.yml",
+  ":(exclude,glob).*/**", ":(exclude,glob)**/.*/**", ":(exclude,glob)docs/**", ":(exclude,glob)**/test/**",
+  ":(exclude,glob)**/tests/**", ":(exclude,glob)**/__tests__/**", ":(exclude,glob)**/*.test.*",
+  ":(exclude,glob)**/*.spec.*", ":(exclude,glob)**/*_test.go", ":(exclude,glob)**/*lock*",
+];
+
+/** Which of `words` the repo's code already uses as a whole word. One git grep for the ones not cached. */
+function knownWords(inv: RepoInventory, words: string[]): Set<string> {
+  const ask = [...new Set(words.filter((w) => !inv.words.has(w)))];
+  if (ask.length) {
+    const out = gitSync(inv.root, [
+      "grep", "-o", "-h", "-I", "-i", "-w", "-F", ...ask.flatMap((w) => ["-e", w]), "HEAD", "--", ...CODE_PATHSPEC,
+    ]);
+    const found = new Set((out ?? "").split("\n").map((s) => s.trim().toLowerCase()).filter(Boolean));
+    for (const w of ask) inv.words.set(w, out === undefined ? true : found.has(w.toLowerCase()));
+  }
+  return new Set(words.filter((w) => inv.words.get(w)));
+}
+
+function knownDep(inv: RepoInventory, name: string): boolean {
+  const n = name.toLowerCase();
+  if (inv.deps.has(n) || inv.deps.has(pyName(n)) || inv.local.has(n)) return true;
+  for (const d of inv.deps) {
+    if (n.startsWith(`${d}/`) || d.startsWith(`${n}/`)) return true; // a subpath, or a Go module's parent
+  }
+  return false;
+}
+
+type Candidate = { name: string; at: number; strong: boolean };
+
+/**
+ * The dependency names a line says it adds. Strong: an install command, an
+ * import, a scoped or module-path name, a name with a package noun next to it,
+ * or one in a sentence naming a manifest. Weak: a backticked or capitalised
+ * word right after an adding verb, which is checked against the repo's code.
+ */
+function dependencyCandidates(line: string): Candidate[] {
+  const out: Candidate[] = [];
+  const push = (raw: string, at: number, strong: boolean, backticked: boolean) => {
+    const name = asPackage(raw, backticked);
+    if (!name || MANIFEST_KEYS.has(name) || removedAt(line, at)) return;
+    const after = line.slice(at + raw.length + (backticked ? 1 : 0));
+    if (NOT_PACKAGE_NOUN.test(after)) return;
+    // "the `zod` package" is a package; "the Claude SDK" names a product, so a bare word stays weak.
+    const s = strong || (backticked && PACKAGE_NOUN.test(after)) || /^@|\//.test(name) || MANIFEST_NAME.test(clauseAround(line, at));
+    out.push({ name, at, strong: s });
+  };
+
+  for (const m of line.matchAll(INSTALL_CMD)) {
+    let at = (m.index ?? 0) + m[0].length - m[1].length;
+    for (const tok of m[1].split(/\s+/)) {
+      if (tok && !tok.startsWith("-")) push(tok, line.indexOf(tok, at), true, true);
+      at += tok.length + 1;
+    }
+  }
+  for (const spec of importsIn("x.ts", line)) push(spec, Math.max(0, line.indexOf(spec)), true, true);
+
+  for (const m of line.matchAll(TRIGGER_AT)) {
+    let at = (m.index ?? 0) + m[0].length;
+    for (;;) {
+      const rest = line.slice(at);
+      const tick = /^`([^`]+)`/.exec(rest);
+      const bare = tick ? null : /^(@?[A-Za-z0-9][A-Za-z0-9@/._~-]*)/.exec(rest);
+      if (tick) push(tick[1], at + 1, false, true);
+      else if (bare) {
+        const word = bare[1];
+        // A bare word is a name only when scoped, a module path, or written as a proper noun.
+        if (/^@|^[a-z0-9-]+\.[a-z]+\//.test(word) || /^[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)*$/.test(word.replace(/[.,]$/, ""))) {
+          push(word, at, false, false);
+        }
+      }
+      const len = tick ? tick[0].length : bare ? bare[0].length : 0;
+      if (!len) break;
+      const more = /^\s*(?:,\s*(?:and\s+|or\s+)?|\s+(?:and|or|plus)\s+)(?=`)/.exec(line.slice(at + len));
+      if (!more) break;
+      at += len + more[0].length;
+    }
+  }
+
+  if (MANIFEST_NAME.test(line)) {
+    for (const m of line.matchAll(/`([^`]+)`/g)) {
+      const at = (m.index ?? 0) + 1;
+      const clause = clauseAround(line, at);
+      if (MANIFEST_NAME.test(clause) && /\b(add|install|declare|list|depend|pull)\w*/i.test(clause) && !MANIFEST_NAME.test(m[1])) {
+        push(m[1], at, true, true);
+      }
+    }
+  }
+  return out;
+}
+
+/** A rule names a detector's thing: the same test the landing gate settles a finding with, read for prose. */
+function namesProseThing(rule: Rule, detector: Detector, name: string): boolean {
+  if (detector !== "datastore") return namesThing(rule, { detector, name, file: "" });
+  const m = rule.match;
+  return [...(m.deps ?? []), ...(m.imports ?? []), ...(m.hosts ?? []), ...(m.paths ?? [])].some((p) =>
+    p.toLowerCase().includes(name)
+  );
+}
+
+/** Lines of a body, with fenced code marked. */
+function textLines(text: string): { line: string; fenced: boolean }[] {
+  let fenced = false;
+  const out: { line: string; fenced: boolean }[] = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (/^(```|~~~)/.test(line)) {
+      fenced = !fenced;
+      continue;
+    }
+    if (line) out.push({ line, fenced });
+  }
+  return out;
+}
+
+/**
+ * Why this ticket text would be held back for the owner, if at all: the
+ * owner's deny and ask rules over the text (`matchText`), and the three
+ * built-in detectors read from prose against the repo at `repoRoot`'s HEAD.
+ * An allow rule that names a detector's thing silences it, as at landing.
+ *
+ * Synchronous and cheap: the repo is read once per root (manifests, tracked
+ * paths, secret-shaped names) and cached for 30 seconds; a weak dependency
+ * name costs one `git grep` the first time it is seen. `repoRoot` undefined,
+ * or not a git repo: rule hits only. Never throws on a repo problem.
+ */
+export function proposalReasons(
+  text: string,
+  repoRoot: string | undefined,
+  rules: Rule[],
+  opts: { now?: number } = {}
+): ProposalReason[] {
+  const reasons: ProposalReason[] = [];
+  for (const h of matchText(rules, { repo: repoRoot, text })) {
+    if (h.verdict === "allow") continue;
+    reasons.push({
+      source: "rule",
+      kind: h.kind,
+      name: h.found,
+      text: h.text,
+      verdict: h.verdict,
+      reason: `Your rule ${h.ruleId} ${h.verdict === "deny" ? "denies" : "asks about"} ${h.found}: "${h.say}"`,
+      ruleId: h.ruleId,
+      say: h.say,
+      pattern: h.pattern,
+    });
+  }
+  const inv = repoRoot ? inventoryOf(repoRoot, opts.now ?? Date.now()) : undefined;
+  if (!inv) return reasons;
+
+  const repoName = path.basename(inv.root);
+  const usable = rules.filter((r) => repoInScope(r, inv.root) && !(r.verdict === "allow" && r.scope.paths));
+  const seen = new Set<string>();
+  const found: { detector: Detector; name: string; line: string }[] = [];
+  const weak: { name: string; line: string }[] = [];
+  const note = (detector: Detector, name: string, line: string) => {
+    const key = `${detector}:${name}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    found.push({ detector, name, line });
+  };
+
+  for (const { line, fenced } of textLines(text)) {
+    if (notPlan(line)) continue;
+    for (const c of fenced ? dependencyCandidates(line).filter((x) => x.strong) : dependencyCandidates(line)) {
+      if (knownDep(inv, c.name)) continue;
+      if (c.strong) note("dependency", c.name, line);
+      else weak.push({ name: c.name, line });
+    }
+    if (fenced) continue;
+    for (const k of STORE_KINDS) {
+      if (inv.kinds.has(k.kind)) continue;
+      const m = new RegExp(k.text.source, k.text.flags.includes("g") ? k.text.flags : `${k.text.flags}g`);
+      for (const hit of line.matchAll(m)) {
+        if (!removedAt(line, hit.index ?? 0)) {
+          note("datastore", k.kind, line);
+          break;
+        }
+      }
+    }
+    for (const hit of line.matchAll(/(?<![A-Za-z0-9_])([A-Z][A-Z0-9]*_[A-Z0-9_]+)(?![A-Za-z0-9_])/g)) {
+      const name = hit[1];
+      if (SECRET_ENV.test(name) && !inv.secrets.has(name) && !removedAt(line, hit.index ?? 0)) note("env", name, line);
+    }
+  }
+  if (weak.length) {
+    const inCode = knownWords(inv, weak.map((w) => w.name));
+    for (const w of weak) if (!inCode.has(w.name)) note("dependency", w.name, w.line);
+  }
+
+  const has = {
+    dependency: () => hasList(inv.depNames),
+    datastore: () => hasList(inv.kinds),
+    env: () => hasList(inv.secrets),
+  };
+  const what = {
+    dependency: (n: string) => `New dependency ${n}: no manifest in ${repoName} lists it.`,
+    datastore: (n: string) => `New datastore or service ${n}: ${repoName} has no file or dependency for it.`,
+    env: (n: string) => `New secret-shaped env var ${n}: ${repoName} never mentions it.`,
+  };
+  const ruled = new Set(reasons.map((r) => r.ruleId));
+  for (const f of found) {
+    const [win] = winners(usable.filter((r) => namesProseThing(r, f.detector, f.name)).map((rule) => ({ rule })));
+    if (win?.rule.verdict === "allow") continue; // the owner let this one in
+    if (win && ruled.has(win.rule.id)) continue; // the rule's own hit already says it
+    reasons.push({
+      source: "detector",
+      kind: f.detector,
+      name: f.name,
+      text: excerpt(f.line, f.name),
+      verdict: win ? (win.rule.verdict as "deny" | "ask") : "ask",
+      reason: win ? `${what[f.detector](f.name)} Your rule ${win.rule.id} says: "${win.rule.say}"` : what[f.detector](f.name),
+      ...(win ? { ruleId: win.rule.id, say: win.rule.say } : {}),
+      has: has[f.detector](),
+    });
+  }
+  return reasons;
 }

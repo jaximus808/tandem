@@ -16,7 +16,7 @@ never read to decide.
 
 | Point | What happens |
 |---|---|
-| `task_propose` / `epic_propose` | The ticket and epic text is matched against your rules. Hits come back as `decisionWarnings` and in `tellHuman`. A ticket with a deny hit is proposed with `requiresApproval: true`, so it needs its own approval and an approved epic does not release it. The proposal is never refused. |
+| `task_propose` / `epic_propose` | The ticket and epic text is matched against your rules and read by the three detectors (below). Each reason comes back on `decisionWarnings` and in `tellHuman`. A ticket with a deny or ask reason is proposed with `requiresApproval: true`, so it waits for your own approval under every policy, and an approved epic does not release it. The rest are untouched, so under `auto` they start at once. The proposal is never refused. |
 | `task_claim` | The answer carries `_decisions`: your deny and ask rules for this repo, one line each, so the worker knows them before it writes code. |
 | `task_complete` | The landing gate. Your rules and three built-in detectors run over exactly the commit that would land, before the ticket's check. This is the one that holds. |
 
@@ -398,14 +398,61 @@ The questions file `decision-questions.json` and the fire log
 
 ## Proposal-time matching
 
-Ticket text has no manifest and no imports, so names are matched as words:
-`deps` and `imports` as whole names, `hosts` and `env` anywhere, `lines` per
-line. `paths` and `commands` are not read. It is a warning only.
+At proposal there is only text, so the check reads what the text says it will
+bring in. It runs in the gateway with `TANDEM_VCS=1`, against the repo's main
+checkout at HEAD. A ticket is held back (`requiresApproval: true`) when any of
+these holds; everything else gets no flag.
 
-- False positives: a ticket that names a thing in order to remove it, and
-  dependency names that are common words.
-- Misses: near names (a different package for the same service), and text
-  changed later with `task_amend`, which is not checked.
+| Reason | Held back when |
+|---|---|
+| Rule | A deny or ask rule matches the text. `deps` and `imports` match whole names, `hosts` and `env` anywhere, `lines` per line. `paths` and `commands` are not read. |
+| Dependency | The text adds a package that no manifest at HEAD lists, read with the landing detector's manifest readers. |
+| Datastore or service | The text names a datastore or service the repo has no file or dependency for: the landing detector's infra kinds (docker, vercel, supabase, fly, terraform) found by the same file patterns, plus postgres, mysql, sqlite, mongodb, redis, dynamodb, firebase, elasticsearch, kafka, rabbitmq, s3, cloudflare, netlify, heroku, kubernetes, clickhouse, pinecone, qdrant, weaviate and planetscale, found by a dependency or a tracked path naming them. |
+| Secret-shaped env var | The text names a variable matching the landing detector's pattern that appears nowhere in the repo. |
+
+An allow rule that names the thing silences it, as at landing. A deny or ask
+rule that names it gives its own verdict and sentence.
+
+What counts as adding a dependency:
+
+- a name in an install command (`pnpm add x`, `go get x`, `pip install x`) or an import line;
+- a backticked name, a scoped `@scope/name`, a module path such as `github.com/x/y`, or a capitalised name, right after a verb that brings a thing in (add, install, use, adopt, switch to, integrate, depend on, migrate to, replace ... with);
+- a backticked name in a sentence that names a manifest and adds to it ("Add `stripe` to package.json").
+
+A capitalised or backticked name after a verb, with no package word next to it
+and no manifest in the sentence, also has to be absent from the repo's code
+(source and config files, not docs, tests or lockfiles), so backticked project
+words such as `auto` are not taken for packages.
+
+What is never read as adding:
+
+- a name the clause takes out: after remove, drop, delete, instead of, rather than, not, without, avoid, replace (the name after "with" is added), switch or move from (the name after "to" is added);
+- a `Check:` line, which is a command the worker runs, or a `Done when` line that names a test file or says what tests show, which describes a test case ("a diff adding x is refused");
+- a backticked identifier (camelCase, `snake_case`, CONSTANTS), a file path, a flag, a Node built-in, or a name followed by a word such as column, field, flag, table or test;
+- for a rule, a plain lowercase word written as English: a `requests` rule matches "install `requests`" and "add Requests", not "failed requests".
+
+The epic's own text is reported but holds nothing back; its tickets carry the
+work. The reasons come from one function, `proposalReasons(text, repoRoot,
+rules)` in `decisions.ts`, which reads the repo once per root and caches it for
+30 seconds.
+
+`tellHuman` mentions approval only when something waits on you. Under `auto`
+with nothing held back, an `epic_propose` answer has no `tellHuman`; with some
+held back, it names those tickets and says the rest started.
+
+- Misses: a dependency named in plain prose with no backticks and no capital
+  ("add stripe"), a word the repo's code already uses (a comment saying
+  "Stripe-style" hides `stripe` after a bare verb), near names, and text
+  changed later with `task_amend`, which is not checked. The landing gate
+  reads the real diff and catches these.
+- Measured on 2026-11-30 over the 72 tickets of this repo's own board, against
+  this repo at HEAD: with no rules it holds back none of them (none adds a
+  dependency, datastore or secret). With four sample rules (the hackathon
+  deny, a one-database deny on supabase, pg and redis, a useEffect ask, a
+  `requests` ask) it holds back 2, both tickets that build the gate and name
+  `api.anthropic.com` as the thing to catch. Before the `Done when` and
+  product-name tightening it held back 4 with no rules, all of them test
+  cases or examples.
 
 ## How often it asks
 

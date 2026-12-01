@@ -1869,9 +1869,9 @@ async function proposalDecisions(
   return vcsProposalCheck({ tickets, ...(epic ? { epic } : {}) });
 }
 
-/** A deny hit forces the human gate on that one ticket. */
+/** A deny or ask reason forces the human gate on that one ticket. */
 const gateDenied = (check: ProposalCheck | undefined, i: number) =>
-  check?.denied.has(i) ? { requiresApproval: true } : {};
+  check?.held.has(i) ? { requiresApproval: true } : {};
 
 /**
  * The answer's decision fields, with each warning pointed at the ticket the
@@ -1900,19 +1900,60 @@ function decisionAnswer(
   }
   const named = check.warnings.map((w) => {
     const who = w.epic ? "the epic" : w.ticketId ?? `"${w.title}"`;
-    return `${who} names ${w.found}, which your rule "${w.ruleId}" ${w.verdict === "deny" ? "denies" : "asks about"} ("${w.say}")`;
+    return w.source === "rule"
+      ? `${who} names ${w.found}, which your rule "${w.ruleId}" ${w.verdict === "deny" ? "denies" : "asks about"} ("${w.say}")`
+      : `${who}: ${w.reason.replace(/\.$/, "")}`;
   });
   return {
     decisionWarnings: check.warnings,
     _decisionWarnings:
-      "This text names something the owner's rules cover, matched by a script, not judged. " +
-      "Landing checks the real diff and refuses a deny, so fix the plan now with task_amend " +
-      "rather than build it. A ticket with a deny hit was proposed with requiresApproval true: " +
-      "it needs its own human approval and the epic's does not release it. An ask becomes a " +
-      "question for the owner at landing. A ticket that names the thing only to remove it is " +
-      "flagged too; say so to the human.",
+      "This text names something the owner's rules cover, or something new to the repo (a " +
+      "dependency, a datastore or service, a secret-shaped env var), matched by a script, not " +
+      "judged. Each ticket it names was proposed with requiresApproval true: it waits for the " +
+      "owner's own approval under every policy, and the epic's approval does not release it. " +
+      "Landing checks the real diff and refuses a deny, so fix a denied plan now with " +
+      "task_amend rather than build it. If the text names the thing only to remove it, say so " +
+      "to the human.",
     ...(tellHuman ? { tellHuman: `${tellHuman} Heads up: ${named.join("; ")}.` } : {}),
   };
+}
+
+/** An epic's tasks split by what the board's policy did with them at birth. */
+type BornSplit = { ready: Array<Record<string, unknown>>; waiting: Array<Record<string, unknown>> };
+
+function bornApprovedSplit(tasks: Array<Record<string, unknown>>): BornSplit {
+  return {
+    ready: tasks.filter((t) => t.state === "approved"),
+    waiting: tasks.filter((t) => (t.state ?? "proposed") === "proposed"),
+  };
+}
+
+/** The ask when the policy started some tasks and the proposal check held the rest back. */
+function heldAsk(title: string, born: BornSplit, url: string): string {
+  const refs = born.waiting.map((t) => (typeof t.ticketId === "string" ? t.ticketId : `"${t.title}"`)).join(", ");
+  const n = born.waiting.length;
+  return (
+    `${n} task${n === 1 ? "" : "s"} in epic "${title}" (${refs}) ${n === 1 ? "is" : "are"} waiting for YOUR ` +
+    `approval on the board: ${url} — the other ${born.ready.length} started without you. I'll wait ` +
+    `here; the moment you approve, ${n === 1 ? "it gets" : "they get"} picked up and worked ` +
+    `automatically, no second prompt needed.`
+  );
+}
+
+function bornApprovedNext(born: BornSplit): string {
+  const ready =
+    `${born.ready.length} task(s) were born APPROVED under this canvas's approval policy and are in the ` +
+    "ready queue now: call queue_next and work them, or dispatch one subagent per task with the " +
+    "`handoff` blocks it hands back. ";
+  if (!born.waiting.length) return ready + "Nothing here waits on the human, so there is nothing to relay.";
+  return (
+    "RELAY `tellHuman` TO THE HUMAN NOW, in your very next message: the held tickets cannot be " +
+    "worked until they approve them, and they cannot approve what nobody told them about. " +
+    ready +
+    `The other ${born.waiting.length} ticket(s) were held back for the owner (see \`decisionWarnings\`): each needs ` +
+    "its own human approval, which you must not give yourself. After dispatching the ready ones, " +
+    "queue_wait with this `epicId` returns when they are approved; 'timeout' means not yet, so call it again."
+  );
 }
 
 // ── Statechart problems in proposed text (TANDEM_VCS only) ───────────────────
@@ -3266,8 +3307,15 @@ async function runFacadeTool(
       // does not send the human off to approve it twice.
       const url = canvasBlock(gateway).url;
       const epicState = epic.state ?? "proposed";
-      const tellHuman =
-        epicState === "proposed"
+      // With the gate on, say what actually waits (TANDEM_VCS only; off, the answer is as it was).
+      // Under 'auto' the tasks are born approved even while the epic row reads 'proposed', so
+      // the tasks' own states, not the epic's, say whether anything waits on the human.
+      const born = vcsEnabled() && tasks.length > 0 ? bornApprovedSplit(tasks) : undefined;
+      const tellHuman = born?.ready.length
+        ? born.waiting.length
+          ? heldAsk(title, born, url)
+          : undefined
+        : epicState === "proposed"
           ? approvalAsk({
               subject: `Epic "${title}"`,
               detail: [
@@ -3295,8 +3343,9 @@ async function runFacadeTool(
         url,
         ...(tellHuman ? { tellHuman } : {}),
         ...decisionAnswer(check, tasks, tellHuman),
-        _next:
-          // ASK FIRST, then wait: parking on queue_wait without ever telling the
+        _next: born?.ready.length
+          ? bornApprovedNext(born)
+          : // ASK FIRST, then wait: parking on queue_wait without ever telling the
           // human the gate is open is how a plan sits unread while both sides
           // think it is the other's move.
           (tellHuman ? RELAY_FIRST : "") +

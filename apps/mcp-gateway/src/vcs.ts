@@ -29,13 +29,13 @@ import {
   decisionsPath,
   detectDecisions,
   loadRules,
-  matchText,
+  proposalReasons,
   rulesForRepo,
   RulesFileError,
   type Detection,
   type Finding,
   type Hit,
-  type TextHit,
+  type ProposalReason,
   type Verdict,
 } from "./decisions.js";
 import type { Gateway } from "./gateway.js";
@@ -1344,14 +1344,18 @@ export async function vcsComplete(
 
 // ── the proposal seam ───────────────────────────────────────────────────────
 //
-// The owner's rules over ticket and epic text at proposal, before code exists.
-// An early warning only: nothing is refused here, the landing gate holds. A
-// ticket with a deny hit is proposed with requiresApproval true, so no policy
-// can birth it approved and the epic's approval does not release it.
+// The owner's rules and the built-in detectors over ticket and epic text at
+// proposal, before code exists (decisions.ts `proposalReasons`). An early
+// warning only: nothing is refused here, the landing gate holds. A ticket with
+// a deny or ask reason is proposed with requiresApproval true, so no policy
+// can birth it approved and the epic's approval does not release it. The rest
+// are untouched: under `auto` they are born approved.
 
 export type ProposalText = { title?: unknown; body?: unknown };
 
-export type DecisionWarning = TextHit & {
+export type DecisionWarning = ProposalReason & {
+  /** What the text named: the same as `name`, kept for older readers. */
+  found: string;
   /** The ticket's position in the request; absent for the epic's own text. */
   index?: number;
   epic?: true;
@@ -1362,8 +1366,8 @@ export type DecisionWarning = TextHit & {
 
 export type ProposalCheck = {
   warnings: DecisionWarning[];
-  /** Request positions of the tickets with a deny hit. */
-  denied: Set<number>;
+  /** Request positions of the tickets held back for the owner: a deny or ask reason. */
+  held: Set<number>;
   error?: { file: string; ruleId?: string; error: string };
 };
 
@@ -1371,9 +1375,10 @@ const textOf = (t: ProposalText) =>
   [t.title, t.body].filter((s): s is string => typeof s === "string" && s.trim() !== "").join("\n");
 
 /**
- * Check proposed text against the owner's rules. Never throws: a malformed rules
- * file comes back as `error`. Undefined when there is nothing to say (no rules
- * file, or no hit), so the propose answer stays exactly as it was.
+ * Check proposed text against the owner's rules and the built-in detectors.
+ * Never throws: a malformed rules file comes back as `error`. Undefined when
+ * there is nothing to say, so the propose answer stays exactly as it was. The
+ * epic's own text is reported but holds nothing back: its tickets carry the work.
  */
 export async function vcsProposalCheck(
   input: { tickets: ProposalText[]; epic?: ProposalText },
@@ -1381,30 +1386,29 @@ export async function vcsProposalCheck(
 ): Promise<ProposalCheck | undefined> {
   try {
     const { rules } = loadRules(env);
-    if (!rules.length) return undefined;
     // Same repo the landing gate names: the main checkout, not a worktree.
-    const repo = rules.some((r) => r.scope.repos) ? (await findRepo(repoDir(env)))?.mainRoot : undefined;
+    const repo = (await findRepo(repoDir(env)))?.mainRoot;
     const warnings: DecisionWarning[] = [];
-    const denied = new Set<number>();
+    const held = new Set<number>();
     if (input.epic) {
       const title = typeof input.epic.title === "string" ? input.epic.title.trim() : "";
-      for (const hit of matchText(rules, { repo, text: textOf(input.epic) })) {
-        warnings.push({ epic: true, title, ...hit });
+      for (const r of proposalReasons(textOf(input.epic), repo, rules)) {
+        warnings.push({ epic: true, title, found: r.name, ...r });
       }
     }
     input.tickets.forEach((t, index) => {
       const title = typeof t.title === "string" ? t.title.trim() : "";
-      for (const hit of matchText(rules, { repo, text: textOf(t) })) {
-        warnings.push({ index, title, ...hit });
-        if (hit.verdict === "deny") denied.add(index);
+      for (const r of proposalReasons(textOf(t), repo, rules)) {
+        warnings.push({ index, title, found: r.name, ...r });
+        held.add(index);
       }
     });
-    return warnings.length ? { warnings, denied } : undefined;
+    return warnings.length ? { warnings, held } : undefined;
   } catch (err) {
     const e = err instanceof RulesFileError ? err : undefined;
     return {
       warnings: [],
-      denied: new Set(),
+      held: new Set(),
       error: {
         file: e?.file ?? decisionsPath(env),
         ...(e?.ruleId ? { ruleId: e.ruleId } : {}),
