@@ -631,3 +631,85 @@ and falls back at 120; a 9-state checkout with long guards draws in 3 bands at
 `cut` lists every transition in chart order: `{ index, from, to, event, guard?,
 text, cut, marker?, style }`, `text` the full label, `cut` true when the drawing
 ends it in an ellipsis. `CHART_DRAW_LIMITS` holds the limits above.
+
+## The app chart as one HTML file
+
+A terminal shows one machine at a time. `tandem-mcp chart --html` writes the
+whole app chart as one HTML file: every region a titled frame, every machine
+in it drawn as boxes and arrows, each open or recent ticket numbered on what it
+adds, changes or removes, and the tickets listed under the drawing. The code
+is `apps/mcp-gateway/src/charthtml.ts`.
+
+```text
+tandem-mcp chart --html                 a new file in the system temp dir; prints its path
+tandem-mcp chart --html chart.html      that file
+tandem-mcp chart --html --open          and opens it (`open` on macOS, `xdg-open` elsewhere)
+tandem-mcp chart --code ABCD1234 --html another board
+```
+
+On success it prints the path and nothing else. A failed open is one line on
+stderr and still exits 0. A board that cannot be read exits 3, as `chart` does.
+It reads the `App chart` tab and the board's tasks once each, and writes only
+the file. The default file is new each time, named
+`tandem-chart-<CODE>-<random>.html`, readable by its owner only.
+
+### What the page shows
+
+| Part | What it shows |
+|---|---|
+| Header | The board's name and code, when the file was written, how many regions, machines, open tickets and collisions, and that the page is a snapshot that does not update. |
+| Key | One line of samples: built, planned, removed, start, final. |
+| Drawing | One SVG. Regions are frames packed into rows; machines are packed inside them, each with its title, and `not built yet` beside a machine only open tickets name. |
+| A state | A rounded box. The start state has a dot and an arrow in; a final state a double border. A state an open ticket adds is dashed in that ticket's state colour; a removed state is dim, dotted and struck through. |
+| A transition | A line with an arrowhead and its label (`event [guard]`). Built is solid grey; planned by an open ticket is dashed in that ticket's state colour; removed is dim, dotted, struck through and starts with `×`. A transition an open ticket changed says where it went before (`was → failed`). |
+| A ticket's number | A small square in the ticket's state colour (the pane's palette) on each state and after each label the ticket touches. One sequence for the page, in ref order, so a ticket has the same number everywhere. Clicking one jumps to its row. |
+| Collisions | First under the drawing: both tickets with their numbers, the machine, the from and the event, and the sentence `composeApp` gives. |
+| Tickets | A table: number, ref, state, title, and what it does to each machine it touches (an open ticket's one-line account and the problems it leaves; a finished ticket's marks on the machine as built). |
+
+The tickets are the board's: open ones (proposed, approved, executing) and the
+last 5 finished ones per machine, as `appView` keeps them.
+
+### Layout
+
+The columns are the terminal diagram's: states by the longest path from the
+start state, lines back left out of the count, each column ordered by
+barycentre sweeps. What differs from `chartdraw.ts`:
+
+- Every label is a node of its own in the gutter next to its source, and a
+  line that skips columns has a slot of its own in each column it crosses.
+  Nodes in one column never overlap, so a label can never sit on a box or on
+  another label: the space is reserved by the layout, not checked after.
+- A line back runs right to left through the same gutters, with its arrowhead
+  on the target's right side, instead of in a channel under the boxes.
+- Lines are smooth curves between columns, labels wrap at 30 characters (5
+  lines, then an ellipsis; the full label is the hover title), and there is no
+  band wrapping and no fallback to a list: a large machine is drawn whole and
+  the page scrolls.
+- A state nothing leads to (a removed one, say) sits one column before the
+  state it leads to, not in the first column.
+
+Text widths are reckoned for a monospace font at 0.62 of the font size per
+character, above what the usual monospace fonts take, so text fits its box.
+
+At a realistic size (6 regions, 20 machines, 144 states, 10 open tickets) the
+file is about 110 KB and renders in under 10 ms.
+
+### Safety
+
+The file has no script, no `on...` attribute, no external font, image or
+stylesheet, no `url(` and no `http` reference; the only links are `#t<n>`
+jumps to legend rows. Every name from the board (states, events, guards,
+titles, accounts, region and machine names, the board's name) is escaped as
+HTML text, and none is ever placed in a style, a URL or an id.
+
+### For callers
+
+```ts
+renderChartHtml(view: AppView, meta: { board: string; code: string; writtenAt: string }): string
+writeChartHtml(view: AppView, meta, file?: string): string   // the absolute path written
+openChartFile(file: string): Promise<string | undefined>     // a reason when it could not open
+```
+
+`renderChartHtml` is pure: the same view and meta give the same bytes, and
+`writtenAt` is printed as given. `writeChartHtml` writes to `file`, or to a new
+owner-only file in the system temp dir.

@@ -92,6 +92,8 @@ function printHelp() {
       `  tandem-mcp chart           Print the board's app chart: regions, then\n` +
       `                             machines. --code CODE picks the board, --check\n` +
       `                             exits 1 on a stored machine with an error.\n` +
+      `                             --html [FILE] writes it, with the open tickets\n` +
+      `                             drawn on it, as one HTML file (--open opens it).\n` +
       `  tandem-mcp pane          The board and your open decision questions,\n` +
       `                             live in this terminal. --once prints one\n` +
       `                             snapshot, --line one summary line.\n` +
