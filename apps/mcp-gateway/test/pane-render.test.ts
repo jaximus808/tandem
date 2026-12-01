@@ -13,7 +13,7 @@ import { ACTIVITY_CELL_MS, activityStrip, BAR_CELLS, barSegments, firstSentence,
 import { builtOf, paneRulesOf, type PaneState, type PaneTicket, type PaneTicketRow, type PaneWorkingRow } from "../src/pane/state.js";
 import { box, colorDepth, joinColumns, keyCaps, painter, rule, toneCode } from "../src/pane/theme.js";
 import { createFleetLog, fleetEventOfMessage, fleetNeedsTick, fleetOf, FLEET_SETTLE_MS } from "../src/pane/fleet.js";
-import { renderSplash, SPLASH_REVEAL_MS, splashConnecting, splashHoldMs, splashLineCount, splashRevealed, splashSize, splashWanted } from "../src/pane/splash.js";
+import { renderSplash, SHADED_ART, SPLASH_REVEAL_MS, splashConnecting, splashHoldMs, splashLineCount, splashRevealed, splashSize, splashWanted, titleArt } from "../src/pane/splash.js";
 import type { DecisionQuestion, RuleFire } from "../src/vcs.js";
 
 const NOW = "2026-11-29T12:00:00Z";
@@ -1001,6 +1001,91 @@ test("splash: the large art fits 80x24 and 140x40, the one-line wordmark fits 40
   assert.deepEqual(small.filter(Boolean).map((l) => l.trim()), ["○╱●  Tandem  3.2.0", "reading SHOPCODE at 127.0.0.1:7891"]);
   assert.ok(!at(80, 24).join("").includes("\x1b"), "no colour: no escapes, the art all the same");
   assert.match(at(80, 24, "truecolor").join(""), /\x1b\[1;38;2;224;122;84m[▄▟█]+/, "the agent's bead in the agent colour");
+});
+
+test("title art: with no colour it is the same characters as ever and no escapes; in colour it is shaded by cell, a background only under a whole cell and always reset", () => {
+  // The art before it was shaded, byte for byte: shading adds colour, and with no colour adds nothing.
+  const hero = [
+    "            ▄▄▄▄▄▄▖  ▄▄▄▄       ",
+    "       ▄▄█████████▌▄██████▙     ",
+    "    ▗▄█████▛▀▀▀▀▀▀ ████████▌    ",
+    "   ▄████▀▘         ▀██████▛ ▄   ",
+    "  ▟███▛           ▗▄▖▀▀▀▀ ▐██▙  ",
+    " ▟███▘           ▄██▌     ▝███▙ ",
+    "▐███▛           ▟██▛       ▜███▌",
+    "▟███▘         ▗███▘        ▝███▙",
+    "▜███▖        ▗███▘         ▗███▛",
+    "▐███▙       ▟██▛           ▟███▌",
+    " ▜███▖     ▐██▀           ▗███▛ ",
+    "  ▜▛▀▄▟████▙▖            ▟███▛  ",
+    "    ▟█▀   ▝▜█▙        ▗▄████▀   ",
+    "   ▐██      ██ ▄▄▄▄▄▟█████▀▘    ",
+    "    ▜█▄   ▗▟█▛▐████████▀▀       ",
+    "     ▀▜████▛▘ ▝▀▀▀▀▀            ",
+    "",
+    "████████╗  █████╗  ███╗   ██╗ ██████╗  ███████╗ ███╗   ███╗",
+    "╚══██╔══╝ ██╔══██╗ ████╗  ██║ ██╔══██╗ ██╔════╝ ████╗ ████║",
+    "   ██║    ███████║ ██╔██╗ ██║ ██║  ██║ █████╗   ██╔████╔██║",
+    "   ██║    ██╔══██║ ██║╚██╗██║ ██║  ██║ ██╔══╝   ██║╚██╔╝██║",
+    "   ██║    ██║  ██║ ██║ ╚████║ ██████╔╝ ███████╗ ██║ ╚═╝ ██║",
+    "   ╚═╝    ╚═╝  ╚═╝ ╚═╝  ╚═══╝ ╚═════╝  ╚══════╝ ╚═╝     ╚═╝",
+  ];
+  const lockup = [
+    "  ▄▄███▌▟██▙    ████████╗  █████╗  ███╗   ██╗ ██████╗  ███████╗ ███╗   ███╗",
+    "▗██▀▘   ▜██▛    ╚══██╔══╝ ██╔══██╗ ████╗  ██║ ██╔══██╗ ██╔════╝ ████╗ ████║",
+    "██▘   ▄█▀ ▝██      ██║    ███████║ ██╔██╗ ██║ ██║  ██║ █████╗   ██╔████╔██║",
+    "██▖ ▄█▀   ▗██      ██║    ██╔══██║ ██║╚██╗██║ ██║  ██║ ██╔══╝   ██║╚██╔╝██║",
+    " ▟▀▀▙   ▗▄██▘      ██║    ██║  ██║ ██║ ╚████║ ██████╔╝ ███████╗ ██║ ╚═╝ ██║",
+    " ▜▄▄▛▐███▀▀        ╚═╝    ╚═╝  ╚═╝ ╚═╝  ╚═══╝ ╚═════╝  ╚══════╝ ╚═╝     ╚═╝",
+  ];
+  for (const color of [undefined, false] as const) {
+    assert.deepEqual(titleArt("hero", { version: "3.2.0", ...(color === false ? { color } : {}) }).map((l) => l.text), hero);
+    assert.deepEqual(titleArt("lockup", { version: "3.2.0", ...(color === false ? { color } : {}) }).map((l) => l.text), lockup);
+  }
+  // The grids: a row of art, its ink and its two tone grids are the same length; an empty cell has no tone;
+  // a background only under a cell the art covers whole, and the ink differs from the plain art only there.
+  const tones = new Set("TtdOocwg");
+  for (const [name, art] of Object.entries(SHADED_ART)) {
+    assert.equal(art.ink.length, art.plain.length, name);
+    art.plain.forEach((row, i) => {
+      const [plain, ink, fg, bg] = [[...row], [...art.ink[i]], [...art.fg[i]], [...art.bg[i]]];
+      assert.deepEqual([ink.length, fg.length, bg.length, plain.length], [plain.length, plain.length, plain.length, [...art.plain[0]].length], `${name} row ${i}`);
+      plain.forEach((ch, j) => {
+        const at = `${name} ${i},${j}`;
+        assert.equal(fg[j] === ".", ch === " ", at);
+        assert.ok(fg[j] === "." || tones.has(fg[j]), at);
+        if (bg[j] === ".") assert.equal(ink[j], ch, at);
+        else {
+          assert.equal(ch, "█", `${at}: a background only under a whole cell`);
+          assert.ok(tones.has(bg[j]) && bg[j] !== "w" && bg[j] !== fg[j], `${at}: a second tone, and one with a 16-colour background`);
+          assert.match(ink[j], /[▀-▟]/u, at);
+        }
+      });
+    });
+  }
+  const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
+  for (const tier of ["hero", "lockup", "wordmark"] as const) {
+    const plain = titleArt(tier, { version: "3.2.0" });
+    for (const color of [true, "16", "256", "truecolor"] as const) {
+      titleArt(tier, { version: "3.2.0", color }).forEach((l, i) => {
+        const at = `${tier} ${color} row ${i}`;
+        const cells = [...strip(l.text)];
+        assert.equal(cells.length, [...plain[i].text].length, at);
+        cells.forEach((ch, j) => assert.ok(ch === [...plain[i].text][j] || [...plain[i].text][j] === "█", `${at}: only a whole cell changes its character`));
+        // Every run is one sequence then a reset, so a background never runs past its own cells or the line.
+        const codes = l.text.match(/\x1b\[[0-9;]*m/g) ?? [];
+        assert.equal(codes.length % 2, 0, at);
+        codes.forEach((c, k) => assert.equal(c === "\x1b[0m", k % 2 === 1, `${at}: ${JSON.stringify(c)}`));
+        assert.doesNotMatch(l.text, /\x1b\[[0-9;]*m *\x1b\[0m/, `${at}: an empty cell is never styled`);
+        if (color === true || color === "16") assert.doesNotMatch(l.text, /[34]8;[25];/, `${at}: 16 colours only`);
+        if (color === "256") assert.doesNotMatch(l.text, /[34]8;2;/, `${at}: no truecolor at 256`);
+      });
+    }
+  }
+  // The three steps of the teal, the ball's highlight and crescent, and the ring's grey are all on the large mark.
+  const large = titleArt("hero", { version: "3.2.0", color: "truecolor" }).map((l) => l.text).join("\n");
+  for (const rgb of ["120;214;200", "38;166;154", "13;110;102", "246;172;132", "224;122;84", "170;82;52", "231;231;234", "160;162;172"]) assert.ok(large.includes(`38;2;${rgb}`), rgb);
+  assert.match(large, /\x1b\[38;2;120;214;200;48;2;38;166;154m▔+\x1b\[0m/, "the wordmark's cap: a thin highlight over the face");
 });
 
 test("splash: drawn whole on the first frame, and it holds the screen for nothing once the first read is in", () => {

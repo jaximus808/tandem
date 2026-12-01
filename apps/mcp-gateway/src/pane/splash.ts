@@ -8,7 +8,7 @@
  *
  * Pure functions: index.ts owns the timer and the screen.
  */
-import { fit, painter, shade, visibleWidth, type Color, type Tone } from "./theme.js";
+import { fit, painter, toneCode, TONES, visibleWidth, type Color, type ColorDepth, type Tone } from "./theme.js";
 
 /** The whole reveal takes at most this long. 0: the art is drawn whole on the first frame, with no reveal. */
 export const SPLASH_REVEAL_MS = 0;
@@ -24,7 +24,8 @@ export const SPLASH_LARGE = { width: 80, height: 24 } as const;
 // samples a pixel, a pixel on from half covered. Heavier than the SVG so it
 // holds up over the wordmark: the orbit 9.5 units wide (the SVG's is 8), the
 // bar 7 (4.5); the beads sized and placed to whole pixel rows so the disc and
-// the ring come out even. No cell mixes two parts, so each takes one colour.
+// the ring come out even. No cell mixes two parts. These are the characters printed
+// with no colour; in colour the three grids under them say what each cell shows.
 const MARK = [
   "            ▄▄▄▄▄▄▖  ▄▄▄▄       ",
   "       ▄▄█████████▌▄██████▙     ",
@@ -43,24 +44,73 @@ const MARK = [
   "    ▜█▄   ▗▟█▛▐████████▀▀       ",
   "     ▀▜████▛▘ ▝▀▀▀▀▀            ",
 ];
-/** Which part each cell of MARK draws: `a` the agent's bead, `h` the human's, `m` the orbit and the bar, `.` nothing. */
-const MARK_PARTS = [
-  "............mmmmmmm..aaaa.......",
-  ".......mmmmmmmmmmmmaaaaaaaa.....",
-  "....mmmmmmmmmmmmmm.aaaaaaaaa....",
-  "...mmmmmmm.........aaaaaaaa.m...",
-  "..mmmmm...........mmmaaaa.mmmm..",
-  ".mmmmm...........mmmm.....mmmmm.",
-  "mmmmm...........mmmm.......mmmmm",
-  "mmmmm.........mmmmm........mmmmm",
-  "mmmmm........mmmmm.........mmmmm",
-  "mmmmm.......mmmm...........mmmmm",
-  ".mmmmm.....mmmm...........mmmmm.",
-  "..mmmhhhhhhhh............mmmmm..",
-  "....hhh...hhhh........mmmmmmm...",
-  "...hhh......hh.mmmmmmmmmmmmm....",
-  "....hhh...hhhhmmmmmmmmmmm.......",
-  ".....hhhhhhhh.mmmmmm............",
+/**
+ * The mark's shading, lit from the upper left, one letter a cell (ART_TONES):
+ * the orbit and the bar bevelled (a highlight on the edges that face the light,
+ * the logo's own teal on the edges that face away), the agent's bead a ball (a
+ * highlight up and left, a darker crescent down and right), the human's ring
+ * white with a grey shadow on its lower right and on the inner wall under its
+ * lit side.
+ *
+ * A cell has one foreground and one background. A cell the art only partly
+ * covers keeps the terminal's background, so it takes ONE tone: MARK_FG. A cell
+ * the art covers whole (`█` in MARK) can show two: MARK_INK is the character
+ * drawn in the MARK_FG tone, over the MARK_BG tone. `.` is no tone. Emitted by
+ * the rasteriser from the geometry and the light's direction, not painted by hand.
+ */
+const MARK_INK = [
+  "            ▄▄▄▄▄▄▖  ▄▄▄▄       ",
+  "       ▄▄▛▀▀▘████▗▌▄▗▄▄███▙     ",
+  "    ▗▄▛▘█▄▄▛▀▀▀▀▀▀ ██▀▀███▟▌    ",
+  "   ▄▛█▗▟▀▘         ▀▖███▄▟▛ ▄   ",
+  "  ▟▘█▄▛           ▗▄▖▀▀▀▀ ▐▀▘▙  ",
+  " ▟▘█▐▘           ▄▛▗▌     ▝▖██▙ ",
+  "▐▘██▛           ▟▘▄▛       ▜███▌",
+  "▟██▐▘         ▗▛▘▟▘        ▝▖██▙",
+  "▜██▝▖        ▗▛▗▟▘         ▗▌██▛",
+  "▐███▙       ▟▀▗▛           ▟██▗▌",
+  " ▜██▐▖     ▐▄▟▀           ▗▌█▗▛ ",
+  "  ▜▛▀▄▟▀▀▜█▙▖            ▟▀█▗▛  ",
+  "    ▟▌▀   ▝▜█▙        ▗▄▛▘█▟▀   ",
+  "   ▐█▌      █▌ ▄▄▄▄▄▟▀▀█▗▟▀▘    ",
+  "    ▜█▄   ▗▟▀▛▐▘███▗▄▄▟▀▀       ",
+  "     ▀▜▀▀▀▀▛▘ ▝▀▀▀▀▀            ",
+];
+const MARK_FG = [
+  "............TTTTTTt..oooo.......",
+  ".......TTTTTTttttddoOOOoooc.....",
+  "....TTTTtddddddddd.ooOOooocc....",
+  "...TTtdddd.........ocoooccc.T...",
+  "..TTtdd...........TTtcccc.TTTd..",
+  ".TTtdd...........TTdd.....TTttd.",
+  "TTttd...........TTdd.......Ttttd",
+  "Tttdd.........TTTdd........TTttd",
+  "Tttdd........TTddd.........TTttd",
+  "Ttttd.......TTdd...........Tttdd",
+  ".Tttdd.....Tddd...........TTtdd.",
+  "..tddwwwwwwww............TTtdd..",
+  "....wwg...wwwg........TTTTtdd...",
+  "...www......ww.TTTTTTTTtdddd....",
+  "....www...wwwgTTtttdddddd.......",
+  ".....wwwwwwgg.tddddd............",
+];
+const MARK_BG = [
+  "................................",
+  ".........tttt....t..ooo.........",
+  "......tt.tt..........oo...o.....",
+  "....t.tt............o...oo......",
+  "...t.t.....................tt...",
+  "..t.t.............tt.......t....",
+  ".t...............tt.............",
+  "...t...........ttt..........t...",
+  "...t..........ttt...........t...",
+  ".............tt...............t.",
+  "....t.......tt.............t.t..",
+  ".......ggg................t.t...",
+  ".....g..................tt.t....",
+  ".....g.......g.......tt.tt......",
+  "............g..t...tttt.........",
+  ".......gggg.....................",
 ];
 
 // The same mark six rows tall, to stand beside the wordmark. Too few pixels for
@@ -75,13 +125,30 @@ const MINI_MARK = [
   " ▟▀▀▙   ▗▄██▘",
   " ▜▄▄▛▐███▀▀  ",
 ];
-const MINI_MARK_PARTS = [
-  "..mmmmmmaaaa.",
-  "mmmmm...aaaa.",
-  "mmm...mmm.mmm",
-  "mmm.mmm...mmm",
-  ".hhhh...mmmmm",
-  ".hhhhmmmmmm..",
+/** The small mark's shading, as MARK_INK, MARK_FG and MARK_BG: the same light, the bar and the ring's upper half left flat (too thin for an edge). */
+const MINI_MARK_INK = [
+  "  ▄▄▛▀▀▌▟▄█▙ ",
+  "▗▛▗▀▘   ▜▄▄▛ ",
+  "▛▗▘   ▄█▀ ▝▛▗",
+  "▌▝▖ ▄█▀   ▗▌▐",
+  " ▟▀▀▙   ▗▄▛▗▘",
+  " ▜▄▄▛▐▀▀▀▀▀  ",
+];
+const MINI_MARK_FG = [
+  "..TTTTTtoOoo.",
+  "TTdtd...occc.",
+  "Tdd...ttt.TTd",
+  "Tdd.ttt...TTd",
+  ".wwww...TTTdd",
+  ".wwggTTTTtt..",
+];
+const MINI_MARK_BG = [
+  "....ttt..o...",
+  ".tt......oo..",
+  "tt.........tt",
+  "tt.........tt",
+  "..........tt.",
+  "......ttt....",
 ];
 
 /**
@@ -145,53 +212,79 @@ export function artTier(width: number, rows: number): ArtTier {
   return TIERS.find((t) => t === "line" || (ART_SIZE[t].width <= width && ART_SIZE[t].rows <= rows)) ?? "line";
 }
 
-/** A row of a mark: the orbit in the logo's teal, the agent's bead in the agent colour, the human's bright. */
-function markRow(row: string, parts: string, paint: (tone: Tone, text: string) => string): string {
-  const cells = [...row];
-  const kinds = [...parts];
-  let out = "";
-  let run = "";
-  let tone: Tone | undefined;
-  const flush = () => {
-    if (run) out += tone ? paint(tone, run) : run;
-    run = "";
+/** The tone each letter of a shading grid stands for: three steps of the teal, three of the agent's orange, the ring's white and its grey. */
+const ART_TONES: Record<string, Tone> = {
+  T: "brandLight",
+  t: "brand",
+  d: "brandDeep",
+  O: "brandAgentLight",
+  o: "brandAgent",
+  c: "brandAgentDeep",
+  w: "bright",
+  g: "brandHumanShade",
+};
+
+/** One piece of art: the characters with no colour, and its shading (the character, the foreground tone and the background tone of each cell). */
+export type Art = { plain: string[]; ink: string[]; fg: string[]; bg: string[] };
+
+const MARK_ART: Art = { plain: MARK, ink: MARK_INK, fg: MARK_FG, bg: MARK_BG };
+const MINI_ART: Art = { plain: MINI_MARK, ink: MINI_MARK_INK, fg: MINI_MARK_FG, bg: MINI_MARK_BG };
+
+/**
+ * The large wordmark's shading: the face in the teal, the box-line shadow in
+ * the logo's own teal, and a thin lighter cap (an eighth of a cell) along the
+ * top of every stroke, so a letter is lit from above and still one flat colour.
+ */
+const WORD_ART: Art = (() => {
+  const rows = WORDMARK_LARGE.map((l) => [...l]);
+  const map = (f: (ch: string, top: boolean) => string) => rows.map((row, i) => row.map((ch, j) => f(ch, ch === "█" && rows[i - 1]?.[j] !== "█")).join(""));
+  return {
+    plain: WORDMARK_LARGE,
+    ink: map((ch, top) => (top ? "▔" : ch)),
+    fg: map((ch, top) => (ch === " " ? "." : top ? "T" : ch === "█" ? "t" : "d")),
+    bg: map((_ch, top) => (top ? "t" : ".")),
   };
-  cells.forEach((ch, j) => {
-    // The orbit in the logo's teal, the agent's solid bead in the agent colour, the human's hollow bead bright.
-    const t: Tone | undefined = ch === " " ? undefined : kinds[j] === "a" ? "brandAgent" : kinds[j] === "h" ? "bright" : "brand";
-    if (t !== tone) {
-      flush();
-      tone = t;
-    }
-    run += ch;
-  });
-  flush();
-  return out;
+})();
+
+/** Every shaded piece of art, by name: what the tests hold the grids to. */
+export const SHADED_ART: Record<string, Art> = { mark: MARK_ART, mini: MINI_ART, word: WORD_ART };
+
+/** The SGR parameters that set a tone as the background at a depth; "" when the tone has no 16-colour background. */
+function backgroundCode(tone: Tone, depth: ColorDepth): string {
+  const t = TONES[tone];
+  if (depth === "truecolor") return `48;2;${t.rgb.join(";")}`;
+  if (depth === "256") return `48;5;${t.c256}`;
+  const m = /(?:^|;)([39]\d)$/.exec(t.c16);
+  return m ? String(Number(m[1]) + 10) : "";
 }
 
 /**
- * A row of the large wordmark: the blocks bright, shaded down the grey ramp
- * from the top row to the bottom (from 256 colours up), the box-line shadow
- * in the dim grey.
+ * Row `i` of a piece of art. With no colour, its plain characters and nothing
+ * else. In colour, each run of cells with the same foreground and background
+ * is one escape sequence and ends in a reset, so a background never runs past
+ * its own cells; an empty cell is a space with no colour at all.
  */
-function wordRow(i: number, color: Color | undefined): string {
-  const paint = painter(color);
-  const block = shade(i / (WORDMARK_LARGE.length - 1), color, "brand");
+function artRow(art: Art, i: number, color: Color | undefined): string {
+  const depth: ColorDepth | undefined = color === true ? "16" : color ? color : undefined;
+  if (!depth) return art.plain[i];
+  const ink = [...art.ink[i]];
   let out = "";
   let run = "";
-  let kind: "block" | "shadow" | "space" | undefined;
+  let style = "";
   const flush = () => {
-    if (run) out += kind === "block" ? block(run) : kind === "shadow" ? paint("brandDeep", run) : run;
+    if (run) out += style ? `\x1b[${style}m${run}\x1b[0m` : run;
     run = "";
   };
-  for (const ch of WORDMARK_LARGE[i]) {
-    const k = ch === " " ? "space" : ch === "█" ? "block" : "shadow";
-    if (k !== kind) {
+  ink.forEach((ch, j) => {
+    const fg = ART_TONES[art.fg[i][j]];
+    const bg = ART_TONES[art.bg[i][j]];
+    const st = fg ? [toneCode(fg, depth), bg ? backgroundCode(bg, depth) : ""].filter(Boolean).join(";") : "";
+    if (st !== style) {
       flush();
-      kind = k;
+      style = st;
     }
     run += ch;
-  }
+  });
   flush();
   return out;
 }
@@ -203,17 +296,17 @@ function wordRow(i: number, color: Color | undefined): string {
  */
 export function titleArt(tier: ArtTier, o: { color?: Color; version: string }): ArtLine[] {
   const paint = painter(o.color);
-  const words = (i: number) => wordRow(i, o.color);
+  const words = (i: number) => artRow(WORD_ART, i, o.color);
   switch (tier) {
     case "hero":
       return [
-        ...MARK.map((l, i) => ({ text: markRow(l, MARK_PARTS[i], paint), block: MARK_WIDTH })),
+        ...MARK.map((_, i) => ({ text: artRow(MARK_ART, i, o.color), block: MARK_WIDTH })),
         { text: "", block: 0 },
         ...WORDMARK_LARGE.map((_, i) => ({ text: words(i), block: LARGE_WIDTH })),
       ];
     case "lockup":
       return WORDMARK_LARGE.map((_, i) => ({
-        text: `${markRow(MINI_MARK[i], MINI_MARK_PARTS[i], paint)}${" ".repeat(LOCKUP_GAP)}${words(i)}`,
+        text: `${artRow(MINI_ART, i, o.color)}${" ".repeat(LOCKUP_GAP)}${words(i)}`,
         block: ART_SIZE.lockup.width,
       }));
     case "wordmark":

@@ -65,6 +65,12 @@ const BRAND: Rgb = [38, 166, 154];
 const BRAND_DEEP: Rgb = [13, 110, 102];
 // DESIGN.md's `agent` colour on a dark page: the solid bead of the mark is the agent.
 const BRAND_AGENT: Rgb = [224, 122, 84];
+// The art's shading, lit from the upper left: one step lighter than the face for an edge that
+// faces the light, one darker for an edge that faces away. Flat steps, placed by cell: no ramp.
+const BRAND_LIGHT: Rgb = [120, 214, 200];
+const BRAND_AGENT_LIGHT: Rgb = [246, 172, 132];
+const BRAND_AGENT_DEEP: Rgb = [170, 82, 52];
+const BRAND_HUMAN_SHADE: Rgb = [160, 162, 172];
 
 /**
  * Every tone by name. The first group are the pane's roles; the second keep the
@@ -85,6 +91,14 @@ export const TONES = {
   brandDeep: { c16: "36", c256: 23, rgb: BRAND_DEEP },
   /** The mark's solid bead: the agent. */
   brandAgent: { c16: "33", c256: 173, rgb: BRAND_AGENT, bold: true },
+  /** The art's highlight: the teal's edges that face the light, and the cap of the wordmark's letters. (Its shadow is brandDeep.) */
+  brandLight: { c16: "96", c256: 80, rgb: BRAND_LIGHT },
+  /** The solid bead's highlight, up and left. */
+  brandAgentLight: { c16: "93", c256: 216, rgb: BRAND_AGENT_LIGHT },
+  /** The solid bead's shadow: the crescent down and right. At 16 colours, the bead's own colour. */
+  brandAgentDeep: { c16: "33", c256: 130, rgb: BRAND_AGENT_DEEP },
+  /** The hollow bead's shadow: a light grey under the white ring. */
+  brandHumanShade: { c16: "37", c256: 248, rgb: BRAND_HUMAN_SHADE },
   /** What waits on the owner, and the focus: one accent. */
   accent: { c16: "33", c256: 179, rgb: AMBER },
   /** A key on the footer's bar. The only background the pane paints, behind the key's own letters. */
