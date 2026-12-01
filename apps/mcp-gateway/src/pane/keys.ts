@@ -116,6 +116,7 @@ import { fleetPicks, type FleetPick } from "./fleet.js";
 import type { WatchAgent } from "./watch.js";
 import { MOVE_NOTE_MAX, movesFor, type MoveOption, type MoveTarget } from "./move.js";
 import { REJECT_REASON_MAX, type RejectTarget } from "./reject.js";
+import { BOARD_NAME_MAX } from "./boards.js";
 import { POLICIES, typedToConfirm, type ApprovalPolicy, type SettingsRead, type SettingsView } from "./settings.js";
 import {
   approvalRows,
@@ -149,7 +150,7 @@ import type { PaneBoardList, PaneState, PaneTicketRow } from "./state.js";
  * whether to reject it with the reason just typed (`reject`), or asking
  * whether to retire or bring back the selected rule (`rule`).
  */
-export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "reject" | "rule" | "move" | "batch" | "compose" | "edit" | "policy";
+export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "reject" | "rule" | "move" | "batch" | "compose" | "edit" | "policy" | "board";
 
 /**
  * What a submitted prompt becomes. A new use of the prompt is a new kind here and a case in `submitPrompt`.
@@ -169,7 +170,9 @@ export type PromptPurpose =
   | { kind: "title"; epic?: TaskDraft["epic"] }
   | { kind: "body"; title: string; epic?: TaskDraft["epic"] }
   /** The approval policy's name, typed to confirm a move to `auto` or `peer`. */
-  | { kind: "policyName"; from: ApprovalPolicy; to: ApprovalPolicy };
+  | { kind: "policyName"; from: ApprovalPolicy; to: ApprovalPolicy }
+  /** A new board's name (`N` in the board list). */
+  | { kind: "boardName" };
 
 /** A one-line text prompt: printable keys type, backspace deletes, enter submits, escape cancels. */
 export type PanePrompt = { label: string; text: string; purpose: PromptPurpose };
@@ -177,7 +180,17 @@ export type PanePrompt = { label: string; text: string; purpose: PromptPurpose }
 /** The longest text the prompt takes; a reason to reject or a move's note may be longer. */
 export const PROMPT_MAX = 200;
 const promptMax = (p: PromptPurpose) =>
-  p.kind === "reason" || p.kind === "batchReason" ? REJECT_REASON_MAX : p.kind === "note" ? MOVE_NOTE_MAX : p.kind === "title" ? TASK_TITLE_MAX : p.kind === "body" ? TASK_BODY_MAX : PROMPT_MAX;
+  p.kind === "reason" || p.kind === "batchReason"
+    ? REJECT_REASON_MAX
+    : p.kind === "note"
+      ? MOVE_NOTE_MAX
+      : p.kind === "title"
+        ? TASK_TITLE_MAX
+        : p.kind === "body"
+          ? TASK_BODY_MAX
+          : p.kind === "boardName"
+            ? BOARD_NAME_MAX
+            : PROMPT_MAX;
 
 /** What `batch` mode asks: approve the picked tickets, or reject them with one reason. */
 export type PaneBatch = { verb: "approve" | "reject"; tickets: BatchTicket[]; reason?: string };
@@ -277,7 +290,12 @@ export type PaneUi = {
   settings?: SettingsView;
   /** What `policy` mode lists (no `to` yet: the four policies) or asks about (`to`: a `y` sends it). */
   policyChange?: { from: ApprovalPolicy; to?: ApprovalPolicy };
+  /** What `board` mode asks a `y` for, in the board list. */
+  boardChange?: BoardChange;
 };
+
+/** A change to a board from the board list that a `y` sends. */
+export type BoardChange = { kind: "create"; name: string };
 
 /** Something the screen must do, beyond drawing the new ui. */
 export type PaneIntent =
@@ -323,7 +341,9 @@ export type PaneIntent =
   /** Change the approval policy from `from` to `to` (the owner pressed P, a number, then y or typed its name). */
   | { type: "policy"; from: ApprovalPolicy; to: ApprovalPolicy }
   /** The name typed to confirm was not the policy's: nothing is sent, and the footer says so. */
-  | { type: "policyMismatch"; typed: string; to: ApprovalPolicy };
+  | { type: "policyMismatch"; typed: string; to: ApprovalPolicy }
+  /** Make a board with this name (the owner pressed N in the board list, typed it, Enter, then y). */
+  | { type: "createBoard"; name: string };
 
 /** A key as `node:readline`'s keypress event reports it. */
 export type PaneKey = { name?: string; sequence?: string; ctrl?: boolean; meta?: boolean; shift?: boolean };
@@ -1106,6 +1126,21 @@ function withoutBoards(ui: PaneUi): PaneUi {
   return rest;
 }
 
+/** `N` in the board list: the prompt for a new board's name. Only where the list was read (local mode). */
+const askNewBoard: Binding = (ui) => (ui.boards?.read?.ok ? { ui: openPrompt(ui, "New board name", { kind: "boardName" }) } : { ui });
+
+const endBoardChange = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", boardChange: undefined });
+
+/** `y` in `board` mode: the intent for what was asked about. The list stays open until the answer is in. */
+const confirmBoardChange: Binding = (ui) => {
+  const c = ui.boardChange;
+  if (!c) return { ui: endBoardChange(ui) };
+  return { ui: endBoardChange(ui), intent: { type: "createBoard", name: c.name } };
+};
+
+/** Any other key in `board` mode: nothing is sent. */
+const cancelBoardChange: Binding = (ui) => ({ ui: endBoardChange(ui) });
+
 /** Enter: switch to the selected board (the list closes); on the board already on screen, only close. */
 const switchToSelected: Binding = (ui) => {
   const row = selectedBoardListRow(ui);
@@ -1339,6 +1374,7 @@ export const BOARD_LIST_KEYS: Record<string, Binding> = {
   enter: switchToSelected,
   "/": filterBoards,
   a: toggleScope,
+  N: askNewBoard,
   escape: closeBoards,
   b: closeBoards,
   q: quit,
@@ -1361,7 +1397,8 @@ export function switchedUi(ui: PaneUi): PaneUi {
     ui.mode === "compose" ||
     ui.mode === "edit" ||
     ui.mode === "policy" ||
-    (ui.mode === "prompt" && (p === "reason" || p === "note" || p === "batchReason" || p === "title" || p === "body" || p === "policyName" || (p === "filter" && (ui.section === "board" || !!ui.boards || !!ui.docs))));
+    ui.mode === "board" ||
+    (ui.mode === "prompt" && (p === "reason" || p === "note" || p === "batchReason" || p === "title" || p === "body" || p === "policyName" || p === "boardName" || (p === "filter" && (ui.section === "board" || !!ui.boards || !!ui.docs))));
   // The rows of Waiting on you below the card, the Board and Working are the old board's: back to the top there.
   const local = ui.section === "rules" || ui.section === "recent";
   return {
@@ -1377,6 +1414,7 @@ export function switchedUi(ui: PaneUi): PaneUi {
     composing: undefined,
     noteEdit: undefined,
     policyChange: undefined,
+    boardChange: undefined,
     marked: [],
     approvals: [],
     working: [],
@@ -1451,6 +1489,9 @@ function submitPrompt(ui: PaneUi): KeyResult {
       const epic = p.purpose.epic;
       return { ui: openPrompt(toBrowse(ui), "Body", { kind: "body", title: text, ...(epic ? { epic } : {}) }) };
     }
+    case "boardName":
+      // Nothing is sent yet: the footer says what will be made and waits for y.
+      return { ui: { ...toBrowse(ui), mode: "board", boardChange: { kind: "create", name: text } } };
     case "policyName": {
       // The policy's name, exactly (case aside), or nothing is sent.
       const { from, to } = p.purpose;
@@ -1569,6 +1610,9 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
   edit: {
     y: confirmNoteEdit,
   },
+  board: {
+    y: confirmBoardChange,
+  },
   policy: {
     y: confirmPolicy,
     ...Object.fromEntries([1, 2, 3, 4].map((n) => [String(n), pickPolicy(n)])),
@@ -1590,6 +1634,7 @@ const FALLBACK: Partial<Record<PaneMode, Binding>> = {
   compose: cancelCompose,
   edit: cancelNoteEdit,
   policy: cancelPolicy,
+  board: cancelBoardChange,
 };
 
 /** "A" for a shifted letter key: looked up before the lowercase name, so `A` and `a` can differ. */

@@ -130,6 +130,7 @@ import { startWatch, type WatchData, type Watcher } from "./watch.js";
 import { spawn } from "node:child_process";
 import { describeNoteEdit, describeSavedNote, docsHint, editNote, keptSentence, loadDocList, loadDocTab, renderDocs, saveNoteFromPane, saveNoteQuestion, shellEditor, type NoteToEdit } from "./docs.js";
 import { composePromptLine, composeQuestion, createTaskFromPane, describeCreated } from "./compose.js";
+import { createBoardFromPane, createBoardQuestion, describeCreatedBoard, recordCreatedBoard, switchToCreated } from "./boards.js";
 import { describePolicyChange, loadSettings, policyConsequence, policyQuestion, policySentence, POLICIES, renderSettings, setPolicyFromPane, settingsHint } from "./settings.js";
 import {
   boardChanges,
@@ -276,6 +277,8 @@ export function paneHelp(): string {
     `b lists the boards on this server (local mode only): j/k move, / filters by\n` +
     `name or code, enter switches the pane to one, esc goes back. A switch lasts\n` +
     `for this run and writes nothing: the next start is on this folder's board.\n` +
+    `N there makes a board: its name, Enter, then y. The pane switches to it and\n` +
+    `records it as a board used from this folder. The same checks as A.\n` +
     `d lists the board's documents: j/k move, / filters by name, enter reads\n` +
     `one (j/k scroll, g top, G end), esc goes back. They are read only while open.\n` +
     `e in a tab opens the selected note (its line marked ›) in $VISUAL, $EDITOR\n` +
@@ -487,7 +490,7 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number, at?: n
 }
 
 /** What an owner call on its way is, in words. */
-const OWNER_CALL_WORD = { approve: "an approval", reject: "a rejection", move: "a move", batch: "a batch", create: "a new task", edit: "a note's save", policy: "a policy change" } as const;
+const OWNER_CALL_WORD = { approve: "an approval", reject: "a rejection", move: "a move", batch: "a batch", create: "a new task", edit: "a note's save", policy: "a policy change", board: "a board change" } as const;
 
 /** The browse hint. The answer keys are listed on the question card itself. On a narrow screen `q quit` goes first. */
 const KEY_HINT = "j/k move · tab section · i details · b boards · d docs · s settings · q quit";
@@ -618,6 +621,13 @@ function policyLines(ui: PaneUi, width: number, bold: (s: string) => string): st
     return [fit(`Approval policy now: ${c.from}. Change it to:`, width), ...list, fit(`${bold("1-4 pick one")}  · any other key cancels`, width)];
   }
   return [...wrap(oneLine(policyQuestion(c.from, c.to)), width).slice(0, 2), ...wrap(oneLine(policyConsequence(c.to)), width).slice(0, 4), fit(`${bold("y changes it")}  · any other key cancels`, width)];
+}
+
+/** The board footer: what `y` would do to which board, then the question. */
+function boardChangeLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
+  const c = ui.boardChange;
+  if (!c) return [fit("any key closes", width)];
+  return [...wrap(oneLine(createBoardQuestion(c.name)), width).slice(0, 4), fit(`${bold("y creates it")}  · any other key cancels`, width)];
 }
 
 /** The approve footer: what `y` would approve, then the question. */
@@ -825,6 +835,8 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     footer = noteEditLines(ui, width, bold);
   } else if (ui.mode === "policy") {
     footer = policyLines(ui, width, bold);
+  } else if (ui.mode === "board") {
+    footer = boardChangeLines(ui, width, bold);
   } else if (ui.mode === "move") {
     // A refused move offers the moves again: its refusal stays above the list.
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), ...moveLines(ui, width, bold)];
@@ -1391,7 +1403,7 @@ function runLive(opts: LiveOptions): Promise<number> {
      * Switch the pane to `code`: picked in the board list, or (`fromFolder`) a
      * board just recorded for this folder while the pane had none.
      */
-    const switchTo = (code: string, label: string | undefined, fromFolder = false) => {
+    const switchTo = (code: string, label: string | undefined, fromFolder = false, then?: { notice: string; after?: () => void }) => {
       const name = label || code;
       if (ownerCall || switching) {
         notice = ownerCall ? `Not switched: ${OWNER_CALL_WORD[ownerCall]} is on its way. Switch once it has landed.` : "A switch is already on its way.";
@@ -1423,7 +1435,8 @@ function runLive(opts: LiveOptions): Promise<number> {
         rereadTimer = planTimer = docTimer = undefined;
         docListReads++;
         settingsReads++;
-        notice = fromFolder ? `Opened ${board.canvas?.name || name}: a board was just made for this folder.` : `Switched to ${board.canvas?.name || name}, for this run.`;
+        notice = then?.notice ?? (fromFolder ? `Opened ${board.canvas?.name || name}: a board was just made for this folder.` : `Switched to ${board.canvas?.name || name}, for this run.`);
+        then?.after?.();
         // The new board's first read is history, as at start.
         fleetLog.reset();
         boardFlashes.reset();
@@ -1504,6 +1517,38 @@ function runLive(opts: LiveOptions): Promise<number> {
         }
         case "doc": {
           readDoc(intent.id);
+          return;
+        }
+        case "createBoard": {
+          if (switching) {
+            notice = "Not created: the pane is switching boards.";
+            return;
+          }
+          if (ownerCall) {
+            notice = busyNotice(ownerCall);
+            return;
+          }
+          ownerCall = "board";
+          notice = "Creating…";
+          void createBoardFromPane(intent.name, { check: answerRefusals, apiUrl: opts.apiUrl })
+            .then((out) => {
+              ownerCall = undefined;
+              notice = describeCreatedBoard(out);
+              const next = switchToCreated(out);
+              // Made: the pane goes to it as Enter on its row would, and it is recorded for this folder once it is on screen.
+              if (next)
+                switchTo(next.code, next.name, false, {
+                  notice: `${describeCreatedBoard(out)} The pane is on it now, and it is recorded as a board used from this folder.`,
+                  after: () => void recordCreatedBoard(next.code, next.name, opts.cwd, opts.env),
+                });
+            })
+            .catch(() => {
+              notice = "Not created: make it on the web page.";
+            })
+            .finally(() => {
+              ownerCall = undefined;
+              draw();
+            });
           return;
         }
         case "policyMismatch": {

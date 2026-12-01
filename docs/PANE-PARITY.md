@@ -39,12 +39,12 @@ websocket state instead, the REST read the pane can use is named too.
 | Webhooks: add, edit, rotate secret, delete, retry a delivery (WebhooksModal) | Wires the board to his own server | No | POST, PATCH, DELETE `/api/canvases/{code}/webhooks[/{id}]`, POST `.../{id}/rotate`, POST `.../deliveries/{id}/retry` |
 | Delete a board (SettingsPanel, MyCanvases) | Cleans up | No | DELETE `/api/canvases/{code}` |
 | List boards and open one, join by code (MyCanvases, CanvasLauncher) | Switches projects | Yes: `b`, Enter switches. Being built: this folder's board by itself (TDM-40 to TDM-42) | GET `/api/me/canvases` |
-| Create a board (CanvasLauncher) | Starts a project | No | POST `/api/canvases` |
+| Create a board (CanvasLauncher) | Starts a project | Yes: `N` in the board list, then the pane switches to it and records it for this folder | POST `/api/canvases` through the owner path, cookie only |
 | Rename a board (CanvasNameEditor) | Names it | No | PATCH `/api/canvases/{code}/name` |
 | Bell, log of agent changes, mute (NotificationBell) | Hears that something happened | Partly: bell and OSC 9 for a new question, a deny, a stalled claim, a new plan, a new proposed ticket outside a plan, a failed ticket; `--quiet` mutes. Activity strip in the header. No log of past alerts | Websocket `activity` |
 | Live GitHub status per link (TaskLinks) | Sees merged, open, checks failing | Partly: ticket in full lists the links, no status | GET `/api/canvas/github/status?url=` |
 
-Of 34 rows, 21 are in the pane, 5 partly, 1 is being built (TDM-44), and 7
+Of 34 rows, 22 are in the pane, 5 partly, 1 is being built (TDM-44), and 6
 have no pane equivalent today.
 
 Left out as browser only: landing and marketing pages, sign-in, account and

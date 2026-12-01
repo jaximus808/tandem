@@ -2884,9 +2884,11 @@ export const BOARD_LIST_NOTE = "Switching saves nothing: the pane starts on this
 /** The browse hint under the board list. */
 export function boardListHint(view: BoardListView, width = Infinity): string {
   const scope = view.folderCodes?.length ? [folderScoped(view) ? "a all boards" : "a this folder only"] : [];
-  const parts = view.read?.ok ? ["j/k move", "enter switch", clean(view.filter) ? "/ edit filter" : "/ filter", ...scope, "esc back", "q quit"] : ["esc back", "q quit"];
-  const hint = parts.join(" · ");
-  return visibleWidth(hint) > width ? parts.filter((p) => p !== "q quit").join(" · ") : hint;
+  const parts = view.read?.ok ? ["j/k move", "enter switch", clean(view.filter) ? "/ edit filter" : "/ filter", ...scope, "N new", "esc back", "q quit"] : ["esc back", "q quit"];
+  let hint = parts.join(" · ");
+  // On a narrow screen `q quit` goes first, then the board keys.
+  for (const drop of ["q quit", "N new"]) if (visibleWidth(hint) > width) hint = parts.filter((p) => p !== drop && (drop === "q quit" || p !== "q quit")).join(" · ");
+  return hint;
 }
 
 export type BoardListOptions = {

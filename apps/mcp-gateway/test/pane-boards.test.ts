@@ -18,10 +18,12 @@ import { alertsFor } from "../src/pane/alert.js";
 import { Gateway } from "../src/gateway.js";
 import { renderFrame, runPane } from "../src/pane/index.js";
 import { BOARD_LIST_KEYS, initialUi, reduceKey, startInBoardList, switchedUi, withBoardList, withState, type PaneKey, type PaneUi } from "../src/pane/keys.js";
-import { renderPane } from "../src/pane/render.js";
+import { renderPane, visibleWidth } from "../src/pane/render.js";
 import { createPaneFeed, paneSocketUrl, type PaneSocket, type PaneTimers } from "../src/pane/live.js";
 import { connectForSwitch, loadBoardList, mergePaneState, resolvePaneStart, type PaneBoard, type PaneBoardList, type PaneLocal, type PaneStart, type PaneState } from "../src/pane/state.js";
 import type { DecisionQuestion } from "../src/vcs.js";
+import { createBoardFromPane, describeCreatedBoard, recordCreatedBoard, switchToCreated } from "../src/pane/boards.js";
+import { boardsForFolder } from "../src/folders.js";
 
 const COOKIE = "sess-boards-0123456789";
 
@@ -433,4 +435,66 @@ test("--once with no code and one board used from this folder prints that board,
   const first = out.split("\n")[0];
   assert.equal(first, "Tandem  Board AAAA1111 · AAAA1111  this folder");
   assert.doesNotMatch(out, /no canvas for this folder/);
+});
+
+test("N in the list makes a board as the owner: POST /api/canvases with the name and the cookie, then the switch to the code it returns", async () => {
+  const srv = await fakeServer((s) => {
+    if (s.method === "POST" && s.path === "/api/canvases") return json({ id: "c-9", code: "NEWB0001", name: JSON.parse(s.body).name }, 201);
+    return localRoutes()(s);
+  });
+  try {
+    const out = await createBoardFromPane("  Kitchen\x07 remodel ", { check: () => [], apiUrl: srv.apiUrl });
+    assert.deepEqual([out.created, out.code, out.name], [true, "NEWB0001", "Kitchen remodel"]);
+    assert.deepEqual(srv.paths(), ["GET /api/config", "GET /", "POST /api/canvases"]);
+    const post = srv.seen.at(-1)!;
+    assert.deepEqual(JSON.parse(post.body), { name: "Kitchen remodel" });
+    assert.equal(post.headers.cookie, `tandem_session=${COOKIE}`, "the cookie makes it the owner's");
+    assert.equal(post.headers.authorization, undefined, "no canvas token");
+    assert.equal(post.headers["x-tandem-agent"], undefined);
+    // The pane goes to it the way Enter on its row does.
+    assert.deepEqual(switchToCreated(out), { type: "switch", code: "NEWB0001", name: "Kitchen remodel" });
+    assert.equal(describeCreatedBoard(out), "Created Kitchen remodel (NEWB0001).");
+
+    // The terminal check refuses: no request at all, and nothing to switch to.
+    srv.seen.length = 0;
+    const refused = await createBoardFromPane("x", { check: () => ["this process runs inside a Claude Code session"], apiUrl: srv.apiUrl });
+    assert.equal(refused.created, false);
+    assert.equal(srv.seen.length, 0);
+    assert.equal(switchToCreated(refused), undefined);
+    assert.match(describeCreatedBoard(refused), /^Not created: this process runs inside a Claude Code session\.$/);
+  } finally {
+    await srv.close();
+  }
+
+  // Recorded for this folder, as a board an agent makes is.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pane-boards-new-"));
+  const env = { TANDEM_DATA_DIR: path.join(root, "data") };
+  await recordCreatedBoard("NEWB0001", "Kitchen remodel", root, env);
+  assert.deepEqual(boardsForFolder(root, env).map((b) => [b.code, b.name]), [["NEWB0001", "Kitchen remodel"]]);
+});
+
+test("N asks for a name, Enter shows what will be made, y sends it and any other key does not; the list stays open", () => {
+  const state = mergePaneState(local, board("GARD1234", "Garden planner"));
+  const read: PaneBoardList = { ok: true, boards: [{ code: "GARD1234", name: "Garden planner" }] };
+  const open = withBoardList(reduceKey(withState(initialUi(), state), k("b")).ui, read, { current: "GARD1234" });
+  const naming = reduceKey(open, { name: "n", sequence: "N", shift: true }).ui;
+  assert.equal(naming.mode, "prompt");
+  const typed = press(naming, ..."Kitchen".split("").map((c) => k(c)));
+  const asking = reduceKey(typed, k("return")).ui;
+  assert.equal(asking.mode, "board");
+  for (const width of [80, 140]) {
+    const lines = renderFrame(state, asking, { width, height: 24, color: false, frames: true });
+    for (const l of lines) assert.ok(visibleWidth(l) <= width, l);
+    assert.match(lines.join(" "), /Create a board named "Kitchen"\? It starts empty/);
+    assert.match(lines.join("\n"), /y creates it/);
+    assert.match(lines.join("\n"), /Garden planner/, "the list stays drawn behind the question");
+  }
+  assert.deepEqual(reduceKey(asking, k("y")).intent, { type: "createBoard", name: "Kitchen" });
+  const no = reduceKey(asking, k("n"));
+  assert.equal(no.intent, undefined);
+  assert.equal(no.ui.mode, "browse");
+  assert.ok(no.ui.boards, "the list stays open");
+  // Esc in the prompt sends nothing; an empty name submits nothing.
+  assert.equal(reduceKey(naming, k("escape")).ui.mode, "browse");
+  assert.equal(reduceKey(naming, k("return")).ui.mode, "prompt");
 });

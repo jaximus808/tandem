@@ -9,8 +9,8 @@ It is a viewer. It never starts the Tandem server: start that with
 `tandem-mcp up`. The only things it writes are your answers to decision
 questions (as rules), the undo of the last one, a rule you retire or bring back
 from Your rules, and, in local mode, an approval, a rejection or a move of a
-ticket, a task you add, a document's note you edit, or the board's approval
-policy, once you confirm it.
+ticket, a task you add, a document's note you edit, the board's approval
+policy, or a board you make, once you confirm it.
 Watching an agent's session (`w`, below) writes nothing either, nor does
 reading the board's documents (`d`, below) or its settings (`s`, below).
 Listing and filtering your rules writes nothing, and so does the Board: reading
@@ -390,6 +390,13 @@ Policy (after `P` in the settings):
 | `y` | Once strict or epic is picked: changes it. On the list it cancels. |
 | Any other key | Cancels. Nothing is changed. |
 
+Board (in the board list, after `N` and a name):
+
+| Key | What it does |
+|---|---|
+| `y` | Makes the board, then switches to it. |
+| Any other key | Cancels. Nothing is sent, and the list stays open. |
+
 To move to auto or peer you type the policy's name in the prompt and press
 Enter (any case). Any other text sends nothing and the footer says what you
 typed; Esc cancels.
@@ -436,7 +443,7 @@ find them. The last line says a switch saves nothing.
 
   Switching saves nothing: the pane starts on this folder's
   board (or --code) next time.
-j/k move · enter switch · / filter · esc back · q quit
+j/k move · enter switch · / filter · N new · esc back · q quit
 ```
 
 The list is the one the web dashboard reads, and it is read the same way as
@@ -464,6 +471,7 @@ The list's keys are the only ones while it is open:
 | `/` | Filter by name or code as you type (prompt mode, as for the other filters: Enter keeps it, Esc clears it). |
 | `a` | This folder's boards only, or every board. Only when boards are recorded for this folder. |
 | Enter | Switch to the selected board; the list closes. On the board already on screen: just close the list. |
+| `N` (capital) | Make a board: its name (prompt mode, 100 characters), Enter, then `y` (board mode). Only when the list was read. |
 | Esc, `b` | Close the list. Everything under it is as it was. |
 | `q` | Quit. |
 | Anything else | Nothing. No answer, approve or reject key acts while the list is open. |
@@ -488,6 +496,33 @@ The pane does not switch while an approval or rejection is on its way, and does
 not approve or reject while a switch is. Nothing is written: `.mcp.json` is not
 touched, and the next time the pane starts it opens this folder's board (or the
 one `--code` names) again. `--once` and `--line` always read that board.
+
+### Making a board
+
+`N` in the list asks for the new board's name. Enter says what will be made,
+over the list:
+
+```text
+Create a board named "Tax return 2027"? It starts empty, on the epic approval
+policy, and is yours. The pane switches to it and records it as a board used
+from this folder.
+y creates it  · any other key cancels
+```
+
+`y` sends it; any other key sends nothing and the list stays as it was. It is
+sent as the owner, in this order: the terminal check (inside a Claude Code
+session it refuses and sends nothing); a fresh `/api/config` that must say
+`local: true`; `GET /`, the dashboard page, for the owner cookie; then `POST
+/api/canvases` with `{"name": "..."}` and that cookie alone (no canvas token,
+no agent marker), as the web's board launcher sends it. The cookie is what
+makes the board yours. A refusal is the footer line and the list stays open.
+
+Once the server answers with the new board's code, the pane switches to it the
+way Enter on its row does, and then records it in `folders.json` against this
+folder, as the gateway does for a board an agent makes with `canvas_create`.
+So the next start opens it as this folder's board (with others recorded here
+too, in this folder's list). This is the one thing the board list writes to
+disk.
 
 ## Documents
 
@@ -1775,7 +1810,7 @@ reads the board (a few local HTTP calls).
 ## Limits
 
 - **The terminal check is an honesty rail, not a guarantee.** Answering, undo,
-  retiring or bringing back a rule, approving, rejecting and moving a ticket, adding a task, editing a note and changing the approval policy work only when stdin is a terminal and the process is not
+  retiring or bringing back a rule, approving, rejecting and moving a ticket, adding a task, editing a note, changing the approval policy and making a board work only when stdin is a terminal and the process is not
   inside a Claude Code session (`CLAUDECODE` or `CLAUDE_CODE_CHILD_SESSION`
   set). A process running as you can open its own terminal pane, type into one
   (`tmux send-keys`), or edit the rules file directly.
@@ -1819,6 +1854,6 @@ reads the board (a few local HTTP calls).
   bell, the notification, both `--open` paths (tmux and Ghostty), the
   session-start hook in Claude Code and Codex, approving, rejecting, moving, adding a task and editing a note in a real editor against a real
   server, the Board and its ticket view against a real board, the plan view
-  against a real board, the board list and switching against a real server, the documents, the settings and a policy change against a real board, the Fleet against a real fleet, watching an agent's session against a real server, and the live updates (the folder watch and the websocket against a
+  against a real board, the board list, switching and making a board against a real server, the documents, the settings and a policy change against a real board, the Fleet against a real fleet, watching an agent's session against a real server, and the live updates (the folder watch and the websocket against a
   real server) have been tested only by scripts and unit tests with fakes.
   Nobody has run them at a real terminal yet.
