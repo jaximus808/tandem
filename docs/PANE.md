@@ -9,7 +9,7 @@ It is a viewer. It never starts the Tandem server: start that with
 `tandem-mcp up`. The only things it writes are your answers to decision
 questions (as rules), the undo of the last one, a rule you retire or bring back
 from Your rules, and, in local mode, an approval, a rejection or a move of a
-ticket, or a task you add, once you confirm it.
+ticket, a task you add, or a document's note you edit, once you confirm it.
 Watching an agent's session (`w`, below) writes nothing either, nor does
 reading the board's documents (`d`, below).
 Listing and filtering your rules writes nothing, and so does the Board: reading
@@ -359,14 +359,22 @@ Documents (after `d`). These are the only keys while they are open:
 
 | Key | What it does |
 |---|---|
-| `j` / `k`, down / up | In the list: move over the tabs. In a tab: scroll a line. |
+| `j` / `k`, down / up | In the list: move over the tabs. In a tab: scroll a line; past the end, select the next note. |
 | `/` | In the list: filter by name as you type (prompt mode: Enter keeps it, Esc clears it). |
 | Enter | In the list: read the selected tab. |
-| `g`, Home / `G` (capital), End | In a tab: to its top / to its end. |
+| `g`, Home / `G` (capital), End | In a tab: to its top / to its end (the last note selected). |
+| `e` | In a tab: edit the selected note in your own editor (Editing a note, below). |
 | Esc | In a tab: back to the list, on the same tab. In the list: close it. |
 | `d` | Close the documents, from the list or a tab. |
 | `q` | Quit. |
 | Anything else | Nothing. No answer, approve, reject or move key acts while they are open. |
+
+Edit (a note came back changed from your editor):
+
+| Key | What it does |
+|---|---|
+| `y` | Saves it, unless it changed on the server since you opened it. |
+| Any other key | Sends nothing. The footer says where your text is kept. |
 
 Rule (after `x` in Your rules):
 
@@ -512,6 +520,58 @@ keeps the last good one on screen. Nothing is read once it is closed, and the
 board read does not change. A note's text is untrusted: escape sequences and
 control characters are taken out before it reaches the terminal. It is held in
 memory only while open.
+
+### Editing a note
+
+In a tab one note is selected: the one the top line of the view is in, its
+line marked `›` in the accent. Past the end of the tab `j` selects the next
+note, so a short last note can be chosen, and `G` selects the last one. `e`
+opens the selected note's markdown in your own editor: `$VISUAL`, else
+`$EDITOR`, else `vi`. It is run as git runs it (`/bin/sh -c '<editor> "$1"'`),
+so an editor with its own arguments (`code --wait`) works.
+
+The note is written to a temp file only you can read: a new folder in the
+system temp dir (mode 700) with the file in it (mode 600), named after the tab
+and the note (`thesis-note-2.md`). The pane then gives the terminal to the
+editor: its own timers stop, it stops reading keys, raw mode is off and the
+main screen is back. While the editor runs nothing is drawn or rung; the
+board's feed keeps reading underneath, and a Ctrl-C there stops the editor,
+not the pane. When the editor exits the pane takes the terminal back as it was
+and draws the whole screen at its size now, so a resize while away is picked
+up. This happens on every path: a clean exit, a non-zero exit, an editor that
+is not there, one stopped by Ctrl-C.
+
+What the pane does with what comes back:
+
+| The editor | The pane |
+|---|---|
+| Exits 0, the text unchanged | Removes the temp file. `No change to note 2 of 3 in "Thesis": nothing sent.` |
+| Exits 0, the text changed | Asks, with how many lines went out and came in (below). |
+| Exits non-zero, is not found (`set $VISUAL or $EDITOR`), or is stopped by a signal | Sends nothing. With the text unchanged the file goes; changed, it is kept and the footer names it. |
+
+The newline an editor puts at the end of a file is not a change.
+
+```text
+Save note 2 of 2 in "Thesis"? 1 line out, 2 lines in. It is checked against the
+server first: if the note changed there since you opened it, nothing is sent.
+y saves  · any other key keeps your text in its file
+```
+
+`y` saves it; any other key sends nothing and the footer says `Not saved. Your
+text is kept in <path>. The pane does not remove it; your system's temp cleanup
+does.`
+
+Saving takes approve's steps, in this order: the terminal check (inside a
+Claude Code session `e` says it is off here and opens no editor); a fresh
+`/api/config` that must say `local: true`; the canvas token; one read of the
+tab's notes (`GET /api/canvas/documents/<id>/notes`), and when the note is gone,
+or its text is no longer the text you opened, nothing is sent: `Not saved: the
+note changed on the server since you opened it, so it was not overwritten.`,
+with the temp file's path; the board page for the owner cookie; then `PATCH
+/api/canvas/notes/<id>` with `{"body": "..."}`, the canvas token and the
+cookie, without the agent marker. A step that refuses makes no later request,
+and every refusal names the temp file. The file is removed once the server
+says it is saved, and only then; the tab is read again.
 
 ## Board
 
@@ -1567,7 +1627,7 @@ reads the board (a few local HTTP calls).
 ## Limits
 
 - **The terminal check is an honesty rail, not a guarantee.** Answering, undo,
-  retiring or bringing back a rule, approving, rejecting and moving a ticket, and adding a task work only when stdin is a terminal and the process is not
+  retiring or bringing back a rule, approving, rejecting and moving a ticket, adding a task and editing a note work only when stdin is a terminal and the process is not
   inside a Claude Code session (`CLAUDECODE` or `CLAUDE_CODE_CHILD_SESSION`
   set). A process running as you can open its own terminal pane, type into one
   (`tmux send-keys`), or edit the rules file directly.
@@ -1609,7 +1669,7 @@ reads the board (a few local HTTP calls).
   page.
 - **Tested by script only.** As of this writing the live screen, the keys, the
   bell, the notification, both `--open` paths (tmux and Ghostty), the
-  session-start hook in Claude Code and Codex, approving, rejecting, moving and adding a task against a real
+  session-start hook in Claude Code and Codex, approving, rejecting, moving, adding a task and editing a note in a real editor against a real
   server, the Board and its ticket view against a real board, the plan view
   against a real board, the board list and switching against a real server, the documents against a real board, the Fleet against a real fleet, watching an agent's session against a real server, and the live updates (the folder watch and the websocket against a
   real server) have been tested only by scripts and unit tests with fakes.

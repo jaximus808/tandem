@@ -122,8 +122,10 @@ export type PaneLayout = {
   wakeInMs?: number;
   /** With a session open over the Fleet: the largest scroll that still moves its view. */
   watchScrollMax?: number;
-  /** With a document tab open (`d`): the largest scroll that still shows its last line. */
+  /** With a document tab open (`d`): the largest scroll that still means something (docs.ts noteSelection). */
   docScrollMax?: number;
+  /** With a document tab open: the selected note, the one `e` edits. */
+  docNoteId?: string;
 };
 
 // ── width and color ─────────────────────────────────────────────────────────

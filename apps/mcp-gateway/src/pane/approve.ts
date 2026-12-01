@@ -28,6 +28,9 @@
  * call when any is no longer proposed (`approveBatchFromPane`). Rejecting
  * several is reject.ts `rejectBatchFromPane`, the same way.
  *
+ * `ownerPatch` and `ownerDelete` take the same steps and end in a PATCH or a
+ * DELETE (a note saved from the pane, docs.ts `saveNoteFromPane`).
+ *
  * Reject (pane/reject.ts) takes the same steps through `ownerPost`. The board
  * list (state.ts `loadBoardList`) reads through `ownerGet`: the config and
  * cookie steps alone, for one GET.
@@ -138,6 +141,14 @@ async function pageCookie(base: string, page: string, timeoutMs: number): Promis
   }
 }
 
+/** What every owner write takes beyond ApproveOptions. */
+export type OwnerWriteOptions = ApproveOptions & {
+  /** Where to go instead, in the refusals: "approve it on the web page". */
+  onTheWeb: string;
+  /** After the token, before the cookie: a reason not to go on, or nothing. */
+  before?: (base: string, token: string, timeoutMs: number) => Promise<string | undefined>;
+};
+
 /**
  * The owner steps approve and reject share, in order: the terminal check, a
  * fresh `/api/config` that must say `local: true`, the canvas token, `before`
@@ -146,16 +157,22 @@ async function pageCookie(base: string, page: string, timeoutMs: number): Promis
  * agent header. A step that refuses makes no later request. Never throws. The
  * cookie lives in a local variable for this one call and is dropped after it.
  */
-export async function ownerPost(
-  path: string,
-  body: unknown,
-  opts: ApproveOptions & {
-    /** Where to go instead, in the refusals: "approve it on the web page". */
-    onTheWeb: string;
-    /** After the token, before the cookie: a reason not to go on, or nothing. */
-    before?: (base: string, token: string, timeoutMs: number) => Promise<string | undefined>;
-  }
-): Promise<OwnerCall> {
+export function ownerPost(path: string, body: unknown, opts: OwnerWriteOptions): Promise<OwnerCall> {
+  return ownerSend("POST", path, body, opts);
+}
+
+/** `ownerPost`'s steps, ending in `PATCH {path}` (a note's body, a board's name). */
+export function ownerPatch(path: string, body: unknown, opts: OwnerWriteOptions): Promise<OwnerCall> {
+  return ownerSend("PATCH", path, body, opts);
+}
+
+/** `ownerPost`'s steps, ending in `DELETE {path}`, with no body. */
+export function ownerDelete(path: string, opts: OwnerWriteOptions): Promise<OwnerCall> {
+  return ownerSend("DELETE", path, undefined, opts);
+}
+
+/** The owner steps, ending in one request of `method`. The one place an owner write is sent from. */
+async function ownerSend(method: "POST" | "PATCH" | "DELETE", path: string, body: unknown, opts: OwnerWriteOptions): Promise<OwnerCall> {
   const refuse = (refused: string): OwnerCall => ({ ok: false, refused });
   const why = opts.check();
   if (why.length) return refuse(why.join(", and "));
@@ -186,7 +203,7 @@ export async function ownerPost(
     const headers: Record<string, string> = { Accept: "application/json", Authorization: `Bearer ${token}`, Cookie: `${OWNER_COOKIE}=${cookie}` };
     if (body !== undefined) headers["Content-Type"] = "application/json";
     // No X-Tandem-Agent: the server would take the caller for that agent, not the owner.
-    const res = await request(`${base}${path}`, { method: "POST", headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) }, timeoutMs);
+    const res = await request(`${base}${path}`, { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) }, timeoutMs);
     return { ok: true, res };
   } catch {
     // A timeout is client-side: the call may still have landed. The reload shows which.

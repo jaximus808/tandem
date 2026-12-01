@@ -97,6 +97,7 @@ import {
   startInBoardList,
   switchedUi,
   withBoardList,
+  askSaveNote,
   withDocList,
   withDocTab,
   withState,
@@ -125,7 +126,8 @@ import { createFleetLog, fleetEventOfMessage, FLEET_FRAME_MS, FLEET_SETTLE_MS, t
 import { renderSplash, splashConnecting, splashHoldMs, splashLineCount, splashWanted } from "./splash.js";
 import { runPaneOpen, selfCommand, spawnExec } from "./open.js";
 import { startWatch, type WatchData, type Watcher } from "./watch.js";
-import { docsHint, loadDocList, loadDocTab, renderDocs } from "./docs.js";
+import { spawn } from "node:child_process";
+import { describeNoteEdit, describeSavedNote, docsHint, editNote, keptSentence, loadDocList, loadDocTab, renderDocs, saveNoteFromPane, saveNoteQuestion, shellEditor, type NoteToEdit } from "./docs.js";
 import { composePromptLine, composeQuestion, createTaskFromPane, describeCreated } from "./compose.js";
 import {
   boardChanges,
@@ -274,6 +276,8 @@ export function paneHelp(): string {
     `for this run and writes nothing: the next start is on this folder's board.\n` +
     `d lists the board's documents: j/k move, / filters by name, enter reads\n` +
     `one (j/k scroll, g top, G end), esc goes back. They are read only while open.\n` +
+    `e in a tab opens the selected note (its line marked ›) in $VISUAL, $EDITOR\n` +
+    `or vi; a changed note is saved after a y, unless it changed on the server.\n` +
     `Board lists your own todos first (tasks for you, not the agents), then every\n` +
     `epic and its tickets; finished epics fold to one line.\n` +
     `i on a ticket opens it in full (j/k scroll it, esc goes back to the list);\n` +
@@ -475,7 +479,7 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number, at?: n
 }
 
 /** What an owner call on its way is, in words. */
-const OWNER_CALL_WORD = { approve: "an approval", reject: "a rejection", move: "a move", batch: "a batch", create: "a new task" } as const;
+const OWNER_CALL_WORD = { approve: "an approval", reject: "a rejection", move: "a move", batch: "a batch", create: "a new task", edit: "a note's save" } as const;
 
 /** The browse hint. The answer keys are listed on the question card itself. On a narrow screen `q quit` goes first. */
 const KEY_HINT = "j/k move · tab section · i details · b boards · d docs · q quit";
@@ -584,6 +588,12 @@ function composeLines(ui: PaneUi, width: number, bold: (s: string) => string): s
   const cap = (lines: string[], n: number) => (lines.length > n ? [...lines.slice(0, n - 1), fit(`${lines[n - 1]} …`, width)] : lines);
   const [question, body, meaning] = composeQuestion(ui.composing);
   return [...cap(wrap(oneLine(question), width), 2), ...cap(wrap(oneLine(body), width), 3), ...cap(wrap(oneLine(meaning), width), 3), keys];
+}
+
+/** The edit footer: which note, how many lines, that it is checked first, then the question. */
+function noteEditLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
+  const asked = ui.noteEdit ? wrap(oneLine(saveNoteQuestion(ui.noteEdit)), width).slice(0, 4) : [];
+  return [...asked, fit(`${bold("y saves")}  · any other key keeps your text in its file`, width)];
 }
 
 /** The approve footer: what `y` would approve, then the question. */
@@ -785,6 +795,8 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     footer = batchLines(ui, width, height, bold);
   } else if (ui.mode === "compose") {
     footer = composeLines(ui, width, bold);
+  } else if (ui.mode === "edit") {
+    footer = noteEditLines(ui, width, bold);
   } else if (ui.mode === "move") {
     // A refused move offers the moves again: its refusal stays above the list.
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), ...moveLines(ui, width, bold)];
@@ -884,6 +896,63 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
 
 // ── the live screen ─────────────────────────────────────────────────────────
 
+/** What `terminalHandover` works on: the pane's stdin and stdout, its key handler and its own timers. */
+export type HandoverIo = {
+  stdin: {
+    isTTY?: boolean;
+    setRawMode(on: boolean): unknown;
+    pause(): unknown;
+    resume(): unknown;
+    on(event: "keypress", fn: (str: string | undefined, key: PaneKey | undefined) => void): unknown;
+    off(event: "keypress", fn: (str: string | undefined, key: PaneKey | undefined) => void): unknown;
+  };
+  write: (text: string) => void;
+  onKey: (str: string | undefined, key: PaneKey | undefined) => void;
+  /** Stop the screen's own timers (frames, re-reads, the splash). */
+  stopTimers: () => void;
+  /** The pane quit while the editor ran: resuming must not take the terminal back. */
+  ended: () => boolean;
+  /** Draw the whole screen again, at the terminal's size now. */
+  redraw: () => void;
+};
+
+/**
+ * Handing the terminal to another program and taking it back, in one place.
+ * `suspend`: the screen's timers stop, the key reader lets go (listener off,
+ * stdin paused, so the program reads the keys), raw mode off, then the main
+ * screen with the cursor shown and autowrap on. `resume` undoes it in the
+ * opposite order (raw mode, the alternate screen, stdin, the key reader) and
+ * draws everything again, so a resize while away is picked up. Each terminal
+ * call is guarded: a terminal that went away does not throw here. `resume`
+ * after the pane ended does nothing.
+ */
+export function terminalHandover(io: HandoverIo): { suspend(): void; resume(): void } {
+  const guard = (fn: () => unknown) => {
+    try {
+      fn();
+    } catch {
+      /* the terminal is gone */
+    }
+  };
+  return {
+    suspend() {
+      io.stopTimers();
+      io.stdin.off("keypress", io.onKey);
+      io.stdin.pause();
+      guard(() => io.stdin.isTTY && io.stdin.setRawMode(false));
+      guard(() => io.write(LEAVE_SCREEN));
+    },
+    resume() {
+      if (io.ended()) return;
+      guard(() => io.stdin.isTTY && io.stdin.setRawMode(true));
+      guard(() => io.write(ENTER_SCREEN));
+      io.stdin.resume();
+      io.stdin.on("keypress", io.onKey);
+      io.redraw();
+    },
+  };
+}
+
 const CSI = "\x1b[";
 const ENTER_SCREEN = `${CSI}?1049h${CSI}?25l${CSI}?7l${CSI}2J`; // alternate screen, hide cursor, no autowrap, clear
 const LEAVE_SCREEN = `${CSI}0m${CSI}?7h${CSI}?25h${CSI}?1049l`; // reset style, autowrap, show cursor, main screen
@@ -953,7 +1022,7 @@ function runLive(opts: LiveOptions): Promise<number> {
   let marks: PaneMarks = NO_MARKS;
   let ended = false;
   /** An approval, a rejection, a move or a new task is on its way: a second one waits for it. */
-  let ownerCall: "approve" | "reject" | "move" | "batch" | "create" | undefined;
+  let ownerCall: "approve" | "reject" | "move" | "batch" | "create" | "edit" | undefined;
   /** The ticket open on the Board and what its last read returned (absent: the first read is on its way). */
   let opened: { id: string; read?: PaneTicket | PaneTicketError } | undefined;
   /** The debounced re-read of the open ticket after a board change. */
@@ -976,6 +1045,12 @@ function runLive(opts: LiveOptions): Promise<number> {
   const folderCode = findCanvasCode(opts.cwd)?.code;
   /** Counts the board list's reads: only the newest one's answer is shown. */
   let listReads = 0;
+  /** The owner's editor has the terminal (`e` on a note): nothing is drawn, rung or read for the screen until it returns. */
+  let suspended = false;
+  /** A Ctrl-C typed in the editor may reach the pane as SIGINT just after it returns: until then it is not a quit. */
+  let sigintQuietUntil = 0;
+  /** The note `e` edits: the selected one in the frame on screen. */
+  let shownNoteId: string | undefined;
   /** Counts the reads of the documents' list: only the newest one's answer is shown. */
   let docListReads = 0;
   /** The debounced re-read of the open document tab after a board read. */
@@ -1069,7 +1144,7 @@ function runLive(opts: LiveOptions): Promise<number> {
   };
 
   const draw = () => {
-    if (ended) return;
+    if (ended || suspended) return;
     if (drawSplash()) return;
     const layout: PaneLayout = {};
     const lines = renderFrame(state, ui, {
@@ -1102,7 +1177,8 @@ function runLive(opts: LiveOptions): Promise<number> {
     }
     // j past the end of an open ticket drew its last line: keep the scroll there, so k scrolls back at once.
     if (layout.ticketScrollMax !== undefined && ui.boardScroll > layout.ticketScrollMax) ui = { ...ui, boardScroll: layout.ticketScrollMax };
-    // The same for a document scrolled past its last line (G, or j at the end).
+    shownNoteId = layout.docNoteId;
+    // The same for a document scrolled past its last note (G, or j at the end).
     if (ui.docs?.open && layout.docScrollMax !== undefined && ui.docs.open.scroll > layout.docScrollMax) ui = { ...ui, docs: { ...ui.docs, open: { ...ui.docs.open, scroll: layout.docScrollMax } } };
     // The same for a session scrolled back past its oldest line.
     if (ui.watch && layout.watchScrollMax !== undefined && ui.watch.scroll > layout.watchScrollMax) ui = { ...ui, watch: { ...ui.watch, scroll: layout.watchScrollMax } };
@@ -1225,6 +1301,34 @@ function runLive(opts: LiveOptions): Promise<number> {
       resolve(code);
     };
 
+    /** The terminal handed to the owner's editor and back (`e` on a note): see `terminalHandover`. */
+    const handover = terminalHandover({
+      stdin,
+      write: (text) => stdout.write(text),
+      onKey,
+      stopTimers: () => {
+        endSplash();
+        for (const t of [fleetTimer, rereadTimer, planTimer, docTimer]) if (t) clearTimeout(t);
+        fleetTimer = rereadTimer = planTimer = docTimer = undefined;
+      },
+      ended: () => ended,
+      redraw: () => {
+        lastFrame = "";
+        draw();
+      },
+    });
+    /** While the editor has the terminal nothing is drawn, rung or read for the screen; the board's feed keeps its state current underneath. */
+    const suspendScreen = () => {
+      suspended = true;
+      handover.suspend();
+    };
+    const resumeScreen = () => {
+      if (ended) return;
+      sigintQuietUntil = Date.now() + 500;
+      suspended = false;
+      handover.resume();
+    };
+
     /** What approve and reject take: the terminal check, the server, the canvas and its token. */
     const ownerOptions = (code: string) => {
       const gateway = opts.gateway;
@@ -1281,7 +1385,7 @@ function runLive(opts: LiveOptions): Promise<number> {
       });
     };
 
-    const busyNotice = (what: "approve" | "reject" | "move" | "batch" | "create") => `${OWNER_CALL_WORD[what].replace(/^a/, "A")} is already on its way.`;
+    const busyNotice = (what: "approve" | "reject" | "move" | "batch" | "create" | "edit") => `${OWNER_CALL_WORD[what].replace(/^a/, "A")} is already on its way.`;
 
     /** What the screen does for an intent from the reducer. */
     const handleIntent = (intent: PaneIntent) => {
@@ -1354,6 +1458,59 @@ function runLive(opts: LiveOptions): Promise<number> {
         }
         case "doc": {
           readDoc(intent.id);
+          return;
+        }
+        case "editNote": {
+          const open = ui.docs?.open;
+          const read = open?.read?.ok ? open.read : undefined;
+          const index = read ? Math.max(0, read.notes.findIndex((n) => n.id === shownNoteId)) : -1;
+          const n = read?.notes[index];
+          if (!open || !read || !n) return;
+          const why = answerRefusals();
+          if (why.length) {
+            notice = `Not edited: ${why.join(", and ")}. Edit it on the web page.`;
+            return;
+          }
+          if (ownerCall) {
+            notice = busyNotice(ownerCall);
+            return;
+          }
+          const note: NoteToEdit = { docId: read.id, docName: read.name, noteId: n.id, index, count: read.notes.length, body: n.body };
+          void editNote(note, { env: opts.env, run: shellEditor(spawn), suspend: suspendScreen, resume: resumeScreen }).then((out) => {
+            if (ended) return;
+            if (out.kind === "changed") ui = askSaveNote(ui, out.draft);
+            else notice = describeNoteEdit(out);
+            draw();
+            // The board may have moved on while the editor had the terminal: the tab as the server has it now.
+            if (ui.docs?.open) readDoc(ui.docs.open.id);
+          });
+          return;
+        }
+        case "keepNote": {
+          notice = `Not saved. ${keptSentence(intent.draft.file)}`;
+          return;
+        }
+        case "saveNote": {
+          const code = state?.canvas?.code || state?.code;
+          if (ownerCall || !code) {
+            notice = ownerCall ? `${busyNotice(ownerCall)} ${keptSentence(intent.draft.file)}` : `Not saved: no canvas is open here. ${keptSentence(intent.draft.file)}`;
+            return;
+          }
+          ownerCall = "edit";
+          notice = "Saving…";
+          void saveNoteFromPane(intent.draft, ownerOptions(code))
+            .then((out) => {
+              notice = describeSavedNote(out);
+            })
+            .catch(() => {
+              notice = `Not saved. ${keptSentence(intent.draft.file)}`;
+            })
+            .finally(() => {
+              ownerCall = undefined;
+              draw();
+              // What the server now has, in the tab still open.
+              if (ui.docs?.open?.id === intent.draft.docId) readDoc(intent.draft.docId);
+            });
           return;
         }
         case "switch": {
@@ -1522,6 +1679,8 @@ function runLive(opts: LiveOptions): Promise<number> {
       boardFlashes.read(boardChanges(prev, next), Date.now());
       state = next;
       ui = withState(ui, next);
+      // The editor has the terminal: the state is kept for when it returns, and nothing else happens now.
+      if (suspended) return;
       // The rules changed with a plan open: its decisions again, from the bodies held.
       if (plan?.read && plan.epicId === ui.plan?.epicId && rulesKey(next) !== planRulesKey) decide(plan.epicId);
       // The board changed with a plan open: read it again, once the changes settle.
@@ -1644,6 +1803,8 @@ function runLive(opts: LiveOptions): Promise<number> {
       draw();
     }
     function onSignal(sig: NodeJS.Signals) {
+      // Ctrl-C inside the owner's editor stops the editor, not the pane.
+      if (sig === "SIGINT" && (suspended || Date.now() < sigintQuietUntil)) return;
       finish(SIGNAL_EXIT[sig] ?? 1);
     }
     function onCrash(err: unknown) {

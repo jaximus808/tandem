@@ -16,7 +16,21 @@
  * headings bold, list items with their marker and a hanging indent, quotes
  * behind a bar, fenced code and tables kept line for line (code broken at the
  * width, tables cut), and the rest wrapped to the column.
+ *
+ * EDITING ONE NOTE (`e` in an open tab). The selected note's markdown goes to a
+ * temp file only the owner can read (a fresh folder in the system temp dir,
+ * mode 600), the pane gives the terminal to $VISUAL, else $EDITOR, else vi,
+ * and takes it back when the editor exits (`editNote`: the one place the
+ * suspend and resume are sequenced). A changed note is saved only after a `y`,
+ * through the owner path (approve.ts `ownerPatch`), and only if the note on the
+ * server is still what was opened (`saveNoteFromPane`). Whatever is not saved
+ * stays in its temp file, and the footer names it.
  */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { ownerPatch, plain, request, serverReason, type ApproveOptions } from "./approve.js";
 import { ago, heading, plural, rowMark, screenHead, toMs, windowBlocks } from "./render.js";
 import type { PaneState } from "./state.js";
 import { fit, painter, visibleWidth, type Color, type Paint } from "./theme.js";
@@ -294,7 +308,7 @@ export function docRows(view: DocsView): DocEntry[] {
 /** The key hint under the list, or under an open tab. `q quit` goes first on a narrow screen. */
 export function docsHint(view: DocsView, width = Infinity): string {
   const parts = view.open
-    ? ["j/k scroll", "g top", "G end", "esc list", "q quit"]
+    ? ["j/k scroll", ...(view.open.read?.ok && view.open.read.notes.length ? ["e edit"] : []), "g top", "G end", "esc list", "q quit"]
     : view.read?.ok
       ? ["j/k move", "enter read", docLine(view.filter) ? "/ edit filter" : "/ filter", "esc back", "q quit"]
       : ["esc back", "q quit"];
@@ -311,8 +325,8 @@ export type DocsOptions = {
   feed?: "live" | "polling";
   /** The live screen's header bar. */
   frames?: boolean;
-  /** Filled in with the largest scroll that still shows the open tab's last line. */
-  layout?: { docScrollMax?: number };
+  /** Filled in with the largest scroll (past the last line: the notes after the one at the top) and the note `e` edits. */
+  layout?: { docScrollMax?: number; docNoteId?: string };
 };
 
 /** The widest a line of prose is drawn, however wide the screen: past it a line is hard to follow. */
@@ -367,25 +381,40 @@ function renderDocList(state: PaneState | null, view: DocsView, opts: DocsOption
   return [...top, ...list].slice(0, h ?? Infinity);
 }
 
-/** The line over each note: which of how many, who wrote it, when it last changed. */
-function noteRule(i: number, n: number, note: DocNote, width: number, now: number, paint: Paint): string {
+/** The line over each note: which of how many, who wrote it, when it last changed. The selected one is marked in the accent. */
+function noteRule(i: number, n: number, note: DocNote, width: number, now: number, paint: Paint, selected = false): string {
   const parts = [`note ${i + 1} of ${n}`, ...(note.createdBy ? [docLine(note.createdBy)] : []), ...(note.updatedAt && Number.isFinite(now) ? [`changed ${ago(note.updatedAt, now)}`] : [])];
-  const label = fit(`── ${parts.join(" · ")} `, width);
-  return paint("dim", `${label}${"─".repeat(Math.max(0, width - visibleWidth(label)))}`);
+  const label = fit(`${selected ? "›" : "─"}─ ${parts.join(" · ")} `, width);
+  return paint(selected ? "accent" : "dim", `${label}${"─".repeat(Math.max(0, width - visibleWidth(label)))}`);
 }
 
 /** Every line of an open tab, at `width`: each note's rule, then its markdown. The note each line belongs to, by index. */
-export function docTabLines(tab: Extract<DocTab, { ok: true }>, width: number, paint: Paint, now: number): { lines: string[]; note: number[] } {
+export function docTabLines(tab: Extract<DocTab, { ok: true }>, width: number, paint: Paint, now: number, selected = -1): { lines: string[]; note: number[] } {
   const lines: string[] = [];
   const note: number[] = [];
   tab.notes.forEach((n, i) => {
     const body = markdownLines(n.body, Math.max(1, width - 2), paint, DOC_MEASURE);
-    for (const l of [...(i ? [""] : []), noteRule(i, tab.notes.length, n, width - 2, now, paint), ...(body.length ? body : [paint("dim", "(empty note)")])]) {
+    for (const l of [...(i ? [""] : []), noteRule(i, tab.notes.length, n, width - 2, now, paint, i === selected), ...(body.length ? body : [paint("dim", "(empty note)")])]) {
       lines.push(l ? fit(`  ${l}`, width) : "");
       note.push(i);
     }
   });
   return { lines, note };
+}
+
+/**
+ * Which note is selected, from the scroll: the note the top line is in. Past
+ * the last scroll that moves the view, each further step selects the next note,
+ * so a short note at the end can still be chosen. `scrollMax`: the furthest
+ * scroll that still means something.
+ */
+export function noteSelection(noteOfLine: number[], room: number, scroll: number): { note: number; scrollMax: number } {
+  if (!noteOfLine.length) return { note: 0, scrollMax: 0 };
+  const max = Math.max(0, noteOfLine.length - room);
+  const last = noteOfLine[noteOfLine.length - 1];
+  const s = Math.max(0, Math.floor(scroll));
+  const atMax = noteOfLine[max];
+  return { note: s <= max ? noteOfLine[s] : Math.min(last, atMax + (s - max)), scrollMax: max + (last - atMax) };
 }
 
 /**
@@ -408,15 +437,209 @@ function renderDocTab(state: PaneState | null, view: DocsView, opts: DocsOptions
     return [screenHead(state, opts), "", fit(heading(name, "", true, paint), width), ...body].slice(0, h ?? Infinity);
   }
   const now = toMs(opts.now ?? state?.readAt);
-  const { lines } = docTabLines(read, width, paint, now);
+  const plainLines = docTabLines(read, width, paint, now);
   const empty = !read.notes.length;
+  const room = h === undefined ? plainLines.lines.length : Math.max(1, h - 3);
+  const pick = noteSelection(plainLines.note, room, open.scroll);
+  const lines = empty ? [] : docTabLines(read, width, paint, now, pick.note).lines;
   const all = empty ? said(read.type === "roadmap" ? "This tab has no notes: a roadmap tab's items are shown on the web page." : "This tab has no notes yet.", "dim") : lines;
-  const room = h === undefined ? all.length : Math.max(1, h - 3);
   const max = Math.max(0, all.length - room);
   const scroll = Math.max(0, Math.min(max, Math.floor(open.scroll)));
-  if (opts.layout) opts.layout.docScrollMax = max;
+  if (opts.layout) {
+    opts.layout.docScrollMax = empty ? 0 : pick.scrollMax;
+    if (!empty) opts.layout.docNoteId = read.notes[pick.note]?.id;
+  }
   const where = empty ? "" : all.length <= room ? plural(all.length, "line") : `line ${scroll + 1} of ${all.length}`;
   const detail = [docLine(read.type), ...(empty ? [] : [plural(read.notes.length, "note")]), ...(where ? [where] : [])].filter(Boolean).join(" · ");
   const top = [screenHead(state, opts), "", fit(heading(name, detail, true, paint), width)];
   return [...top, ...all.slice(scroll, scroll + room)].slice(0, h ?? Infinity);
+}
+
+// ── editing one note ────────────────────────────────────────────────────────
+
+type Env = Record<string, string | undefined>;
+
+/** The editor the owner set: $VISUAL, else $EDITOR, else vi. */
+export function editorOf(env: Env): string {
+  return env.VISUAL?.trim() || env.EDITOR?.trim() || "vi";
+}
+
+/** How the editor ended: its exit code, the signal that stopped it, or why it could not start. */
+export type EditorExit = { code: number | null; signal?: string | null } | { error: string };
+
+/** Run `editor` on `file`, attached to the terminal, and wait for it to exit. */
+export type EditorRun = (editor: string, file: string) => Promise<EditorExit>;
+
+/**
+ * The real run: `/bin/sh -c '<editor> "$1"'` (as git runs $EDITOR, so an
+ * editor with its own arguments, `code --wait`, works), with the terminal
+ * handed over (stdio inherited).
+ */
+export const shellEditor =
+  (spawn: typeof import("node:child_process").spawn): EditorRun =>
+  (editor, file) =>
+    new Promise((resolve) => {
+      let child: ReturnType<typeof spawn>;
+      try {
+        child = spawn("/bin/sh", ["-c", `${editor} "$1"`, "tandem-edit", file], { stdio: "inherit" });
+      } catch (err) {
+        resolve({ error: err instanceof Error ? err.message : String(err) });
+        return;
+      }
+      child.once("error", (err) => resolve({ error: err.message }));
+      child.once("exit", (code, signal) => resolve({ code, signal }));
+    });
+
+/** One note to edit: which tab and which note, and the body as it was read. */
+export type NoteToEdit = { docId: string; docName: string; noteId: string; index: number; count: number; body: string };
+
+/** A changed note, waiting for the `y`: its new body, the temp file that holds it, and how many lines went out and came in. */
+export type NoteDraft = NoteToEdit & { after: string; file: string; added: number; removed: number };
+
+export type NoteEdit =
+  | { kind: "unchanged"; note: NoteToEdit }
+  | { kind: "changed"; draft: NoteDraft }
+  /** The editor did not finish cleanly, or the file could not be written or read. `file`: kept, when it holds changed text. */
+  | { kind: "failed"; note: NoteToEdit; why: string; file?: string };
+
+/** The temp file's name: the tab's name and the note's number, letters and digits only. */
+function editFileName(note: NoteToEdit): string {
+  const slug = docLine(note.docName).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "note";
+  return `${slug}-note-${note.index + 1}.md`;
+}
+
+/** Remove a temp file and the folder made for it. Never throws. */
+export function removeEditFile(file: string): void {
+  try {
+    fs.rmSync(path.dirname(file), { recursive: true, force: true });
+  } catch {
+    /* already gone, or not ours to remove */
+  }
+}
+
+/** Lines that went out and came in, from the first line that differs to the last. */
+export function lineChanges(before: string, after: string): { added: number; removed: number } {
+  const a = before.split("\n");
+  const b = after.split("\n");
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  let end = 0;
+  while (end < a.length - start && end < b.length - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
+  return { removed: a.length - start - end, added: b.length - start - end };
+}
+
+/**
+ * Edit one note in the owner's editor. In this order: the temp file is written
+ * (a folder of its own in the temp dir, the file mode 600; a failure here gives
+ * the terminal to nothing); `suspend` hands the terminal over; the editor runs;
+ * `resume` takes it back, on every path (a non-zero exit, an editor that is not
+ * there, one stopped by a signal, a run that throws); then the file is read
+ * back. A body the editor left as it was removes the file. The editor's own
+ * end-of-file newline is not a change.
+ */
+export async function editNote(note: NoteToEdit, deps: { env: Env; run: EditorRun; suspend: () => void; resume: () => void; tmpdir?: string }): Promise<NoteEdit> {
+  const editor = editorOf(deps.env);
+  // Editors end a file with a newline: one is added here when the note has none, and taken off again after.
+  const added = !note.body.endsWith("\n");
+  let file: string;
+  try {
+    const dir = fs.mkdtempSync(path.join(deps.tmpdir ?? os.tmpdir(), "tandem-note-"));
+    file = path.join(dir, editFileName(note));
+    fs.writeFileSync(file, added ? `${note.body}\n` : note.body, { mode: 0o600, flag: "wx" });
+  } catch (err) {
+    return { kind: "failed", note, why: `the temp file could not be written (${plain(err instanceof Error ? err.message : String(err))})` };
+  }
+
+  let exit: EditorExit;
+  deps.suspend();
+  try {
+    exit = await deps.run(editor, file);
+  } catch (err) {
+    exit = { error: err instanceof Error ? err.message : String(err) };
+  } finally {
+    deps.resume();
+  }
+
+  let text: string | undefined;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch {
+    text = undefined;
+  }
+  const after = text === undefined ? undefined : added && text.endsWith("\n") ? text.slice(0, -1) : text;
+  const changed = after !== undefined && after !== note.body;
+  const fail = (why: string): NoteEdit => {
+    if (!changed) removeEditFile(file);
+    return { kind: "failed", note, why, ...(changed ? { file } : {}) };
+  };
+  const name = plain(editor);
+  if ("error" in exit) return fail(`the editor "${name}" could not start (${plain(exit.error)})`);
+  if (exit.signal) return fail(`the editor "${name}" was stopped (${exit.signal})`);
+  if (exit.code === 127) return fail(`the editor "${name}" was not found; set $VISUAL or $EDITOR`);
+  if (exit.code !== 0) return fail(`the editor "${name}" exited with ${exit.code}`);
+  if (after === undefined) return { kind: "failed", note, why: `the temp file could not be read back; it was ${file}` };
+  if (!changed) {
+    removeEditFile(file);
+    return { kind: "unchanged", note };
+  }
+  return { kind: "changed", draft: { ...note, after, file, ...lineChanges(note.body, after) } };
+}
+
+/** "note 2 of 3 in "Thesis"". */
+export const noteLabel = (n: Pick<NoteToEdit, "index" | "count" | "docName">) => `note ${n.index + 1} of ${n.count} in "${plain(n.docName) || "(no name)"}"`;
+
+/** Where the unsaved text is, and that the pane leaves it there. */
+export const keptSentence = (file: string) => `Your text is kept in ${file}. The pane does not remove it; your system's temp cleanup does.`;
+
+/** The footer after the editor, for anything but a changed note. */
+export function describeNoteEdit(out: Exclude<NoteEdit, { kind: "changed" }>): string {
+  if (out.kind === "unchanged") return `No change to ${noteLabel(out.note)}: nothing sent.`;
+  return `Not saved: ${out.why}.${out.file ? ` ${keptSentence(out.file)}` : " Nothing was changed."}`;
+}
+
+/** The question before the `y`: which note, how many lines. */
+export function saveNoteQuestion(d: NoteDraft): string {
+  const lines = (n: number) => plural(n, "line");
+  return `Save ${noteLabel(d)}? ${lines(d.removed)} out, ${lines(d.added)} in. It is checked against the server first: if the note changed there since you opened it, nothing is sent.`;
+}
+
+export type SaveNoteOutcome = { draft: NoteDraft; saved: boolean; refused?: string };
+
+const ON_THE_WEB = "edit it on the web page";
+
+/** The refusal when the note on the server is no longer what was opened. */
+export const CHANGED_ON_SERVER = "the note changed on the server since you opened it, so it was not overwritten";
+
+/**
+ * Save a changed note as the owner: approve's steps (the terminal check, a
+ * fresh `/api/config` that must say local mode, the canvas token), then one
+ * read of the tab's notes that refuses when the note is gone or its body is no
+ * longer the one opened, then the owner cookie and `PATCH
+ * /api/canvas/notes/{id}` with `{"body": ...}`. Never throws. The temp file is
+ * removed once the server says it is saved, and only then.
+ */
+export async function saveNoteFromPane(draft: NoteDraft, opts: ApproveOptions): Promise<SaveNoteOutcome> {
+  const refuse = (refused: string): SaveNoteOutcome => ({ draft, saved: false, refused });
+  const call = await ownerPatch(`/api/canvas/notes/${encodeURIComponent(draft.noteId)}`, { body: draft.after }, {
+    ...opts,
+    onTheWeb: ON_THE_WEB,
+    before: async (base, token, timeoutMs) => {
+      const res = await request(`${base}/api/canvas/documents/${encodeURIComponent(draft.docId)}/notes`, { headers: { Accept: "application/json", Authorization: `Bearer ${token}` } }, timeoutMs);
+      if (!res.ok) return `the note could not be read again first: ${await serverReason(res)}`;
+      const notes = obj(await res.json()).notes;
+      const now = (Array.isArray(notes) ? notes : []).map(obj).find((n) => n.id === draft.noteId);
+      if (!now) return "the note is no longer on the server";
+      return now.body === draft.body ? undefined : CHANGED_ON_SERVER;
+    },
+  });
+  if (!call.ok) return refuse(call.refused);
+  if (!call.res.ok) return refuse(`the server said: ${await serverReason(call.res)}`);
+  removeEditFile(draft.file);
+  return { draft, saved: true };
+}
+
+/** The footer after `y`. */
+export function describeSavedNote(out: SaveNoteOutcome): string {
+  if (out.saved) return `Saved ${noteLabel(out.draft)}.`;
+  return `Not saved: ${out.refused}. ${keptSentence(out.draft.file)}`;
 }

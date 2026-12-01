@@ -111,7 +111,7 @@ import type { Answer } from "../decisions-cli.js";
 import { answerSentence, verdictOfWords } from "./answer.js";
 import type { ApproveTarget, BatchTicket } from "./approve.js";
 import { TASK_BODY_MAX, TASK_TITLE_MAX, type TaskAssignee, type TaskDraft } from "./compose.js";
-import { docRows, type DocList, type DocTab, type DocsView } from "./docs.js";
+import { docRows, type DocList, type DocTab, type DocsView, type NoteDraft } from "./docs.js";
 import { fleetPicks, type FleetPick } from "./fleet.js";
 import type { WatchAgent } from "./watch.js";
 import { MOVE_NOTE_MAX, movesFor, type MoveOption, type MoveTarget } from "./move.js";
@@ -148,7 +148,7 @@ import type { PaneBoardList, PaneState, PaneTicketRow } from "./state.js";
  * whether to reject it with the reason just typed (`reject`), or asking
  * whether to retire or bring back the selected rule (`rule`).
  */
-export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "reject" | "rule" | "move" | "batch" | "compose";
+export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "reject" | "rule" | "move" | "batch" | "compose" | "edit";
 
 /**
  * What a submitted prompt becomes. A new use of the prompt is a new kind here and a case in `submitPrompt`.
@@ -268,6 +268,8 @@ export type PaneUi = {
   composing?: TaskDraft;
   /** The board's documents, open over the whole screen (`d`): the list, or one tab; absent: closed. */
   docs?: DocsView;
+  /** What `edit` mode asks to save: a note changed in the owner's editor. */
+  noteEdit?: NoteDraft;
 };
 
 /** Something the screen must do, beyond drawing the new ui. */
@@ -301,6 +303,12 @@ export type PaneIntent =
   | { type: "docs" }
   /** Read this document tab's notes: it was just opened from the list. */
   | { type: "doc"; id: string }
+  /** Open the selected note of the open tab in the owner's editor (`e`). */
+  | { type: "editNote" }
+  /** Save this changed note (the owner pressed y). */
+  | { type: "saveNote"; draft: NoteDraft }
+  /** Do not save it: the footer says where its text is kept (any other key). */
+  | { type: "keepNote"; draft: NoteDraft }
   /** Add this task, for agents or as the owner's todo (the owner pressed N, typed it, then y or h). */
   | { type: "create"; draft: TaskDraft; assignee: TaskAssignee };
 
@@ -1178,6 +1186,22 @@ const scrollDoc = (to: (scroll: number) => number): Binding => (ui) => {
   return open ? { ui: { ...ui, docs: { ...ui.docs!, open: { ...open, scroll: Math.max(0, to(open.scroll)) } } } } : { ui };
 };
 
+/** `e` in an open tab with notes: ask the screen to open the selected note in the owner's editor. */
+const editNoteKey: Binding = (ui) => (ui.docs?.open?.read?.ok && ui.docs.open.read.notes.length ? { ui, intent: { type: "editNote" } } : { ui });
+
+/** The ui asking whether to save `draft` (the editor returned it changed). */
+export function askSaveNote(ui: PaneUi, draft: NoteDraft): PaneUi {
+  return { ...ui, mode: "edit", noteEdit: draft };
+}
+
+const endNoteEdit = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", noteEdit: undefined });
+
+/** `y` in `edit` mode: save it. */
+const confirmNoteEdit: Binding = (ui) => (ui.noteEdit ? { ui: endNoteEdit(ui), intent: { type: "saveNote", draft: ui.noteEdit } } : { ui: endNoteEdit(ui) });
+
+/** Any other key in `edit` mode: nothing is sent, and the footer says where the text is kept. */
+const cancelNoteEdit: Binding = (ui) => (ui.noteEdit ? { ui: endNoteEdit(ui), intent: { type: "keepNote", draft: ui.noteEdit } } : { ui: endNoteEdit(ui) });
+
 /** Esc in an open tab: back to the list, on the same tab. */
 const closeDoc: Binding = (ui) => {
   if (!ui.docs?.open) return { ui };
@@ -1209,6 +1233,7 @@ export const DOC_KEYS: Record<string, Binding> = {
   home: scrollDoc(() => 0),
   G: scrollDoc(() => Number.MAX_SAFE_INTEGER),
   end: scrollDoc(() => Number.MAX_SAFE_INTEGER),
+  e: editNoteKey,
   escape: closeDoc,
   d: closeDocs,
   q: quit,
@@ -1257,6 +1282,7 @@ export function switchedUi(ui: PaneUi): PaneUi {
     ui.mode === "move" ||
     ui.mode === "batch" ||
     ui.mode === "compose" ||
+    ui.mode === "edit" ||
     (ui.mode === "prompt" && (p === "reason" || p === "note" || p === "batchReason" || p === "title" || p === "body" || (p === "filter" && (ui.section === "board" || !!ui.boards || !!ui.docs))));
   // The rows of Waiting on you below the card, the Board and Working are the old board's: back to the top there.
   const local = ui.section === "rules" || ui.section === "recent";
@@ -1270,6 +1296,7 @@ export function switchedUi(ui: PaneUi): PaneUi {
     moving: undefined,
     batch: undefined,
     composing: undefined,
+    noteEdit: undefined,
     marked: [],
     approvals: [],
     working: [],
@@ -1453,6 +1480,9 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     y: confirmCompose("agent"),
     h: confirmCompose("human"),
   },
+  edit: {
+    y: confirmNoteEdit,
+  },
   move: {
     y: confirmMove,
     ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [String(n), pickMove(n)])),
@@ -1468,6 +1498,7 @@ const FALLBACK: Partial<Record<PaneMode, Binding>> = {
   move: cancelMove,
   batch: cancelBatch,
   compose: cancelCompose,
+  edit: cancelNoteEdit,
 };
 
 /** "A" for a shifted letter key: looked up before the lowercase name, so `A` and `a` can differ. */
