@@ -1339,6 +1339,10 @@ export type PaneBoardEntry = {
   name: string;
   /** When anything on it last changed (ISO), when the server says. */
   updatedAt?: string;
+  /** When it was made (ISO), when the server says. */
+  createdAt?: string;
+  /** Its approval policy as the server names it (`strict`, `epic`, `auto`, `peer`); an empty one is `epic`. Absent: the server did not say. */
+  approvalPolicy?: string;
 };
 
 /**
@@ -1374,11 +1378,20 @@ export async function loadBoardList(opts: { apiUrl: string; timeoutMs?: number }
   if (!Array.isArray(body)) return { ok: false, onTheWeb: false, why: "the server's answer was not a list of boards" };
   const boards: PaneBoardEntry[] = [];
   for (const raw of body) {
-    const c = raw as { code?: unknown; name?: unknown; updatedAt?: unknown } | null;
+    const c = raw as { code?: unknown; name?: unknown; updatedAt?: unknown; createdAt?: unknown; approvalPolicy?: unknown } | null;
     const code = typeof c?.code === "string" ? plain(c.code) : "";
     if (!code) continue;
-    const updated = typeof c?.updatedAt === "string" && Number.isFinite(Date.parse(c.updatedAt)) ? c.updatedAt : undefined;
-    boards.push({ code, name: typeof c?.name === "string" ? plain(c.name) : "", ...(updated ? { updatedAt: updated } : {}) });
+    const time = (v: unknown) => (typeof v === "string" && Number.isFinite(Date.parse(v)) ? v : undefined);
+    const updated = time(c?.updatedAt);
+    const created = time(c?.createdAt);
+    const policy = typeof c?.approvalPolicy === "string" ? plain(c.approvalPolicy).slice(0, 20) : undefined;
+    boards.push({
+      code,
+      name: typeof c?.name === "string" ? plain(c.name) : "",
+      ...(updated ? { updatedAt: updated } : {}),
+      ...(created ? { createdAt: created } : {}),
+      ...(policy !== undefined ? { approvalPolicy: policy } : {}),
+    });
   }
   return { ok: true, boards };
 }

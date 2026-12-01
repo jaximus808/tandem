@@ -119,7 +119,9 @@ test("nvim movement in a section list, the board list and an open document: gg a
   assert.equal(on(list), "BRD00000");
   assert.equal(on(keys(list, [G])), "BRD00011");
   assert.equal(on(keys(list, [G], [g, 50], [g, 100])), "group:week", "gg: the first row, a heading");
-  assert.equal(on(keys(list, [ctrl("d")])), "BRD00005");
+  // By boards: 10 rows shown is a 14-row screen, two rows a board, so half of it is 2 boards.
+  assert.equal(on(keys(list, [ctrl("d")])), "BRD00002");
+  assert.equal(on(keys(list, [ctrl("f")])), "BRD00005", "a page: 5 boards");
   assert.equal(on(keys(list, [ctrl("d")], [ctrl("u")])), "BRD00000");
 
   // An open document: g is its own (top in one press), so gg is the same; G its end; Ctrl-d half the rows.

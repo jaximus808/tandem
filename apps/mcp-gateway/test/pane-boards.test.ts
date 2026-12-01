@@ -140,9 +140,9 @@ test("b reads the board list as the local owner and renders each board's name an
     for (const width of [62, 100, 50]) {
       const lines = frame(state, ui, width);
       const text = lines.join("\n");
-      // One line a board: its name, when it changed, its code; the .mcp.json board under This folder, the one on screen marked.
-      assert.match(text, /Garden planner {2}on screen +changed \S+ {2}GARD1234/);
-      assert.match(text, /Bird survey +changed \S+ {2}BIRD5678/);
+      // Two lines a board: its name and code, then when it changed; the .mcp.json board under This folder, the one on screen marked.
+      assert.match(text, /Garden planner {2}on screen +GARD1234\n +│ changed \S+/);
+      assert.match(text, /Bird survey +BIRD5678\n +changed \S+/);
       assert.match(text, /── This folder {2}1 board ─/);
       assert.ok(!/[\x00-\x08\x0b-\x1f\x7f]/.test(text), "no control character from a board name reaches the terminal");
       assert.ok(lines.every((l) => [...l].length <= width), `no line over ${width}`);
@@ -566,7 +566,7 @@ test("the list reads as groups: this folder, each other folder (newest used firs
     { folder: "~/code/shop", code: "SHOP0001", lastUsed: at(0.1) },
   ];
   const ui = withBoardList(reduceKey(initialUi(), k("b")).ui, read, { folderCodes: ["SHOP0001"], folderName: "~/code/shop", links, readAt: NOW });
-  const text = (u: PaneUi, width = 100) => renderFrame(null, u, { width, height: 30, color: false, now: NOW, folder: "~/code/shop" }).join("\n");
+  const text = (u: PaneUi, width = 100) => renderFrame(null, u, { width, height: 40, color: false, now: NOW, folder: "~/code/shop" }).join("\n");
   const shown = text(ui);
   const order = ["This folder  ~/code/shop  1 board", "~/coding-project/agentcanvas  1 board", "~/garden  1 board", "This week  1 board", "This month  1 board", "Older  1 board"].map((h) => shown.indexOf(`── ${h} `));
   assert.ok(order.every((i, n) => i > 0 && (n === 0 || i > order[n - 1])), `groups in order:\n${shown}`);
@@ -579,23 +579,82 @@ test("the list reads as groups: this folder, each other folder (newest used firs
   const keys = (u: PaneUi, n: number) => press(u, ...Array.from({ length: n }, () => k("j")));
   const onOlder = keys(ui, 20);
   assert.equal(onOlder.boards?.selected, "group:older");
-  assert.match(text(reduceKey(onOlder, k("return")).ui), /hackathon +changed 60d {2}OLDB0001/);
+  assert.match(text(reduceKey(onOlder, k("return")).ui), /hackathon +OLDB0001\n +changed 60d/);
   assert.match(text(reduceKey(onOlder, k("i")).ui), /hackathon/);
   assert.equal(reduceKey(onOlder, k("return")).intent, undefined, "a heading is not a board to switch to");
   const folded = reduceKey(press(ui, k("k")), k("i")).ui;
   assert.equal(folded.boards?.selected, "group:here");
-  assert.doesNotMatch(text(folded), /Shop +changed/, "This folder folded");
+  assert.doesNotMatch(text(folded), /Shop +SHOP0001/, "This folder folded");
 
   // / narrows every group by name, code or folder, hides the empty ones, and opens Older.
   const filtered = press(ui, k("/", "/"), ..."agentc".split("").map((c) => k(c)));
   assert.match(text(filtered), /1 of 6 match "agentc"/);
   assert.match(text(filtered), /tandem planning/);
   assert.doesNotMatch(text(filtered), /This folder|Older|Shop/);
-  assert.match(text(press(ui, k("/", "/"), ..."hack".split("").map((c) => k(c)))), /── Older {2}1 board ─+\n.*hackathon/);
+  assert.match(text(press(ui, k("/", "/"), ..."hack".split("").map((c) => k(c)))), /── Older {2}1 board ─+\n\n.*hackathon/);
   // a: this folder's group alone.
   const only = text(press(ui, k("a")));
   assert.match(only, /1 board linked to this folder/);
   assert.doesNotMatch(only, /tandem planning|~\/garden|This week/);
+});
+
+test("each board is two lines: its name and code, then its facts in order; spaced on a tall screen, the selection whole at the end of a long list, j board to board", () => {
+  const NOW = Date.parse("2026-12-01T12:00:00Z");
+  const at = (days: number) => new Date(NOW - days * 86_400_000).toISOString();
+  const long = "Factory Ops rebuild: data requests, site visits and the weekly ops review";
+  const read: PaneBoardList = {
+    ok: true,
+    boards: [
+      { code: "SHOP0001", name: "Shop", updatedAt: at(0.1), createdAt: at(3), approvalPolicy: "auto" },
+      { code: "TAND0001", name: "tandem planning", updatedAt: at(0.2), createdAt: "2026-11-10T12:00:00Z", approvalPolicy: "" },
+      { code: "GATE0001", name: "gate test", updatedAt: at(0.3), createdAt: at(0), approvalPolicy: "strict" },
+      { code: "GATE0002", name: "gate test", updatedAt: at(0.4), createdAt: at(2), approvalPolicy: "peer" },
+      { code: "LONG0001", name: long, updatedAt: at(0.5) },
+      ...Array.from({ length: 20 }, (_, i) => ({ code: `MORE${String(i).padStart(4, "0")}`, name: `board ${i}`, updatedAt: at(1 + i) })),
+    ],
+  };
+  const links = [
+    { folder: "~/code/shop", code: "SHOP0001", lastUsed: at(0.1) },
+    { folder: "~/elsewhere", code: "SHOP0001", lastUsed: at(5) },
+  ];
+  let ui = withBoardList(reduceKey(initialUi(), k("b")).ui, read, { folderCodes: ["SHOP0001"], folderName: "~/code/shop", links, readAt: NOW });
+  ui = withBoardStats(ui, { SHOP0001: { ok: true, total: 5, done: 4, states: { done: 4, executing: 1 }, waiting: 2, working: 1 } });
+  const lines = (u: PaneUi, width: number, height: number) => renderFrame(null, u, { width, height, color: false, now: NOW, folder: "~/code/shop" });
+  const text = (u: PaneUi, width = 120, height = 40) => lines(u, width, height).join("\n");
+
+  // Line 2: the counts first (bar, done of total, waiting on you, working), then changed, the other folder, made, the policy.
+  assert.match(text(ui, 140), /› Shop +SHOP0001\n {2}│ [█▓]{10} 4\/5 done · 2 waiting on you · 1 working · changed 2h · linked to ~\/elsewhere · made 3d ago · approve by exception\n/);
+  // Uncounted: the facts alone; an empty policy is epic; the two "gate test" told apart by their second lines.
+  assert.match(text(ui), / {4}tandem planning +TAND0001\n {4}changed 4h · made Nov 10 · you approve each plan\n/);
+  assert.match(text(ui), / {4}gate test +GATE0001\n {4}changed 7h · made today · you approve each ticket\n/);
+  assert.match(text(ui), / {4}gate test +GATE0002\n {4}changed 9h · made 2d ago · agents review\n/);
+  // The name is not cut while the screen has room for it.
+  assert.match(text(ui), new RegExp(`${long} +LONG0001`));
+  // Narrow: the policy goes first, then the made date; the counts and changed stay.
+  assert.match(text(ui, 48), / {4}changed 4h · made Nov 10\n/);
+  assert.match(text(ui, 26), / {4}changed 4h\n/);
+
+  // A blank row between boards at 40 rows, none at 24; the blank rows around a heading either way.
+  assert.match(text(ui, 120, 40), /TAND0001\n.*\n\n {4}gate test/);
+  assert.match(text(ui, 120, 24), /TAND0001\n.*\n {4}gate test/);
+  assert.match(text(ui, 120, 24), /\n\n── This week {2}10 boards ─+\n\n {4}tandem planning/);
+
+  // j moves board to board; at the last board of a long list both its lines show, and ↑ counts the boards above.
+  assert.equal(press(ui, k("j")).boards?.selected, "group:week");
+  assert.equal(press(ui, k("j"), k("j"), k("j")).boards?.selected, "GATE0001");
+  const last = press(ui, k("G"));
+  assert.equal(last.boards?.selected, "MORE0019");
+  for (const [w, h] of [[80, 24], [120, 40], [50, 16]] as const) {
+    const shown = lines(last, w, h);
+    const i = shown.findIndex((l) => /› board 19 +MORE0019$/.test(l));
+    assert.ok(i > 0 && /│ changed 20d$/.test(shown[i + 1]), `the last board whole at ${w}x${h}:\n${shown.join("\n")}`);
+    assert.match(shown.join("\n"), /↑ \d+ more/);
+    assert.ok(shown.every((l) => visibleWidth(l) <= w));
+  }
+  const small = lines(last, 80, 24).join("\n");
+  const shownBoards = (small.match(/ (SHOP|TAND|GATE|LONG|MORE)\d{4}$/gm) ?? []).length;
+  assert.ok(shownBoards >= 6);
+  assert.match(small, new RegExp(`↑ ${25 - shownBoards} more\n`), "the boards above, not the rows");
 });
 
 test("the counts of a board linked to a folder: one read after its handshake, 8 boards at most, a quiet placeholder until they answer", async () => {
@@ -623,13 +682,12 @@ test("the counts of a board linked to a folder: one read after its handshake, 8 
 
     const read: PaneBoardList = { ok: true, boards: [{ code: "SHOP0001", name: "Shop" }, { code: "TEST0001", name: "test board", updatedAt: "2026-11-30T12:00:00Z" }] };
     let ui = withBoardList(reduceKey(initialUi(), k("b")).ui, read, { folderCodes: ["SHOP0001"], folderName: "~/code/shop", readAt: Date.parse("2026-12-01T12:00:00Z") });
-    const text = () => renderFrame(null, ui, { width: 100, height: 12, color: false, now: Date.parse("2026-12-01T12:00:00Z") }).join("\n");
+    const text = () => renderFrame(null, ui, { width: 100, height: 20, color: false, now: Date.parse("2026-12-01T12:00:00Z") }).join("\n");
     ui = withBoardStats(ui, { SHOP0001: { reading: true } });
-    assert.match(text(), /Shop +·{10} +SHOP0001/);
+    assert.match(text(), /Shop +SHOP0001\n +│ ·{10}\n/);
     ui = withBoardStats(ui, { SHOP0001: stats });
-    assert.match(text(), /Shop +[█▓▒░]{10} 2\/6 {2}1 waiting {2}2 working +SHOP0001/);
-    assert.match(text(), /test board {2}\s+changed 1d {2}TEST0001/, "a board linked to no folder shows no counts");
-    assert.doesNotMatch(text(), /test board +[█▓▒░·]/);
+    assert.match(text(), /Shop +SHOP0001\n +│ [█▓▒░]{10} 2\/6 done · 1 waiting on you · 2 working\n/);
+    assert.match(text(), /test board +TEST0001\n {4}changed 1d\n/, "a board linked to no folder shows no counts");
   } finally {
     await srv.close();
   }

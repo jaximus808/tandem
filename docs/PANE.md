@@ -604,39 +604,64 @@ under a heading rule with its count; a group with no board is left out:
    (`Older  9 boards`), unless the board on screen is in it or it is the only
    group.
 
-Each board shows once, in the first group that has it, as one line: its name
-(`on screen` after the board on screen), then dim columns lined up down the
-list: a small bar of its tickets by state with done out of total, how many
-tickets wait on you (in the accent, only when not zero), how many agents are
-working (only when not zero), when it last changed (`changed 3h`, or `3h` when
-the screen is narrow), and its code. The boards in the age groups have no bar,
-just the name, the time and the code. A name longer than 40 columns is cut; on
-a screen too narrow for the name and the columns, the columns go on a second
-line under their place. With no board open, the header names the folder the
-pane is in (`Tandem  ~/code/shop  no board open`). At 80 by 24, with 26 boards:
+Each board shows once, in the first group that has it, as two lines indented
+from the left edge. The first is its name (`on screen` after the board on
+screen) with its code against the right edge; the name takes the whole line
+and is cut only when the screen is too narrow for it. The second, dim and
+under the name, is its facts separated by ` · `:
+
+1. for a board whose tickets are counted (linked to a folder, below): a small
+   bar of its tickets by state and `4/5 done`, then `2 waiting on you` (in the
+   accent) and `1 working`, each only when not zero. While the counts are read
+   a dotted bar stands in their place; `not read` where they could not be;
+   `no tickets` for a board with none;
+2. `changed 2h`: when anything on it last changed;
+3. `linked to ~/other`: a folder it is also linked to, when it is listed in
+   another group (`+1` when there are more);
+4. `made Nov 30`: when it was made (`made today`, or `made 3d ago` within a
+   week; the year when it is not this one);
+5. its approval policy in the pane's words: `approve by exception` (auto),
+   `you approve each plan` (epic, and a board with no policy set), `you approve
+   each ticket` (strict), `agents review` (peer).
+
+All of it comes from the list the server already sends, except the counts.
+When the line is too long for the screen it drops the policy first, then the
+made date, then the folder; the counts and `changed` stay, and are cut at the
+edge if they must be. The selected board has the mark `›` on its name line and
+a bar `│` beside its facts, so its two lines read as one.
+
+Each group heading has a blank row above and below it (a folded one, one line,
+only above). On a screen of 30 rows or more a blank row also separates the
+boards; under 30 rows the boards sit two lines each with nothing between, so a
+24-row terminal still shows several. The list scrolls to keep the selected
+board whole on screen, both lines; a heading only shows with its group's first
+board under it; `↑ 3 more` and `↓ 22 more` count the boards out of view (those
+in a folded group too), not rows. With no board open, the header names the
+folder the pane is in (`Tandem  ~/gate-test  no board open`). At 80 by 24, with
+26 boards:
 
 ```text
- Tandem  ~/code/shop  no board open
+ Tandem  ~/gate-test  no board open
 
 ▸ Boards  26 boards on this server
-── This folder  ~/code/shop  3 boards ──────────────────────────────────────────
-› Shop                   ██████▓▓▒░  7/12  2 waiting  2 working  13m  SHOP1234
-  Shop launch checklist  ██████████   5/5                        40m  SHOPDOCS
-  shop bugs              ··········                               1d  SHOPBUGS
+
+── This folder  ~/gate-test  1 board ───────────────────────────────────────────
+
+  › fly test                                                            GDPD7WPR
+  │ ████████▓▓ 4/5 done · 1 working · changed 2h · made 3d ago
+
 ── ~/coding-project/agentcanvas  3 boards ──────────────────────────────────────
-  tandem planning        ███████▓▒░ 30/41  6 waiting  1 working  25m  TEGLQFXR
-  pane worker batch      ██▓▒▒▒▒▒▒▒   2/9             1 working   1h  627PH24R
-  landing site           not read                                 1d  LANDING1
-── ~/garden  1 board ───────────────────────────────────────────────────────────
-  Garden planner         no tickets                               3d  GARD1234
-── This week  7 boards ─────────────────────────────────────────────────────────
-  test board                                                      2m  TEST0001
-  test board 2                                                    5m  TEST0002
-  test board 3                                                    9m  TEST0003
-  demo clone prep                                                 5h  DEMO0001
-  Japan trip                                                      2d  TRIP2026
-  finances                                                        4d  FINANCES
-  ↓ 7 more
+
+    tandem planning                                                     TEGLQFXR
+    ███████▓▒░ 30/41 done · 6 waiting on you · 1 working · changed 25m
+    Tandem launch                                                       22LXQK7J
+    ··········  changed 1d · made Oct 13 · you approve each plan
+    proof canvas                                                        232ELBSM
+    not read · changed 3d · made Oct 22 · you approve each ticket
+  ↓ 22 more
+
+
+
 
   A switch lasts this run. L links a board to this folder.
 j/k move · enter switch · / filter · a this folder only · L link · esc back
@@ -687,7 +712,8 @@ The list's keys are the only ones while it is open:
 
 | Key | What it does |
 |---|---|
-| `j` / `k`, down / up | Move over the boards and the group headings. |
+| `j` / `k`, down / up | Move over the boards and the group headings, one at a time. |
+| Ctrl-d / Ctrl-u, Ctrl-f / Ctrl-b, PageDown / PageUp | Half the boards the screen shows, or all of them, counting boards, not rows or headings. `gg` and `G` go to the first and last row. |
 | `/` | Filter by name, code or folder as you type (prompt mode, as for the other filters: Enter keeps it, Esc clears it). |
 | `a` | This folder's boards only, or every board. Only when boards are linked to this folder. |
 | `i` | On a group heading: fold the group, or open it. On a board, nothing. |

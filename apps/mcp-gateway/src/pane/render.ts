@@ -44,7 +44,7 @@ import {
   type PlanHit,
   type PlanRead,
 } from "./state.js";
-import type { PolicyOffer } from "./settings.js";
+import { POLICY_WORDS, type PolicyOffer } from "./settings.js";
 import { flowLines, flowModel, type FlowTask } from "./flow.js";
 import type { OrderTask } from "../order.js";
 
@@ -3563,6 +3563,8 @@ export type BoardListOptions = {
   frames?: boolean;
   /** With no board open: the folder the pane runs in, for the header instead of `no canvas for this folder`. */
   folder?: string;
+  /** The terminal's rows, for the blank row between boards (BOARD_LIST_SPACED_ROWS). Absent: `height` and a one-line footer. */
+  screen?: number;
 };
 
 /** The first line of a view over the whole screen (the board list, the documents): the header bar on the live screen, else the header line. */
@@ -3581,14 +3583,83 @@ export function screenHead(state: PaneState | null, opts: { width: number; color
       : fit(`${paint("bold", "Tandem")}  ${paint("dim", "reading the board…")}`, width);
 }
 
-/** The board list's name column is at most this wide: a longer name is cut. */
-const NAME_COLUMN_MAX = 40;
+/**
+ * The board list puts a blank row between boards on a screen of this many rows
+ * or more; on a shorter one a board is its two lines with nothing between, so
+ * a small terminal still shows a useful number. The blank rows around a group
+ * heading stay either way.
+ */
+export const BOARD_LIST_SPACED_ROWS = 30;
 
-/** "3h", "12m", "2d", "now": how long ago, short, for the list's `changed` column. */
+/** Rows a board takes in the list on a screen of `screenRows`: its two lines, and the blank one between boards when the screen is tall enough. Absent: no limit, spaced. */
+export const boardListLinesPerBoard = (screenRows: number | undefined): number => (screenRows === undefined || screenRows >= BOARD_LIST_SPACED_ROWS ? 3 : 2);
+
+/** "3h", "12m", "2d", "now": how long ago, short, for `changed 3h`. */
 const changedAgo = (at: string, now: number) => {
   const a = ago(at, now);
   return a === "just now" ? "now" : a.replace(/ ago$/, "");
 };
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** When a board was made, for its second line, in local time: `made today`, `made 3d ago` within a week, else `made Nov 30` (with the year when it is not this one). "" when unknown. */
+export function madeWhen(at: string | undefined, now: number): string {
+  const t = at ? Date.parse(at) : NaN;
+  if (!Number.isFinite(t) || !Number.isFinite(now)) return "";
+  const made = new Date(t);
+  const today = new Date(now);
+  if (t >= now || made.toDateString() === today.toDateString()) return "made today";
+  const days = Math.floor((now - t) / DAY_MS);
+  if (days < 7) return `made ${Math.max(1, days)}d ago`;
+  return `made ${MONTHS[made.getMonth()]} ${made.getDate()}${made.getFullYear() === today.getFullYear() ? "" : ` ${made.getFullYear()}`}`;
+}
+
+/** A board's policy in the list's words (settings.ts POLICY_WORDS); an empty one is `epic`, the server's default. "" when the server did not say or names one the pane does not know. */
+const policyWordsOf = (p: string | undefined): string => (p === undefined ? "" : (POLICY_WORDS as Record<string, string>)[p || "epic"] ?? "");
+
+/**
+ * A board's second line in the list, `width` columns at most, as facts
+ * separated by ` · `. A board whose tickets are counted leads with them: the
+ * bar and `4/5 done`, `2 waiting on you` (the accent), `1 working`; or the
+ * dotted placeholder while they are read, `not read` when they could not be,
+ * `no tickets`. Then, dim: when it changed, the folder it is linked to when it
+ * is listed outside that folder's group, when it was made, its policy. Short of
+ * room the policy goes first, then the made date, then the folder; the counts
+ * and `changed` stay, cut at the edge if they must.
+ */
+export function boardFacts(entry: PaneBoardEntry, o: { stats?: BoardStatsRead; linkedTo?: string[]; now: number; width: number; paint: Paint }): string {
+  const { paint } = o;
+  const s = o.stats;
+  const ok = s && "ok" in s && s.ok ? s : undefined;
+  const lead: string[] = [];
+  if (ok) {
+    if (ok.total) {
+      const bar = barSegments(Object.entries(ok.states).flatMap(([state, n]) => Array.from({ length: n }, () => ({ state }))))
+        .map((seg) => paint(Object.hasOwn(STATE_STYLE, seg.state) ? STATE_STYLE[seg.state] : "dim", seg.block.repeat(seg.cells)))
+        .join("");
+      lead.push(`${bar} ${paint(ok.done === ok.total ? "green" : "dim", `${ok.done}/${ok.total} done`)}`);
+    } else lead.push(paint("dim", "no tickets"));
+    if (ok.waiting) lead.push(paint("accent", `${ok.waiting} waiting on you`));
+    if (ok.working) lead.push(paint("mid", `${ok.working} working`));
+  } else if (s && "reading" in s) lead.push(paint("frame", "·".repeat(BAR_CELLS)));
+  else if (s) lead.push(paint("dim", "not read"));
+  const linked = o.linkedTo ?? [];
+  // In the order shown; `drop` is the order they go in when the line is too long (0: never).
+  const facts = [
+    { text: entry.updatedAt && Number.isFinite(o.now) ? `changed ${changedAgo(entry.updatedAt, o.now)}` : "", drop: 0 },
+    { text: linked.length ? `linked to ${linked[0]}${linked.length > 1 ? ` +${linked.length - 1}` : ""}` : "", drop: 3 },
+    { text: madeWhen(entry.createdAt, o.now), drop: 2 },
+    { text: policyWordsOf(entry.approvalPolicy), drop: 1 },
+  ].filter((f) => f.text);
+  // The placeholder is not a fact: two spaces after it, not a dot.
+  const placeholder = !!s && "reading" in s;
+  const line = (upTo: number) => {
+    const rest = facts.filter((f) => !f.drop || f.drop > upTo).map((f) => paint("dim", f.text));
+    return placeholder ? [lead[0], rest.join(paint("dim", " · "))].filter(Boolean).join("  ") : [...lead, ...rest].join(paint("dim", " · "));
+  };
+  for (let dropped = 0; dropped <= 3; dropped++) if (visibleWidth(line(dropped)) <= o.width) return line(dropped);
+  return fit(line(3), Math.max(0, o.width));
+}
 
 /** A group's heading: a rule with its title, the folder (This folder), and how many boards; a folded one says so. */
 function groupHeading(g: BoardListGroup, o: { width: number; selected: boolean; paint: Paint }): string {
@@ -3599,19 +3670,60 @@ function groupHeading(g: BoardListGroup, o: { width: number; selected: boolean; 
   return rule(title, { width: o.width, focused: o.selected, paint, ...(right ? { right } : {}) });
 }
 
+/** One stretch of the list the window keeps whole: a board, a folded heading, or an open heading with its first board (a heading never shows without it). `boards`: the boards it stands for, for "↓ N more". */
+type BoardListUnit = { lines: string[]; items: number[]; boards: number };
+
+/**
+ * The list's units in `room` rows, the one holding item `at` whole: as many of
+ * its neighbours as fit, below first, then above; "↑ N more" and "↓ N more"
+ * count the boards out of view (a folded group's among them). A blank row
+ * that would open the window, after "↑ N more", is left out.
+ */
+function windowBoardList(units: BoardListUnit[], at: number, room: number, width: number, paint: Paint): string[] {
+  const all = units.flatMap((u) => u.lines);
+  if (all.length <= room) return all;
+  const sel = Math.max(0, units.findIndex((u) => u.items.includes(at)));
+  const shown = (from: number, to: number) => {
+    const lines = units.slice(from, to).flatMap((u) => u.lines);
+    if (from > 0) while (lines.length && lines[0] === "") lines.shift();
+    return lines;
+  };
+  const size = (from: number, to: number) => shown(from, to).length + (from > 0 ? 1 : 0) + (to < units.length ? 1 : 0);
+  let from = sel;
+  let to = sel + 1;
+  for (let grew = true; grew; ) {
+    grew = false;
+    if (to < units.length && size(from, to + 1) <= room) {
+      to++;
+      grew = true;
+    }
+    if (from > 0 && size(from - 1, to) <= room) {
+      from--;
+      grew = true;
+    }
+  }
+  const count = (part: BoardListUnit[]) => part.reduce((n, u) => n + u.boards, 0);
+  const above = from > 0 ? count(units.slice(0, from)) : 0;
+  const below = to < units.length ? count(units.slice(to)) : 0;
+  return [
+    ...(from > 0 ? [fit(`  ${paint("dim", `↑ ${above} more`)}`, width)] : []),
+    ...shown(from, to),
+    ...(to < units.length ? [fit(`  ${paint("dim", `↓ ${below} more`)}`, width)] : []),
+  ].slice(0, Math.max(1, room));
+}
+
 /**
  * The board list, over the whole screen above the footer: the pane's header
  * (the board on screen, or with none open the folder the pane is in), the
  * list's heading, then the groups (boardListGroups), each a heading rule with
- * its count, then one line per board: its name, then in aligned dim columns
- * the ticket bar with done of total, how many tickets wait on the owner (in
- * the accent), how many agents are working, when it last changed, and its
- * code against the right edge. The counts show for the boards linked to a
- * folder once they are read (`view.stats`); a dotted bar while they are read;
- * the age groups show none. A name too long for its column on a narrow screen
- * puts the counts on a second line. Scrolled to keep the selected row in
- * view, and BOARD_LIST_NOTE as the last line. While it is read: "reading the
- * boards…". Where the server does not list boards to the pane: why, and
+ * its count and a blank row above and below it, then each board as two lines,
+ * indented from the edge: its name (bold when selected, `on screen` after the
+ * one on screen) with its code against the right edge, and under the name its
+ * facts (boardFacts). A blank row between boards on a screen of
+ * BOARD_LIST_SPACED_ROWS or more. The selected board has the mark on its name
+ * line and a bar beside its facts. Scrolled to keep the selected board whole
+ * in view, and BOARD_LIST_NOTE as the last line. While it is read: "reading
+ * the boards…". Where the server does not list boards to the pane: why, and
  * nothing to pick.
  */
 export function renderBoardList(state: PaneState | null, view: BoardListView, opts: BoardListOptions): string[] {
@@ -3630,7 +3742,7 @@ export function renderBoardList(state: PaneState | null, view: BoardListView, op
   const detail = !view.read ? "" : !view.read.ok ? "" : filter ? `${shownBoards} of ${all} match "${filter}"` : `${plural(all, "board")} ${where}`;
   const top = [head, "", fit(heading("Boards", detail, true, paint), width)];
   const body: string[] = [];
-  let blocks: { lines: string[]; row: number }[] = [];
+  const units: BoardListUnit[] = [];
   let at = 0;
   if (!view.read) body.push(fit(`  ${paint("dim", "reading the boards…")}`, width));
   else if (!view.read.ok) {
@@ -3643,71 +3755,42 @@ export function renderBoardList(state: PaneState | null, view: BoardListView, op
   else {
     const now = toMs(opts.now ?? state?.readAt);
     at = boardListAt(view, items);
+    const spaced = boardListLinesPerBoard(opts.screen ?? (opts.height === undefined ? undefined : opts.height + 1)) === 3;
     const stat = (code: string) => view.stats?.[code.toUpperCase()];
-    const boards = items.flatMap((it) => (it.kind === "board" ? [it.row] : []));
-    const reads = boards.map((r) => stat(r.entry.code)).filter((s): s is BoardStatsRead => !!s);
-    const oks = reads.filter((s): s is { ok: true } & BoardStats => "ok" in s && s.ok);
-    // The columns, each as wide as its widest cell; one nobody fills takes no room.
-    const figW = Math.max(0, ...oks.map((s) => `${s.done}/${s.total}`.length));
-    const statW = reads.length ? BAR_CELLS + (figW ? 1 + figW : 0) : 0;
-    const waitW = Math.max(0, ...oks.filter((s) => s.waiting).map((s) => `${s.waiting} waiting`.length));
-    const workW = Math.max(0, ...oks.filter((s) => s.working).map((s) => `${s.working} working`.length));
-    const codeW = Math.max(0, ...boards.map((r) => clean(r.entry.code).length));
-    const cols = [statW, waitW, workW].filter((w) => w > 0);
-    const midW = cols.reduce((s, w) => s + 2 + w, 0);
-    const screenMark = (r: BoardListRow) => (r.here ? "  on screen" : "");
-    const longest = Math.max(12, ...boards.map((r) => visibleWidth(clean(r.entry.name) || "(no name)") + screenMark(r).length));
-    // When anything changed, `changed 3h`; where that leaves a name column under 20, `3h`.
-    const ageText = (r: BoardListRow, long: boolean) => (r.entry.updatedAt && Number.isFinite(now) ? `${long ? "changed " : ""}${changedAgo(r.entry.updatedAt, now)}` : "");
-    const ageWidth = (long: boolean) => Math.max(0, ...boards.map((r) => ageText(r, long).length));
-    const roomFor = (long: boolean) => width - 2 - midW - (ageWidth(long) ? 2 + ageWidth(long) : 0) - 2 - codeW;
-    const long = roomFor(true) >= Math.min(20, longest);
-    const ageW = ageWidth(long);
-    // The name column: as wide as the longest name, 40 at most, and what the screen leaves.
-    const nameW = Math.min(longest, NAME_COLUMN_MAX, roomFor(long));
-    /** The counts' cells for a board, each padded to its column ("" when no column shows). */
-    const facts = (r: BoardListRow): string => {
-      const s = stat(r.entry.code);
-      const cell = (text: string, w: number) => (w ? `  ${padTo(text, w)}` : "");
-      const ok = s && "ok" in s && s.ok ? s : undefined;
-      const figure = (o: BoardStats) => (figW ? ` ${paint(o.total && o.done === o.total ? "green" : "dim", `${o.done}/${o.total}`.padStart(figW))}` : "");
-      const bar = ok
-        ? ok.total
-          ? `${barSegments(Object.entries(ok.states).flatMap(([state, n]) => Array.from({ length: n }, () => ({ state }))))
-              .map((seg) => paint(Object.hasOwn(STATE_STYLE, seg.state) ? STATE_STYLE[seg.state] : "dim", seg.block.repeat(seg.cells)))
-              .join("")}${figure(ok)}`
-          : paint("dim", "no tickets")
-        : s && "reading" in s
-          ? paint("frame", "·".repeat(BAR_CELLS))
-          : s
-            ? paint("dim", "not read")
-            : "";
-      const age = ageW ? `  ${paint("dim", ageText(r, long).padStart(ageW))}` : "";
-      return cell(bar, statW) + cell(ok?.waiting ? paint("accent", `${ok.waiting} waiting`) : "", waitW) + cell(ok?.working ? paint("mid", `${ok.working} working`) : "", workW) + age;
-    };
-    // The code is the last column, right after the others: a row reads as one line of a table at any width.
-    const code = (r: BoardListRow) => `  ${paint("dim", clean(r.entry.code))}`;
-    blocks = items.map((it, i) => {
+    // The folder a group lists the boards linked to (This folder's, or another folder's); none for the age groups.
+    const groupFolder = (g: BoardListGroup) => (g.kind === "here" ? view.folderName : g.kind === "dir" ? g.title : undefined);
+    const linkedTo = (code: string, g: BoardListGroup) => [
+      ...new Set((view.links ?? []).filter((l) => sameCode(l.code, code) && l.folder && l.folder !== groupFolder(g)).map((l) => clean(l.folder))),
+    ];
+    const GUTTER = "  ";
+    const lineOf = (it: BoardListItem, i: number): string[] => {
       const selected = i === at;
-      if (it.kind === "group") return { lines: [groupHeading(it.group, { width, selected, paint })], row: i };
+      if (it.kind === "group") return ["", groupHeading(it.group, { width, selected, paint }), ...(it.group.folded ? [] : [""])];
       const r = it.row;
-      const mark = rowMark(selected, paint);
       const name = clean(r.entry.name) || "(no name)";
-      const screen = r.here ? paint("dim", screenMark(r)) : "";
-      const styled = (n: string) => (selected ? paint("bold", n) : n);
-      // A name too long for its column: cut, while the column is roomy; on a narrow screen, the counts go on a second line under their columns.
-      if (visibleWidth(name) + visibleWidth(screen) <= nameW || nameW >= 20) {
-        const cell = padTo(`${styled(fit(name, Math.max(1, nameW - visibleWidth(screen))))}${screen}`, Math.max(1, nameW));
-        return { lines: [fit(`${mark}${cell}${facts(r)}${code(r)}`, width)], row: i };
-      }
-      const first = spread(`${mark}${styled(name)}${screen}`, code(r).trimStart(), width);
-      const second = fit(`  ${" ".repeat(Math.max(0, nameW))}${facts(r)}`, width);
-      return { lines: [first, ...(second.trim() ? [second] : [])], row: i };
-    });
+      const screen = r.here ? paint("dim", "  on screen") : "";
+      const code = paint("dim", clean(r.entry.code));
+      // The name takes what the line leaves after the indent, a gap and the code: cut only when the screen is too narrow for it.
+      const nameW = Math.max(1, width - GUTTER.length - 2 - 2 - visibleWidth(code) - visibleWidth(screen));
+      const shownName = fit(name, nameW);
+      const first = spread(`${GUTTER}${rowMark(selected, paint)}${selected ? paint("bold", shownName) : shownName}${screen}`, code, width);
+      const second = fit(`${GUTTER}${selected ? paint("cyan", "│ ") : "  "}${boardFacts(r.entry, { stats: stat(r.entry.code), linkedTo: linkedTo(r.entry.code, it.group), now, width: width - GUTTER.length - 2, paint })}`, width);
+      const before = spaced && items[i - 1]?.kind === "board" ? [""] : [];
+      return [...before, first, second];
+    };
+    // An open heading and its first board are one unit: scrolling never shows the heading without it.
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      const next = items[i + 1];
+      if (it.kind === "group" && !it.group.folded && next?.kind === "board") {
+        units.push({ lines: [...lineOf(it, i), ...lineOf(next, i + 1)], items: [i, i + 1], boards: 1 });
+        i++;
+      } else units.push({ lines: lineOf(it, i), items: [i], boards: it.kind === "board" ? 1 : it.group.folded ? it.group.rows.length : 0 });
+    }
   }
   const h = opts.height === undefined ? undefined : Math.floor(opts.height);
   const room = h === undefined ? Infinity : Math.max(1, h - top.length - 1 - note.length);
-  const list = blocks.length ? windowBlocks(blocks, at, room, width, paint) : body.slice(0, room);
+  const list = units.length ? windowBoardList(units, at, room, width, paint) : body.slice(0, room);
   const lines = [...top, ...list, ""];
   if (h !== undefined) while (lines.length + note.length < h) lines.push("");
   return [...lines, ...note].slice(0, h ?? Infinity);

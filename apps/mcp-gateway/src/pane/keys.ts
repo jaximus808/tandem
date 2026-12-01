@@ -155,6 +155,7 @@ import {
   type BoardView,
   boardListAt,
   boardListItemKey,
+  boardListLinesPerBoard,
   boardListItems,
   boardListRows,
   type BoardListItem,
@@ -1495,6 +1496,32 @@ const moveInList = (by: number): Binding => (ui) => {
   return { ui: { ...ui, boards: { ...ui.boards, selected: boardListItemKey(to) } } };
 };
 
+/**
+ * The board list's movement keys move by boards: Ctrl-d half the boards the
+ * screen shows, Ctrl-f and the page keys all of them (rows over the rows a
+ * board takes, render.ts boardListLinesPerBoard), counting boards and not the
+ * headings passed on the way; gg and G to the first and last row.
+ */
+const BOARD_LIST_MOTION: Motion = {
+  by: (rows) => (ui) => {
+    const view = boardListViewOf(ui);
+    const items = view ? boardListItems(view) : [];
+    if (!ui.boards || !view || !items.length || !rows) return { ui };
+    // The screen's rows: the rows it shows plus its header and footer (index.ts withViewRows).
+    const per = boardListLinesPerBoard(ui.viewRows === undefined ? undefined : ui.viewRows + 4);
+    const boards = Math.abs(rows) >= Number.MAX_SAFE_INTEGER / 2 ? Number.MAX_SAFE_INTEGER : Math.max(1, Math.floor(Math.abs(rows) / per));
+    const step = Math.sign(rows);
+    let at = boardListAt(view, items);
+    for (let passed = 0; passed < boards && at + step >= 0 && at + step < items.length; ) {
+      at += step;
+      if (items[at].kind === "board") passed++;
+    }
+    return { ui: { ...ui, boards: { ...ui.boards, selected: boardListItemKey(items[at]) } } };
+  },
+  top: (ui, key) => BOARD_LIST_MOTION.by(-Number.MAX_SAFE_INTEGER)(ui, key),
+  bottom: (ui, key) => BOARD_LIST_MOTION.by(Number.MAX_SAFE_INTEGER)(ui, key),
+};
+
 /** Enter or `i` on a group heading: fold it, or open it, the selection staying on it. */
 function toggleGroup(ui: PaneUi, it: Extract<BoardListItem, { kind: "group" }>): KeyResult {
   if (!ui.boards) return { ui };
@@ -1864,7 +1891,7 @@ export const WATCH_KEYS: Record<string, Binding> = {
 
 /** The board list's keys: while it is open in browse mode, the only ones. Any key not here does nothing. */
 export const BOARD_LIST_KEYS: Record<string, Binding> = {
-  ...motionKeys(clampedMotion(moveInList)),
+  ...motionKeys(BOARD_LIST_MOTION),
   j: moveInList(1),
   down: moveInList(1),
   k: moveInList(-1),

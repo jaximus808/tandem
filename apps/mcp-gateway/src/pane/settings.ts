@@ -438,6 +438,14 @@ export function gateOnHere(env: Env = process.env): boolean {
 /** The policy's name as the pane's list shows it: `auto` says what it is, and that it is recommended when the gate is on. */
 export const policyLabel = (p: ApprovalPolicy, gateOn = false): string => (p === "auto" ? `auto, ${EXCEPTION_NAME}${gateOn ? ", recommended" : ""}` : p);
 
+/** The policy as a few words of who decides, for a line about a board (the board list): `auto` is EXCEPTION_NAME. */
+export const POLICY_WORDS: Readonly<Record<ApprovalPolicy, string>> = {
+  auto: EXCEPTION_NAME,
+  epic: "you approve each plan",
+  strict: "you approve each ticket",
+  peer: "agents review",
+};
+
 /** Where the boards the owner said no to the offer for are kept: the pane's own note in the Tandem data dir. */
 export function offersPath(env: Env = process.env): string {
   return path.join(defaultDataDir(env as NodeJS.ProcessEnv), "pane-offers.json");

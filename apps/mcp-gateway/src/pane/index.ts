@@ -1258,7 +1258,7 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     const framed = opts.frames ? { frames: true } : {};
     if (height < 3) return ui.mode === "browse" ? renderBoardList(state, list, { width, height, color, ...framed }).slice(0, height) : footer.slice(-height);
     const h = height - footer.length;
-    const body = renderBoardList(state, list, { width, height: h, color, ...framed, ...(opts.feed ? { feed: opts.feed } : {}), ...(opts.now !== undefined ? { now: opts.now } : {}), ...(opts.folder !== undefined ? { folder: opts.folder } : {}) });
+    const body = renderBoardList(state, list, { width, height: h, screen: height, color, ...framed, ...(opts.feed ? { feed: opts.feed } : {}), ...(opts.now !== undefined ? { now: opts.now } : {}), ...(opts.folder !== undefined ? { folder: opts.folder } : {}) });
     while (body.length < h) body.push("");
     return [...body.slice(0, h), ...footer];
   }
