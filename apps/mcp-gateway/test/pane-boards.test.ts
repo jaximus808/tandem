@@ -17,12 +17,24 @@ import path from "node:path";
 import { alertsFor } from "../src/pane/alert.js";
 import { Gateway } from "../src/gateway.js";
 import { renderFrame, runPane } from "../src/pane/index.js";
-import { BOARD_LIST_KEYS, initialUi, reduceKey, startInBoardList, switchedUi, withBoardList, withState, type PaneKey, type PaneUi } from "../src/pane/keys.js";
+import { askDeleteBoard, BOARD_LIST_KEYS, deletedBoardUi, initialUi, reduceKey, startInBoardList, switchedUi, withBoardList, withState, type PaneKey, type PaneUi } from "../src/pane/keys.js";
 import { renderPane, visibleWidth } from "../src/pane/render.js";
 import { createPaneFeed, paneSocketUrl, type PaneSocket, type PaneTimers } from "../src/pane/live.js";
 import { connectForSwitch, loadBoardList, mergePaneState, resolvePaneStart, type PaneBoard, type PaneBoardList, type PaneLocal, type PaneStart, type PaneState } from "../src/pane/state.js";
 import type { DecisionQuestion } from "../src/vcs.js";
-import { createBoardFromPane, describeCreatedBoard, recordCreatedBoard, switchToCreated } from "../src/pane/boards.js";
+import {
+  createBoardFromPane,
+  deleteBoardFromPane,
+  describeCreatedBoard,
+  describeDeletedBoard,
+  describeRenamed,
+  executingRefusal,
+  forgetDeletedBoard,
+  loadBoardContents,
+  recordCreatedBoard,
+  renameBoardFromPane,
+  switchToCreated,
+} from "../src/pane/boards.js";
 import { boardsForFolder } from "../src/folders.js";
 
 const COOKIE = "sess-boards-0123456789";
@@ -497,4 +509,137 @@ test("N asks for a name, Enter shows what will be made, y sends it and any other
   // Esc in the prompt sends nothing; an empty name submits nothing.
   assert.equal(reduceKey(naming, k("escape")).ui.mode, "browse");
   assert.equal(reduceKey(naming, k("return")).ui.mode, "prompt");
+});
+
+/** A local server holding board SHOP0001: its tickets (one executing when `busy`), epics and documents, and the owner routes. */
+function boardRoutes(busy: { now: boolean }) {
+  return (s: Seen): Reply | undefined => {
+    const bearer = s.headers.authorization === "Bearer jwt-shop";
+    if (s.method === "GET" && s.path === "/c/SHOP0001") return { status: 200, body: "<!doctype html>", headers: { "content-type": "text/html", "set-cookie": `tandem_session=${COOKIE}; Path=/; HttpOnly` } };
+    if (s.method === "GET" && s.path === "/api/canvas/actions?type=task" && bearer)
+      return json({ actions: [
+        { id: "t1", ticketId: "TDM-1", state: busy.now ? "executing" : "done", claimedBy: "agent-a", payload: { title: "One" } },
+        { id: "t2", ticketId: "TDM-2", state: "approved", payload: { title: "Two" } },
+      ] });
+    if (s.method === "GET" && s.path === "/api/canvas/actions?type=epic" && bearer) return json({ actions: [{ id: "e1", state: "approved" }] });
+    if (s.method === "GET" && s.path === "/api/canvas/documents" && bearer) return json({ documents: [{ id: "f", type: "folder" }, { id: "d1", type: "notes" }, { id: "d2", type: "notes" }, { id: "d3", type: "roadmap" }] });
+    if (s.method === "PATCH" && s.path === "/api/canvases/SHOP0001/name") return json({ name: JSON.parse(s.body).name });
+    if (s.method === "DELETE" && s.path === "/api/canvases/SHOP0001") return json({ ok: "true" });
+    return localRoutes()(s);
+  };
+}
+
+test("R renames and D deletes as the owner: the cookie and no canvas token, the delete only after a fresh read finds nothing executing", async () => {
+  const busy = { now: false };
+  const srv = await fakeServer(boardRoutes(busy));
+  const token = async (code: string) => (code === "SHOP0001" ? "jwt-shop" : Promise.reject(new Error("no such board")));
+  const refusing = () => ["this process runs inside a Claude Code session"];
+  try {
+    const renamed = await renameBoardFromPane("SHOP0001", "Shop", " Shop 2 ", { check: () => [], apiUrl: srv.apiUrl });
+    assert.equal(renamed.renamed, true);
+    assert.deepEqual(srv.paths(), ["GET /api/config", "GET /c/SHOP0001", "PATCH /api/canvases/SHOP0001/name"]);
+    const patch = srv.seen.at(-1)!;
+    assert.deepEqual(JSON.parse(patch.body), { name: "Shop 2" });
+    assert.equal(patch.headers.cookie, `tandem_session=${COOKIE}`);
+    assert.equal(patch.headers.authorization, undefined);
+    assert.equal(describeRenamed(renamed), "Renamed Shop to Shop 2.");
+
+    // What it holds: folders are not documents; the executing ticket names its holder.
+    busy.now = true;
+    const held = await loadBoardContents("SHOP0001", { apiUrl: srv.apiUrl, token });
+    assert.ok(held.ok);
+    assert.deepEqual([held.tickets, held.epics, held.documents], [2, 1, 3]);
+    assert.match(executingRefusal(held)!, /^1 ticket on it is being worked \(TDM-1 held by agent-a\)/);
+
+    // Executing at the moment of the delete: nothing is sent.
+    srv.seen.length = 0;
+    const stopped = await deleteBoardFromPane("SHOP0001", "Shop", { check: () => [], apiUrl: srv.apiUrl, token });
+    assert.equal(stopped.deleted, false);
+    assert.equal(srv.seen.some((x) => x.method === "DELETE"), false);
+    assert.match(describeDeletedBoard(stopped), /^Not deleted: 1 ticket on it is being worked \(TDM-1 held by agent-a\)/);
+
+    busy.now = false;
+    srv.seen.length = 0;
+    const gone = await deleteBoardFromPane("SHOP0001", "Shop", { check: () => [], apiUrl: srv.apiUrl, token });
+    assert.equal(gone.deleted, true);
+    assert.deepEqual(srv.paths(), [
+      "GET /api/config",
+      "GET /api/canvas/actions?type=task",
+      "GET /api/canvas/actions?type=epic",
+      "GET /api/canvas/documents",
+      "GET /c/SHOP0001",
+      "DELETE /api/canvases/SHOP0001",
+    ]);
+    const del = srv.seen.at(-1)!;
+    assert.equal(del.headers.cookie, `tandem_session=${COOKIE}`);
+    assert.equal(del.headers.authorization, undefined, "the route takes the cookie and nothing else");
+    assert.equal(del.headers["x-tandem-agent"], undefined);
+    assert.equal(describeDeletedBoard(gone), "Deleted Shop (SHOP0001) with its 2 tickets, 1 epic and 3 documents.");
+
+    // The terminal check refuses: no request at all, for either.
+    srv.seen.length = 0;
+    assert.equal((await renameBoardFromPane("SHOP0001", "Shop", "x", { check: refusing, apiUrl: srv.apiUrl })).renamed, false);
+    assert.equal((await deleteBoardFromPane("SHOP0001", "Shop", { check: refusing, apiUrl: srv.apiUrl, token })).deleted, false);
+    assert.equal(srv.seen.length, 0);
+  } finally {
+    await srv.close();
+  }
+
+  // A deleted board leaves folders.json, in every folder; the others stay.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pane-boards-del-"));
+  const env = { TANDEM_DATA_DIR: path.join(root, "data") };
+  fs.mkdirSync(env.TANDEM_DATA_DIR, { recursive: true });
+  const at = "2026-11-29T12:00:00.000Z";
+  fs.writeFileSync(path.join(env.TANDEM_DATA_DIR, "folders.json"), JSON.stringify({ boards: [
+    { root, code: "SHOP0001", name: "Shop", lastUsed: at },
+    { root: "/elsewhere", code: "SHOP0001", name: "Shop", lastUsed: at },
+    { root, code: "GARD1234", name: "Garden planner", lastUsed: at },
+  ] }));
+  forgetDeletedBoard("shop0001", env);
+  const left = JSON.parse(fs.readFileSync(path.join(env.TANDEM_DATA_DIR, "folders.json"), "utf8")).boards.map((b: { code: string }) => b.code);
+  assert.deepEqual(left, ["GARD1234"]);
+});
+
+test("R and D in the list: R asks for the name then a y; D asks for the code typed out; nothing is sent on any other answer; the list after the board on screen goes", () => {
+  const state = mergePaneState(local, board("SHOP0001", "Shop"));
+  const read: PaneBoardList = { ok: true, boards: [{ code: "SHOP0001", name: "Shop" }, { code: "GARD1234", name: "Garden planner" }] };
+  const open = withBoardList(reduceKey(withState(initialUi(), state), k("b")).ui, read, { current: "SHOP0001" });
+  const R = { name: "r", sequence: "R", shift: true };
+  const D = { name: "d", sequence: "D", shift: true };
+
+  // Rename: the prompt holds the name it has; Enter asks; y sends; n does not.
+  const naming = reduceKey(open, R).ui;
+  assert.equal(naming.prompt?.text, "Shop");
+  const asking = reduceKey(press(naming, k("2")), k("return")).ui;
+  assert.equal(asking.mode, "board");
+  assert.match(frame(state, asking, 80).join(" "), /Rename "Shop" \(SHOP0001\) to "Shop2"\?/);
+  assert.deepEqual(reduceKey(asking, k("y")).intent, { type: "renameBoard", code: "SHOP0001", from: "Shop", to: "Shop2" });
+  assert.equal(reduceKey(asking, k("n")).intent, undefined);
+  // The same name asks nothing.
+  assert.equal(reduceKey(naming, k("return")).ui.mode, "browse");
+
+  // Delete: D only asks for the read; the code typed out sends it; y, or the wrong code, does not.
+  assert.deepEqual(reduceKey(open, D).intent, { type: "deleteCheck", code: "SHOP0001", name: "Shop" });
+  const typing = askDeleteBoard(open, "SHOP0001", "Shop", { tickets: 12, epics: 3, documents: 4, executing: [] });
+  for (const width of [80, 140]) {
+    const lines = frame(state, typing, width);
+    for (const l of lines) assert.ok(visibleWidth(l) <= width, l);
+    const text = lines.join(" ");
+    assert.match(text, /Delete "Shop" \(SHOP0001\) and everything on it\? This cannot be undone\./);
+    assert.match(text, /12 tickets, 3 epics and 4 documents/);
+  }
+  assert.equal(reduceKey(typing, k("y")).intent, undefined, "y types, it does not delete");
+  assert.deepEqual(reduceKey(press(typing, ..."GARD1234".split("").map((c) => k(c))), k("return")).intent, { type: "deleteMismatch", typed: "GARD1234", code: "SHOP0001" });
+  assert.deepEqual(reduceKey(press(typing, ..."shop0001".split("").map((c) => k(c))), k("return")).intent, { type: "deleteBoard", code: "SHOP0001", name: "Shop" });
+  assert.equal(reduceKey(typing, k("escape")).intent, undefined);
+
+  // After the board on screen is deleted: the list open (to be read again), nothing of the old board left, and once read nothing marked on screen.
+  const after = deletedBoardUi({ ...open, mode: "browse", prompt: undefined });
+  assert.deepEqual(after.boards, {});
+  assert.deepEqual([after.board.epics.length, after.boardKey, after.plan], [0, undefined, undefined]);
+  const empty = mergePaneState(local, { ...board("", ""), code: null, canvas: null, epics: [], tickets: { epics: [], loose: [] }, proposedEpics: 0, proposedTasks: 0 });
+  const relisted = withBoardList(after, { ok: true, boards: [{ code: "GARD1234", name: "Garden planner" }] }, {});
+  const text = frame(empty, relisted, 80).join("\n");
+  assert.match(text, /Garden planner/);
+  assert.doesNotMatch(text, /SHOP0001|on screen/);
 });

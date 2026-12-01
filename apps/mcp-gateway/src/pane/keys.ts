@@ -116,7 +116,7 @@ import { fleetPicks, type FleetPick } from "./fleet.js";
 import type { WatchAgent } from "./watch.js";
 import { MOVE_NOTE_MAX, movesFor, type MoveOption, type MoveTarget } from "./move.js";
 import { REJECT_REASON_MAX, type RejectTarget } from "./reject.js";
-import { BOARD_NAME_MAX } from "./boards.js";
+import { BOARD_NAME_MAX, type BoardContents } from "./boards.js";
 import { POLICIES, typedToConfirm, type ApprovalPolicy, type SettingsRead, type SettingsView } from "./settings.js";
 import {
   approvalRows,
@@ -172,7 +172,11 @@ export type PromptPurpose =
   /** The approval policy's name, typed to confirm a move to `auto` or `peer`. */
   | { kind: "policyName"; from: ApprovalPolicy; to: ApprovalPolicy }
   /** A new board's name (`N` in the board list). */
-  | { kind: "boardName" };
+  | { kind: "boardName" }
+  /** A board's new name (`R` in the board list). */
+  | { kind: "boardRename"; code: string; from: string }
+  /** The board's code, typed to confirm deleting it (`D` in the board list), after its contents were read. */
+  | { kind: "deleteCode"; code: string; name: string; contents: BoardContents };
 
 /** A one-line text prompt: printable keys type, backspace deletes, enter submits, escape cancels. */
 export type PanePrompt = { label: string; text: string; purpose: PromptPurpose };
@@ -188,7 +192,7 @@ const promptMax = (p: PromptPurpose) =>
         ? TASK_TITLE_MAX
         : p.kind === "body"
           ? TASK_BODY_MAX
-          : p.kind === "boardName"
+          : p.kind === "boardName" || p.kind === "boardRename"
             ? BOARD_NAME_MAX
             : PROMPT_MAX;
 
@@ -295,7 +299,7 @@ export type PaneUi = {
 };
 
 /** A change to a board from the board list that a `y` sends. */
-export type BoardChange = { kind: "create"; name: string };
+export type BoardChange = { kind: "create"; name: string } | { kind: "rename"; code: string; from: string; to: string };
 
 /** Something the screen must do, beyond drawing the new ui. */
 export type PaneIntent =
@@ -343,7 +347,15 @@ export type PaneIntent =
   /** The name typed to confirm was not the policy's: nothing is sent, and the footer says so. */
   | { type: "policyMismatch"; typed: string; to: ApprovalPolicy }
   /** Make a board with this name (the owner pressed N in the board list, typed it, Enter, then y). */
-  | { type: "createBoard"; name: string };
+  | { type: "createBoard"; name: string }
+  /** Rename this board (R in the board list, the new name, Enter, then y). */
+  | { type: "renameBoard"; code: string; from: string; to: string }
+  /** Read what this board holds before asking to delete it (D in the board list). */
+  | { type: "deleteCheck"; code: string; name: string }
+  /** Delete this board (its code typed out, then Enter). */
+  | { type: "deleteBoard"; code: string; name: string }
+  /** The code typed to confirm a delete was not the board's: nothing is sent. */
+  | { type: "deleteMismatch"; typed: string; code: string };
 
 /** A key as `node:readline`'s keypress event reports it. */
 export type PaneKey = { name?: string; sequence?: string; ctrl?: boolean; meta?: boolean; shift?: boolean };
@@ -1135,8 +1147,29 @@ const endBoardChange = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", boardCh
 const confirmBoardChange: Binding = (ui) => {
   const c = ui.boardChange;
   if (!c) return { ui: endBoardChange(ui) };
+  if (c.kind === "rename") return { ui: endBoardChange(ui), intent: { type: "renameBoard", code: c.code, from: c.from, to: c.to } };
   return { ui: endBoardChange(ui), intent: { type: "createBoard", name: c.name } };
 };
+
+/** `R` in the board list: the prompt for the selected board's new name, holding the name it has. */
+const askRename: Binding = (ui) => {
+  const row = ui.boards?.read?.ok ? selectedBoardListRow(ui) : undefined;
+  if (!row) return { ui };
+  const open = openPrompt(ui, "New name", { kind: "boardRename", code: row.entry.code, from: row.entry.name });
+  return { ui: { ...open, prompt: { ...open.prompt!, text: row.entry.name.slice(0, BOARD_NAME_MAX) } } };
+};
+
+/** `D` in the board list: ask the screen to read what the selected board holds; it asks for the code once that is in. */
+const askDelete: Binding = (ui) => {
+  const row = ui.boards?.read?.ok ? selectedBoardListRow(ui) : undefined;
+  return row ? { ui, intent: { type: "deleteCheck", code: row.entry.code, name: row.entry.name } } : { ui };
+};
+
+/** The prompt for the board's code, once what it holds was read and nothing on it is executing. Only with the list still open. */
+export function askDeleteBoard(ui: PaneUi, code: string, name: string, contents: BoardContents): PaneUi {
+  if (!ui.boards || ui.mode !== "browse") return ui;
+  return openPrompt(ui, `Type ${code} to delete it`, { kind: "deleteCode", code, name, contents });
+}
 
 /** Any other key in `board` mode: nothing is sent. */
 const cancelBoardChange: Binding = (ui) => ({ ui: endBoardChange(ui) });
@@ -1375,6 +1408,8 @@ export const BOARD_LIST_KEYS: Record<string, Binding> = {
   "/": filterBoards,
   a: toggleScope,
   N: askNewBoard,
+  R: askRename,
+  D: askDelete,
   escape: closeBoards,
   b: closeBoards,
   q: quit,
@@ -1398,7 +1433,7 @@ export function switchedUi(ui: PaneUi): PaneUi {
     ui.mode === "edit" ||
     ui.mode === "policy" ||
     ui.mode === "board" ||
-    (ui.mode === "prompt" && (p === "reason" || p === "note" || p === "batchReason" || p === "title" || p === "body" || p === "policyName" || p === "boardName" || (p === "filter" && (ui.section === "board" || !!ui.boards || !!ui.docs))));
+    (ui.mode === "prompt" && (p === "reason" || p === "note" || p === "batchReason" || p === "title" || p === "body" || p === "policyName" || p === "boardName" || p === "boardRename" || p === "deleteCode" || (p === "filter" && (ui.section === "board" || !!ui.boards || !!ui.docs))));
   // The rows of Waiting on you below the card, the Board and Working are the old board's: back to the top there.
   const local = ui.section === "rules" || ui.section === "recent";
   return {
@@ -1430,6 +1465,15 @@ export function switchedUi(ui: PaneUi): PaneUi {
     watch: undefined,
     ...(local ? {} : { selected: 0, expanded: false }),
   };
+}
+
+/**
+ * The ui once the board on screen was deleted from the pane: everything tied to
+ * it goes (as for a switch), and the board list opens, to be read again, with
+ * no board on screen until one is picked.
+ */
+export function deletedBoardUi(ui: PaneUi): PaneUi {
+  return { ...switchedUi(ui), boards: {} };
 }
 
 // ── the prompt ──
@@ -1492,6 +1536,19 @@ function submitPrompt(ui: PaneUi): KeyResult {
     case "boardName":
       // Nothing is sent yet: the footer says what will be made and waits for y.
       return { ui: { ...toBrowse(ui), mode: "board", boardChange: { kind: "create", name: text } } };
+    case "boardRename": {
+      const { code, from } = p.purpose;
+      // The same name: nothing to ask.
+      if (text === from.trim()) return { ui: toBrowse(ui) };
+      return { ui: { ...toBrowse(ui), mode: "board", boardChange: { kind: "rename", code, from, to: text } } };
+    }
+    case "deleteCode": {
+      // The board's code, exactly (case aside), or nothing is sent.
+      const { code, name } = p.purpose;
+      return text.toUpperCase() === code.toUpperCase()
+        ? { ui: toBrowse(ui), intent: { type: "deleteBoard", code, name } }
+        : { ui: toBrowse(ui), intent: { type: "deleteMismatch", typed: text, code } };
+    }
     case "policyName": {
       // The policy's name, exactly (case aside), or nothing is sent.
       const { from, to } = p.purpose;

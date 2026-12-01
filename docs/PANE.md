@@ -10,7 +10,7 @@ It is a viewer. It never starts the Tandem server: start that with
 questions (as rules), the undo of the last one, a rule you retire or bring back
 from Your rules, and, in local mode, an approval, a rejection or a move of a
 ticket, a task you add, a document's note you edit, the board's approval
-policy, or a board you make, once you confirm it.
+policy, or a board you make, rename or delete, once you confirm it.
 Watching an agent's session (`w`, below) writes nothing either, nor does
 reading the board's documents (`d`, below) or its settings (`s`, below).
 Listing and filtering your rules writes nothing, and so does the Board: reading
@@ -292,11 +292,11 @@ section they do nothing, nor while a plan is open in Waiting on you (it takes
 the card's place), and a card drawn elsewhere shows no key letters and says to
 tab here to answer it; `u` works in every section.
 
-Prompt (typing an answer, the filter for Your rules or the Board, the reason to reject, a move's note or reason, or a new task's title and body):
+Prompt (typing an answer, the filter for Your rules or the Board, the reason to reject, a move's note or reason, a new task's title and body, a policy's name or a board's code typed to confirm, or a board's name):
 
 | Key | What it does |
 |---|---|
-| Any printable key | Types it. 200 characters at most, 500 for a reason, a note or a new task's body. The filter narrows the list as you type. |
+| Any printable key | Types it. 200 characters at most, 500 for a reason, a note or a new task's body, 100 for a board's name. The filter narrows the list as you type. |
 | Backspace | Deletes the last character. |
 | Enter | Submits. Empty text submits nothing, and the prompt stays open. For the filter: keeps it (an empty one is no filter). For a reason: asks before anything is sent (reject mode). For a note, which is optional, even empty: asks before anything is sent (move mode). For a new task's title: the prompt for its body. For its body, which is optional, even empty: asks before anything is sent (compose mode). |
 | Esc | Cancels. Nothing is written. For the filter: clears it. |
@@ -390,11 +390,11 @@ Policy (after `P` in the settings):
 | `y` | Once strict or epic is picked: changes it. On the list it cancels. |
 | Any other key | Cancels. Nothing is changed. |
 
-Board (in the board list, after `N` and a name):
+Board (in the board list, after `N` or `R` and a name):
 
 | Key | What it does |
 |---|---|
-| `y` | Makes the board, then switches to it. |
+| `y` | Makes the board, then switches to it; or renames it. |
 | Any other key | Cancels. Nothing is sent, and the list stays open. |
 
 To move to auto or peer you type the policy's name in the prompt and press
@@ -443,8 +443,11 @@ find them. The last line says a switch saves nothing.
 
   Switching saves nothing: the pane starts on this folder's
   board (or --code) next time.
-j/k move · enter switch · / filter · N new · esc back · q quit
+j/k move · enter switch · / filter · N new · R rename · D delete · esc back
 ```
+
+On a narrow screen the hint drops `q quit`, then `D delete`, `R rename` and
+`N new`; the keys still work.
 
 The list is the one the web dashboard reads, and it is read the same way as
 the owner, in local mode only. In this order:
@@ -472,6 +475,8 @@ The list's keys are the only ones while it is open:
 | `a` | This folder's boards only, or every board. Only when boards are recorded for this folder. |
 | Enter | Switch to the selected board; the list closes. On the board already on screen: just close the list. |
 | `N` (capital) | Make a board: its name (prompt mode, 100 characters), Enter, then `y` (board mode). Only when the list was read. |
+| `R` (capital) | Rename the selected board: the prompt holds its name, Enter, then `y` (board mode). |
+| `D` (capital) | Delete the selected board: the pane reads what it holds, then asks for its code typed out (Deleting a board, below). |
 | Esc, `b` | Close the list. Everything under it is as it was. |
 | `q` | Quit. |
 | Anything else | Nothing. No answer, approve or reject key acts while the list is open. |
@@ -521,8 +526,69 @@ Once the server answers with the new board's code, the pane switches to it the
 way Enter on its row does, and then records it in `folders.json` against this
 folder, as the gateway does for a board an agent makes with `canvas_create`.
 So the next start opens it as this folder's board (with others recorded here
-too, in this folder's list). This is the one thing the board list writes to
-disk.
+too, in this folder's list). Making a board and deleting one (below) are the
+only things the board list writes to disk.
+
+### Renaming a board
+
+`R` opens the prompt holding the selected board's name. Enter with a new one
+asks `Rename "Shop" (SHOPCODE) to "Shop 2026"?`; `y` renames it, any other key
+sends nothing. The same name asks nothing. It is sent as the owner: the
+terminal check, a fresh `/api/config` that must say `local: true`, the board
+page for the owner cookie, then `PATCH /api/canvases/<code>/name` with
+`{"name": "..."}` and the cookie alone. The list is read again, and the header
+shows the new name with the next board read.
+
+### Deleting a board
+
+Deleting is permanent. The server deletes the board and every row that names
+it: its tickets and epics with their progress, results and history, its
+documents and their notes, roadmap items, registered agents, access grants and
+notifications, webhooks and their deliveries. Nothing of it is kept on the
+server. What lives outside the server is not touched: git commits and
+branches, files, Claude Code transcripts, and a `.mcp.json` that names the
+code (a start there then finds the board gone and says so).
+
+`D` first reads what the selected board holds, with a canvas token of its own
+(`POST /api/mcp/auth` with its code; the board on screen is not touched): `GET
+/api/canvas/actions?type=task`, `GET /api/canvas/actions?type=epic` and `GET
+/api/canvas/documents` (folders are not counted). While any ticket on it is
+executing it refuses and says who holds what:
+
+```text
+Not deleted: 1 ticket on it is being worked (TDM-12 held by agent-a): release it
+with M on the Board, or let it finish.
+```
+
+Otherwise it says what goes, with the counts just read, and asks for the
+board's code typed out:
+
+```text
+Delete "Shop" (SHOPCODE) and everything on it? This cannot be undone. The server
+deletes the board with its 12 tickets, 3 epics and 4 documents, and with them
+every note, progress line, result, registered agent and webhook on it: nothing
+of it is kept. Your git commits and files are not touched.
+Type SHOPCODE to delete it: SHOP█  enter answers · esc cancels
+```
+
+The code (any case) and Enter sends it; anything else sends nothing and the
+footer says what you typed; Esc cancels. Sending takes the owner's steps: the
+terminal check (inside a Claude Code session `D` says it is off here and reads
+nothing); a fresh `/api/config` that must say `local: true`; what the board
+holds read again, and anything executing now refuses as above; the board page
+for the owner cookie; then `DELETE /api/canvases/<code>` with the cookie alone.
+
+After a delete the board's entries in `folders.json` are removed, for every
+folder, so the next start, `--once` and `--line` do not open a board that is
+gone. The list is read again. When the deleted board was the one on screen,
+everything tied to it goes (as for a switch), the list stays open with no board
+on screen, and nothing is read for the deleted board: the socket closes and no
+board read is made until you pick one. The footer says what was deleted:
+
+```text
+Deleted Shop (SHOPCODE) with its 12 tickets, 3 epics and 4 documents. No board
+is on screen: Enter on one opens it, N makes one.
+```
 
 ## Documents
 
@@ -1810,7 +1876,7 @@ reads the board (a few local HTTP calls).
 ## Limits
 
 - **The terminal check is an honesty rail, not a guarantee.** Answering, undo,
-  retiring or bringing back a rule, approving, rejecting and moving a ticket, adding a task, editing a note, changing the approval policy and making a board work only when stdin is a terminal and the process is not
+  retiring or bringing back a rule, approving, rejecting and moving a ticket, adding a task, editing a note, changing the approval policy and making, renaming and deleting a board work only when stdin is a terminal and the process is not
   inside a Claude Code session (`CLAUDECODE` or `CLAUDE_CODE_CHILD_SESSION`
   set). A process running as you can open its own terminal pane, type into one
   (`tmux send-keys`), or edit the rules file directly.
@@ -1854,6 +1920,6 @@ reads the board (a few local HTTP calls).
   bell, the notification, both `--open` paths (tmux and Ghostty), the
   session-start hook in Claude Code and Codex, approving, rejecting, moving, adding a task and editing a note in a real editor against a real
   server, the Board and its ticket view against a real board, the plan view
-  against a real board, the board list, switching and making a board against a real server, the documents, the settings and a policy change against a real board, the Fleet against a real fleet, watching an agent's session against a real server, and the live updates (the folder watch and the websocket against a
+  against a real board, the board list, switching, and making, renaming and deleting a board against a real server, the documents, the settings and a policy change against a real board, the Fleet against a real fleet, watching an agent's session against a real server, and the live updates (the folder watch and the websocket against a
   real server) have been tested only by scripts and unit tests with fakes.
   Nobody has run them at a real terminal yet.

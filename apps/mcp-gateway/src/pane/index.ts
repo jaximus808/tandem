@@ -101,6 +101,8 @@ import {
   withDocList,
   withDocTab,
   withSettings,
+  askDeleteBoard,
+  deletedBoardUi,
   withState,
   type PaneIntent,
   type PaneKey,
@@ -130,7 +132,22 @@ import { startWatch, type WatchData, type Watcher } from "./watch.js";
 import { spawn } from "node:child_process";
 import { describeNoteEdit, describeSavedNote, docsHint, editNote, keptSentence, loadDocList, loadDocTab, renderDocs, saveNoteFromPane, saveNoteQuestion, shellEditor, type NoteToEdit } from "./docs.js";
 import { composePromptLine, composeQuestion, createTaskFromPane, describeCreated } from "./compose.js";
-import { createBoardFromPane, createBoardQuestion, describeCreatedBoard, recordCreatedBoard, switchToCreated } from "./boards.js";
+import {
+  createBoardFromPane,
+  createBoardQuestion,
+  deleteBoardFromPane,
+  deleteBoardQuestion,
+  describeCreatedBoard,
+  describeDeletedBoard,
+  describeRenamed,
+  executingRefusal,
+  forgetDeletedBoard,
+  loadBoardContents,
+  recordCreatedBoard,
+  renameBoardFromPane,
+  renameBoardQuestion,
+  switchToCreated,
+} from "./boards.js";
 import { describePolicyChange, loadSettings, policyConsequence, policyQuestion, policySentence, POLICIES, renderSettings, setPolicyFromPane, settingsHint } from "./settings.js";
 import {
   boardChanges,
@@ -161,6 +178,7 @@ import {
   planDecisions,
   resolvePaneCodeSync,
   resolvePaneStart,
+  emptyPaneBoard,
   type PaneCodeSource,
   type PaneStart,
   type PaneState,
@@ -278,7 +296,10 @@ export function paneHelp(): string {
     `name or code, enter switches the pane to one, esc goes back. A switch lasts\n` +
     `for this run and writes nothing: the next start is on this folder's board.\n` +
     `N there makes a board: its name, Enter, then y. The pane switches to it and\n` +
-    `records it as a board used from this folder. The same checks as A.\n` +
+    `records it as a board used from this folder. R renames the selected board\n` +
+    `(the new name, Enter, then y). D deletes it, with everything on it: the pane\n` +
+    `reads what it holds, refuses while a ticket on it is executing, and asks\n` +
+    `for its code typed out. The same checks as A.\n` +
     `d lists the board's documents: j/k move, / filters by name, enter reads\n` +
     `one (j/k scroll, g top, G end), esc goes back. They are read only while open.\n` +
     `e in a tab opens the selected note (its line marked ›) in $VISUAL, $EDITOR\n` +
@@ -627,6 +648,7 @@ function policyLines(ui: PaneUi, width: number, bold: (s: string) => string): st
 function boardChangeLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
   const c = ui.boardChange;
   if (!c) return [fit("any key closes", width)];
+  if (c.kind === "rename") return [...wrap(oneLine(renameBoardQuestion(c.code, c.from, c.to)), width).slice(0, 3), fit(`${bold("y renames it")}  · any other key cancels`, width)];
   return [...wrap(oneLine(createBoardQuestion(c.name)), width).slice(0, 4), fit(`${bold("y creates it")}  · any other key cancels`, width)];
 }
 
@@ -810,6 +832,10 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
             ? wrap(oneLine(notePromptLine(purpose.target, purpose.move)), width).slice(0, 3)
             : purpose?.kind === "batchReason"
               ? wrap(oneLine(batchReasonLine(purpose.tickets)), width).slice(0, 3)
+              : purpose?.kind === "deleteCode"
+                ? [...wrap(oneLine(deleteBoardQuestion(purpose.code, purpose.name, purpose.contents)), width).slice(0, 6).map(bold)]
+              : purpose?.kind === "boardRename"
+                ? wrap(oneLine(`Renaming "${purpose.from || purpose.code}" (${purpose.code}). Type its new name; Enter asks before anything is sent.`), width).slice(0, 2)
               : purpose?.kind === "policyName"
                 ? [...wrap(oneLine(policyQuestion(purpose.from, purpose.to)), width).slice(0, 2), ...wrap(oneLine(policyConsequence(purpose.to)), width).slice(0, 5)]
               : purpose?.kind === "title" || purpose?.kind === "body"
@@ -1106,6 +1132,8 @@ function runLive(opts: LiveOptions): Promise<number> {
   let shownNoteId: string | undefined;
   /** Counts the reads of the documents' list: only the newest one's answer is shown. */
   let docListReads = 0;
+  /** The board on screen was deleted from the pane: nothing is read for it until another is picked. */
+  let boardGone = false;
   /** Bumped by each settings read and by a switch: an answer for an older one is dropped. */
   let settingsReads = 0;
   /** The debounced re-read of the open document tab after a board read. */
@@ -1386,6 +1414,10 @@ function runLive(opts: LiveOptions): Promise<number> {
       handover.resume();
     };
 
+    /** A canvas token for another board, through a gateway of its own: the one the screen reads through stays on its board. */
+    const boardToken = async (code: string) =>
+      (await new Gateway({ apiUrl: opts.apiUrl, webUrl: opts.apiUrl, userToken: opts.env.TANDEM_TOKEN?.trim() || undefined, requestTimeoutMs: 5000, log: () => {} }).connectWithCode(code)).token;
+
     /** What approve and reject take: the terminal check, the server, the canvas and its token. */
     const ownerOptions = (code: string) => {
       const gateway = opts.gateway;
@@ -1424,6 +1456,7 @@ function runLive(opts: LiveOptions): Promise<number> {
         const board = fromFolder ? { ...out.board, codeSource: { kind: "folder" as const, of: folderCodes.length } } : out.board;
         boardCode = board.code ?? code;
         boardSource = board.codeSource;
+        boardGone = false;
         ui = switchedUi(ui);
         syncWatch();
         opened = undefined;
@@ -1547,6 +1580,106 @@ function runLive(opts: LiveOptions): Promise<number> {
             })
             .finally(() => {
               ownerCall = undefined;
+              draw();
+            });
+          return;
+        }
+        case "renameBoard": {
+          if (switching || ownerCall) {
+            notice = ownerCall ? busyNotice(ownerCall) : "Not renamed: the pane is switching boards.";
+            return;
+          }
+          ownerCall = "board";
+          notice = "Renaming…";
+          void renameBoardFromPane(intent.code, intent.from, intent.to, { check: answerRefusals, apiUrl: opts.apiUrl })
+            .then((out) => {
+              notice = describeRenamed(out);
+            })
+            .catch(() => {
+              notice = "Not renamed: rename it on the web page.";
+            })
+            .finally(() => {
+              ownerCall = undefined;
+              draw();
+              // The list as the server has it now, and the header's name with the next board read.
+              if (ui.boards) handleIntent({ type: "boards" });
+              feed.reloadBoard();
+            });
+          return;
+        }
+        case "deleteCheck": {
+          if (switching || ownerCall) {
+            notice = ownerCall ? busyNotice(ownerCall) : "Not deleted: the pane is switching boards.";
+            return;
+          }
+          const why = answerRefusals();
+          if (why.length) {
+            notice = `Not deleted: ${why.join(", and ")}. Delete it on the web page.`;
+            return;
+          }
+          notice = `Reading what ${intent.name || intent.code} holds…`;
+          void loadBoardContents(intent.code, { apiUrl: opts.apiUrl, token: boardToken }).then((read) => {
+            if (ended) return;
+            if (!read.ok) notice = `Not deleted: what it holds could not be read: ${read.why}.`;
+            else {
+              const busy = executingRefusal(read);
+              if (busy) notice = `Not deleted: ${busy}.`;
+              else {
+                notice = undefined;
+                ui = askDeleteBoard(ui, intent.code, intent.name, read);
+              }
+            }
+            draw();
+          });
+          return;
+        }
+        case "deleteMismatch": {
+          notice = `Not deleted: you typed "${oneLine(intent.typed).slice(0, 40)}", not the code ${intent.code}. Nothing was sent.`;
+          return;
+        }
+        case "deleteBoard": {
+          if (switching || ownerCall) {
+            notice = ownerCall ? busyNotice(ownerCall) : "Not deleted: the pane is switching boards.";
+            return;
+          }
+          ownerCall = "board";
+          notice = `Deleting ${intent.name || intent.code}…`;
+          void deleteBoardFromPane(intent.code, intent.name, { check: answerRefusals, apiUrl: opts.apiUrl, token: boardToken })
+            .then((out) => {
+              notice = describeDeletedBoard(out);
+              if (!out.deleted) return;
+              // Gone from folders.json too: no start, --once or --line opens it again.
+              forgetDeletedBoard(out.code, opts.env);
+              folderCodes = folderCodes.filter((c) => c !== out.code.toUpperCase());
+              const onScreen = (state?.canvas?.code || state?.code || boardCode || "").toUpperCase() === out.code.toUpperCase();
+              if (onScreen) {
+                // No board on screen until one is picked: nothing is read for the one that is gone.
+                boardGone = true;
+                boardCode = undefined;
+                boardSource = undefined;
+                ui = deletedBoardUi(ui);
+                syncWatch();
+                opened = undefined;
+                plan = undefined;
+                if (rereadTimer) clearTimeout(rereadTimer);
+                if (planTimer) clearTimeout(planTimer);
+                if (docTimer) clearTimeout(docTimer);
+                rereadTimer = planTimer = docTimer = undefined;
+                docListReads++;
+                settingsReads++;
+                fleetLog.reset();
+                boardFlashes.reset();
+                feed.switchBoard(emptyPaneBoard({ code: null, codeSource: { kind: "none" }, problems: [] }));
+                notice = `${describeDeletedBoard(out)} No board is on screen: Enter on one opens it, N makes one.`;
+              }
+            })
+            .catch(() => {
+              notice = "Not deleted: delete it on the web page.";
+            })
+            .finally(() => {
+              ownerCall = undefined;
+              // The list as the server has it now.
+              if (ui.boards) handleIntent({ type: "boards" });
               draw();
             });
           return;
@@ -1879,7 +2012,8 @@ function runLive(opts: LiveOptions): Promise<number> {
     const feed = createPaneFeed({
       readLocal: () => loadPaneLocal(opts.env),
       // The board on screen: --code or the folder's at first, the one switched to after a switch.
-      readBoard: () => loadPaneBoard({ gateway: opts.gateway, env: opts.env, cwd: opts.cwd, code: boardCode, fleet: true, ...(boardSource ? { codeSource: boardSource } : {}) }),
+      // After the board on screen was deleted: no board, and no request, until another is picked.
+      readBoard: () => (boardGone ? Promise.resolve(emptyPaneBoard({ code: null, codeSource: { kind: "none" }, problems: [] })) : loadPaneBoard({ gateway: opts.gateway, env: opts.env, cwd: opts.cwd, code: boardCode, fleet: true, ...(boardSource ? { codeSource: boardSource } : {}) })),
       onState: (next) => applyState(state, next),
       // A fact from the socket goes on its card at once; the read it also causes confirms it without a second flash.
       onActivity: (data) => {

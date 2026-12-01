@@ -178,6 +178,36 @@ export async function recordBoardUse(
   return null;
 }
 
+/**
+ * Drop every entry for `code`, in every folder: the board was deleted (the
+ * pane's `D` in the board list), so no start should open it again. The same
+ * re-read and rename as `recordBoardUse`. A malformed or missing file is left
+ * as it is. Returns how many entries went. Throws on I/O errors.
+ */
+export function forgetBoardUse(code: string, env: Env = process.env): number {
+  const gone = code.trim().toUpperCase();
+  if (!gone) return 0;
+  const file = foldersPath(env);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const before = readText(file);
+    if (before === undefined) return 0;
+    const doc = parse(before);
+    if (!doc) return 0; // malformed: never clobber it
+    const kept = doc.boards.filter((b) => b.code.toUpperCase() !== gone);
+    if (kept.length === doc.boards.length) return 0;
+    const tmp = `${file}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+    fs.writeFileSync(tmp, `${JSON.stringify({ boards: kept }, null, 2)}\n`, { flag: "wx" });
+    try {
+      if (readText(file) !== before) continue; // another gateway wrote: filter again
+      fs.renameSync(tmp, file);
+      return doc.boards.length - kept.length;
+    } finally {
+      fs.rmSync(tmp, { force: true });
+    }
+  }
+  return 0;
+}
+
 const inFlight = new Set<Promise<unknown>>();
 
 /**

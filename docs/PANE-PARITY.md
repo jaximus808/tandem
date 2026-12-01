@@ -37,14 +37,14 @@ websocket state instead, the REST read the pane can use is named too.
 | Gate record: share of proposals rejected, with the caveat (GateRecord) | Checks the gate is real | Yes: in the settings (`s`), plain, always with the server's caveat and definition | GET `/api/canvas/gate?days=30` |
 | Webhooks summary (SettingsPanel) | Sees endpoints and failed deliveries | Yes: in the settings (`s`), `2 webhooks · 1 failed delivery`, read as the owner | GET `/api/canvases/{code}/webhooks`, GET `/api/canvases/{code}/webhooks/deliveries?status=dead` |
 | Webhooks: add, edit, rotate secret, delete, retry a delivery (WebhooksModal) | Wires the board to his own server | No | POST, PATCH, DELETE `/api/canvases/{code}/webhooks[/{id}]`, POST `.../{id}/rotate`, POST `.../deliveries/{id}/retry` |
-| Delete a board (SettingsPanel, MyCanvases) | Cleans up | No | DELETE `/api/canvases/{code}` |
+| Delete a board (SettingsPanel, MyCanvases) | Cleans up | Yes: `D` in the board list, after a fresh read of what it holds; refused while a ticket on it is executing; the code typed out | DELETE `/api/canvases/{code}` through the owner path, cookie only |
 | List boards and open one, join by code (MyCanvases, CanvasLauncher) | Switches projects | Yes: `b`, Enter switches. Being built: this folder's board by itself (TDM-40 to TDM-42) | GET `/api/me/canvases` |
 | Create a board (CanvasLauncher) | Starts a project | Yes: `N` in the board list, then the pane switches to it and records it for this folder | POST `/api/canvases` through the owner path, cookie only |
-| Rename a board (CanvasNameEditor) | Names it | No | PATCH `/api/canvases/{code}/name` |
+| Rename a board (CanvasNameEditor) | Names it | Yes: `R` in the board list, then `y` | PATCH `/api/canvases/{code}/name` through the owner path, cookie only |
 | Bell, log of agent changes, mute (NotificationBell) | Hears that something happened | Partly: bell and OSC 9 for a new question, a deny, a stalled claim, a new plan, a new proposed ticket outside a plan, a failed ticket; `--quiet` mutes. Activity strip in the header. No log of past alerts | Websocket `activity` |
 | Live GitHub status per link (TaskLinks) | Sees merged, open, checks failing | Partly: ticket in full lists the links, no status | GET `/api/canvas/github/status?url=` |
 
-Of 34 rows, 22 are in the pane, 5 partly, 1 is being built (TDM-44), and 6
+Of 34 rows, 24 are in the pane, 5 partly, 1 is being built (TDM-44), and 4
 have no pane equivalent today.
 
 Left out as browser only: landing and marketing pages, sign-in, account and
