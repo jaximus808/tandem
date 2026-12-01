@@ -7,7 +7,9 @@
  * keys `node:readline` reports and handles the intents.
  *
  * Bindings are tables, one per `mode`, so a new mode is a new table and a new
- * key is a new row. ANY_MODE is checked first: Ctrl-C quits whatever mode the
+ * key is a new row. Every list and scrolling view also takes the same nvim
+ * movement keys (`motionKeys`: Home and `gg`, End and `G`, Ctrl-d/u, Ctrl-f/b,
+ * PageDown/PageUp); `gg` is timed in `reduceKey`. ANY_MODE is checked first: Ctrl-C quits whatever mode the
  * pane is in. A mode may also have a FALLBACK, for the keys its table does not
  * name: the prompt types them.
  *
@@ -378,6 +380,10 @@ export type PaneUi = {
   ruleForm?: PaneRuleForm;
   /** What `suggest` mode asks: take a suggested rule (`a`), or dismiss it for good (`x`). */
   suggesting?: { action: "accept" | "dismiss"; suggestion: Suggestion };
+  /** The rows the screen shows (set by the screen, `withViewRows`): what Ctrl-d moves half of and Ctrl-f all of. Absent: 20. */
+  viewRows?: number;
+  /** When a first `g` was pressed (ms), while a second one within GG_MS goes to the top (`gg`). Absent: none pending. */
+  gAt?: number;
 };
 
 /**
@@ -804,9 +810,7 @@ const move = (by: number): Binding => (ui) => {
   const p = planOpen(ui);
   if (p?.open) return { ui: { ...ui, boardScroll: Math.max(0, ui.boardScroll + by) } };
   if (p) {
-    // The plan reads top-down as one document: its top, each landmark, then the tickets one by one.
-    const marks = PLAN_LANDMARKS.filter((m) => m !== "FLOW" || planDeclaresOrder(planTickets(ui)));
-    const stops: (PlanStop | undefined)[] = [undefined, ...marks, ...(planTickets(ui).length ? ["tickets" as const] : [])];
+    const stops = planStops(ui);
     const here = stops.indexOf(p.at);
     // A block taller than the view (a long FLOW diagram): j scrolls through it, k back, before moving on.
     const into = p.into ?? 0;
@@ -839,6 +843,100 @@ const move = (by: number): Binding => (ui) => {
   const i = rows.findIndex((r) => boardRowKey(r) === ui.boardKey);
   const to = rows[Math.max(0, Math.min(rows.length - 1, (i < 0 ? 0 : i) + by))];
   return to ? { ui: syncBoard({ ...ui, boardKey: boardRowKey(to) }) } : { ui };
+};
+
+/** The plan read top-down as one document: its top, each landmark, then the tickets one by one. */
+function planStops(ui: PaneUi): (PlanStop | undefined)[] {
+  const marks = PLAN_LANDMARKS.filter((m) => m !== "FLOW" || planDeclaresOrder(planTickets(ui)));
+  return [undefined, ...marks, ...(planTickets(ui).length ? ["tickets" as const] : [])];
+}
+
+// ── moving like nvim ──
+
+/** How long a first `g` waits for the second (`gg`: to the top). */
+export const GG_MS = 600;
+
+/** Rows a page moves: the rows the screen shows, else 20. Half of it for Ctrl-d and Ctrl-u. */
+const pageOf = (ui: PaneUi) => Math.max(2, ui.viewRows ?? 20);
+const halfOf = (ui: PaneUi) => Math.max(1, Math.floor(pageOf(ui) / 2));
+
+/** The ui with the rows the screen shows now (the live screen sets it before each key). */
+export function withViewRows(ui: PaneUi, rows: number): PaneUi {
+  const r = Math.max(2, Math.floor(rows));
+  return ui.viewRows === r ? ui : { ...ui, viewRows: r };
+}
+
+/** A view's movement: by `n` rows or lines (negative: up), to its top, to its end. */
+type Motion = { by: (n: number) => Binding; top: Binding; bottom: Binding };
+
+/**
+ * The movement keys, the same in every list and every scrolling view: Home
+ * to the top (and `gg`, which reduceKey turns into Home), End and `G` to the
+ * end, Ctrl-d and Ctrl-u half a page, Ctrl-f and Ctrl-b and PageDown and
+ * PageUp a page. A view that binds one of these itself keeps its own.
+ */
+function motionKeys(m: Motion): Record<string, Binding> {
+  const by = (sign: number, size: (ui: PaneUi) => number): Binding => (ui, key) => m.by(sign * size(ui))(ui, key);
+  return {
+    home: m.top,
+    end: m.bottom,
+    G: m.bottom,
+    "ctrl-d": by(1, halfOf),
+    "ctrl-u": by(-1, halfOf),
+    "ctrl-f": by(1, pageOf),
+    "ctrl-b": by(-1, pageOf),
+    pagedown: by(1, pageOf),
+    pageup: by(-1, pageOf),
+  };
+}
+
+/** A view whose `by` already stops at both ends: its top and end are a move as far as it goes. */
+const clampedMotion = (by: (n: number) => Binding): Motion => ({ by, top: by(-Number.MAX_SAFE_INTEGER), bottom: by(Number.MAX_SAFE_INTEGER) });
+
+/** A ticket open in full (on the Board, or from a plan) takes the movement keys: they scroll it. */
+const ticketScrolls = (ui: PaneUi) => !!planOpen(ui)?.open || (ui.section === "board" && !!ui.boardOpen && !planOpen(ui));
+
+/**
+ * The main screen's movement. With a ticket open: its scroll (the screen keeps
+ * it within the ticket). In a plan: that many j or k. In a section's list: as
+ * far as its edge; at the edge, on into the next section (or the previous
+ * one), as the arrows go.
+ */
+const BROWSE_MOTION: Motion = {
+  by: (n) => (ui, key) => {
+    if (!n) return { ui };
+    if (ticketScrolls(ui)) return { ui: { ...ui, boardScroll: Math.max(0, ui.boardScroll + n) } };
+    if (planOpen(ui)) {
+      let out: KeyResult = { ui };
+      for (let i = 0; i < Math.min(Math.abs(n), 500); i++) out = move(Math.sign(n))(out.ui, key);
+      return out;
+    }
+    const { at, count } = listPlace(ui);
+    const to = Math.max(0, Math.min(count - 1, at + n));
+    return count && to !== at ? move(to - at)(ui, key) : move(Math.sign(n))(ui, key);
+  },
+  top: (ui, key) => {
+    if (ticketScrolls(ui)) return { ui: { ...ui, boardScroll: 0 } };
+    const p = planOpen(ui);
+    if (p) {
+      const { at: _at, into: _into, block: _block, ...rest } = p;
+      return { ui: withPlan(ui, { ...rest, selected: 0 }) };
+    }
+    const { at, count } = listPlace(ui);
+    return count && at > 0 ? move(-at)(ui, key) : { ui };
+  },
+  bottom: (ui, key) => {
+    if (ticketScrolls(ui)) return { ui: { ...ui, boardScroll: Number.MAX_SAFE_INTEGER } };
+    const p = planOpen(ui);
+    if (p) {
+      const last = planStops(ui).at(-1);
+      const { at: _at, into: _into, block: _block, ...rest } = p;
+      if (last === "tickets") return { ui: withPlan(ui, { ...rest, at: "tickets", selected: planTickets(ui).length - 1 }) };
+      return { ui: withPlan(ui, last ? { ...rest, at: last, selected: 0 } : { ...rest, selected: 0 }) };
+    }
+    const { at, count } = listPlace(ui);
+    return count && at < count - 1 ? move(count - 1 - at)(ui, key) : { ui };
+  },
 };
 
 /** Where the selection is in the focused section's list, and how many rows the list has. */
@@ -1601,6 +1699,7 @@ const cancelPolicy: Binding = (ui) => ({ ui: endPolicy(ui) });
 
 /** The settings' keys: while they are open in browse mode, the only ones. */
 export const SETTINGS_KEYS: Record<string, Binding> = {
+  ...motionKeys({ by: (n) => scrollSettings((s) => s + n), top: scrollSettings(() => 0), bottom: scrollSettings(() => Number.MAX_SAFE_INTEGER) }),
   P: askPolicy,
   j: scrollSettings((s) => s + 1),
   down: scrollSettings((s) => s + 1),
@@ -1718,6 +1817,7 @@ const closeDoc: Binding = (ui) => {
 
 /** The list of documents' keys: while it is open in browse mode, the only ones. */
 export const DOC_LIST_KEYS: Record<string, Binding> = {
+  ...motionKeys(clampedMotion(moveInDocs)),
   j: moveInDocs(1),
   down: moveInDocs(1),
   k: moveInDocs(-1),
@@ -1732,6 +1832,7 @@ export const DOC_LIST_KEYS: Record<string, Binding> = {
 
 /** An open tab's keys: the only ones while it is open. */
 export const DOC_KEYS: Record<string, Binding> = {
+  ...motionKeys({ by: (n) => scrollDoc((s) => s + n), top: scrollDoc(() => 0), bottom: scrollDoc(() => Number.MAX_SAFE_INTEGER) }),
   j: scrollDoc((s) => s + 1),
   down: scrollDoc((s) => s + 1),
   k: scrollDoc((s) => s - 1),
@@ -1748,6 +1849,8 @@ export const DOC_KEYS: Record<string, Binding> = {
 
 /** The keys while a session is open over the Fleet: the only ones (no answer, approve, reject or move key acts on what is not on screen). */
 export const WATCH_KEYS: Record<string, Binding> = {
+  // Forward in time is down: Ctrl-d toward the newest line, Home and gg back to the oldest.
+  ...motionKeys({ by: (n) => scrollWatch(-n), top: scrollWatch(Number.MAX_SAFE_INTEGER), bottom: watchLatest }),
   k: scrollWatch(1),
   up: scrollWatch(1),
   j: scrollWatch(-1),
@@ -1761,6 +1864,7 @@ export const WATCH_KEYS: Record<string, Binding> = {
 
 /** The board list's keys: while it is open in browse mode, the only ones. Any key not here does nothing. */
 export const BOARD_LIST_KEYS: Record<string, Binding> = {
+  ...motionKeys(clampedMotion(moveInList)),
   j: moveInList(1),
   down: moveInList(1),
   k: moveInList(-1),
@@ -1908,6 +2012,7 @@ const homeKey = (key: string): Binding => (ui) => homeAction(ui, homeItems(ui.ho
 
 /** Home's keys: while it is open in browse mode, the only ones. No answer, approve, reject or move key acts from it. */
 export const HOME_KEYS: Record<string, Binding> = {
+  ...motionKeys(clampedMotion(moveHome)),
   j: moveHome(1),
   down: moveHome(1),
   k: moveHome(-1),
@@ -2132,6 +2237,7 @@ const NUMBER_KEYS = Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [S
 
 export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
   browse: {
+    ...motionKeys(BROWSE_MOTION),
     j: move(1),
     down: move(1),
     k: move(-1),
@@ -2251,8 +2357,15 @@ const FALLBACK: Partial<Record<PaneMode, Binding>> = {
 const shiftedLetter = (key: PaneKey): string | undefined =>
   !key.ctrl && !key.meta && key.sequence && /^[A-Z]$/.test(key.sequence) ? key.sequence : undefined;
 
-/** The next ui for one key. An unbound key changes nothing. */
-export function reduceKey(ui: PaneUi, key: PaneKey): KeyResult {
+/**
+ * The next ui for one key. An unbound key changes nothing. `now` (ms) times
+ * `gg`: in browse mode, where the view does not bind `g` itself, a first `g`
+ * waits GG_MS for a second, which does what Home does there (to the top); a
+ * lone `g` does nothing else, and any other key drops the wait. Where a view
+ * binds `g` (an open document, the settings), one press is its own, and the
+ * second is the same again.
+ */
+export function reduceKey(ui: PaneUi, key: PaneKey, now: number = Date.now()): KeyResult {
   const name = keyName(key);
   const upper = shiftedLetter(key);
   // The board list, home, the documents, the settings, or a session open over the Fleet, has its own table and no fallback.
@@ -2260,6 +2373,12 @@ export function reduceKey(ui: PaneUi, key: PaneKey): KeyResult {
     ui.mode === "browse" ? (ui.boards ? BOARD_LIST_KEYS : ui.home ? HOME_KEYS : ui.docs ? (ui.docs.open ? DOC_KEYS : DOC_LIST_KEYS) : ui.settings ? SETTINGS_KEYS : ui.watch ? WATCH_KEYS : undefined) : undefined;
   const table = over ?? KEYMAPS[ui.mode];
   const fallback = over ? undefined : FALLBACK[ui.mode];
+  if (ui.gAt !== undefined) {
+    const { gAt, ...rest } = ui;
+    ui = rest;
+    if (name === "g" && !upper && ui.mode === "browse" && !table.g && now >= gAt && now - gAt <= GG_MS) return table.home ? table.home(ui, key) : { ui };
+  }
+  if (name === "g" && !upper && ui.mode === "browse" && !table.g) return { ui: { ...ui, gAt: now } };
   const binding = ANY_MODE[name] ?? (upper ? table[upper] : undefined) ?? table[name] ?? fallback;
   return binding ? binding(ui, key) : { ui };
 }

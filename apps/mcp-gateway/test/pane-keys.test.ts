@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { boardTarget, initialUi, KEYMAPS, reduceKey, withRows, withState, type PaneKey, type PaneUi } from "../src/pane/keys.js";
+import { boardTarget, GG_MS, initialUi, KEYMAPS, openPrompt, reduceKey, withBoardList, withRows, withState, withViewRows, type PaneKey, type PaneUi } from "../src/pane/keys.js";
 import { parsePaneArgs, PaneUsageError } from "../src/pane/index.js";
 import { renderPane } from "../src/pane/render.js";
 import type { PaneState, PaneTicketRow } from "../src/pane/state.js";
@@ -86,6 +86,60 @@ test("inside a ticket open in full, a plan or a card with a picked line, up/down
   assert.deepEqual([back.card, back.picked, back.cards, back.marked], [waiting.card, waiting.picked, waiting.cards, waiting.marked]);
   assert.deepEqual(press(back, "y").intent, { type: "answer", ids: ["q-a1", "q-a2"], answer: { verdict: "allow" } }, "the whole card, as before");
   assert.equal(press(away, "y").intent, undefined, "y on the Board answers nothing");
+});
+
+test("nvim movement in a section list, the board list and an open document: gg and G, Ctrl-d/u half the rows shown, Ctrl-f/b and PageDown/Up a page; a prompt types g; Ctrl-d never quits", () => {
+  const g: PaneKey = { name: "g", sequence: "g" };
+  const G: PaneKey = { name: "g", sequence: "G", shift: true };
+  const ctrl = (c: string): PaneKey => ({ name: c, ctrl: true, sequence: String.fromCharCode(c.charCodeAt(0) - 96) });
+  /** Keys at times (ms): gg is two g within GG_MS. */
+  const keys = (ui: PaneUi, ...ks: [PaneKey, number?][]) => ks.reduce((u, [k, t]) => reduceKey(u, k, t ?? 0).ui, ui);
+
+  // A section list: Your rules, 30 rules, the screen showing 10 rows.
+  const rules = withViewRows({ ...withRows(initialUi(), { waiting: 2, board: 0, working: 0, recent: 0, rules: 30 }), section: "rules" }, 10);
+  const sel = (u: PaneUi) => u.selected;
+  assert.equal(sel(keys(rules, [G])), 29, "G: the last row");
+  assert.equal(sel(keys(rules, [G], [g, 1000], [g, 1000 + GG_MS])), 0, "gg: the first row");
+  assert.equal(sel(keys(rules, [G], [g, 1000], [g, 1000 + GG_MS + 1])), 29, "a second g too late does nothing");
+  assert.deepEqual(keys(rules, [G], [g, 5]).selected, 29, "a lone g does nothing else");
+  assert.equal(sel(keys(rules, [ctrl("d")])), 5, "Ctrl-d: half of the 10 rows shown");
+  assert.equal(sel(keys(rules, [ctrl("d")], [ctrl("d")], [ctrl("u")])), 5, "Ctrl-u: back half");
+  assert.equal(sel(keys(rules, [ctrl("f")], [{ name: "pagedown" }])), 20, "Ctrl-f and PageDown: a page");
+  assert.equal(sel(keys(rules, [G], [ctrl("b")], [{ name: "pageup" }])), 9);
+  assert.deepEqual([sel(keys(rules, [{ name: "end" }])), sel(keys(rules, [G], [{ name: "home" }]))], [29, 0]);
+  // At a section's edge, Ctrl-d goes on into the next section, as down does.
+  const waiting = withViewRows(withRows(initialUi(), { waiting: 2, board: 0, working: 3, recent: 0, rules: 4 }), 10);
+  assert.deepEqual([keys(waiting, [ctrl("d")]).section, sel(keys(waiting, [ctrl("d")]))], ["waiting", 1], "as far as the edge first");
+  assert.equal(keys(waiting, [ctrl("d")], [ctrl("d")]).section, "board");
+
+  // The board list: headings and boards as one list.
+  const read = { ok: true as const, boards: Array.from({ length: 12 }, (_, i) => ({ code: `BRD${String(i).padStart(5, "0")}`, name: `board ${String(i).padStart(2, "0")}`, updatedAt: "2026-11-30T12:00:00Z" })) };
+  const list = withViewRows(withBoardList({ ...initialUi(), boards: {} }, read, { readAt: Date.parse("2026-12-01T12:00:00Z") }), 10);
+  const on = (u: PaneUi) => u.boards?.selected;
+  assert.equal(on(list), "BRD00000");
+  assert.equal(on(keys(list, [G])), "BRD00011");
+  assert.equal(on(keys(list, [G], [g, 50], [g, 100])), "group:week", "gg: the first row, a heading");
+  assert.equal(on(keys(list, [ctrl("d")])), "BRD00005");
+  assert.equal(on(keys(list, [ctrl("d")], [ctrl("u")])), "BRD00000");
+
+  // An open document: g is its own (top in one press), so gg is the same; G its end; Ctrl-d half the rows.
+  const doc = withViewRows({ ...initialUi(), docs: { open: { id: "d1", name: "Notes", scroll: 0 } } }, 10);
+  const scroll = (u: PaneUi) => u.docs?.open?.scroll;
+  assert.equal(scroll(keys(doc, [G])), Number.MAX_SAFE_INTEGER, "G: the end (the screen keeps it at the last line)");
+  assert.equal(scroll(keys(doc, [ctrl("d")], [ctrl("d")])), 10);
+  assert.equal(scroll(keys(doc, [ctrl("d")], [g, 0])), 0, "one g: the top, as before");
+  assert.equal(scroll(keys(doc, [ctrl("d")], [g, 0], [g, 1])), 0, "gg: the same");
+
+  // A prompt: g and G type, Ctrl-d and the page keys do nothing.
+  const typing = openPrompt(rules, "Filter", { kind: "filter" });
+  const typed = keys(typing, [g], [g, 1], [G], [ctrl("d")], [{ name: "pagedown" }], [{ name: "end" }]);
+  assert.deepEqual([typed.mode, typed.prompt?.text, typed.selected], ["prompt", "ggG", 0]);
+
+  // Ctrl-d never quits; Ctrl-c still does.
+  for (const u of [rules, list, doc, typing, { ...initialUi(), home: { selected: 0 } }]) {
+    assert.equal(reduceKey(u, ctrl("d")).intent, undefined);
+    assert.deepEqual(reduceKey(u, ctrl("c")).intent, { type: "quit" });
+  }
 });
 
 test("tab and shift-tab cycle the five sections, wrapping, and start at the first row", () => {

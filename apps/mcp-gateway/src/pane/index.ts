@@ -128,6 +128,7 @@ import {
   withBoardLinks,
   withBoardList,
   withBoardStats,
+  withViewRows,
   askSaveNote,
   withDocList,
   withDocTab,
@@ -367,6 +368,15 @@ export function paneHelp(): string {
     `switch section too. An open ticket, a plan and the other full views keep\n` +
     `up/down to themselves. i shows the selected row in full (esc hides it), q\n` +
     `or Ctrl-C quits.\n` +
+    `Moving is the same in every list and scrolling view (sections, the Board, a\n` +
+    `ticket, a plan, the board list, home, documents, settings, a session, your\n` +
+    `rules):\n` +
+    `  j/k, up/down                a row or a line\n` +
+    `  gg, Home                    to the first row or the top\n` +
+    `  G, End                      to the last row or the end\n` +
+    `  Ctrl-d / Ctrl-u             half the rows shown\n` +
+    `  Ctrl-f / Ctrl-b, PgDn/PgUp  a page\n` +
+    `In a prompt letters type and these do nothing. Ctrl-d never quits.\n` +
     `Home is the start screen when there is no single board to open (none linked\n` +
     `to this folder, or several): the Tandem title, then this folder's boards\n` +
     `(1-5), b all boards, n a new board, r your rules, q quit; up/down and enter\n` +
@@ -2644,7 +2654,8 @@ function runLive(opts: LiveOptions): Promise<number> {
       notice = undefined;
       // A key means the owner is here: what he could see is no longer new.
       marks = seenOnKey(marks, ui.cards[ui.card]?.taskId);
-      const out = reduceKey(ui, key);
+      // What Ctrl-d (half) and Ctrl-f (a page) move by: the rows the screen shows, its header and footer aside.
+      const out = reduceKey(withViewRows(ui, (stdout.rows || 24) - 4), key);
       ui = out.ui;
       // Back to the list: the read is dropped, so opening it again reads it fresh.
       if (!openTicketId(ui)) opened = undefined;

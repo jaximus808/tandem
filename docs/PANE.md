@@ -281,6 +281,28 @@ when nothing needs you.
 
 The pane starts in browse mode. Ctrl-C quits from any mode.
 
+Moving works the same way in every list and every scrolling view: the main
+screen's sections, the Board, a ticket in full, a plan, the board list,
+home's menu, the documents and an open one, the settings, an agent's session
+and Your rules.
+
+| Key | Moves |
+|---|---|
+| `j` / `k`, down / up | A row, or a line. |
+| `gg`, Home | To the first row, or the top. |
+| `G`, End | To the last row, or the end. |
+| Ctrl-d / Ctrl-u | Half the rows the screen shows, down or up. |
+| Ctrl-f / Ctrl-b, PageDown / PageUp | A page, down or up. |
+
+`gg` is two `g` within 600 ms; one `g` does nothing else, except in an open
+document and the settings, where one `g` goes to the top as before. On the main
+screen the half-page and page keys move the selection as far as the edge of
+the focused section, and the next press goes on into the next section, as down
+does. A ticket open in full scrolls; a plan moves through its landmarks and
+tickets. In an agent's session the top is the oldest line and `G` follows the
+newest. Ctrl-d never quits. In a prompt (a reason, a name, a filter) none of
+these move: letters type, and the control and page keys do nothing.
+
 Browse:
 
 | Key | What it does |
