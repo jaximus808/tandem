@@ -10,6 +10,7 @@ It is a viewer. It never starts the Tandem server: start that with
 questions (as rules), the undo of the last one, a rule you retire or bring back
 from Your rules, and, in local mode, an approval, a rejection or a move of a
 ticket you confirm.
+Watching an agent's session (`w`, below) writes nothing either.
 Listing and filtering your rules writes nothing, and so does the Board: reading
 tickets, opening one in full and filtering them change nothing on the server.
 Switching to another board (`b`, below) writes nothing either, on the server or
@@ -149,7 +150,9 @@ progress and review are read only when one is opened on the Board, one request
 each, and read again while it stays open each time the board changes (once the
 changes have been still for 300 ms). Opening a plan reads its epic and each of
 its tickets, one request each, all at once, and only for that one epic; it is
-read again the same way while it stays open.
+read again the same way while it stays open. An agent's session (`w` on a Fleet
+card) is read only while it is open: one request every 1.5 seconds, none once
+it is closed, and nothing added to a board read (Watching an agent, below).
 The questions, rule fires and rules are local files (see
 [DECISIONS.md](DECISIONS.md)), so they show even with the server down and even
 with no canvas.
@@ -264,6 +267,7 @@ Browse:
 | `M` (capital) | Move a ticket or an epic: the selected ticket row or epic heading on the Board (or the ticket open there in full), an open plan's epic or its ticket open in full, the selected Working row, or the ticket the selected Fleet card holds. It lists the moves the server allows from its state (move mode, below). Under Waiting on you, in Recent and in Your rules it does nothing. Lowercase `m` does nothing. |
 | `/` | In Your rules or on the Board: filter the list (prompt mode). On the Board an open ticket closes first. Elsewhere it does nothing. |
 | `b` | List the boards on this server, over the whole screen, from any section (Switching boards, below). |
+| `w` | In the Fleet: open the selected agent's Claude Code session in the Fleet's place (Watching an agent, below). Elsewhere it does nothing. |
 | `i` | Show the selected row (or the card) in full. Again to hide it. In Your rules, the selected rule is already in full under the list; `i` gives it its roomiest layout, the list shrinking to a few rows around it. On the Board: on a ticket, open it in full in place of the list; on a proposed epic's heading, open its plan; on any other epic heading, fold or unfold it; with a ticket open, back to the list. Under Waiting on you, on a proposed epic's row: open its plan. In a plan: open the selected ticket in full; again, back to the plan. In the Fleet: open the ticket the selected card holds, in full on the Board (Esc there goes back to the Board's list); on a card that holds nothing, nothing. |
 | Esc | Under Waiting on you, with tickets picked: drop every pick. Else un-pick the picked line and hide the details. When neither is showing, in Your rules: clear the filter. So with `i` on and a filter kept, the first Esc closes `i` and the second brings every rule back. On the Board: close the open ticket, back on the same row; with none open, clear the filter. In a plan: close the ticket opened from it, back on the same ticket; then close the plan, back on the row it was opened from. |
 | `q` | Quit. |
@@ -320,6 +324,16 @@ Move (after `M`):
 | `1` to `9` | On the list: pick that move, then the prompt for its note or reason. |
 | `y` | Once a move is picked and its note given: moves the ticket. On the list it cancels. |
 | Any other key | Cancels. Nothing is moved. |
+
+Watch (an agent's session open, after `w`). These are the only keys while it is open:
+
+| Key | What it does |
+|---|---|
+| `k` / `j`, up / down | Scroll back a line, or forward. |
+| `G` (capital), End | Jump to the newest line and follow it again. |
+| Esc, `w` | Close it: back on the Fleet, on the same card. |
+| `q` | Quit. |
+| Anything else | Nothing. No answer, approve, reject or move key acts while it is open. |
 
 Rule (after `x` in Your rules):
 
@@ -670,7 +684,8 @@ what it did on the board, one line per fact, newest at the bottom.
   nothing settling there is no timer but the activity strip's, at its next
   5-second step while it shows anything.
 - **Keys.** `j` and `k` move between cards; the selected card's border is the
-  accent, with `▸` before its name. `i` opens the ticket it holds.
+  accent, with `▸` before its name. `i` opens the ticket it holds. `w` opens
+  the agent's own session (below).
 
 What a card can show is what the server records. Per agent, the roster: name,
 role, model, the agent it registered under, when it registered, its newest
@@ -683,6 +698,61 @@ back, a release). Calls that change nothing on the board leave no fact with a
 name on it, so no card shows `queue_next`, `board_status`, `context_get`,
 `task_get` or `task_find`, and nothing the agent says. A wait that starts or
 ends shows on the next board read.
+
+### Watching an agent
+
+`w` on a Fleet card opens that agent's Claude Code session in the Fleet's
+place: over the whole screen under 120 columns (the other sections shrink to
+their heading lines), in the right column from 120. One line per step, newest
+at the bottom, following as it goes:
+
+```text
+╭─ ▸ Session  worker-receipts · following ─────────────────────────────────────╮
+│   session · in shop · sonnet 5.5                                             │
+│   ↑ 3 earlier lines · k scrolls back                                         │
+│ ▸ Read apps/shop/src/mail.ts                                                 │
+│   └ result · 43 lines  import { Resend } from 'resend';                      │
+│ ▸ Bash pnpm --filter shop test                                               │
+│   └ error · 2 lines  FAIL test/receipts.test.ts                              │
+│   The webhook fires before the invoice row commits. Moving the send after t… │
+│ ▸ mcp__tandem__task_progress TDM-13 · mailer wired, tests pass               │
+╰──────────────────────────────────────────────────────────────────────────────╯
+```
+
+- The first line says which file it is (`session`, or `subagent` and its type
+  and description), the project folder and the model it last named.
+- Each step is one line: what the agent wrote, `prompt` and the prompt it was
+  given, `▸` with a tool call and its target, or `└ result` (`└ error`, red)
+  with the result's size and first line. Long lines are cut.
+- `k` scrolls back and the heading says `scrolled back`; new steps then keep the
+  view where it is, and the last line says how many are newer. `G` jumps to the
+  newest and follows again. Esc goes back to the Fleet, on the same card.
+- At most 2000 steps are held; `… earlier activity not shown` marks the cut.
+
+What it reads: `GET /api/canvas/agents/<id>/transcript`, with the canvas token,
+as the roster is read (the server answers it in local mode only, from the agent's
+Claude Code file on the server's machine). It opens on the last 100 steps
+(`?tail=100`), then asks for what is new (`?after=<offset>&transcript=<id>`)
+every 1.5 seconds, one request at a time: the next waits for the answer. A page
+that says there is more is read again at once. When the agent moved to a newer
+file, it opens again on that file's last 100. The timer runs only while the
+session is open and stops the moment it closes, on a board switch and on quit;
+it adds nothing to a board read.
+
+When there is nothing to show, it says why instead of an empty box:
+
+| Case | It says |
+|---|---|
+| The agent is on another machine, runs in another tool, or has not connected from a Claude Code session | No Claude Code session on this machine names it, and that it looks again every 4 seconds while open. When the agent declared a model that is not Claude, that it is probably not a Claude Code session. |
+| The card's agent is not in the roster (a holder that never registered) | It is not registered on this board, so there is no session to look up. No request is made. |
+| The server is not in local mode (`transcripts_local_only`), has sessions turned off (`TANDEM_TRANSCRIPTS=off`, `transcripts_disabled`), or no longer has the agent (`agent_not_found`) | That, in one line. Nothing more is read. |
+| A read failed (the server is down) | The failure, in yellow above the steps it already has, and it tries again after 5 seconds. |
+
+A session can hold anything the agent read, secrets from files and tool output
+included. The pane shows only what the server already serves to the local
+owner, and keeps it in memory only: nothing of it is written to disk, to a log
+or to the footer, and it goes when the view closes. Escape sequences and other
+control characters are taken out before a line reaches the terminal.
 
 ## Recent
 
@@ -1384,6 +1454,6 @@ reads the board (a few local HTTP calls).
   bell, the notification, both `--open` paths (tmux and Ghostty), the
   session-start hook in Claude Code and Codex, approving, rejecting and moving against a real
   server, the Board and its ticket view against a real board, the plan view
-  against a real board, the board list and switching against a real server, the Fleet against a real fleet, and the live updates (the folder watch and the websocket against a
+  against a real board, the board list and switching against a real server, the Fleet against a real fleet, watching an agent's session against a real server, and the live updates (the folder watch and the websocket against a
   real server) have been tested only by scripts and unit tests with fakes.
   Nobody has run them at a real terminal yet.

@@ -20,6 +20,7 @@ import { checkSubject, fromWords, gateSubject, type DecisionQuestion, type GateF
 import type { PaneMarks } from "./alert.js";
 import { FLEET_SETTLE_MS, renderFleet, type FleetEvent, type FleetRenderView } from "./fleet.js";
 import type { BoardFlash } from "./live.js";
+import { watchDetail, watchLines, type WatchData } from "./watch.js";
 import { matchWords, previewAnswer, ruleScope, rulesNear, type AnswerPreview } from "./answer.js";
 import { filterRules, ruleConsequence, ruleList, type RuleRow } from "./rules.js";
 import { BOX_INSET, ELLIPSIS, FRAME_CHARS, STATE_TONE, box, dot, dropColumns, fit, joinColumns, painter, rule, spread, stateChip, visibleWidth, type Color, type Paint, type Tone } from "./theme.js";
@@ -107,6 +108,8 @@ export type RenderOptions = {
   fleet?: FleetRenderView;
   /** Ticket rows marked for a moment (live.ts createBoardFlashes), by ticket id: drawn for FLEET_SETTLE_MS after they arrived. Absent: none. */
   flashes?: ReadonlyMap<string, BoardFlash>;
+  /** An agent's session open over the Fleet (watch.ts): drawn in the Fleet's place while Working has the focus. Absent: none. */
+  watch?: { data: WatchData; scroll: number };
 };
 
 /** What renderPane reports back about the frame it drew. */
@@ -117,6 +120,8 @@ export type PaneLayout = {
   fleetTick?: boolean;
   /** The header's activity strip changes in this many ms (a bucket ages out). Absent: it is empty and waits for an event. */
   wakeInMs?: number;
+  /** With a session open over the Fleet: the largest scroll that still moves its view. */
+  watchScrollMax?: number;
 };
 
 // ── width and color ─────────────────────────────────────────────────────────
@@ -808,6 +813,20 @@ function fleetSection(state: PaneState, opts: RenderOptions, paint: Paint, maxRo
   return { lines: [head, ...draw.lines], ...(draw.more ? { footer: paint("dim", `and ${draw.more} more`) } : {}), cards: draw.cards, animating: draw.animating };
 }
 const minutes = (r: PaneWorkingRow) => (typeof r.minutesHeld === "number" ? `${r.minutesHeld}m` : "");
+
+/**
+ * An agent's session open over the Fleet, as a section in `maxRows` rows
+ * (borders included, as fleetSection counts them): its heading, then the
+ * watch's lines (watch.ts). Reports how far it can scroll in `opts.layout`.
+ */
+function watchSection(opts: RenderOptions, paint: Paint, maxRows: number | undefined): string[] {
+  const w = opts.watch!;
+  const head = fit(heading("Session", watchDetail(w.data, w.scroll), true, paint), opts.width);
+  const rows = maxRows === undefined ? 40 : Math.max(1, maxRows - 2);
+  const body = watchLines(w.data, { width: opts.width, rows, scroll: w.scroll, paint });
+  if (opts.layout) opts.layout.watchScrollMax = body.scrollMax;
+  return [head, ...body.lines];
+}
 
 // ── Recent ──────────────────────────────────────────────────────────────────
 
@@ -3077,7 +3096,7 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
 
   // The live screen draws the Fleet (fleet.ts) where Working is; a snapshot and a flat screen keep Working.
   const fleetFull = framed ? fleetSection(state, o, paint) : undefined;
-  if (isEmpty(state) && !fleetFull?.cards) {
+  if (isEmpty(state) && !fleetFull?.cards && !opts.watch) {
     say("");
     say(fit("Nothing waiting on you, nothing in flight.", width));
     if (state.canvas) {
@@ -3119,6 +3138,14 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
     const below = [GAP, asHead(workHead), asHead(recentHeading(state, o, paint)), asHead(rulesHeading(state, false, paint, o.width))];
     const top = [...pre, GAP, asHead(waitingHeading), GAP];
     return cut(lay([...top, ...asSection(boardSection(state, o, paint, room(top, below)), true, room(top, below) + boxRow), ...below]), h, width, paint);
+  }
+
+  if (opts.watch && opts.section === "working") {
+    // A session open over the Fleet takes the Fleet's place, at the Fleet's height.
+    const top = [...pre, GAP, asHead(waitingHeading), ...boardSummary(state, o, paint).slice(0, 1).map(asHead), GAP];
+    const below = [GAP, asHead(recentHeading(state, o, paint)), asHead(rulesHeading(state, false, paint, o.width))];
+    const rows = h === undefined ? undefined : h - cost(top) - cost(below);
+    return cut(lay([...top, ...asSection(watchSection(o, paint, rows), true, rows), ...below]), h, width, paint);
   }
 
   if (fleetFull && opts.section === "working") {
@@ -3293,8 +3320,13 @@ function twoColumns(state: PaneState, opts: RenderOptions, paint: Paint, at: { p
   const draw = (bottom: Piece[], left: Piece[], rows: number): string[] => {
     // Its own column: the cards grow into its height, stacked ones sharing it.
     const f = fleetSection(state, ro, paint, rows, true, true);
-    if (f.animating && opts.layout) opts.layout.fleetTick = true;
-    const right = f.cards ? asSection(f.lines, focus === "working", rows, f.footer) : asSection(f.lines, focus === "working", rows);
+    if (f.animating && opts.layout && !(opts.watch && focus === "working")) opts.layout.fleetTick = true;
+    const right =
+      opts.watch && focus === "working"
+        ? asSection(watchSection(ro, paint, rows), true, rows)
+        : f.cards
+          ? asSection(f.lines, focus === "working", rows, f.footer)
+          : asSection(f.lines, focus === "working", rows);
     const column = (pieces: Piece[], w: number) => cut(layPieces(pieces, { width: w, paint }), rows, w, paint);
     const band = joinColumns(
       [

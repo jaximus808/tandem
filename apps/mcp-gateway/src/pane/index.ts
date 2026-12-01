@@ -121,6 +121,7 @@ import { colorDepth, keyCaps, type Color } from "./theme.js";
 import { createFleetLog, fleetEventOfMessage, FLEET_FRAME_MS, FLEET_SETTLE_MS, type FleetRenderView } from "./fleet.js";
 import { renderSplash, splashConnecting, splashHoldMs, splashLineCount, splashWanted } from "./splash.js";
 import { runPaneOpen, selfCommand, spawnExec } from "./open.js";
+import { startWatch, type WatchData, type Watcher } from "./watch.js";
 import {
   boardChanges,
   createBoardFlashes,
@@ -319,6 +320,12 @@ export function paneHelp(): string {
     `other key cancels. Proposed work has no move: approve or reject it. The\n` +
     `same checks as A.\n` +
     `\n` +
+    `w on a Fleet card opens that agent's Claude Code session in the Fleet's\n` +
+    `place: one line per step, newest at the bottom, following as it goes. k/j\n` +
+    `scroll, G jumps to the latest, esc goes back to the card. It is read only\n` +
+    `while it is open (every 1.5 seconds), and only when the agent runs in Claude\n` +
+    `Code on the machine the server runs on; otherwise it says so.\n` +
+    `\n` +
     `A new question, a landing or a check one of your rules refused, or a claim\n` +
     `gone stalled rings the bell and sends a desktop notification (OSC 9), and is\n` +
     `marked new until you have seen it. --quiet turns the bell and notification\n` +
@@ -458,9 +465,10 @@ const OWNER_CALL_WORD = { approve: "an approval", reject: "a rejection", move: "
 
 /** The browse hint. The answer keys are listed on the question card itself. On a narrow screen `q quit` goes first. */
 const KEY_HINT = "j/k move · tab section · i details · b boards · q quit";
-/** The browse hint; with `M move` after `i details` when the selected row is a ticket the server allows a move on. */
+/** The browse hint; with `M move` after `i details` when the selected row is a ticket the server allows a move on, and `w watch` on a Fleet card. */
 const keyHint = (width: number, ui?: PaneUi) => {
-  const hint = ui && movable(ui) ? KEY_HINT.replace("i details", "i details · M move") : KEY_HINT;
+  let hint = ui && movable(ui) ? KEY_HINT.replace("i details", "i details · M move") : KEY_HINT;
+  if (ui && ui.section === "working" && ui.fleet[ui.selected]) hint = hint.replace(" · b boards", " · w watch · b boards");
   return visibleWidth(hint) > width ? hint.replace(" · q quit", "") : hint;
 };
 /** `M` has a move to offer here: a ticket is selected and its state has one. */
@@ -468,6 +476,8 @@ const movable = (ui: PaneUi) => {
   const t = moveTarget(ui);
   return !!t && movesFor(t).length > 0;
 };
+/** The hint while an agent's session is open over the Fleet. */
+const WATCH_HINT = "k/j scroll · G latest · esc back · q quit";
 /** The browse hint in Your rules: what `x` does is in the rule's last block. */
 const RULES_HINT = "j/k move · / filter · x retire/restore · tab section · q quit";
 const RULES_FILTERED_HINT = "j/k move · / edit filter · esc all rules · x retire/restore";
@@ -686,6 +696,8 @@ export type FrameOptions = {
   fleet?: Omit<FleetRenderView, "selected">;
   /** Board rows marked right now (live.ts createBoardFlashes), by ticket id. */
   flashes?: ReadonlyMap<string, BoardFlash>;
+  /** What the session open in `ui.watch` holds (watch.ts); absent: none is being read. */
+  watch?: WatchData;
 };
 
 /** What the live screen holds for an open plan. */
@@ -732,6 +744,8 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
   } else if (ui.mode === "move") {
     // A refused move offers the moves again: its refusal stays above the list.
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), ...moveLines(ui, width, bold)];
+  } else if (ui.watch && !ui.boards) {
+    footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(WATCH_HINT, width, color) : fit(dim(WATCH_HINT), width)];
   } else if (ui.boards) {
     const hint = boardListHint(ui.boards, width);
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(hint, width, color) : fit(dim(hint), width)];
@@ -783,6 +797,7 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
           ...(opts.layout ? { layout: opts.layout } : {}),
           ...(opts.fleet || ui.fleetKey ? { fleet: { ...opts.fleet, ...(ui.fleetKey ? { selected: ui.fleetKey } : {}) } } : {}),
           ...(opts.flashes ? { flashes: opts.flashes } : {}),
+          ...(ui.watch && opts.watch ? { watch: { data: opts.watch, scroll: ui.watch.scroll } } : {}),
           ...(opts.feed ? { feed: opts.feed } : {}),
           ...(opts.now !== undefined ? { now: opts.now } : {}),
           ...(opts.frames ? { frames: true } : {}),
@@ -887,6 +902,8 @@ function runLive(opts: LiveOptions): Promise<number> {
   let rereadTimer: ReturnType<typeof setTimeout> | undefined;
   /** The plan open in `ui.plan` and what the screen holds for it. */
   let plan: PlanData | undefined;
+  /** The session open in `ui.watch` and its read loop: it runs only while the watch is open. */
+  let watcher: { name: string; loop: Watcher } | undefined;
   /** The debounced re-read of the open plan after a board change. */
   let planTimer: ReturnType<typeof setTimeout> | undefined;
   /** The rules the plan's decisions were last computed with: a change recomputes them. */
@@ -1005,6 +1022,7 @@ function runLive(opts: LiveOptions): Promise<number> {
       now: Date.now(),
       ...(opened?.read && opened.id === openTicketId(ui) ? { ticket: opened.read } : {}),
       ...(plan && plan.epicId === ui.plan?.epicId ? { plan } : {}),
+      ...(watcher && ui.watch?.agent.name === watcher.name ? { watch: watcher.loop.data() } : {}),
       fleet: { events: fleetLog.events(), arrivals: fleetLog.arrivals() },
       flashes: boardFlashes.current(Date.now()),
       layout,
@@ -1022,6 +1040,8 @@ function runLive(opts: LiveOptions): Promise<number> {
     }
     // j past the end of an open ticket drew its last line: keep the scroll there, so k scrolls back at once.
     if (layout.ticketScrollMax !== undefined && ui.boardScroll > layout.ticketScrollMax) ui = { ...ui, boardScroll: layout.ticketScrollMax };
+    // The same for a session scrolled back past its oldest line.
+    if (ui.watch && layout.watchScrollMax !== undefined && ui.watch.scroll > layout.watchScrollMax) ui = { ...ui, watch: { ...ui.watch, scroll: layout.watchScrollMax } };
     writeFrame(lines);
   };
 
@@ -1036,6 +1056,30 @@ function runLive(opts: LiveOptions): Promise<number> {
       if (read.ok || !opened.read?.ok) opened = { id, read };
       draw();
     });
+  };
+
+  /** The session's read loop stops the moment its watch is gone (closed, a switch, quitting). */
+  const syncWatch = () => {
+    if (watcher && ui.watch?.agent.name !== watcher.name) {
+      watcher.loop.stop();
+      watcher = undefined;
+    }
+  };
+
+  /** Start reading the session just opened: tail, then follow. New lines keep a scrolled-back view where it was. */
+  const openWatcher = (agent: NonNullable<PaneUi["watch"]>["agent"]) => {
+    watcher?.loop.stop();
+    const name = agent.name;
+    const loop = startWatch({
+      agent,
+      get: (path) => opts.gateway.get(path),
+      onChange: (appended) => {
+        if (ended || watcher?.loop !== loop) return;
+        if (appended && ui.watch && ui.watch.scroll > 0) ui = { ...ui, watch: { ...ui.watch, scroll: ui.watch.scroll + appended } };
+        draw();
+      },
+    });
+    watcher = { name, loop };
   };
 
   /** What the rules are, for telling whether they changed: the rules the gate reads, and a file error. */
@@ -1085,6 +1129,8 @@ function runLive(opts: LiveOptions): Promise<number> {
       if (planTimer) clearTimeout(planTimer);
       if (fleetTimer) clearTimeout(fleetTimer);
       fleetTimer = undefined;
+      watcher?.loop.stop();
+      watcher = undefined;
       feed.stop();
       listReads++;
       stdin.off("keypress", onKey);
@@ -1137,6 +1183,7 @@ function runLive(opts: LiveOptions): Promise<number> {
         boardCode = board.code ?? code;
         boardSource = board.codeSource;
         ui = switchedUi(ui);
+        syncWatch();
         opened = undefined;
         plan = undefined;
         approvedAt = 0;
@@ -1206,6 +1253,10 @@ function runLive(opts: LiveOptions): Promise<number> {
             ui = withBoardList(ui, read, { current: state?.canvas?.code || state?.code || boardCode, folder: folderCode, folderCodes });
             draw();
           });
+          return;
+        }
+        case "watch": {
+          openWatcher(intent.agent);
           return;
         }
         case "switch": {
@@ -1446,6 +1497,8 @@ function runLive(opts: LiveOptions): Promise<number> {
       if (!openTicketId(ui)) opened = undefined;
       // The plan closed: what was held for it goes too.
       if (!ui.plan) plan = undefined;
+      // The session closed: its read loop stops now.
+      syncWatch();
       if (out.intent) handleIntent(out.intent);
       draw();
     }

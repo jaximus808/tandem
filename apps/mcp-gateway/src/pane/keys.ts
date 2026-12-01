@@ -91,11 +91,19 @@
  * the `batch` intent, one request for all of them; any other key cancels and
  * keeps the picks. Esc there drops every pick. The picks also go when their
  * tickets leave the list, after the request is sent, and on a board switch.
+ *
+ * Watching is `w` on a Fleet card: that agent's Claude Code session takes the
+ * Fleet's place (`watch`; the `watch` intent asks the screen to start reading
+ * it, and the screen stops the moment `ui.watch` is gone). While it is open
+ * its own table (WATCH_KEYS) is the only one: k scrolls back, j forward, `G`
+ * jumps to the latest and follows it again, Esc (or `w`) closes it, back on
+ * the same card. A board switch closes it.
  */
 import type { Answer } from "../decisions-cli.js";
 import { answerSentence, verdictOfWords } from "./answer.js";
 import type { ApproveTarget, BatchTicket } from "./approve.js";
 import { fleetPicks, type FleetPick } from "./fleet.js";
+import type { WatchAgent } from "./watch.js";
 import { MOVE_NOTE_MAX, movesFor, type MoveOption, type MoveTarget } from "./move.js";
 import { REJECT_REASON_MAX, type RejectTarget } from "./reject.js";
 import {
@@ -164,6 +172,9 @@ export type PaneRows = Record<PaneSection, number>;
 
 /** One question card as the keys see it: the ticket, and its open questions' ids in card order. */
 export type UiCard = { taskId: string; ids: string[] };
+
+/** An agent's session open over the Fleet (`w`): who, and how many lines back from the newest the view is (0: following the tail). */
+export type PaneWatch = { agent: WatchAgent; scroll: number };
 
 /** A proposed epic's plan, open in the section it was opened from. */
 export type PanePlan = {
@@ -236,6 +247,8 @@ export type PaneUi = {
   fleet: FleetPick[];
   /** The Fleet's selected card, by agent name: it stays on that agent when the cards change. */
   fleetKey?: string;
+  /** An agent's session open over the Fleet; absent: none. */
+  watch?: PaneWatch;
 };
 
 /** Something the screen must do, beyond drawing the new ui. */
@@ -262,7 +275,9 @@ export type PaneIntent =
   /** Read the list of boards on the server: it was just opened. */
   | { type: "boards" }
   /** Switch the pane to this board (Enter on it in the board list). */
-  | { type: "switch"; code: string; name: string };
+  | { type: "switch"; code: string; name: string }
+  /** Start reading this agent's session: it was just opened over the Fleet. */
+  | { type: "watch"; agent: WatchAgent };
 
 /** A key as `node:readline`'s keypress event reports it. */
 export type PaneKey = { name?: string; sequence?: string; ctrl?: boolean; meta?: boolean; shift?: boolean };
@@ -535,6 +550,24 @@ function fleetInfo(ui: PaneUi): KeyResult {
   const onBoard = syncBoard({ ...ui, section: "board", boardKey: boardRowKey({ kind: "ticket", id: taskId }), expanded: false, ...(ui.plan?.open ? { plan: { ...ui.plan, open: undefined } } : {}) });
   return { ui: { ...onBoard, boardOpen: taskId, boardScroll: 0 }, intent: { type: "ticket", id: taskId } };
 }
+
+/** `w` on a Fleet card: open that agent's session over the Fleet, following its tail. Elsewhere, or with no card: nothing. */
+const openWatch: Binding = (ui) => {
+  const card = ui.section === "working" && !planOpen(ui) ? ui.fleet[ui.selected] : undefined;
+  if (!card) return { ui };
+  const agent: WatchAgent = { name: card.name, ...(card.agentId ? { id: card.agentId } : {}), ...(card.model ? { model: card.model } : {}) };
+  return { ui: { ...ui, watch: { agent, scroll: 0 }, expanded: false, fleetKey: card.name }, intent: { type: "watch", agent } };
+};
+
+/** k back in time, j forward; the screen keeps it within the log (`watchScrollMax`). */
+const scrollWatch = (by: number): Binding => (ui) => (ui.watch ? { ui: { ...ui, watch: { ...ui.watch, scroll: Math.max(0, ui.watch.scroll + by) } } } : { ui });
+
+/** `G`: back to the newest line, following again. */
+const watchLatest: Binding = (ui) => (ui.watch ? { ui: { ...ui, watch: { ...ui.watch, scroll: 0 } } } : { ui });
+
+/** Esc or `w`: close the session, back on the Fleet with the same card selected. */
+const closeWatch: Binding = (ui) => ({ ui: syncFleet({ ...ui, watch: undefined }) });
+
 
 /**
  * The key's name in the tables: "j", "down", "tab", "shift-tab", "return",
@@ -1010,6 +1043,19 @@ const filterBoards: Binding = (ui) => {
   return { ui: { ...open, prompt: { ...open.prompt!, text: ui.boards.filter ?? "" } } };
 };
 
+/** The keys while a session is open over the Fleet: the only ones (no answer, approve, reject or move key acts on what is not on screen). */
+export const WATCH_KEYS: Record<string, Binding> = {
+  k: scrollWatch(1),
+  up: scrollWatch(1),
+  j: scrollWatch(-1),
+  down: scrollWatch(-1),
+  G: watchLatest,
+  end: watchLatest,
+  escape: closeWatch,
+  w: closeWatch,
+  q: quit,
+};
+
 /** The board list's keys: while it is open in browse mode, the only ones. Any key not here does nothing. */
 export const BOARD_LIST_KEYS: Record<string, Binding> = {
   j: moveInList(1),
@@ -1062,6 +1108,7 @@ export function switchedUi(ui: PaneUi): PaneUi {
     plan: undefined,
     fleet: [],
     fleetKey: undefined,
+    watch: undefined,
     ...(local ? {} : { selected: 0, expanded: false }),
   };
 }
@@ -1188,6 +1235,7 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     space: toggleMark,
     "/": openFilter,
     b: openBoards,
+    w: openWatch,
     ...NUMBER_KEYS,
   },
   prompt: {
@@ -1237,9 +1285,10 @@ const shiftedLetter = (key: PaneKey): string | undefined =>
 export function reduceKey(ui: PaneUi, key: PaneKey): KeyResult {
   const name = keyName(key);
   const upper = shiftedLetter(key);
-  // The board list, open over the screen, has its own table and no fallback.
-  const table = ui.mode === "browse" && ui.boards ? BOARD_LIST_KEYS : KEYMAPS[ui.mode];
-  const fallback = ui.mode === "browse" && ui.boards ? undefined : FALLBACK[ui.mode];
+  // The board list, or a session open over the Fleet, has its own table and no fallback.
+  const over = ui.mode === "browse" ? (ui.boards ? BOARD_LIST_KEYS : ui.watch ? WATCH_KEYS : undefined) : undefined;
+  const table = over ?? KEYMAPS[ui.mode];
+  const fallback = over ? undefined : FALLBACK[ui.mode];
   const binding = ANY_MODE[name] ?? (upper ? table[upper] : undefined) ?? table[name] ?? fallback;
   return binding ? binding(ui, key) : { ui };
 }

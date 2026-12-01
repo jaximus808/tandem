@@ -368,6 +368,8 @@ export function createFleetLog(): FleetLog {
 /** One agent's card: who it is, what it holds, whether it is live. */
 export type FleetCard = {
   name: string;
+  /** Its roster id, when it registered: what its session is looked up by. */
+  id?: string;
   tone: Tone;
   role?: string;
   model?: string;
@@ -427,6 +429,7 @@ export function fleetCards(state: PaneState, opts: { now?: number } = {}): Fleet
   };
   for (const a of agents) {
     const c = card(a.name);
+    if (a.id) c.id = a.id;
     if (a.role) c.role = a.role;
     if (a.model) c.model = a.model;
     const parent = a.parentId ? nameOfId.get(a.parentId) : undefined;
@@ -462,8 +465,8 @@ function mainPlanner(cards: FleetCard[]): FleetCard | undefined {
   return planners.sort((a, b) => kids(b) - kids(a) || b.lastAt - a.lastAt)[0];
 }
 
-/** One card as the selection moves over it: its name, and the ticket `i` opens (the claim it holds, a live one first). */
-export type FleetPick = { name: string; taskId?: string };
+/** One card as the selection moves over it: its name, the ticket `i` opens (the claim it holds, a live one first), and who `w` watches (its roster id and model). */
+export type FleetPick = { name: string; taskId?: string; agentId?: string; model?: string };
 
 /** The cards in the order j and k move over them: the wide planner first, then the rest as the grid reads. */
 export function fleetPicks(state: PaneState): FleetPick[] {
@@ -471,7 +474,7 @@ export function fleetPicks(state: PaneState): FleetPick[] {
   const main = mainPlanner(cards);
   return [...(main ? [main] : []), ...cards.filter((c) => c !== main)].map((c) => {
     const hold = c.holds.find((h) => !h.stalled) ?? c.holds[0];
-    return { name: c.name, ...(hold ? { taskId: hold.taskId } : {}) };
+    return { name: c.name, ...(hold ? { taskId: hold.taskId } : {}), ...(c.id ? { agentId: c.id } : {}), ...(c.model ? { model: c.model } : {}) };
   });
 }
 

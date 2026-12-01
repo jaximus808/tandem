@@ -28,7 +28,7 @@ websocket state instead, the REST read the pane can use is named too.
 | Oldest open tickets (StaleTasksSection) | Finds what has sat longest | No | Derived from websocket state |
 | Agents and what each holds (FleetView) | Watches the fleet | Partly: Working section lists every claim, holder, minutes, newest progress, `stalled`. Being built: Fleet section (TDM-44) | GET `/api/canvas/agents` |
 | What the fleet did, newest first (ActivityFeed) | Reads completions and handoffs | Being built (TDM-44) | GET `/api/canvas/activity?limit=50`, websocket `activity` |
-| One agent's live Claude Code session (AgentWatch) | Watches a subagent work | No | GET `/api/canvas/agents/{agentId}/transcript?tail=100`, then `?after=&transcript=` |
+| One agent's live Claude Code session (AgentWatch) | Watches a subagent work | Yes: `w` on a Fleet card, in the Fleet's place, read only while open | GET `/api/canvas/agents/{agentId}/transcript?tail=100`, then `?after=&transcript=` |
 | Read a document tab (DocumentTabs, DocumentExplorer) | Reads the thesis, specs, notes | No | Web: websocket state. REST: GET `/api/canvas/documents`, GET `/api/canvas/documents/{ref}/notes` |
 | Edit a note | Writes or fixes a doc | No | Web: websocket op `note.update`. REST: PATCH `/api/canvas/notes/{id}` |
 | Create, rename, reorder, delete, folder a document tab (DocumentTabs, DocumentExplorer) | Arranges docs | No | Websocket ops `document.add`, `document.update`, `document.reorder`, `document.delete` |
@@ -44,7 +44,7 @@ websocket state instead, the REST read the pane can use is named too.
 | Bell, log of agent changes, mute (NotificationBell) | Hears that something happened | Partly: bell and OSC 9 for a new question, a deny, a stalled claim, a new plan, a new proposed ticket outside a plan, a failed ticket; `--quiet` mutes. Activity strip in the header. No log of past alerts | Websocket `activity` |
 | Live GitHub status per link (TaskLinks) | Sees merged, open, checks failing | Partly: ticket in full lists the links, no status | GET `/api/canvas/github/status?url=` |
 
-Of 34 rows, 11 are in the pane, 5 partly, 1 is being built (TDM-44), and 17
+Of 34 rows, 12 are in the pane, 5 partly, 1 is being built (TDM-44), and 16
 have no pane equivalent today.
 
 Left out as browser only: landing and marketing pages, sign-in, account and
