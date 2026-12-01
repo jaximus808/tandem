@@ -22,51 +22,49 @@ export const SPLASH_LARGE = { width: 80, height: 24 } as const;
 // beads; the beads sit on its other two corners, four pixels square, the
 // agent's solid (top right) and the human's a ring (bottom left); the bar is
 // an exact diagonal between them. Here each pixel is two whole cells side by
-// side, at a 20 pixel grid in half blocks: 20 columns by 10 rows.
+// side, at a 20 by 18 pixel grid in half blocks: 20 columns by 9 rows.
 const MARK = [
-  "              ██████",
-  "     ▄██████  ██████",
-  "   ▄█▀        ██████",
-  "  ██       ▄█▀      ",
-  "  ██     ▄█▀    ██  ",
-  "  ██   ▄█▀      ██  ",
-  "     ▄█▀        ██  ",
-  "██████        ▄█▀   ",
-  "██  ██  ██████▀     ",
-  "██████              ",
+  "    ▄▄▄█▀▀▀ ▄███▄   ",
+  " ▄█▀▀       █████   ",
+  "█▀          ▀███▀   ",
+  "█          ▄█▀  ▀█▄ ",
+  "▀▄       ▄█▀      ▀▄",
+  " ▀█▄  ▄▄█▀         █",
+  "   ▄█▀█▄          ▄█",
+  "   █   █       ▄▄█▀ ",
+  "   ▀█▄█▀ ▄▄▄█▀▀▀    ",
 ];
 /** The mark's colour, one letter a cell: `t` the teal, `o` the agent's orange, `w` the ring's white, `.` nothing. One flat colour a part. */
 const MARK_FG = [
-  "..............oooooo",
-  ".....ttttttt..oooooo",
-  "...ttt........oooooo",
-  "..tt.......ttt......",
-  "..tt.....ttt....tt..",
-  "..tt...ttt......tt..",
-  ".....ttt........tt..",
-  "wwwwww........ttt...",
-  "ww..ww..ttttttt.....",
-  "wwwwww..............",
+  "....ttttttt.ooooo...",
+  ".tttt.......ooooo...",
+  "tt..........ooooo...",
+  "t..........ttt..ttt.",
+  "tt.......ttt......tt",
+  ".ttt..tttt.........t",
+  "...wwwww..........tt",
+  "...w...w.......tttt.",
+  "...wwwww.ttttttt....",
 ];
 
 // The same 12 by 12 icon at one pixel a half cell (`▀` `▄` `█`), six rows tall,
 // to stand beside the wordmark. The beads fill whole cells, so no cell holds
 // two colours.
 const MINI_MARK = [
-  "    ▄▄▄ ████",
-  "  ▄▀    ████",
-  " █    ▄▀  ▄ ",
-  " ▀  ▄▀    █ ",
-  "█▀▀█    ▄▀  ",
-  "█▄▄█ ▀▀▀    ",
+  "  ▄▄▀▀▀ ▄██▄ ",
+  "▄▀      ▀██▀ ",
+  "█      ▄█▀ ▄ ",
+  " ▀ ▄▄█▀▀    █",
+  " ▄▀▀▄      ▄▀",
+  " ▀▄▄▀ ▄▄▄▀▀  ",
 ];
 const MINI_MARK_FG = [
-  "....ttt.oooo",
-  "..tt....oooo",
-  ".t....tt..t.",
-  ".t..tt....t.",
-  "wwww....tt..",
-  "wwww.ttt....",
+  "..ttttt.oooo.",
+  "tt......oooo.",
+  "t......ttt.t.",
+  ".t.ttttt....t",
+  ".wwww......tt",
+  ".wwww.ttttt..",
 ];
 
 /**

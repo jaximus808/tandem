@@ -1006,16 +1006,15 @@ test("splash: the large art fits 80x24 and 140x40, the one-line wordmark fits 40
 test("title art: with no colour it is the pixel mark and the wordmark and no escapes; in colour it is flat, one colour a part, no background, every run reset", () => {
   // The art byte for byte: the mark as a 12 by 12 pixel icon (two cells a pixel over the wordmark, half blocks beside it). Colour adds colour and nothing else.
   const hero = [
-    "              ██████",
-    "     ▄██████  ██████",
-    "   ▄█▀        ██████",
-    "  ██       ▄█▀      ",
-    "  ██     ▄█▀    ██  ",
-    "  ██   ▄█▀      ██  ",
-    "     ▄█▀        ██  ",
-    "██████        ▄█▀   ",
-    "██  ██  ██████▀     ",
-    "██████              ",
+    "    ▄▄▄█▀▀▀ ▄███▄   ",
+    " ▄█▀▀       █████   ",
+    "█▀          ▀███▀   ",
+    "█          ▄█▀  ▀█▄ ",
+    "▀▄       ▄█▀      ▀▄",
+    " ▀█▄  ▄▄█▀         █",
+    "   ▄█▀█▄          ▄█",
+    "   █   █       ▄▄█▀ ",
+    "   ▀█▄█▀ ▄▄▄█▀▀▀    ",
     "",
     "████████╗  █████╗  ███╗   ██╗ ██████╗  ███████╗ ███╗   ███╗",
     "╚══██╔══╝ ██╔══██╗ ████╗  ██║ ██╔══██╗ ██╔════╝ ████╗ ████║",
@@ -1025,12 +1024,12 @@ test("title art: with no colour it is the pixel mark and the wordmark and no esc
     "   ╚═╝    ╚═╝  ╚═╝ ╚═╝  ╚═══╝ ╚═════╝  ╚══════╝ ╚═╝     ╚═╝",
   ];
   const lockup = [
-    "    ▄▄▄ ████   ████████╗  █████╗  ███╗   ██╗ ██████╗  ███████╗ ███╗   ███╗",
-    "  ▄▀    ████   ╚══██╔══╝ ██╔══██╗ ████╗  ██║ ██╔══██╗ ██╔════╝ ████╗ ████║",
-    " █    ▄▀  ▄       ██║    ███████║ ██╔██╗ ██║ ██║  ██║ █████╗   ██╔████╔██║",
-    " ▀  ▄▀    █       ██║    ██╔══██║ ██║╚██╗██║ ██║  ██║ ██╔══╝   ██║╚██╔╝██║",
-    "█▀▀█    ▄▀        ██║    ██║  ██║ ██║ ╚████║ ██████╔╝ ███████╗ ██║ ╚═╝ ██║",
-    "█▄▄█ ▀▀▀          ╚═╝    ╚═╝  ╚═╝ ╚═╝  ╚═══╝ ╚═════╝  ╚══════╝ ╚═╝     ╚═╝",
+    "  ▄▄▀▀▀ ▄██▄    ████████╗  █████╗  ███╗   ██╗ ██████╗  ███████╗ ███╗   ███╗",
+    "▄▀      ▀██▀    ╚══██╔══╝ ██╔══██╗ ████╗  ██║ ██╔══██╗ ██╔════╝ ████╗ ████║",
+    "█      ▄█▀ ▄       ██║    ███████║ ██╔██╗ ██║ ██║  ██║ █████╗   ██╔████╔██║",
+    " ▀ ▄▄█▀▀    █      ██║    ██╔══██║ ██║╚██╗██║ ██║  ██║ ██╔══╝   ██║╚██╔╝██║",
+    " ▄▀▀▄      ▄▀      ██║    ██║  ██║ ██║ ╚████║ ██████╔╝ ███████╗ ██║ ╚═╝ ██║",
+    " ▀▄▄▀ ▄▄▄▀▀        ╚═╝    ╚═╝  ╚═╝ ╚═╝  ╚═══╝ ╚═════╝  ╚══════╝ ╚═╝     ╚═╝",
   ];
   for (const color of [undefined, false] as const) {
     assert.deepEqual(titleArt("hero", { version: "3.2.0", ...(color === false ? { color } : {}) }).map((l) => l.text), hero);
@@ -1148,8 +1147,8 @@ test("home: the title, what Tandem is, the menu with its keys and the bottom lin
     assert.ok(!text.includes("\x1b"), "no colour: no escapes");
   }
   // 80x24: the small mark beside the wordmark; at 120x40 the large mark over it.
-  assert.ok(!at(80, 24).join("\n").includes("     ▄██████  ██████"));
-  assert.ok(at(120, 40).join("\n").includes("     ▄██████  ██████"));
+  assert.ok(!at(80, 24).join("\n").includes("    ▄▄▄█▀▀▀ ▄███▄"));
+  assert.ok(at(120, 40).join("\n").includes("    ▄▄▄█▀▀▀ ▄███▄"));
   // A smaller screen: the three-row wordmark; a short one: one line. Every row of the menu still shows.
   for (const [w, h, title] of [
     [50, 16, /▀▀█▀▀ {2}▄▀▀▀▄ {2}█▄ {2}█/],
