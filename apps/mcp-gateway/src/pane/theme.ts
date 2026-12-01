@@ -59,18 +59,22 @@ const BLUE: Rgb = [109, 141, 248];
 const VIOLET: Rgb = [169, 139, 245];
 const CLAY: Rgb = [224, 149, 111];
 // The logo's teal is #0D6E66 (assets/svg/tandem-mark-teal.svg). That is drawn for a light
-// page and is too dark on a dark screen, so the art's face is the same hue a step lighter
-// and the logo's own teal is its shadow. Flat colours: no ramp.
+// page: a thin stroke in it sinks into a dark screen, so the small wordmark and the one-line
+// mark take the same hue a step lighter (BRAND). Flat colours: no ramp.
 const BRAND: Rgb = [38, 166, 154];
-const BRAND_DEEP: Rgb = [13, 110, 102];
+// The shaded art (the mark and the six-row wordmark) is heavy enough to carry the logo's own
+// teal as its body. A lighter edge where it faces the light keeps it apart from a dark
+// background; the shadow is a step under the body and may sink into the background.
+const LOGO: Rgb = [13, 110, 102];
+const LOGO_LIGHT: Rgb = [94, 196, 182];
+const LOGO_DEEP: Rgb = [9, 82, 76];
 // DESIGN.md's `agent` colour on a dark page: the solid bead of the mark is the agent.
 const BRAND_AGENT: Rgb = [224, 122, 84];
-// The art's shading, lit from the upper left: one step lighter than the face for an edge that
-// faces the light, one darker for an edge that faces away. Flat steps, placed by cell: no ramp.
-const BRAND_LIGHT: Rgb = [120, 214, 200];
-const BRAND_AGENT_LIGHT: Rgb = [246, 172, 132];
-const BRAND_AGENT_DEEP: Rgb = [170, 82, 52];
-const BRAND_HUMAN_SHADE: Rgb = [160, 162, 172];
+// The beads' shading, lit from the upper left: a small step lighter than the bead for its
+// highlight, a small step darker for its far side. Flat steps, placed by cell: no ramp.
+const BRAND_AGENT_LIGHT: Rgb = [238, 150, 112];
+const BRAND_AGENT_DEEP: Rgb = [188, 98, 64];
+const BRAND_HUMAN_SHADE: Rgb = [180, 182, 190];
 
 /**
  * Every tone by name. The first group are the pane's roles; the second keep the
@@ -85,20 +89,22 @@ export const TONES = {
   mid: { c16: "", c256: 248, rgb: MID },
   /** The thing happening now. */
   bright: { c16: "1", c256: 254, rgb: BRIGHT, bold: true },
-  /** The Tandem mark's orbit and the wordmark's face: the logo's teal, a step lighter. */
+  /** The small wordmark and the one-line mark's bar: the logo's teal, a step lighter. */
   brand: { c16: "36", c256: 37, rgb: BRAND, bold: true },
-  /** The wordmark's shadow: the logo's own teal. */
-  brandDeep: { c16: "36", c256: 23, rgb: BRAND_DEEP },
+  /** The shaded art's body, the mark's orbit and bar and the wordmark's face: the logo's own teal, #0D6E66. */
+  logo: { c16: "36", c256: 23, rgb: LOGO },
+  /** The shaded art's highlight: the orbit's outer edge where it faces the light, and the cap of the wordmark's letters. */
+  logoLight: { c16: "96", c256: 73, rgb: LOGO_LIGHT },
+  /** The shaded art's shadow: the orbit's outer edge away from the light, and the wordmark's outline. Below 24-bit colour there is no darker teal: the body's own. */
+  logoDeep: { c16: "36", c256: 23, rgb: LOGO_DEEP },
   /** The mark's solid bead: the agent. */
   brandAgent: { c16: "33", c256: 173, rgb: BRAND_AGENT, bold: true },
-  /** The art's highlight: the teal's edges that face the light, and the cap of the wordmark's letters. (Its shadow is brandDeep.) */
-  brandLight: { c16: "96", c256: 80, rgb: BRAND_LIGHT },
   /** The solid bead's highlight, up and left. */
   brandAgentLight: { c16: "93", c256: 216, rgb: BRAND_AGENT_LIGHT },
   /** The solid bead's shadow: the crescent down and right. At 16 colours, the bead's own colour. */
-  brandAgentDeep: { c16: "33", c256: 130, rgb: BRAND_AGENT_DEEP },
+  brandAgentDeep: { c16: "33", c256: 137, rgb: BRAND_AGENT_DEEP },
   /** The hollow bead's shadow: a light grey under the white ring. */
-  brandHumanShade: { c16: "37", c256: 248, rgb: BRAND_HUMAN_SHADE },
+  brandHumanShade: { c16: "37", c256: 250, rgb: BRAND_HUMAN_SHADE },
   /** What waits on the owner, and the focus: one accent. */
   accent: { c16: "33", c256: 179, rgb: AMBER },
   /** A key on the footer's bar. The only background the pane paints, behind the key's own letters. */

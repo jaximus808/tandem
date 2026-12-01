@@ -1084,8 +1084,9 @@ test("title art: with no colour it is the same characters as ever and no escapes
   }
   // The three steps of the teal, the ball's highlight and crescent, and the ring's grey are all on the large mark.
   const large = titleArt("hero", { version: "3.2.0", color: "truecolor" }).map((l) => l.text).join("\n");
-  for (const rgb of ["120;214;200", "38;166;154", "13;110;102", "246;172;132", "224;122;84", "170;82;52", "231;231;234", "160;162;172"]) assert.ok(large.includes(`38;2;${rgb}`), rgb);
-  assert.match(large, /\x1b\[38;2;120;214;200;48;2;38;166;154m▔+\x1b\[0m/, "the wordmark's cap: a thin highlight over the face");
+  // The body is the logo's own teal, #0D6E66.
+  for (const rgb of ["94;196;182", "13;110;102", "9;82;76", "238;150;112", "224;122;84", "188;98;64", "231;231;234", "180;182;190"]) assert.ok(large.includes(`38;2;${rgb}`), rgb);
+  assert.match(large, /\x1b\[38;2;94;196;182;48;2;13;110;102m▔+\x1b\[0m/, "the wordmark's cap: a thin highlight over the face");
 });
 
 test("splash: drawn whole on the first frame, and it holds the screen for nothing once the first read is in", () => {

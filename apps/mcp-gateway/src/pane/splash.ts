@@ -45,9 +45,12 @@ const MARK = [
   "     ▀▜████▛▘ ▝▀▀▀▀▀            ",
 ];
 /**
- * The mark's shading, lit from the upper left, one letter a cell (ART_TONES):
- * the orbit and the bar bevelled (a highlight on the edges that face the light,
- * the logo's own teal on the edges that face away), the agent's bead a ball (a
+ * The mark's shading, lit from the upper left, one letter a cell (ART_TONES).
+ * The body is the logo's own teal and stays flat: the orbit takes a highlight
+ * only along its OUTER edge where that faces the light (the upper left arc) and
+ * a shadow only along its outer edge where that faces away (the lower right
+ * arc), and the bar takes neither. A stroke never carries both, so it reads as
+ * the flat logo with a lit rim, not as a tube. The agent's bead is a ball (a
  * highlight up and left, a darker crescent down and right), the human's ring
  * white with a grey shadow on its lower right and on the inner wall under its
  * lit side.
@@ -60,56 +63,56 @@ const MARK = [
  */
 const MARK_INK = [
   "            ▄▄▄▄▄▄▖  ▄▄▄▄       ",
-  "       ▄▄▛▀▀▘████▗▌▄▗▄▄███▙     ",
-  "    ▗▄▛▘█▄▄▛▀▀▀▀▀▀ ██▀▀███▟▌    ",
-  "   ▄▛█▗▟▀▘         ▀▖███▄▟▛ ▄   ",
-  "  ▟▘█▄▛           ▗▄▖▀▀▀▀ ▐▀▘▙  ",
-  " ▟▘█▐▘           ▄▛▗▌     ▝▖██▙ ",
-  "▐▘██▛           ▟▘▄▛       ▜███▌",
-  "▟██▐▘         ▗▛▘▟▘        ▝▖██▙",
-  "▜██▝▖        ▗▛▗▟▘         ▗▌██▛",
-  "▐███▙       ▟▀▗▛           ▟██▗▌",
-  " ▜██▐▖     ▐▄▟▀           ▗▌█▗▛ ",
-  "  ▜▛▀▄▟▀▀▜█▙▖            ▟▀█▗▛  ",
-  "    ▟▌▀   ▝▜█▙        ▗▄▛▘█▟▀   ",
-  "   ▐█▌      █▌ ▄▄▄▄▄▟▀▀█▗▟▀▘    ",
-  "    ▜█▄   ▗▟▀▛▐▘███▗▄▄▟▀▀       ",
+  "       ▄▄▛▀▀▘█████▌▄▗▄▄███▙     ",
+  "    ▗▄▛▘███▛▀▀▀▀▀▀ ██▀▀███▟▌    ",
+  "   ▄▛███▀▘         ▀▖███▄▟▛ ▄   ",
+  "  ▟▘██▛           ▗▄▖▀▀▀▀ ▐██▙  ",
+  " ▟▘██▘           ▄██▌     ▝███▙ ",
+  "▐▘██▛           ▟██▛       ▜███▌",
+  "▟███▘         ▗███▘        ▝███▙",
+  "▜███▖        ▗███▘         ▗███▛",
+  "▐███▙       ▟██▛           ▟██▗▌",
+  " ▜███▖     ▐██▀           ▗██▗▛ ",
+  "  ▜▛▀▄▟▀▀▜█▙▖            ▟██▗▛  ",
+  "    ▟▌▀   ▝▜█▙        ▗▄███▟▀   ",
+  "   ▐█▌      █▌ ▄▄▄▄▄▟███▗▟▀▘    ",
+  "    ▜█▄   ▗▟▀▛▐████▗▄▄▟▀▀       ",
   "     ▀▜▀▀▀▀▛▘ ▝▀▀▀▀▀            ",
 ];
 const MARK_FG = [
-  "............TTTTTTt..oooo.......",
-  ".......TTTTTTttttddoOOOoooc.....",
-  "....TTTTtddddddddd.ooOOooocc....",
-  "...TTtdddd.........ocoooccc.T...",
-  "..TTtdd...........TTtcccc.TTTd..",
-  ".TTtdd...........TTdd.....TTttd.",
-  "TTttd...........TTdd.......Ttttd",
-  "Tttdd.........TTTdd........TTttd",
-  "Tttdd........TTddd.........TTttd",
-  "Ttttd.......TTdd...........Tttdd",
-  ".Tttdd.....Tddd...........TTtdd.",
-  "..tddwwwwwwww............TTtdd..",
-  "....wwg...wwwg........TTTTtdd...",
-  "...www......ww.TTTTTTTTtdddd....",
-  "....www...wwwgTTtttdddddd.......",
-  ".....wwwwwwgg.tddddd............",
+  "............TTTTTTT..oooo.......",
+  ".......TTTTTTttttttoOOOoooc.....",
+  "....TTTTtttttttttt.ooOOooocc....",
+  "...TTttttt.........ocoooccc.t...",
+  "..TTttt...........tttcccc.tttt..",
+  ".TTttt...........tttt.....ttttd.",
+  "TTttt...........tttt.......ttttd",
+  "Ttttt.........ttttt........ttttd",
+  "Ttttt........ttttt.........ttttd",
+  "Ttttt.......tttt...........tttdd",
+  ".Ttttt.....tttt...........tttdd.",
+  "..tttwwwwwwww............tttdd..",
+  "....wwg...wwwg........tttttdd...",
+  "...www......ww.tttttttttdddd....",
+  "....www...wwwgtttttdddddd.......",
+  ".....wwwwwwgg.dddddd............",
 ];
 const MARK_BG = [
   "................................",
-  ".........tttt....t..ooo.........",
-  "......tt.tt..........oo...o.....",
-  "....t.tt............o...oo......",
-  "...t.t.....................tt...",
-  "..t.t.............tt.......t....",
-  ".t...............tt.............",
-  "...t...........ttt..........t...",
-  "...t..........ttt...........t...",
-  ".............tt...............t.",
-  "....t.......tt.............t.t..",
-  ".......ggg................t.t...",
-  ".....g..................tt.t....",
-  ".....g.......g.......tt.tt......",
-  "............g..t...tttt.........",
+  ".........tttt.......ooo.........",
+  "......tt.............oo...o.....",
+  "....t...............o...oo......",
+  "...t............................",
+  "..t.............................",
+  ".t..............................",
+  "................................",
+  "................................",
+  "..............................t.",
+  ".............................t..",
+  ".......ggg..................t...",
+  ".....g.....................t....",
+  ".....g.......g..........tt......",
+  "............g......tttt.........",
   ".......gggg.....................",
 ];
 
@@ -125,30 +128,30 @@ const MINI_MARK = [
   " ▟▀▀▙   ▗▄██▘",
   " ▜▄▄▛▐███▀▀  ",
 ];
-/** The small mark's shading, as MARK_INK, MARK_FG and MARK_BG: the same light, the bar and the ring's upper half left flat (too thin for an edge). */
+/** The small mark's shading, as MARK_INK, MARK_FG and MARK_BG: the same light and the same highlight on the orbit's upper left; no shadow on the orbit, and the bar and the ring's upper half left flat (too thin for an edge). */
 const MINI_MARK_INK = [
   "  ▄▄▛▀▀▌▟▄█▙ ",
-  "▗▛▗▀▘   ▜▄▄▛ ",
-  "▛▗▘   ▄█▀ ▝▛▗",
-  "▌▝▖ ▄█▀   ▗▌▐",
-  " ▟▀▀▙   ▗▄▛▗▘",
-  " ▜▄▄▛▐▀▀▀▀▀  ",
+  "▗▛▘▀▘   ▜▄▄▛ ",
+  "▛█▘   ▄█▀ ▝██",
+  "▌█▖ ▄█▀   ▗██",
+  " ▟▀▀▙   ▗▄██▘",
+  " ▜▄▄▛▐███▀▀  ",
 ];
 const MINI_MARK_FG = [
   "..TTTTTtoOoo.",
-  "TTdtd...occc.",
-  "Tdd...ttt.TTd",
-  "Tdd.ttt...TTd",
-  ".wwww...TTTdd",
-  ".wwggTTTTtt..",
+  "TTTtt...occc.",
+  "Ttt...ttt.ttt",
+  "Ttt.ttt...ttt",
+  ".wwww...ttttt",
+  ".wwggtttttt..",
 ];
 const MINI_MARK_BG = [
   "....ttt..o...",
   ".tt......oo..",
-  "tt.........tt",
-  "tt.........tt",
-  "..........tt.",
-  "......ttt....",
+  "t............",
+  "t............",
+  ".............",
+  ".............",
 ];
 
 /**
@@ -212,11 +215,11 @@ export function artTier(width: number, rows: number): ArtTier {
   return TIERS.find((t) => t === "line" || (ART_SIZE[t].width <= width && ART_SIZE[t].rows <= rows)) ?? "line";
 }
 
-/** The tone each letter of a shading grid stands for: three steps of the teal, three of the agent's orange, the ring's white and its grey. */
+/** The tone each letter of a shading grid stands for: three steps of the teal (the logo's own as the body), three of the agent's orange, the ring's white and its grey. */
 const ART_TONES: Record<string, Tone> = {
-  T: "brandLight",
-  t: "brand",
-  d: "brandDeep",
+  T: "logoLight",
+  t: "logo",
+  d: "logoDeep",
   O: "brandAgentLight",
   o: "brandAgent",
   c: "brandAgentDeep",
@@ -231,9 +234,10 @@ const MARK_ART: Art = { plain: MARK, ink: MARK_INK, fg: MARK_FG, bg: MARK_BG };
 const MINI_ART: Art = { plain: MINI_MARK, ink: MINI_MARK_INK, fg: MINI_MARK_FG, bg: MINI_MARK_BG };
 
 /**
- * The large wordmark's shading: the face in the teal, the box-line shadow in
- * the logo's own teal, and a thin lighter cap (an eighth of a cell) along the
- * top of every stroke, so a letter is lit from above and still one flat colour.
+ * The large wordmark's shading: the face in the logo's own teal, the box-line
+ * shadow a step under it, and a thin lighter cap (an eighth of a cell) along
+ * the top of every stroke, so a letter is lit from above and still one flat
+ * colour. The cap is what sets the dark face apart from a dark background.
  */
 const WORD_ART: Art = (() => {
   const rows = WORDMARK_LARGE.map((l) => [...l]);
