@@ -381,8 +381,9 @@ export function paneHelp(): string {
     `opens its plan; p opens the plan of any epic, from its heading or one of\n` +
     `its tickets on the Board. A plan reads top-down: what tripped your rules or\n` +
     `the repo's detectors (DECISIONS), the packages and files it names with the\n` +
-    `ones two tickets share (TOUCHES), its progress, then the tickets, one line\n` +
-    `each. j moves from the top to each of those, then over the tickets, the\n` +
+    `ones two tickets share (TOUCHES), the order its After: lines declare as\n` +
+    `waves (FLOW), its progress, then the tickets, one line each. j moves from\n` +
+    `the top to each of those, then over the tickets, the\n` +
     `selected one open; k goes back up. i opens a ticket, esc goes back. A\n` +
     `approves a proposed epic from there too.\n` +
     `\n` +

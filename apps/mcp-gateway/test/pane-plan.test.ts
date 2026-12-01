@@ -438,3 +438,49 @@ test("DECISIONS lists a held-back ticket and what tripped, or says nothing neede
   const plain = renderPane(planState(), { width: 80, section: "board", plan: { epicId: "e-bill", read: planRead(), decisions: { hits: [] } } }).join("\n");
   assert.match(plain, /DECISIONS\n {2}│ {3}No decision in this plan needed you\./);
 });
+
+test("FLOW draws the After: order as waves: a ticket waiting on two others is in the second wave, a blocked one is marked, under 88 columns the waves stack, with no order it is one line; j stops at FLOW only when there is an order", () => {
+  // TDM-43 waits on TDM-41 and TDM-42; TDM-44 waits on TDM-40, which failed.
+  const rows: PaneTicketRow[] = [
+    { ...planRow(41, "Invoice table", "x"), state: "done" },
+    { ...planRow(42, "Invoice API", "x"), state: "approved" },
+    { ...planRow(43, "Invoice page", "x"), state: "approved", after: ["TDM-41", "TDM-42"] },
+    { ...planRow(40, "Retry spike", "x"), state: "failed" },
+    { ...planRow(44, "Dunning", "x"), state: "approved", after: ["TDM-40"] },
+  ];
+  const flowOf = (width: number, r = rows) => {
+    const lines = renderPane(planState(r), { width, height: 300, section: "board", plan: { epicId: "e-bill", at: "FLOW" } });
+    for (const l of lines) assert.ok(visible(l) <= width, `over ${width}: ${l}`);
+    const plain = lines.map((l) => l.replace(/^ {2}[│›┌└] ?/, ""));
+    return plain.slice(plain.findIndex((l) => /^FLOW/.test(l)), plain.findIndex((l) => /^PROGRESS/.test(l)));
+  };
+
+  // Wide: waves are columns; each box sits under its wave's heading.
+  const wide = flowOf(140);
+  assert.match(wide[0], /^FLOW {2}2 waves · up to 3 at once · 1 blocked/);
+  const head = wide.find((l) => /wave 1 +wave 2/.test(l)) ?? "";
+  const col = (re: RegExp) => wide.map((l) => l.search(re)).find((x) => x >= 0) ?? -1;
+  const w2 = head.indexOf("wave 2");
+  assert.ok(head.indexOf("wave 1") >= 0 && w2 > 0, "two wave headings");
+  for (const ref of ["TDM-41", "TDM-42", "TDM-40"]) assert.ok(col(new RegExp(ref)) < w2, `${ref} in wave 1`);
+  for (const ref of ["TDM-43", "TDM-44"]) assert.equal(col(new RegExp(`╭ ${ref}`)), w2, `${ref} in wave 2`);
+  assert.match(wide.join("\n"), /● blocked/);
+  assert.match(wide.join("\n"), /├─+┬─+┤|├─+┤/, "a line joins a box to the one that waits on it");
+
+  // Narrow: the waves stack, each ticket that waits says on what.
+  const narrow = flowOf(80).join("\n");
+  assert.match(narrow, /wave 1 {2}3 at once\n +TDM-41 +● done +Invoice table\n +TDM-42 .*\n +TDM-40 +● failed/);
+  assert.match(narrow, /wave 2 {2}2 at once\n +TDM-43 +● approved +Invoice page\n +waits on TDM-41, TDM-42\n +TDM-44 +● blocked +Dunning\n +waits on TDM-40 \(failed\)/);
+  assert.doesNotMatch(narrow, /[╭╮╰╯]/, "no boxes in the stacked form");
+
+  // No After: line anywhere: one line, no diagram.
+  for (const width of [80, 140]) {
+    const none = flowOf(width, rows.map(({ after: _a, ...r }) => r));
+    assert.equal(none.filter((l) => l.trim()).length, 1);
+    assert.match(none[0], /^FLOW {2}No order declared \(no After: lines\): all 5 can run at once\.$/);
+  }
+
+  // j walks DECISIONS, TOUCHES, FLOW, then the tickets.
+  const ui = press(withState(initialUi(), planState(rows)), "tab", "p").ui;
+  assert.deepEqual([1, 2, 3, 4].map((n) => press(ui, ...Array(n).fill("j")).ui.plan?.at), ["DECISIONS", "TOUCHES", "FLOW", "tickets"]);
+});

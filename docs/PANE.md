@@ -1099,7 +1099,7 @@ any other ticket moved with `M` (below).
 ## A plan
 
 An epic's plan is the epic read whole: what in it needed you, what it touches,
-how far it has got, then its tickets. `i` on a proposed epic's heading on the
+the order it runs in, how far it has got, then its tickets. `i` on a proposed epic's heading on the
 Board, or on its row under Waiting on you, opens it; `p` opens the plan of an
 epic in any state, from its heading or from one of its tickets on the Board.
 The plan takes the section's height; the other sections shrink to their
@@ -1158,6 +1158,7 @@ The plan is a document of blocks, top to bottom:
 | How it will behave | Only when the epic's own body carries a statechart: the chart of the whole flow, drawn, with its problems under it. |
 | Decisions | Each ticket that tripped something, one entry each: `◆`, the ticket, what its state means for the decision now (`waiting` while proposed, `allowed` once approved, `refused` when rejected), then what tripped: `DENY` or `ASK` and your rule's sentence, or what a built-in detector found (`names a new dependency: stripe`, a new datastore or service, a new secret). These are the reasons the proposal check holds a ticket back (DECISIONS.md), worked out from the plan's text by the same function. A ticket that waits on its own approval with nothing found says it asked for it. The epic's own text comes first when it trips something. With none: `No decision in this plan needed you.` and one dim line saying this reads only the words, and the gate checks the real change when it lands or is committed. A rules file that cannot be read is said here. |
 | Touches | A short tree of what the tickets name. First, every file two or more tickets name, in the accent with `◆` and the tickets: they may collide. Then each package with how many files and tickets name it, the most tickets first; the files only under the package the selected ticket touches, each with the tickets that name it, `◆` again on a collision; last, the tickets that name no file. Packages are `apps/x`, `internal/x`, `packages/x`, `services/x`, `libs/x` at the start of a path; a `src/` or `test/` path in a ticket that names one package is under that package; any other path is under its first folder. Endpoints and identifiers are not files. |
+| Flow | The order the tickets' `After:` lines declare, as waves (Flow, below). With no `After:` line in the plan, one dim line: no order declared, everything can run at once. |
 | Progress | The epic's bar (as on the Board), done out of total, and the count per state. |
 | Tickets | One line each, in ticket order: the number, the ref, the title cut to fit, then `◆ DENY` or `◆ ASK` when it has a decision, `chart error` in yellow, `needs its own approval`, and its state when not proposed. The selected one is open under its line with everything the plan knows of it: the `Done when` sentence or `no done condition` in yellow; the check or `no check` in yellow (or why a `Check:` that does not start its line does not count); what it touches (2 surfaces, then `+N`) and its ticket-quality warnings in yellow; its statechart drawn with its problems. |
 | If you approve | Under the blocks, kept on screen. For a proposed epic: how many tickets go to agents now, how many still wait for their own approval, which tickets with a deny hit will be refused when they land unless changed, then the keys. For an epic in another state it says there is nothing to approve. |
@@ -1183,7 +1184,8 @@ contract's, which also accepts phrases such as `passes` or `returns`, so the
 two can differ. Warnings are advice: they never stop `A`.
 
 The plan reads as one document. Opened, it shows its top. `j` moves the view to
-each landmark in turn (Decisions, then Touches), its heading at the top of the
+each landmark in turn (Decisions, then Touches, then Flow when the plan
+declares an order), its heading at the top of the
 view and marked `›` at the box's edge, then to the first ticket, and from there
 over the tickets, the selected one open; `k` goes back the same way. Up and
 down stay inside the plan. When the plan is taller than the screen it says how
@@ -1191,6 +1193,53 @@ many lines are above and below, and which block the top of the view is in (`↑
 27 more lines · in PROGRESS`). `i` opens the selected ticket in full (as on the
 Board) and Esc comes back to the plan on the same ticket. Esc closes the plan,
 back on the row you opened it from.
+
+### Flow
+
+A wave is every ticket whose predecessors in the plan (`After: TDM-41, TDM-42`,
+read by the same code the queue holds tickets with) are all in earlier waves,
+so the tickets of one wave can run at the same time. The heading counts the
+waves, the most that can run at once, the blocked tickets and the predecessors
+outside the plan.
+
+```text
+FLOW  3 waves · up to 3 at once · 1 blocked · 2 outside
+outside              wave 1                  wave 2                  wave 3
+                     ╭ TDM-81 ─────────╮     ╭ TDM-82 ─────────╮     ╭ TDM-86 ─────────╮
+                     │ Invoice table   ├──┬──┤ Invoice API     ├──┬──┤ Invoice PDF     │
+                     ╰ ● done ─────────╯  │  ╰ ● done ─────────╯  │  ╰ ● approved ─────╯
+                                          │                       │
+                     ╭ TDM-88 ─────────╮  │  ╭ TDM-85 ─────────╮  │
+  TDM-12 ● done──────┤ Billing settin… │  ╰──┤ Invoice list p… ├──╯
+                     ╰ ● approved ─────╯     ╰ ● worker-list ──╯
+
+                     ╭ TDM-90 ─────────╮
+TDM-91 ● failed──────┤ Dunning         │
+                     ╰ ● blocked ──────╯
+```
+
+- From 88 columns inside the plan (a screen of 96 or more in one column, 193
+  or more in two) the waves are columns left to right. Each ticket is a box: its ref in
+  the top border, its title, and in the bottom border a dot in its state's
+  colour and the state, or who holds it while it runs. A line runs from a
+  ticket's right edge to each ticket that waits on it. Tickets fed by the same
+  tickets share one vertical line. A line that skips a wave runs in a free row
+  between boxes, never through one. A blocked ticket (behind a failed, rejected
+  or missing ticket, or in a cycle: the queue's own word) says `blocked`, and
+  it and the line that blocks it are red. A running ticket's box is in the
+  executing colour.
+- A predecessor outside the plan (another epic, a loose ticket, a ref that
+  names nothing) is a label on the left, `TDM-12 ● done`, with its line in. It
+  does not move its ticket to a later wave: waves count only the plan's own
+  tickets.
+- More waves than fit wrap into a band under the first. That band's left
+  column (`earlier`) names the tickets above that it waits on. A wave of more
+  than 6 tickets shows 5 and folds the rest into one box (`+3 more`).
+- Under 88 columns the waves stack: `wave 1`, `wave 2`, each ticket on one
+  line with its state and holder, and `waits on TDM-41, TDM-42` under each
+  ticket that waits on something (the state too for one that failed, or is
+  outside the plan).
+- A wave taller than the view is scrolled like the rest of the plan.
 
 `A` then `y` approves a proposed epic, exactly as on its row under Waiting on
 you (below). The plan stays open: once the board has been read again, `If you

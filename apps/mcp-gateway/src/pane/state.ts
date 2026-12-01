@@ -31,6 +31,7 @@ import { handleFacadeTool } from "../facade.js";
 import { boardsForFolder, type FolderBoard } from "../folders.js";
 import type { Gateway } from "../gateway.js";
 import { MCP_SERVER_KEY, mcpConfigPath, parseMcpConfig, readExistingCode } from "../init.js";
+import { parseAfter } from "../order.js";
 import { builtVerdict, pairStatecharts, parseStatecharts } from "../statechart.js";
 import { checkFromBody, readFires, vcsProposalCheck, type DecisionQuestion, type RuleFire } from "../vcs.js";
 import { matchWords, ruleScope } from "./answer.js";
@@ -291,6 +292,8 @@ export type PaneTicketRow = {
   checkNotOwnLine?: true;
   /** When it was created (ISO): how long an open ticket has been open, as the web's Oldest open counts it. */
   createdAt?: string;
+  /** The refs its `After:` lines name (order.ts `parseAfter`), upper-cased; absent for none. The plan's FLOW draws them. */
+  after?: string[];
 };
 
 /** One epic with its tickets, by ticket number. */
@@ -844,6 +847,7 @@ function ticketRowOf(t: TaskListRow & { id: string }, working: Map<string, PaneW
   const resultLine = state === "done" ? firstLine(t.result) : undefined;
   const charts = chartCount(t.payload?.body);
   const built = state === "done" && charts ? builtOf(t.payload?.body, t.result) : undefined;
+  const after = parseAfter(t.payload?.body)?.refs;
   return {
     id: t.id,
     ...(t.ticketId ? { ticketId: t.ticketId } : {}),
@@ -866,6 +870,7 @@ function ticketRowOf(t: TaskListRow & { id: string }, working: Map<string, PaneW
     ...(built ? { built } : {}),
     ...(check === undefined && checkNotOnOwnLine(t.payload?.body) ? { checkNotOwnLine: true as const } : {}),
     ...(text(t.createdAt) ? { createdAt: t.createdAt } : {}),
+    ...(after?.length ? { after } : {}),
   };
 }
 

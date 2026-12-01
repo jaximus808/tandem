@@ -140,6 +140,7 @@ import {
   questionCards,
   heldTickets,
   PLAN_LANDMARKS,
+  planDeclaresOrder,
   type PlanStop,
   recentRows,
   waitingRows,
@@ -722,7 +723,8 @@ const move = (by: number): Binding => (ui) => {
   if (p?.open) return { ui: { ...ui, boardScroll: Math.max(0, ui.boardScroll + by) } };
   if (p) {
     // The plan reads top-down as one document: its top, each landmark, then the tickets one by one.
-    const stops: (PlanStop | undefined)[] = [undefined, ...PLAN_LANDMARKS, ...(planTickets(ui).length ? ["tickets" as const] : [])];
+    const marks = PLAN_LANDMARKS.filter((m) => m !== "FLOW" || planDeclaresOrder(planTickets(ui)));
+    const stops: (PlanStop | undefined)[] = [undefined, ...marks, ...(planTickets(ui).length ? ["tickets" as const] : [])];
     const here = stops.indexOf(p.at);
     if (p.at !== "tickets" || (by < 0 && p.selected === 0)) {
       const to = stops[Math.max(0, Math.min(stops.length - 1, here + by))];

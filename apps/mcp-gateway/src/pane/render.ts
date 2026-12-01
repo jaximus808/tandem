@@ -44,6 +44,8 @@ import {
   type PlanRead,
 } from "./state.js";
 import type { PolicyOffer } from "./settings.js";
+import { flowLines, flowModel, type FlowTask } from "./flow.js";
+import type { OrderTask } from "../order.js";
 
 /** The pane's sections, top to bottom: what `section` can focus. */
 export const PANE_SECTIONS = ["waiting", "board", "working", "recent", "rules"] as const;
@@ -3066,6 +3068,32 @@ function planProgressBlock(c: PlanCtx, width: number): string[] {
   return [`${paint("bold", "PROGRESS")}  ${progressFigure(tickets, paint, true)}`, ...flow(countParts(tickets, paint), paint("dim", " · "), Math.max(1, width - 2)).map((l) => `  ${l}`)];
 }
 
+/** Some ticket of the plan names another by ref in an `After:` line, as the board read has them: FLOW is then a diagram and a `j` stop. */
+export function planDeclaresOrder(tickets: PaneTicketRow[]): boolean {
+  return tickets.some((t) => !!t.after?.length);
+}
+
+/**
+ * FLOW: the plan's tickets in waves from their `After:` lines (flow.ts). The
+ * bodies read for the plan when they are in, else the refs the board read
+ * kept; every other ticket on the board, to look a predecessor up outside it.
+ */
+function planFlowBlock(c: PlanCtx, width: number): string[] {
+  const model = boardModel(c.state);
+  const asOrder = (t: PaneTicketRow): OrderTask => ({ id: t.id, ...(t.ticketId ? { ticketId: t.ticketId } : {}), state: clean(t.state), title: clean(t.title), ...(t.after?.length ? { body: `After: ${t.after.join(", ")}` } : {}) });
+  const board = [...model.epics.flatMap((e) => e.tickets), ...model.loose, ...(model.todos ?? [])].map(asOrder);
+  const plan: FlowTask[] = c.tickets.map((t) => {
+    const r = c.read?.tickets[t.id];
+    return {
+      ...asOrder(t),
+      ...(r?.ok ? { title: clean(r.title) || clean(t.title), body: r.body } : {}),
+      ...(t.holder ? { holder: clean(t.holder) } : {}),
+      ...(t.stalled ? { stalled: true } : {}),
+    };
+  });
+  return flowLines(flowModel(plan, board), { width, paint: c.paint });
+}
+
 /** One ticket folded to one line: the mark, the number, the ref, the title cut to fit, its marks. */
 function planTicketFolded(c: PlanTicketCtx): string[] {
   const { t, paint } = c;
@@ -3114,16 +3142,14 @@ function planTicketsBlock(c: PlanCtx, width: number): string[] {
   return out;
 }
 
-/**
- * The plan's blocks in order. FLOW (the tickets in waves from their `After:`
- * lines) goes between TOUCHES and PROGRESS when it is added.
- */
+/** The plan's blocks in order. */
 const PLAN_BLOCKS: PlanBlock[] = [
   { name: "PLAN", draw: planHeadBlock },
   { name: "PLAN", draw: planIntroBlock },
   { name: "HOW IT WILL BEHAVE", draw: planBehaveBlock },
   { name: "DECISIONS", draw: planDecisionsBlock },
   { name: "TOUCHES", draw: planTouchesBlock },
+  { name: "FLOW", draw: planFlowBlock },
   { name: "PROGRESS", draw: planProgressBlock },
   { name: "TICKETS", draw: planTicketsBlock },
 ];
@@ -3131,8 +3157,10 @@ const PLAN_BLOCKS: PlanBlock[] = [
 /**
  * The blocks j stops at on the way from the plan's top to its tickets, in
  * order. A block added to PLAN_BLOCKS that should be a stop is added here too.
+ * FLOW is a stop only when the plan declares an order (`planDeclaresOrder`):
+ * without one it is a single line.
  */
-export const PLAN_LANDMARKS = ["DECISIONS", "TOUCHES"] as const;
+export const PLAN_LANDMARKS = ["DECISIONS", "TOUCHES", "FLOW"] as const;
 export type PlanStop = (typeof PLAN_LANDMARKS)[number] | "tickets";
 
 /** From this inner width DECISIONS and TOUCHES sit side by side. */

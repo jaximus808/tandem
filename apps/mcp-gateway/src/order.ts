@@ -101,6 +101,14 @@ function predecessorsOf(t: OrderTask, find: (ref: string) => OrderTask | undefin
 }
 
 /**
+ * Every ticket `t` names in its `After:` lines, looked up on `board` (any
+ * state): done ones too, and a ref that names nothing as state "missing".
+ */
+export function predecessors(t: OrderTask, board: OrderTask[]): Predecessor[] {
+  return predecessorsOf(t, indexBoard([...board, t]));
+}
+
+/**
  * Split ready candidates by what they wait on. `board` is every task on the
  * board (any state, any assignee), for looking predecessors up; the
  * candidates are usually its approved agent tasks.
