@@ -134,7 +134,7 @@ export function artTier(width: number, rows: number): ArtTier {
   return TIERS.find((t) => t === "line" || (ART_SIZE[t].width <= width && ART_SIZE[t].rows <= rows)) ?? "line";
 }
 
-/** A row of a mark in the logo's green: the agent's solid bead in its bright tone, the rest in the brand tone. */
+/** A row of a mark in the logo's teal, one flat colour: the solid bead is told apart by being solid. */
 function markRow(row: string, parts: string, paint: (tone: Tone, text: string) => string): string {
   const cells = [...row];
   const kinds = [...parts];
@@ -146,7 +146,7 @@ function markRow(row: string, parts: string, paint: (tone: Tone, text: string) =
     run = "";
   };
   cells.forEach((ch, j) => {
-    const t: Tone | undefined = ch === " " ? undefined : kinds[j] === "a" ? "brandBright" : "brand";
+    const t: Tone | undefined = ch === " " ? undefined : "brand";
     if (t !== tone) {
       flush();
       tone = t;
@@ -207,9 +207,9 @@ export function titleArt(tier: ArtTier, o: { color?: Color; version: string }): 
     case "wordmark":
       return WORDMARK_LARGE.map((_, i) => ({ text: words(i), block: LARGE_WIDTH }));
     case "small":
-      return WORDMARK.map((l) => ({ text: paint("brandBright", l), block: SMALL_WIDTH }));
+      return WORDMARK.map((l) => ({ text: paint("brand", l), block: SMALL_WIDTH }));
     case "line": {
-      const text = `${paint("brandBright", SMALL_MARK)}  ${paint("bright", "Tandem")}  ${paint("dim", o.version)}`;
+      const text = `${paint("brand", SMALL_MARK)}  ${paint("bright", "Tandem")}  ${paint("dim", o.version)}`;
       return [{ text, block: visibleWidth(text) }];
     }
   }
