@@ -84,6 +84,7 @@ import {
   boardFilterOf,
   boardListViewOf,
   boardViewOf,
+  docsViewOf,
   initialUi,
   openTicketId,
   planOpen,
@@ -96,6 +97,8 @@ import {
   startInBoardList,
   switchedUi,
   withBoardList,
+  withDocList,
+  withDocTab,
   withState,
   type PaneIntent,
   type PaneKey,
@@ -122,6 +125,7 @@ import { createFleetLog, fleetEventOfMessage, FLEET_FRAME_MS, FLEET_SETTLE_MS, t
 import { renderSplash, splashConnecting, splashHoldMs, splashLineCount, splashWanted } from "./splash.js";
 import { runPaneOpen, selfCommand, spawnExec } from "./open.js";
 import { startWatch, type WatchData, type Watcher } from "./watch.js";
+import { docsHint, loadDocList, loadDocTab, renderDocs } from "./docs.js";
 import { composePromptLine, composeQuestion, createTaskFromPane, describeCreated } from "./compose.js";
 import {
   boardChanges,
@@ -268,6 +272,8 @@ export function paneHelp(): string {
     `b lists the boards on this server (local mode only): j/k move, / filters by\n` +
     `name or code, enter switches the pane to one, esc goes back. A switch lasts\n` +
     `for this run and writes nothing: the next start is on this folder's board.\n` +
+    `d lists the board's documents: j/k move, / filters by name, enter reads\n` +
+    `one (j/k scroll, g top, G end), esc goes back. They are read only while open.\n` +
     `Board lists your own todos first (tasks for you, not the agents), then every\n` +
     `epic and its tickets; finished epics fold to one line.\n` +
     `i on a ticket opens it in full (j/k scroll it, esc goes back to the list);\n` +
@@ -472,7 +478,7 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number, at?: n
 const OWNER_CALL_WORD = { approve: "an approval", reject: "a rejection", move: "a move", batch: "a batch", create: "a new task" } as const;
 
 /** The browse hint. The answer keys are listed on the question card itself. On a narrow screen `q quit` goes first. */
-const KEY_HINT = "j/k move · tab section · i details · b boards · q quit";
+const KEY_HINT = "j/k move · tab section · i details · b boards · d docs · q quit";
 /** The browse hint; with `M move` after `i details` when the selected row is a ticket the server allows a move on, and `w watch` on a Fleet card. */
 const keyHint = (width: number, ui?: PaneUi) => {
   let hint = ui && movable(ui) ? KEY_HINT.replace("i details", "i details · M move") : KEY_HINT;
@@ -782,6 +788,9 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
   } else if (ui.mode === "move") {
     // A refused move offers the moves again: its refusal stays above the list.
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), ...moveLines(ui, width, bold)];
+  } else if (ui.docs && !ui.boards) {
+    const hint = docsHint(docsViewOf(ui)!, width);
+    footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(hint, width, color) : fit(dim(hint), width)];
   } else if (ui.watch && !ui.boards) {
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(WATCH_HINT, width, color) : fit(dim(WATCH_HINT), width)];
   } else if (ui.boards) {
@@ -841,6 +850,17 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
           ...(opts.frames ? { frames: true } : {}),
         })
       : [fit(dim("Tandem  reading the board…"), width)];
+  // The documents take the whole screen above the footer.
+  const docs = !ui.boards ? docsViewOf(ui) : undefined;
+  if (docs) {
+    const framed = opts.frames ? { frames: true } : {};
+    const shared = { width, color, ...framed, ...(opts.feed ? { feed: opts.feed } : {}), ...(opts.now !== undefined ? { now: opts.now } : {}), ...(opts.layout ? { layout: opts.layout } : {}) };
+    if (height < 3) return ui.mode === "browse" ? renderDocs(state, docs, { ...shared, height }).slice(0, height) : footer.slice(-height);
+    const h = height - footer.length;
+    const body = renderDocs(state, docs, { ...shared, height: h });
+    while (body.length < h) body.push("");
+    return [...body.slice(0, h), ...footer];
+  }
   // The board list takes the whole screen above the footer.
   const list = boardListViewOf(ui);
   if (list) {
@@ -956,6 +976,10 @@ function runLive(opts: LiveOptions): Promise<number> {
   const folderCode = findCanvasCode(opts.cwd)?.code;
   /** Counts the board list's reads: only the newest one's answer is shown. */
   let listReads = 0;
+  /** Counts the reads of the documents' list: only the newest one's answer is shown. */
+  let docListReads = 0;
+  /** The debounced re-read of the open document tab after a board read. */
+  let docTimer: ReturnType<typeof setTimeout> | undefined;
   /** A switch is on its way (connecting): a second one waits for it. */
   let switching = false;
   /** The splash, while it holds the screen: when it started, and the timer of its next reveal step. */
@@ -1078,6 +1102,8 @@ function runLive(opts: LiveOptions): Promise<number> {
     }
     // j past the end of an open ticket drew its last line: keep the scroll there, so k scrolls back at once.
     if (layout.ticketScrollMax !== undefined && ui.boardScroll > layout.ticketScrollMax) ui = { ...ui, boardScroll: layout.ticketScrollMax };
+    // The same for a document scrolled past its last line (G, or j at the end).
+    if (ui.docs?.open && layout.docScrollMax !== undefined && ui.docs.open.scroll > layout.docScrollMax) ui = { ...ui, docs: { ...ui.docs, open: { ...ui.docs.open, scroll: layout.docScrollMax } } };
     // The same for a session scrolled back past its oldest line.
     if (ui.watch && layout.watchScrollMax !== undefined && ui.watch.scroll > layout.watchScrollMax) ui = { ...ui, watch: { ...ui.watch, scroll: layout.watchScrollMax } };
     writeFrame(lines);
@@ -1092,6 +1118,21 @@ function runLive(opts: LiveOptions): Promise<number> {
     void loadTicket(opts.gateway, id).then((read) => {
       if (ended || opened?.id !== id) return;
       if (read.ok || !opened.read?.ok) opened = { id, read };
+      draw();
+    });
+  };
+
+  /** The documents are read with the canvas token, as the board is: nothing to read with no board on screen. */
+  const docGet = (path: string) => {
+    if (!(state?.canvas?.code || state?.code)) return Promise.reject(new Error("no board is open here"));
+    return opts.gateway.get(path);
+  };
+
+  /** Read the open document tab (again). A re-read that fails keeps the last good one; an answer for a tab no longer open is dropped. */
+  const readDoc = (id: string) => {
+    void loadDocTab(docGet, id).then((read) => {
+      if (ended || ui.docs?.open?.id !== id) return;
+      ui = withDocTab(ui, id, read);
       draw();
     });
   };
@@ -1165,12 +1206,14 @@ function runLive(opts: LiveOptions): Promise<number> {
       endSplash();
       if (rereadTimer) clearTimeout(rereadTimer);
       if (planTimer) clearTimeout(planTimer);
+      if (docTimer) clearTimeout(docTimer);
       if (fleetTimer) clearTimeout(fleetTimer);
       fleetTimer = undefined;
       watcher?.loop.stop();
       watcher = undefined;
       feed.stop();
       listReads++;
+      docListReads++;
       stdin.off("keypress", onKey);
       stdout.off("resize", onResize);
       for (const sig of Object.keys(SIGNAL_EXIT) as NodeJS.Signals[]) process.off(sig, onSignal);
@@ -1227,7 +1270,9 @@ function runLive(opts: LiveOptions): Promise<number> {
         approvedAt = 0;
         if (rereadTimer) clearTimeout(rereadTimer);
         if (planTimer) clearTimeout(planTimer);
-        rereadTimer = planTimer = undefined;
+        if (docTimer) clearTimeout(docTimer);
+        rereadTimer = planTimer = docTimer = undefined;
+        docListReads++;
         notice = fromFolder ? `Opened ${board.canvas?.name || name}: a board was just made for this folder.` : `Switched to ${board.canvas?.name || name}, for this run.`;
         // The new board's first read is history, as at start.
         fleetLog.reset();
@@ -1295,6 +1340,20 @@ function runLive(opts: LiveOptions): Promise<number> {
         }
         case "watch": {
           openWatcher(intent.agent);
+          return;
+        }
+        case "docs": {
+          // One read of the tab list; its answer fills the list if it is still open.
+          const n = ++docListReads;
+          void loadDocList(docGet).then((read) => {
+            if (ended || n !== docListReads || !ui.docs) return;
+            ui = withDocList(ui, read);
+            draw();
+          });
+          return;
+        }
+        case "doc": {
+          readDoc(intent.id);
           return;
         }
         case "switch": {
@@ -1477,6 +1536,15 @@ function runLive(opts: LiveOptions): Promise<number> {
           if (plan?.epicId === epicId && ui.plan?.epicId === epicId) readPlan(epicId);
         }, TICKET_REREAD_MS);
       }
+      // A board read with a document tab open: read the tab again, once the changes settle (a note edit is a board change).
+      if (ui.docs?.open) {
+        if (docTimer) clearTimeout(docTimer);
+        const id = ui.docs.open.id;
+        docTimer = setTimeout(() => {
+          docTimer = undefined;
+          if (ui.docs?.open?.id === id) readDoc(id);
+        }, TICKET_REREAD_MS);
+      }
       // The board changed with a ticket open: read it again, once the changes settle.
       if (opened && opened.id === openTicketId(ui)) {
         if (rereadTimer) clearTimeout(rereadTimer);
@@ -1563,6 +1631,11 @@ function runLive(opts: LiveOptions): Promise<number> {
       if (!ui.plan) plan = undefined;
       // The session closed: its read loop stops now.
       syncWatch();
+      // The document tab closed: its pending re-read goes too.
+      if (docTimer && !ui.docs?.open) {
+        clearTimeout(docTimer);
+        docTimer = undefined;
+      }
       if (out.intent) handleIntent(out.intent);
       draw();
     }

@@ -229,15 +229,21 @@ export function startWatch(o: { agent: WatchAgent; get: (path: string) => Promis
 // ── drawing ─────────────────────────────────────────────────────────────────
 
 /**
+ * Whole escape sequences (CSI and OSC) taken out of untrusted text, so their
+ * tails are not left as text. Newlines and other control characters stay: the
+ * caller decides what they become (docs.ts keeps the lines of a note).
+ */
+export const stripEscapes = (s: string): string =>
+  s.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?/g, "");
+
+/**
  * Untrusted text made safe for one terminal line, as the board's text is
  * (render.ts `clean`): control characters and runs of whitespace become one
  * space. Tool output is often coloured, so whole escape sequences (CSI and
  * OSC) are taken out first rather than leaving their tails as text.
  */
 const oneLine = (s: string | undefined): string =>
-  (s ?? "")
-    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
-    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?/g, "")
+  stripEscapes(s ?? "")
     .replace(/[\x00-\x1f\x7f-\x9f]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();

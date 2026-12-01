@@ -10,7 +10,8 @@ It is a viewer. It never starts the Tandem server: start that with
 questions (as rules), the undo of the last one, a rule you retire or bring back
 from Your rules, and, in local mode, an approval, a rejection or a move of a
 ticket, or a task you add, once you confirm it.
-Watching an agent's session (`w`, below) writes nothing either.
+Watching an agent's session (`w`, below) writes nothing either, nor does
+reading the board's documents (`d`, below).
 Listing and filtering your rules writes nothing, and so does the Board: reading
 tickets, opening one in full and filtering them change nothing on the server.
 Switching to another board (`b`, below) writes nothing either, on the server or
@@ -158,6 +159,10 @@ its tickets, one request each, all at once, and only for that one epic; it is
 read again the same way while it stays open. An agent's session (`w` on a Fleet
 card) is read only while it is open: one request every 1.5 seconds, none once
 it is closed, and nothing added to a board read (Watching an agent, below).
+The board's documents (`d`) are read only while they are open: the list of
+tabs once when it opens, a tab's notes once when it opens and once more after
+each board read while it stays open (300 ms after the board goes quiet), and
+nothing added to a board read (Documents, below).
 The questions, rule fires and rules are local files (see
 [DECISIONS.md](DECISIONS.md)), so they show even with the server down and even
 with no canvas.
@@ -272,6 +277,7 @@ Browse:
 | `M` (capital) | Move a ticket or an epic: the selected ticket row or epic heading on the Board (or the ticket open there in full), an open plan's epic or its ticket open in full, the selected Working row, or the ticket the selected Fleet card holds. It lists the moves the server allows from its state (move mode, below). Under Waiting on you, in Recent and in Your rules it does nothing. Lowercase `m` does nothing. |
 | `/` | In Your rules or on the Board: filter the list (prompt mode). On the Board an open ticket closes first. Elsewhere it does nothing. |
 | `b` | List the boards on this server, over the whole screen, from any section (Switching boards, below). |
+| `d` | List the board's documents, over the whole screen, from any section (Documents, below). |
 | `N` (capital) | On the Board: add a task, after its title, its body and a `y` or `h` (Adding a task, below). Elsewhere it does nothing. |
 | `w` | In the Fleet: open the selected agent's Claude Code session in the Fleet's place (Watching an agent, below). Elsewhere it does nothing. |
 | `i` | Show the selected row (or the card) in full. Again to hide it. In Your rules, the selected rule is already in full under the list; `i` gives it its roomiest layout, the list shrinking to a few rows around it. On the Board: on a ticket, open it in full in place of the list; on a proposed epic's heading, open its plan; on any other epic heading, fold or unfold it; with a ticket open, back to the list. Under Waiting on you, on a proposed epic's row: open its plan. In a plan: open the selected ticket in full; again, back to the plan. In the Fleet: open the ticket the selected card holds, in full on the Board (Esc there goes back to the Board's list); on a card that holds nothing, nothing. |
@@ -348,6 +354,19 @@ Watch (an agent's session open, after `w`). These are the only keys while it is 
 | Esc, `w` | Close it: back on the Fleet, on the same card. |
 | `q` | Quit. |
 | Anything else | Nothing. No answer, approve, reject or move key acts while it is open. |
+
+Documents (after `d`). These are the only keys while they are open:
+
+| Key | What it does |
+|---|---|
+| `j` / `k`, down / up | In the list: move over the tabs. In a tab: scroll a line. |
+| `/` | In the list: filter by name as you type (prompt mode: Enter keeps it, Esc clears it). |
+| Enter | In the list: read the selected tab. |
+| `g`, Home / `G` (capital), End | In a tab: to its top / to its end. |
+| Esc | In a tab: back to the list, on the same tab. In the list: close it. |
+| `d` | Close the documents, from the list or a tab. |
+| `q` | Quit. |
+| Anything else | Nothing. No answer, approve, reject or move key acts while they are open. |
 
 Rule (after `x` in Your rules):
 
@@ -436,6 +455,63 @@ The pane does not switch while an approval or rejection is on its way, and does
 not approve or reject while a switch is. Nothing is written: `.mcp.json` is not
 touched, and the next time the pane starts it opens this folder's board (or the
 one `--code` names) again. `--once` and `--line` always read that board.
+
+## Documents
+
+`d` lists the board's document tabs (the Thesis, specs, notes agents wrote with
+`doc_write`) over the whole screen above the footer, from any section. Each tab
+is two lines: its name and type, then the folder it is in and when it last
+changed. Folders are not listed as tabs. `/` filters by name.
+
+```text
+ Tandem  Shop · SHOPCODE              ● live  2 waiting · 1 working · 1 stalled
+
+▸ Documents  5 tabs on this board
+  Thesis                                                                   notes
+    changed 1d ago
+› Strategy                                                                 notes
+    in Planning · changed 3h ago
+  Roadmap                                                                roadmap
+    changed 30m ago
+j/k move · enter read · / filter · esc back · q quit
+```
+
+Enter reads that tab: its notes in the order the board shows them, each under a
+dim line saying which note it is, who wrote it and when it last changed. The
+heading says where the view is (`line 13 of 38`, or `34 lines` when it all
+fits).
+
+```text
+▸ Thesis  notes · 2 notes · line 1 of 38
+  ── note 1 of 2 · agent:strategy-writer · changed 1d ago ──────────────────────
+  Thesis
+
+  Tandem is a shared task board that humans and AI agents co-edit in real time.
+  It is a locally run tool: one Go binary with the web bundle embedded.
+
+  - Agents need a queue they can claim from, with a human gate in front of it,
+    so nothing starts that the owner did not approve.
+j/k scroll · g top · G end · esc list · q quit
+```
+
+The notes are markdown, laid out for a terminal rather than rendered: headings
+bold (with `NO_COLOR` their `#` marks stay), list items with their marker and
+the lines under them indented, quotes behind a bar, fenced code and tables kept
+line for line (code broken at the screen's width, tables cut to it), a rule as a
+dim line, and the rest wrapped, at most 100 columns wide. Inline marks
+(`**bold**`, links) are left as written. A roadmap tab has no notes: its items
+are on the web page, and the view says so.
+
+What it reads, with the canvas token, as `doc_read` does: `GET
+/api/canvas/documents` when the list opens, and `GET
+/api/canvas/documents/<id>/notes` when a tab opens, which returns that tab's
+notes and nothing from any other. While a tab is open it is read again after
+each board read (a change on the board, an edit to a note included, or the
+15-second safety read), 300 ms after the board goes quiet; a read that fails
+keeps the last good one on screen. Nothing is read once it is closed, and the
+board read does not change. A note's text is untrusted: escape sequences and
+control characters are taken out before it reaches the terminal. It is held in
+memory only while open.
 
 ## Board
 
@@ -1535,6 +1611,6 @@ reads the board (a few local HTTP calls).
   bell, the notification, both `--open` paths (tmux and Ghostty), the
   session-start hook in Claude Code and Codex, approving, rejecting, moving and adding a task against a real
   server, the Board and its ticket view against a real board, the plan view
-  against a real board, the board list and switching against a real server, the Fleet against a real fleet, watching an agent's session against a real server, and the live updates (the folder watch and the websocket against a
+  against a real board, the board list and switching against a real server, the documents against a real board, the Fleet against a real fleet, watching an agent's session against a real server, and the live updates (the folder watch and the websocket against a
   real server) have been tested only by scripts and unit tests with fakes.
   Nobody has run them at a real terminal yet.

@@ -111,6 +111,7 @@ import type { Answer } from "../decisions-cli.js";
 import { answerSentence, verdictOfWords } from "./answer.js";
 import type { ApproveTarget, BatchTicket } from "./approve.js";
 import { TASK_BODY_MAX, TASK_TITLE_MAX, type TaskAssignee, type TaskDraft } from "./compose.js";
+import { docRows, type DocList, type DocTab, type DocsView } from "./docs.js";
 import { fleetPicks, type FleetPick } from "./fleet.js";
 import type { WatchAgent } from "./watch.js";
 import { MOVE_NOTE_MAX, movesFor, type MoveOption, type MoveTarget } from "./move.js";
@@ -265,6 +266,8 @@ export type PaneUi = {
   watch?: PaneWatch;
   /** What `compose` mode asks to add. */
   composing?: TaskDraft;
+  /** The board's documents, open over the whole screen (`d`): the list, or one tab; absent: closed. */
+  docs?: DocsView;
 };
 
 /** Something the screen must do, beyond drawing the new ui. */
@@ -294,6 +297,10 @@ export type PaneIntent =
   | { type: "switch"; code: string; name: string }
   /** Start reading this agent's session: it was just opened over the Fleet. */
   | { type: "watch"; agent: WatchAgent }
+  /** Read the board's list of documents: it was just opened (`d`). */
+  | { type: "docs" }
+  /** Read this document tab's notes: it was just opened from the list. */
+  | { type: "doc"; id: string }
   /** Add this task, for agents or as the owner's todo (the owner pressed N, typed it, then y or h). */
   | { type: "create"; draft: TaskDraft; assignee: TaskAssignee };
 
@@ -342,7 +349,7 @@ export function rowsOf(state: PaneState): PaneRows {
 }
 
 /** The filter prompt is open on `section` (not on the board list over it). */
-const filtering = (ui: PaneUi, section: PaneSection) => ui.mode === "prompt" && ui.prompt?.purpose.kind === "filter" && !ui.boards && ui.section === section;
+const filtering = (ui: PaneUi, section: PaneSection) => ui.mode === "prompt" && ui.prompt?.purpose.kind === "filter" && !ui.boards && !ui.docs && ui.section === section;
 
 /** The filter on "Your rules" right now: the prompt's text while it is being typed, else the one kept. */
 export function ruleFilterOf(ui: PaneUi): string {
@@ -1093,6 +1100,120 @@ const filterBoards: Binding = (ui) => {
   return { ui: { ...open, prompt: { ...open.prompt!, text: ui.boards.filter ?? "" } } };
 };
 
+// ── the documents ──
+
+/** The documents' list filter right now: the prompt's text while it is being typed, else the one kept. */
+export function docsFilterOf(ui: PaneUi): string {
+  return ui.docs && !ui.docs.open && ui.mode === "prompt" && ui.prompt?.purpose.kind === "filter" ? ui.prompt.text : (ui.docs?.filter ?? "");
+}
+
+/** The documents as they show now: the read, the open tab, and the filter as typed. */
+export function docsViewOf(ui: PaneUi): DocsView | undefined {
+  if (!ui.docs) return undefined;
+  const filter = docsFilterOf(ui);
+  const { filter: _kept, ...rest } = ui.docs;
+  return { ...rest, ...(filter ? { filter } : {}) };
+}
+
+/** The list's selection on a tab that is shown: the same one, else the first. */
+function syncDocs(ui: PaneUi): PaneUi {
+  if (!ui.docs) return ui;
+  const rows = docRows(docsViewOf(ui)!);
+  const selected = rows.some((d) => d.id === ui.docs!.selected) ? ui.docs.selected : rows[0]?.id;
+  return { ...ui, docs: { ...ui.docs, selected } };
+}
+
+/** The list of documents with what reading it returned. The selection stays on the same tab, else the first. */
+export function withDocList(ui: PaneUi, read: DocList): PaneUi {
+  return ui.docs ? syncDocs({ ...ui, docs: { ...ui.docs, read } }) : ui;
+}
+
+/**
+ * The open tab with what reading it returned, if it is still the one open. A
+ * read that fails after a good one keeps the good one on screen.
+ */
+export function withDocTab(ui: PaneUi, id: string, read: DocTab): PaneUi {
+  const open = ui.docs?.open;
+  if (!open || open.id !== id) return ui;
+  if (!read.ok && open.read?.ok) return ui;
+  return { ...ui, docs: { ...ui.docs!, open: { ...open, read } } };
+}
+
+/** `d`: open the list of documents over the screen, and ask the screen to read it. What was open under it stays as it was. */
+const openDocs: Binding = (ui) => ({ ui: { ...ui, docs: {} }, intent: { type: "docs" } });
+
+/** Esc in the list, or `d` anywhere in the documents: close them. Nothing under them changed. */
+const closeDocs: Binding = (ui) => {
+  const { docs: _closed, ...rest } = ui;
+  return { ui: rest };
+};
+
+/** j/k in the list. */
+const moveInDocs = (by: number): Binding => (ui) => {
+  const rows = ui.docs ? docRows(docsViewOf(ui)!) : [];
+  if (!ui.docs || !rows.length) return { ui };
+  const i = Math.max(0, rows.findIndex((d) => d.id === ui.docs!.selected));
+  const to = rows[Math.max(0, Math.min(rows.length - 1, i + by))];
+  return { ui: { ...ui, docs: { ...ui.docs, selected: to.id } } };
+};
+
+/** Enter in the list: open the selected tab at its top, and ask the screen to read it. */
+const openDoc: Binding = (ui) => {
+  const rows = ui.docs ? docRows(docsViewOf(ui)!) : [];
+  const d = rows.find((r) => r.id === ui.docs?.selected) ?? rows[0];
+  if (!ui.docs || !d) return { ui };
+  return { ui: { ...ui, docs: { ...ui.docs, selected: d.id, open: { id: d.id, name: d.name, scroll: 0 } } }, intent: { type: "doc", id: d.id } };
+};
+
+/** `/` in the list: the filter prompt, holding the one kept so far. Nothing while it is being read or failed. */
+const filterDocs: Binding = (ui) => {
+  if (!ui.docs?.read?.ok) return { ui };
+  const open = openPrompt(ui, "Filter", { kind: "filter" });
+  return { ui: { ...open, prompt: { ...open.prompt!, text: ui.docs.filter ?? "" } } };
+};
+
+/** j/k, g and G in an open tab: the screen keeps the scroll within the tab (layout.docScrollMax). */
+const scrollDoc = (to: (scroll: number) => number): Binding => (ui) => {
+  const open = ui.docs?.open;
+  return open ? { ui: { ...ui, docs: { ...ui.docs!, open: { ...open, scroll: Math.max(0, to(open.scroll)) } } } } : { ui };
+};
+
+/** Esc in an open tab: back to the list, on the same tab. */
+const closeDoc: Binding = (ui) => {
+  if (!ui.docs?.open) return { ui };
+  const { open: _closed, ...rest } = ui.docs;
+  return { ui: syncDocs({ ...ui, docs: rest }) };
+};
+
+/** The list of documents' keys: while it is open in browse mode, the only ones. */
+export const DOC_LIST_KEYS: Record<string, Binding> = {
+  j: moveInDocs(1),
+  down: moveInDocs(1),
+  k: moveInDocs(-1),
+  up: moveInDocs(-1),
+  return: openDoc,
+  enter: openDoc,
+  "/": filterDocs,
+  escape: closeDocs,
+  d: closeDocs,
+  q: quit,
+};
+
+/** An open tab's keys: the only ones while it is open. */
+export const DOC_KEYS: Record<string, Binding> = {
+  j: scrollDoc((s) => s + 1),
+  down: scrollDoc((s) => s + 1),
+  k: scrollDoc((s) => s - 1),
+  up: scrollDoc((s) => s - 1),
+  g: scrollDoc(() => 0),
+  home: scrollDoc(() => 0),
+  G: scrollDoc(() => Number.MAX_SAFE_INTEGER),
+  end: scrollDoc(() => Number.MAX_SAFE_INTEGER),
+  escape: closeDoc,
+  d: closeDocs,
+  q: quit,
+};
+
 /** The keys while a session is open over the Fleet: the only ones (no answer, approve, reject or move key acts on what is not on screen). */
 export const WATCH_KEYS: Record<string, Binding> = {
   k: scrollWatch(1),
@@ -1136,13 +1257,14 @@ export function switchedUi(ui: PaneUi): PaneUi {
     ui.mode === "move" ||
     ui.mode === "batch" ||
     ui.mode === "compose" ||
-    (ui.mode === "prompt" && (p === "reason" || p === "note" || p === "batchReason" || p === "title" || p === "body" || (p === "filter" && (ui.section === "board" || !!ui.boards))));
+    (ui.mode === "prompt" && (p === "reason" || p === "note" || p === "batchReason" || p === "title" || p === "body" || (p === "filter" && (ui.section === "board" || !!ui.boards || !!ui.docs))));
   // The rows of Waiting on you below the card, the Board and Working are the old board's: back to the top there.
   const local = ui.section === "rules" || ui.section === "recent";
   return {
     ...ui,
     ...(asking ? { mode: "browse" as const, prompt: undefined } : {}),
     boards: undefined,
+    docs: undefined,
     approving: undefined,
     rejecting: undefined,
     moving: undefined,
@@ -1190,6 +1312,7 @@ function submitPrompt(ui: PaneUi): KeyResult {
   const text = p?.text.trim() ?? "";
   // Enter keeps the filter typed so far; an empty one is no filter.
   if (p?.purpose.kind === "filter" && ui.boards) return { ui: syncBoardList({ ...toBrowse(ui), boards: { ...ui.boards, filter: text || undefined } }) };
+  if (p?.purpose.kind === "filter" && ui.docs) return { ui: syncDocs({ ...toBrowse(ui), docs: { ...ui.docs, filter: text || undefined } }) };
   if (p?.purpose.kind === "filter" && ui.section === "board") return { ui: syncBoard({ ...toBrowse(ui), boardFilter: text || undefined }) };
   if (p?.purpose.kind === "filter") return { ui: { ...toBrowse(ui), ruleFilter: text || undefined } };
   // A move's note is optional: Enter with none goes on. Nothing is sent yet: the footer states what the move does and waits for y.
@@ -1236,6 +1359,7 @@ const confirmAs = (verdict: Answer["verdict"]): Binding => (ui) => {
 const cancel: Binding = (ui) => {
   if (ui.prompt?.purpose.kind !== "filter") return { ui: toBrowse(ui) };
   if (ui.boards) return { ui: syncBoardList({ ...toBrowse(ui), boards: { ...ui.boards, filter: undefined } }) };
+  if (ui.docs) return { ui: syncDocs({ ...toBrowse(ui), docs: { ...ui.docs, filter: undefined } }) };
   if (ui.section === "board") return { ui: syncBoard({ ...toBrowse(ui), boardFilter: undefined }) };
   return { ui: keepRule(ui, { ...toBrowse(ui), ruleFilter: undefined }) };
 };
@@ -1244,6 +1368,7 @@ const cancel: Binding = (ui) => {
 const retyped = (ui: PaneUi, next: PaneUi): PaneUi => {
   if (next.prompt?.purpose.kind !== "filter") return next;
   if (next.boards) return syncBoardList(next);
+  if (next.docs) return syncDocs(next);
   if (next.section === "board") return syncBoard(next);
   const kept = keepRule(ui, { ...next, selected: -1 });
   return kept.selected < 0 ? { ...kept, selected: 0 } : kept;
@@ -1297,6 +1422,7 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     "/": openFilter,
     b: openBoards,
     w: openWatch,
+    d: openDocs,
     N: askCompose,
     ...NUMBER_KEYS,
   },
@@ -1352,8 +1478,8 @@ const shiftedLetter = (key: PaneKey): string | undefined =>
 export function reduceKey(ui: PaneUi, key: PaneKey): KeyResult {
   const name = keyName(key);
   const upper = shiftedLetter(key);
-  // The board list, or a session open over the Fleet, has its own table and no fallback.
-  const over = ui.mode === "browse" ? (ui.boards ? BOARD_LIST_KEYS : ui.watch ? WATCH_KEYS : undefined) : undefined;
+  // The board list, the documents, or a session open over the Fleet, has its own table and no fallback.
+  const over = ui.mode === "browse" ? (ui.boards ? BOARD_LIST_KEYS : ui.docs ? (ui.docs.open ? DOC_KEYS : DOC_LIST_KEYS) : ui.watch ? WATCH_KEYS : undefined) : undefined;
   const table = over ?? KEYMAPS[ui.mode];
   const fallback = over ? undefined : FALLBACK[ui.mode];
   const binding = ANY_MODE[name] ?? (upper ? table[upper] : undefined) ?? table[name] ?? fallback;

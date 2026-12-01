@@ -122,6 +122,8 @@ export type PaneLayout = {
   wakeInMs?: number;
   /** With a session open over the Fleet: the largest scroll that still moves its view. */
   watchScrollMax?: number;
+  /** With a document tab open (`d`): the largest scroll that still shows its last line. */
+  docScrollMax?: number;
 };
 
 // ── width and color ─────────────────────────────────────────────────────────
@@ -171,17 +173,17 @@ function wrapWords(text: string, width: number, maxLines: number): string[] {
 }
 
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const pad = (s: string, n: number) => s + " ".repeat(Math.max(0, n - visibleWidth(s)));
 
-function toMs(t: Date | number | string | undefined): number {
+export function toMs(t: Date | number | string | undefined): number {
   if (t instanceof Date) return t.getTime();
   if (typeof t === "number") return t;
   return t ? Date.parse(t) : NaN;
 }
 
 /** "just now", "4m ago", "2h ago", "3d ago"; "?" when either time is unreadable. */
-function ago(at: string, now: number): string {
+export function ago(at: string, now: number): string {
   const ms = now - Date.parse(at);
   if (!Number.isFinite(ms)) return "?";
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -640,12 +642,12 @@ export function renderCard(cards: QuestionCard[], opts: CardOptions): string[] {
   return body.map((l, i) => fit(`  ${paint("dim", i === 0 ? "┌ " : i === body.length - 1 ? "└ " : "│ ")}${l}`.trimEnd(), width));
 }
 
-function heading(title: string, detail: string, focused: boolean, paint: Paint): string {
+export function heading(title: string, detail: string, focused: boolean, paint: Paint): string {
   const mark = focused ? paint("cyan", "▸ ") : "  ";
   return `${mark}${paint("bold", title)}${detail ? `  ${paint("dim", detail)}` : ""}`;
 }
 
-function rowMark(selected: boolean, paint: Paint): string {
+export function rowMark(selected: boolean, paint: Paint): string {
   return selected ? paint("cyan", "› ") : "  ";
 }
 
@@ -1842,7 +1844,7 @@ function boardSummary(state: PaneState, opts: RenderOptions, paint: Paint): stri
  * blocks around it as fit, with "↑ N more" and "↓ N more" counting the rows
  * left out above and below.
  */
-function windowBlocks(blocks: { lines: string[]; row: number }[], at: number, room: number, width: number, paint: Paint): string[] {
+export function windowBlocks(blocks: { lines: string[]; row: number }[], at: number, room: number, width: number, paint: Paint): string[] {
   const all = blocks.flatMap((b) => b.lines);
   if (all.length <= room) return all;
   const sel = Math.max(0, blocks.findIndex((b) => b.row === at));
@@ -2825,6 +2827,17 @@ export type BoardListOptions = {
   frames?: boolean;
 };
 
+/** The first line of a view over the whole screen (the board list, the documents): the header bar on the live screen, else the header line. */
+export function screenHead(state: PaneState | null, opts: { width: number; color?: Color; frames?: boolean; feed?: "live" | "polling" }): string {
+  const width = Math.floor(opts.width);
+  const paint = painter(opts.color);
+  return state && opts.frames && width >= FRAMES_MIN_WIDTH
+    ? headerBar(state, { width, color: opts.color, ...(opts.feed ? { feed: opts.feed } : {}) })
+    : state
+      ? fit(header(state, paint, opts.feed), width)
+      : fit(`${paint("bold", "Tandem")}  ${paint("dim", "reading the board…")}`, width);
+}
+
 /**
  * The board list, over the whole screen above the footer: the pane's header
  * (the board on screen), the list's heading, two lines per board (its name and
@@ -2837,11 +2850,7 @@ export function renderBoardList(state: PaneState | null, view: BoardListView, op
   const width = Math.floor(opts.width);
   if (width <= 0) return [];
   const paint = painter(opts.color);
-  const head = state && opts.frames && width >= FRAMES_MIN_WIDTH
-    ? headerBar(state, { width, color: opts.color, ...(opts.feed ? { feed: opts.feed } : {}) })
-    : state
-      ? fit(header(state, paint, opts.feed), width)
-      : fit(`${paint("bold", "Tandem")}  ${paint("dim", "reading the board…")}`, width);
+  const head = screenHead(state, opts);
   // Said only where there is something to switch to.
   const note = view.read && !view.read.ok ? [] : wrapWords(BOARD_LIST_NOTE, Math.max(1, width - 2), 2).map((l) => fit(`  ${paint("dim", l)}`, width));
   const filter = clean(view.filter);
