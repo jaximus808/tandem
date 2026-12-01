@@ -65,6 +65,8 @@ export type RenderOptions = {
   picked?: number;
   /** Why the answer keys do nothing here; the card's key line says it instead of the keys. */
   answerBlocked?: string;
+  /** Proposed ticket rows under Waiting on you picked with space, by id: `A` and `X` act on all of them. */
+  marked?: string[];
   /** ANSI colors. Default false. */
   color?: Color;
   /** What is marked "new" (alert.ts): cards, working rows, rule fires. */
@@ -655,6 +657,7 @@ function approveHint(rows: ApprovalRow[], blocked: string | undefined, keys: boo
   // `A` only works with this section focused: elsewhere the hint says how to get here.
   if (!focused) return paint("dim", "Tab here to approve one, or approve on the board.");
   if (selected?.kind === "epic") return `${paint("bold", "A")} ${paint("dim", "approves the selected one, after a y ·")} ${paint("bold", "i")} ${paint("dim", "opens its plan")}`;
+  if (selected?.kind === "ticket") return `${paint("bold", "A")} ${paint("dim", "approves the selected one, after a y ·")} ${paint("bold", "space")} ${paint("dim", "picks several")}`;
   return `${paint("bold", "A")} ${paint("dim", "approves the selected one, after a y · or approve on the board")}`;
 }
 
@@ -675,7 +678,12 @@ function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint, lev
   const focused = (opts.section ?? "waiting") === "waiting";
   const cards = questionCards(state.waitingOnYou.questions);
   const parts = waitingParts(state);
-  const lines = [fit(heading("Waiting on you", parts.join(" · "), focused, paint), width)];
+  // Picks count only for rows still listed (a read may have taken one away before the keys catch up).
+  const listedIds = new Set(approvalRows(state).flatMap((r) => (r.kind === "ticket" ? [r.id] : [])));
+  const marked = new Set((opts.marked ?? []).filter((id) => listedIds.has(id)));
+  const picked = marked.size ? paint("ask", `${marked.size} picked`) : "";
+  // The picks first: on a narrow column the heading is cut from the end.
+  const lines = [fit(heading("Waiting on you", [picked, ...parts].filter(Boolean).join(" · "), focused, paint), width)];
   if (!parts.length) {
     lines.push(fit(`  ${paint("dim", "Nothing.")}`, width));
     return lines;
@@ -703,8 +711,10 @@ function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint, lev
   const selected = focused ? clamp(opts.selected ?? 0, 0, Math.max(0, rows.length - 1)) : -1;
   // A plan or ticket that rang (Alerts) is marked `new` until a key is pressed.
   const freshRow = (id: string) => (opts.fresh?.board.includes(id) ? `${paint("magenta", "new")}  ` : "");
+  // While any ticket is picked, each ticket row says whether it is: a filled dot in the accent, or a hollow one.
+  const pickMark = (r: ApprovalRow) => (!marked.size ? "" : r.kind !== "ticket" ? "  " : marked.has(r.id) ? `${paint("ask", "●")} ` : `${paint("dim", "○")} `);
   rows.forEach((r, i) => {
-    const mark = rowMark(i === selected, paint);
+    const mark = rowMark(i === selected, paint) + pickMark(r);
     if (r.kind === "epic") {
       lines.push(fit(`${mark}${paint("dim", "epic")}  ${freshRow(r.id)}${r.title || r.id}${r.proposed ? paint("dim", `  ${plural(r.proposed, "task")}`) : ""}`, width));
     } else if (r.kind === "ticket") {
@@ -715,10 +725,18 @@ function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint, lev
   });
   const hidden = (state.waitingOnYou.proposedTickets?.length ?? 0) - PANE_TICKETS_SHOWN;
   if (hidden > 0) lines.push(fit(`  ${paint("dim", `and ${hidden} more`)}`, width));
+  const keysHere = focused && opts.keys !== false && !opts.answerBlocked;
+  if (keysHere && marked.size) {
+    // With picks, `A` and `X` act on all of them.
+    const n = marked.size;
+    lines.push(fit(`  ${paint("bold", "A")} ${paint("dim", `approves the ${n} picked ·`)} ${paint("bold", "X")} ${paint("dim", `rejects ${n === 1 ? "it" : "them"}, with one reason`)}`, width));
+    lines.push(fit(`  ${paint("bold", "space")} ${paint("dim", "picks or un-picks ·")} ${paint("bold", "esc")} ${paint("dim", "drops every pick")}`, width));
+    return lines;
+  }
   if (rows.length) lines.push(fit(`  ${approveHint(rows, opts.answerBlocked, opts.keys !== false, paint, focused, rows[selected])}`, width));
   // `X` where it works: focused, keys on, answering not blocked, and an epic or ticket selected.
   const pick = rows[selected];
-  if (focused && opts.keys !== false && !opts.answerBlocked && pick && pick.kind !== "count") {
+  if (keysHere && pick && pick.kind !== "count") {
     lines.push(fit(`  ${paint("bold", "X")} ${paint("dim", "rejects the selected one, with your reason, after a y")}`, width));
   }
   return lines;

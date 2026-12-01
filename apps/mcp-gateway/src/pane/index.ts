@@ -74,8 +74,8 @@ import { Gateway } from "../gateway.js";
 import { DEFAULT_API_URL, VERSION } from "../server.js";
 import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, type PaneMarks } from "./alert.js";
 import { applyAnswer, describeOutcome, describeUndo, undoAnswer, type AnswerOutcome } from "./answer.js";
-import { approveFromPane, approveQuestion, describeApproval } from "./approve.js";
-import { describeRejection, reasonPromptLine, rejectConsequence, rejectFromPane, rejectQuestion } from "./reject.js";
+import { approveBatchFromPane, approveFromPane, approveQuestion, describeApproval, describeBatch, refsInWords, type BatchTicket } from "./approve.js";
+import { describeRejection, reasonPromptLine, rejectBatchFromPane, rejectConsequence, rejectFromPane, rejectQuestion } from "./reject.js";
 import { describeMove, holderSentence, moveConsequence, moveFromPane, movePickLine, moveQuestion, noMoveSentence, notePromptLine, movesFor } from "./move.js";
 import {
   approveTarget,
@@ -303,6 +303,11 @@ export function paneHelp(): string {
     `an epic leaves its tickets as they are. M on it later re-proposes it. The\n` +
     `same local-mode and terminal checks as A.\n` +
     `\n` +
+    `Space under Waiting on you picks the selected proposed ticket, or un-picks\n` +
+    `it (an epic is approved alone). With tickets picked, A approves them all and\n` +
+    `X rejects them all with one reason, in one request, after a y that follows\n` +
+    `a list of every one. Esc there drops every pick.\n` +
+    `\n` +
     `M (capital) moves the selected ticket (on the Board, in Working or the\n` +
     `Fleet, or open in full) or epic (its Board heading, or an open plan): it\n` +
     `lists the moves the server allows from its state, numbered. A ticket:\n` +
@@ -449,7 +454,7 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number, at?: n
 }
 
 /** What an owner call on its way is, in words. */
-const OWNER_CALL_WORD = { approve: "an approval", reject: "a rejection", move: "a move" } as const;
+const OWNER_CALL_WORD = { approve: "an approval", reject: "a rejection", move: "a move", batch: "a batch" } as const;
 
 /** The browse hint. The answer keys are listed on the question card itself. On a narrow screen `q quit` goes first. */
 const KEY_HINT = "j/k move · tab section · i details · b boards · q quit";
@@ -518,7 +523,7 @@ function promptLine(ui: PaneUi, width: number): string {
   const p = ui.prompt;
   if (!p) return "";
   const head = `${p.label}: `;
-  const tail = p.purpose.kind === "filter" ? "█  enter keeps it · esc clears it" : p.purpose.kind === "reason" || p.purpose.kind === "note" ? "█  enter, then y · esc cancels" : "█  enter answers · esc cancels";
+  const tail = p.purpose.kind === "filter" ? "█  enter keeps it · esc clears it" : p.purpose.kind === "reason" || p.purpose.kind === "batchReason" || p.purpose.kind === "note" ? "█  enter, then y · esc cancels" : "█  enter answers · esc cancels";
   const room = Math.max(1, width - head.length - tail.length);
   const text = oneLine(p.text);
   return fit(head + (text.length > room ? `…${text.slice(-(room - 1))}` : text) + tail, width);
@@ -589,6 +594,54 @@ function moveLines(ui: PaneUi, width: number, bold: (s: string) => string): stri
       : []),
     fit(`${bold(`y ${m.chosen.label === "start" ? "starts it" : m.chosen.label === "retire" ? "retires it" : "moves it"}`)}  · any other key cancels`, width),
   ];
+}
+
+/** The line over the reason prompt for several tickets: how many, which, and who reads the reason. */
+function batchReasonLine(tickets: BatchTicket[]): string {
+  const n = tickets.length;
+  return `Rejecting ${n === 1 ? "1 ticket" : `${n} tickets`}: ${refsInWords(tickets)}. Type one reason for all: the agents that proposed them read it, word for word.`;
+}
+
+/**
+ * The batch footer: the question, every picked ticket by ref and title (a
+ * title wraps to 2 lines; past the room the footer has, the rest are counted
+ * as "and N more"), the reason for a reject, what it does, then `y`. The
+ * footer takes half the screen at most; the question and the last line always
+ * show.
+ */
+function batchLines(ui: PaneUi, width: number, height: number, bold: (s: string) => string): string[] {
+  const b = ui.batch;
+  if (!b) return [fit("any key closes", width)];
+  const n = b.tickets.length;
+  const cap = (lines: string[], k: number) => (lines.length > k ? [...lines.slice(0, k - 1), fit(`${lines[k - 1]} …`, width)] : lines);
+  const question = fit(`${b.verb === "approve" ? "Approve" : "Reject"} ${n === 1 ? "1 ticket" : `these ${n} tickets`}?`, width);
+  const reason = b.verb === "reject" && b.reason ? cap(wrap(`Reason: "${oneLine(b.reason)}"`, width), 3) : [];
+  const does =
+    b.verb === "approve"
+      ? "Each goes to the ready queue for an agent to take. One request approves them all."
+      : "The agents that proposed them get them back with your reason, and can change them and send them again. M on one later can re-propose it.";
+  const consequence = cap(wrap(does, width), 3);
+  const last = fit(`${bold(b.verb === "approve" ? `y approves ${n === 1 ? "it" : `all ${n}`}` : `y rejects ${n === 1 ? "it" : `all ${n}`}`)}  · any other key cancels`, width);
+  // What the list may take: half the screen, less the rest.
+  const room = Math.max(1, Math.floor(height / 2) - 2 - reason.length - consequence.length);
+  const refW = Math.max(...b.tickets.map((t) => visibleWidth(t.ref)));
+  const titleW = Math.max(1, width - refW - 4);
+  const entries = b.tickets.map((t) => {
+    const title = wrap(oneLine(t.title) || "(no title)", titleW);
+    const two = title.length > 2 ? [title[0], fit(`${title[1]} …`, titleW)] : title;
+    return two.map((l, i) => fit(`  ${i === 0 ? t.ref.padEnd(refW) : " ".repeat(refW)}  ${l}`, width));
+  });
+  const list: string[] = [];
+  let shown = 0;
+  for (const e of entries) {
+    const left = n - shown - 1;
+    // Keep a line for "and N more" while tickets remain after this one.
+    if (list.length + e.length + (left > 0 ? 1 : 0) > room && shown < n) break;
+    list.push(...e);
+    shown++;
+  }
+  if (shown < n) list.push(fit(`  and ${n - shown} more`, width));
+  return [question, ...list, ...reason, ...consequence, last];
 }
 
 /** The retire / bring back footer: the question, one sentence with the rule's own in quotes, then what `y` does. */
@@ -662,7 +715,9 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
           ? wrap(oneLine(reasonPromptLine(purpose.target)), width).slice(0, 3)
           : purpose?.kind === "note"
             ? wrap(oneLine(notePromptLine(purpose.target, purpose.move)), width).slice(0, 3)
-            : [];
+            : purpose?.kind === "batchReason"
+              ? wrap(oneLine(batchReasonLine(purpose.tickets)), width).slice(0, 3)
+              : [];
     footer = [...above, promptLine(ui, width)];
   } else if (ui.mode === "confirm") {
     footer = confirmLines(ui, width, bold);
@@ -672,6 +727,8 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     footer = rejectLines(ui, width, bold);
   } else if (ui.mode === "rule") {
     footer = ruleChangeLines(ui, width, bold);
+  } else if (ui.mode === "batch") {
+    footer = batchLines(ui, width, height, bold);
   } else if (ui.mode === "move") {
     // A refused move offers the moves again: its refusal stays above the list.
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), ...moveLines(ui, width, bold)];
@@ -696,6 +753,7 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
           card: ui.card,
           picked: ui.picked,
           answerBlocked: ui.answerBlocked,
+          marked: ui.marked,
           color,
           fresh: opts.fresh,
           // The card previews against the rules this same read loaded.
@@ -822,7 +880,7 @@ function runLive(opts: LiveOptions): Promise<number> {
   let marks: PaneMarks = NO_MARKS;
   let ended = false;
   /** An approval, a rejection or a move is on its way: a second one waits for it. */
-  let ownerCall: "approve" | "reject" | "move" | undefined;
+  let ownerCall: "approve" | "reject" | "move" | "batch" | undefined;
   /** The ticket open on the Board and what its last read returned (absent: the first read is on its way). */
   let opened: { id: string; read?: PaneTicket | PaneTicketError } | undefined;
   /** The debounced re-read of the open ticket after a board change. */
@@ -1093,7 +1151,7 @@ function runLive(opts: LiveOptions): Promise<number> {
       });
     };
 
-    const busyNotice = (what: "approve" | "reject" | "move") => `${OWNER_CALL_WORD[what].replace(/^a/, "A")} is already on its way.`;
+    const busyNotice = (what: "approve" | "reject" | "move" | "batch") => `${OWNER_CALL_WORD[what].replace(/^a/, "A")} is already on its way.`;
 
     /** What the screen does for an intent from the reducer. */
     const handleIntent = (intent: PaneIntent) => {
@@ -1205,6 +1263,37 @@ function runLive(opts: LiveOptions): Promise<number> {
             })
             .catch(() => {
               notice = "Not rejected: reject it on the web page.";
+            })
+            .finally(() => {
+              ownerCall = undefined;
+              draw();
+              feed.reloadBoard();
+            });
+          return;
+        }
+        case "batch": {
+          const code = state?.canvas?.code || state?.code;
+          const Not = intent.verb === "approve" ? "Not approved" : "Not rejected";
+          if (switching) {
+            notice = `${Not}: the pane is switching boards.`;
+            return;
+          }
+          if (ownerCall || !code) {
+            notice = ownerCall ? busyNotice(ownerCall) : `${Not}: no canvas is open here.`;
+            return;
+          }
+          ownerCall = "batch";
+          notice = intent.verb === "approve" ? `Approving ${intent.tickets.length}…` : `Rejecting ${intent.tickets.length}…`;
+          const call =
+            intent.verb === "approve" ? approveBatchFromPane(intent.tickets, ownerOptions(code)) : rejectBatchFromPane(intent.tickets, intent.reason ?? "", ownerOptions(code));
+          void call
+            .then((out) => {
+              notice = describeBatch(out);
+              // Sent: the picks are spent. Refused before sending: they stay, for another try.
+              if (out.sent) ui = { ...ui, marked: [] };
+            })
+            .catch(() => {
+              notice = `${Not}: ${intent.verb} them on the web page.`;
             })
             .finally(() => {
               ownerCall = undefined;

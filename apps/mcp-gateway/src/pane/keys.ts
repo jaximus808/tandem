@@ -83,10 +83,18 @@
  * note, then asks, stating what the move does and, for an executing ticket,
  * who holds it and for how long: `y` sends the `move` intent, which the screen
  * carries out through pane/move.ts; any other key cancels.
+ *
+ * Several proposed tickets under "Waiting on you" are picked with space (an
+ * epic row cannot be: an epic is approved alone). While any are picked, `A`
+ * and `X` there act on all of them: `A` asks (`batch` mode), `X` opens the
+ * prompt for one reason (purpose `batchReason`) and Enter then asks. `y` sends
+ * the `batch` intent, one request for all of them; any other key cancels and
+ * keeps the picks. Esc there drops every pick. The picks also go when their
+ * tickets leave the list, after the request is sent, and on a board switch.
  */
 import type { Answer } from "../decisions-cli.js";
 import { answerSentence, verdictOfWords } from "./answer.js";
-import type { ApproveTarget } from "./approve.js";
+import type { ApproveTarget, BatchTicket } from "./approve.js";
 import { fleetPicks, type FleetPick } from "./fleet.js";
 import { MOVE_NOTE_MAX, movesFor, type MoveOption, type MoveTarget } from "./move.js";
 import { REJECT_REASON_MAX, type RejectTarget } from "./reject.js";
@@ -121,7 +129,7 @@ import type { PaneBoardList, PaneState, PaneTicketRow } from "./state.js";
  * whether to reject it with the reason just typed (`reject`), or asking
  * whether to retire or bring back the selected rule (`rule`).
  */
-export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "reject" | "rule" | "move";
+export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "reject" | "rule" | "move" | "batch";
 
 /**
  * What a submitted prompt becomes. A new use of the prompt is a new kind here and a case in `submitPrompt`.
@@ -135,6 +143,7 @@ export type PromptPurpose =
   | { kind: "say"; ids: string[] }
   | { kind: "filter" }
   | { kind: "reason"; target: RejectTarget }
+  | { kind: "batchReason"; tickets: BatchTicket[] }
   | { kind: "note"; target: MoveTarget; move: MoveOption };
 
 /** A one-line text prompt: printable keys type, backspace deletes, enter submits, escape cancels. */
@@ -142,7 +151,10 @@ export type PanePrompt = { label: string; text: string; purpose: PromptPurpose }
 
 /** The longest text the prompt takes; a reason to reject or a move's note may be longer. */
 export const PROMPT_MAX = 200;
-const promptMax = (p: PromptPurpose) => (p.kind === "reason" ? REJECT_REASON_MAX : p.kind === "note" ? MOVE_NOTE_MAX : PROMPT_MAX);
+const promptMax = (p: PromptPurpose) => (p.kind === "reason" || p.kind === "batchReason" ? REJECT_REASON_MAX : p.kind === "note" ? MOVE_NOTE_MAX : PROMPT_MAX);
+
+/** What `batch` mode asks: approve the picked tickets, or reject them with one reason. */
+export type PaneBatch = { verb: "approve" | "reject"; tickets: BatchTicket[]; reason?: string };
 
 /** What `move` mode is asking: which move (none chosen yet: the list), then, once chosen and noted, whether to send it. */
 export type PaneMoving = { target: MoveTarget; moves: readonly MoveOption[]; chosen?: MoveOption; note?: string };
@@ -200,6 +212,10 @@ export type PaneUi = {
   moving?: PaneMoving;
   /** The Working rows' ticket ids, in the order Working lists them (without the Fleet), from the newest state (`withState`). */
   working: string[];
+  /** Proposed ticket rows under Waiting on you picked with space, by id, in the order picked: `A` and `X` act on them all. */
+  marked: string[];
+  /** What `batch` mode asks about. */
+  batch?: PaneBatch;
   /** The Board's epics and tickets, from the newest state (`withState`). */
   board: BoardModel;
   /** The Board's selected row, by `boardRowKey`; while Board has the focus, `selected` is its index. */
@@ -235,6 +251,8 @@ export type PaneIntent =
   | { type: "reject"; target: RejectTarget; reason: string }
   /** Retire this rule, or bring it back (the owner pressed x, then y). */
   | { type: "rule"; target: RuleTarget }
+  /** Approve, or reject with this reason, every one of these tickets in one request (the owner picked them, pressed A or X, then y). */
+  | { type: "batch"; verb: "approve" | "reject"; tickets: BatchTicket[]; reason?: string }
   /** Make this move on this ticket, with this note (the owner pressed M, a number, Enter, then y). */
   | { type: "move"; target: MoveTarget; move: MoveOption; note: string }
   /** Read this ticket in full: it was just opened on the Board, or from a plan. */
@@ -270,6 +288,7 @@ export function initialUi(opts: { answerBlocked?: string } = {}): PaneUi {
     boardScroll: 0,
     fleet: [],
     working: [],
+    marked: [],
     ...(opts.answerBlocked ? { answerBlocked: opts.answerBlocked } : {}),
   };
 }
@@ -491,6 +510,9 @@ export function withState(ui: PaneUi, state: PaneState): PaneUi {
     fleet: state.fleet ? fleetPicks(state) : [],
     working: state.working.map((w) => w.taskId),
   });
+  // A pick stays only while its ticket is still a proposed row here.
+  const rows = new Set(next.approvals.flatMap((r) => (r.kind === "ticket" ? [r.id] : [])));
+  if (ui.marked.some((id) => !rows.has(id))) next.marked = ui.marked.filter((id) => rows.has(id));
   return syncFleet(syncBoard(withRows(next, rowsOf(state)), ui.section === "board" ? ui.selected : undefined));
 }
 
@@ -600,6 +622,8 @@ const back: Binding = (ui) => {
   const p = planOpen(ui);
   if (p?.open) return { ui: { ...withPlan(ui, { ...p, open: undefined }), boardScroll: 0 } };
   if (p) return { ui: withPlan(ui, undefined) };
+  // Under Waiting on you: drop every pick first.
+  if (ui.section === "waiting" && ui.marked.length) return { ui: { ...ui, marked: [] } };
   // On the Board: close the open ticket, else clear the filter.
   if (ui.section === "board" && ui.boardOpen) return { ui: closeTicket(ui) };
   if (ui.section === "board" && ui.boardFilter) return { ui: syncBoard({ ...ui, boardFilter: undefined }) };
@@ -675,8 +699,29 @@ export function approveTarget(ui: PaneUi): ApproveTarget | undefined {
   return row && row.kind !== "count" ? row : undefined;
 }
 
-/** `A`: ask whether to approve the selected row. Nothing when there is none to approve here. */
+/**
+ * The picked tickets, in the order they are listed under Waiting on you, while
+ * `A` and `X` act on them: Waiting on you focused, no plan open there, and
+ * answering not off. Empty otherwise.
+ */
+export function batchTickets(ui: PaneUi): BatchTicket[] {
+  if (ui.answerBlocked || ui.boards || ui.section !== "waiting" || planOpen(ui) || !ui.marked.length) return [];
+  const picked = new Set(ui.marked);
+  return ui.approvals.flatMap((r) => (r.kind === "ticket" && picked.has(r.id) ? [{ id: r.id, ref: oneLine(r.ref), title: oneLine(r.title) }] : []));
+}
+
+/** Space under Waiting on you: pick the selected proposed ticket row, or un-pick it. An epic row, or anywhere else: nothing. */
+const toggleMark: Binding = (ui) => {
+  if (ui.answerBlocked || ui.boards || ui.section !== "waiting" || planOpen(ui)) return { ui };
+  const row = ui.approvals[ui.selected];
+  if (row?.kind !== "ticket") return { ui };
+  return { ui: { ...ui, marked: ui.marked.includes(row.id) ? ui.marked.filter((id) => id !== row.id) : [...ui.marked, row.id] } };
+};
+
+/** `A`: ask whether to approve the picked tickets, else the selected row. Nothing when there is none to approve here. */
 const askApprove: Binding = (ui) => {
+  const tickets = batchTickets(ui);
+  if (tickets.length) return { ui: { ...ui, mode: "batch", batch: { verb: "approve", tickets } } };
   const target = approveTarget(ui);
   return target ? { ui: { ...ui, mode: "approve", approving: target } } : { ui };
 };
@@ -720,6 +765,8 @@ export function rejectTarget(ui: PaneUi): RejectTarget | undefined {
 /** `X`: the prompt for the reason. In "Your rules", `x` (as before `X` was bound). Nothing where there is none to reject. */
 const askReject: Binding = (ui, key) => {
   if (ui.section === "rules") return askRuleChange(ui, key);
+  const tickets = batchTickets(ui);
+  if (tickets.length) return { ui: openPrompt(ui, "Reason", { kind: "batchReason", tickets }) };
   const target = rejectTarget(ui);
   return target ? { ui: openPrompt(ui, "Reason", { kind: "reason", target }) } : { ui };
 };
@@ -732,6 +779,19 @@ const confirmReject: Binding = (ui) =>
 
 /** Any other key in `reject` mode: nothing is rejected. */
 const cancelReject: Binding = (ui) => ({ ui: endReject(ui) });
+
+// ── several at once ──
+
+const endBatch = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", batch: undefined });
+
+/** `y` in `batch` mode: the batch intent. The picks stay until the screen has sent it. */
+const confirmBatch: Binding = (ui) => {
+  const b = ui.batch;
+  return b ? { ui: endBatch(ui), intent: { type: "batch", verb: b.verb, tickets: b.tickets, ...(b.reason ? { reason: b.reason } : {}) } } : { ui: endBatch(ui) };
+};
+
+/** Any other key in `batch` mode: nothing is sent, and the picks stay. */
+const cancelBatch: Binding = (ui) => ({ ui: endBatch(ui) });
 
 // ── moving a ticket ──
 
@@ -978,7 +1038,8 @@ export function switchedUi(ui: PaneUi): PaneUi {
     ui.mode === "approve" ||
     ui.mode === "reject" ||
     ui.mode === "move" ||
-    (ui.mode === "prompt" && (p === "reason" || p === "note" || (p === "filter" && (ui.section === "board" || !!ui.boards))));
+    ui.mode === "batch" ||
+    (ui.mode === "prompt" && (p === "reason" || p === "note" || p === "batchReason" || (p === "filter" && (ui.section === "board" || !!ui.boards))));
   // The rows of Waiting on you below the card, the Board and Working are the old board's: back to the top there.
   const local = ui.section === "rules" || ui.section === "recent";
   return {
@@ -988,6 +1049,8 @@ export function switchedUi(ui: PaneUi): PaneUi {
     approving: undefined,
     rejecting: undefined,
     moving: undefined,
+    batch: undefined,
+    marked: [],
     approvals: [],
     working: [],
     board: EMPTY_BOARD,
@@ -1047,6 +1110,9 @@ function submitPrompt(ui: PaneUi): KeyResult {
     case "reason":
       // Nothing is sent yet: the footer states what will be rejected, the reason and what it does, and waits for y.
       return { ui: { ...toBrowse(ui), mode: "reject", rejecting: { target: p.purpose.target, reason: text } } };
+    case "batchReason":
+      // The same, for every picked ticket, with the one reason.
+      return { ui: { ...toBrowse(ui), mode: "batch", batch: { verb: "reject", tickets: p.purpose.tickets, reason: text } } };
   }
   return { ui };
 }
@@ -1119,6 +1185,7 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     X: askReject,
     x: askRuleChange,
     M: askMove,
+    space: toggleMark,
     "/": openFilter,
     b: openBoards,
     ...NUMBER_KEYS,
@@ -1143,6 +1210,9 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
   rule: {
     y: confirmRuleChange,
   },
+  batch: {
+    y: confirmBatch,
+  },
   move: {
     y: confirmMove,
     ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [String(n), pickMove(n)])),
@@ -1156,6 +1226,7 @@ const FALLBACK: Partial<Record<PaneMode, Binding>> = {
   reject: cancelReject,
   rule: cancelRuleChange,
   move: cancelMove,
+  batch: cancelBatch,
 };
 
 /** "A" for a shifted letter key: looked up before the lowercase name, so `A` and `a` can differ. */

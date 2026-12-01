@@ -19,7 +19,14 @@
  * The check is a required argument: there is no default that skips it and no
  * flag or env var that turns it off. The cookie lives in a local variable for
  * the length of one approval: it is never stored, written, printed, logged or
- * put in a message. Approving several at once is not offered.
+ * put in a message.
+ *
+ * Several proposed tickets picked under Waiting on you are approved in one
+ * request, `POST /api/canvas/actions/approve-batch` with `{"ids": [...],
+ * "approvedBy": "human"}` (the web board's body; the server takes the
+ * approver from the caller), after a fresh read of each that refuses the whole
+ * call when any is no longer proposed (`approveBatchFromPane`). Rejecting
+ * several is reject.ts `rejectBatchFromPane`, the same way.
  *
  * Reject (pane/reject.ts) takes the same steps through `ownerPost`. The board
  * list (state.ts `loadBoardList`) reads through `ownerGet`: the config and
@@ -262,4 +269,91 @@ export function describeApproval(o: ApproveOutcome): string {
   if (!o.approved) return `Not approved: ${o.refused ?? "unknown"}.`;
   if (o.target.kind === "ticket") return `Approved ${targetLabel(o.target)}.`;
   return `Approved ${targetLabel(o.target)}. The board below is what the server now shows; a ticket that needs its own approval still waits here.`;
+}
+
+// ── several at once ──
+
+/** A proposed ticket picked under Waiting on you, as a batch call names it. */
+export type BatchTicket = { id: string; ref: string; title: string };
+
+/** What a batch approve or reject came to. */
+export type BatchOutcome = {
+  verb: "approve" | "reject";
+  tickets: BatchTicket[];
+  /** The reason sent with a reject. */
+  reason?: string;
+  /** The request was made (the marks clear). */
+  sent: boolean;
+  /** The ones the server approved or rejected. */
+  done: BatchTicket[];
+  /** The ones it did not, each with why. */
+  refused: { ticket: BatchTicket; why: string }[];
+  /** Why nothing was sent, or why the answer could not be read. */
+  refusedAll?: string;
+};
+
+/**
+ * The fresh read before a batch call: each ticket again, at once. Any that is
+ * no longer proposed refuses the whole call, naming each and its state now.
+ */
+export function stillProposed(tickets: BatchTicket[]): (base: string, token: string, timeoutMs: number) => Promise<string | undefined> {
+  return async (base, token, timeoutMs) => {
+    const states = await Promise.all(
+      tickets.map(async (t) => {
+        const res = await request(`${base}/api/canvas/actions/${encodeURIComponent(t.id)}`, { headers: { Accept: "application/json", Authorization: `Bearer ${token}` } }, timeoutMs);
+        return res.ok ? await answeredState(res) : `unreadable (${await serverReason(res)})`;
+      })
+    );
+    const moved = tickets.map((t, i) => ({ t, state: states[i] })).filter((x) => x.state !== "proposed");
+    if (!moved.length) return undefined;
+    const list = moved.map((x) => `${x.t.ref} is ${x.state ? `"${plain(x.state)}"` : "not proposed"}`).join(", ");
+    return `${list} now: nothing was sent, and the rest are still picked`;
+  };
+}
+
+/**
+ * Approve several proposed tickets in one request. Never throws: every way it
+ * does not approve comes back as `refusedAll` or `refused`, and a step that
+ * refuses makes no later request.
+ */
+export async function approveBatchFromPane(tickets: BatchTicket[], opts: ApproveOptions): Promise<BatchOutcome> {
+  const out: BatchOutcome = { verb: "approve", tickets, sent: false, done: [], refused: [] };
+  if (!tickets.length) return { ...out, refusedAll: "no ticket is picked" };
+  const call = await ownerPost("/api/canvas/actions/approve-batch", { ids: tickets.map((t) => t.id), approvedBy: "human" }, { ...opts, onTheWeb: ON_THE_WEB, before: stillProposed(tickets) });
+  if (!call.ok) return { ...out, refusedAll: call.refused, sent: call.refused.startsWith("the server did not answer") };
+  const res = call.res;
+  if (!res.ok) return { ...out, sent: true, refusedAll: `the server said: ${await serverReason(res)}` };
+  let body: { approved?: unknown } = {};
+  try {
+    body = (await res.json()) as { approved?: unknown };
+  } catch {
+    return { ...out, sent: true, refusedAll: "the server's answer could not be read; the board below shows what landed" };
+  }
+  const approved = new Set(Array.isArray(body.approved) ? body.approved.filter((x): x is string => typeof x === "string") : []);
+  return {
+    ...out,
+    sent: true,
+    done: tickets.filter((t) => approved.has(t.id)),
+    refused: tickets.filter((t) => !approved.has(t.id)).map((ticket) => ({ ticket, why: "the server skipped it; it was no longer proposed" })),
+  };
+}
+
+/** "TDM-1", "TDM-1 and TDM-2", "TDM-1, TDM-2 and TDM-3". */
+export function refsInWords(tickets: BatchTicket[]): string {
+  const refs = tickets.map((t) => t.ref);
+  return refs.length > 1 ? `${refs.slice(0, -1).join(", ")} and ${refs.at(-1)}` : (refs[0] ?? "");
+}
+
+/** The footer after a batch: what the server approved or rejected, each it refused and why, or why nothing was sent. Lines split on "\n". */
+export function describeBatch(o: BatchOutcome): string {
+  const Not = o.verb === "approve" ? "Not approved" : "Not rejected";
+  if (o.refusedAll) return `${Not}: ${o.refusedAll}.`;
+  const Did = o.verb === "approve" ? "Approved" : "Rejected";
+  const lines: string[] = [];
+  if (o.done.length) lines.push(`${Did} ${o.done.length}: ${refsInWords(o.done)}.${o.verb === "reject" && o.reason ? ` Your reason: "${plain(o.reason)}"` : ""}`);
+  for (const r of o.refused) {
+    const why = plain(r.why);
+    lines.push(`${Not}: ${r.ticket.ref}. ${why.charAt(0).toUpperCase()}${why.slice(1)}.`);
+  }
+  return lines.join("\n") || `${Not}: the server named none of them.`;
 }

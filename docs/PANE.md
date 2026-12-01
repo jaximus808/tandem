@@ -257,14 +257,15 @@ Browse:
 | `1` to `9` | On a card with several lines: pick that line, so `y`, `n` and Enter act on it alone. The same number again un-picks it. |
 | Enter | Answer in your own words (prompt mode). |
 | `u` | Undo the last answer. |
-| `A` (capital) | Approve the selected epic or ticket under Waiting on you, or the epic of the open plan, after asking (approve mode). Lowercase `a` does nothing. |
-| `X` (capital) | Reject a proposed epic or ticket, with your reason: the selected row under Waiting on you, the selected epic heading or ticket row on the Board (or the ticket open there in full), and in a plan its epic, or the plan's ticket open in full. It opens the prompt for the reason (prompt mode), then asks (reject mode). On anything not proposed it does nothing. In Your rules it does what `x` does. |
+| `A` (capital) | Approve the selected epic or ticket under Waiting on you, or the epic of the open plan, after asking (approve mode). With tickets picked (space) under Waiting on you: all of them, after asking (batch mode). Lowercase `a` does nothing. |
+| space | Under Waiting on you: pick the selected proposed ticket row, or un-pick it, so `A` and `X` act on every picked one. An epic row cannot be picked. Elsewhere it does nothing. |
+| `X` (capital) | Reject a proposed epic or ticket, with your reason: the selected row under Waiting on you, the selected epic heading or ticket row on the Board (or the ticket open there in full), and in a plan its epic, or the plan's ticket open in full. It opens the prompt for the reason (prompt mode), then asks (reject mode). With tickets picked under Waiting on you: all of them, with one reason (batch mode). On anything not proposed it does nothing. In Your rules it does what `x` does. |
 | `x` | In Your rules: retire the selected rule, or bring back the selected retired one, after asking (rule mode). Elsewhere it does nothing. |
 | `M` (capital) | Move a ticket or an epic: the selected ticket row or epic heading on the Board (or the ticket open there in full), an open plan's epic or its ticket open in full, the selected Working row, or the ticket the selected Fleet card holds. It lists the moves the server allows from its state (move mode, below). Under Waiting on you, in Recent and in Your rules it does nothing. Lowercase `m` does nothing. |
 | `/` | In Your rules or on the Board: filter the list (prompt mode). On the Board an open ticket closes first. Elsewhere it does nothing. |
 | `b` | List the boards on this server, over the whole screen, from any section (Switching boards, below). |
 | `i` | Show the selected row (or the card) in full. Again to hide it. In Your rules, the selected rule is already in full under the list; `i` gives it its roomiest layout, the list shrinking to a few rows around it. On the Board: on a ticket, open it in full in place of the list; on a proposed epic's heading, open its plan; on any other epic heading, fold or unfold it; with a ticket open, back to the list. Under Waiting on you, on a proposed epic's row: open its plan. In a plan: open the selected ticket in full; again, back to the plan. In the Fleet: open the ticket the selected card holds, in full on the Board (Esc there goes back to the Board's list); on a card that holds nothing, nothing. |
-| Esc | Un-pick the picked line and hide the details. When neither is showing, in Your rules: clear the filter. So with `i` on and a filter kept, the first Esc closes `i` and the second brings every rule back. On the Board: close the open ticket, back on the same row; with none open, clear the filter. In a plan: close the ticket opened from it, back on the same ticket; then close the plan, back on the row it was opened from. |
+| Esc | Under Waiting on you, with tickets picked: drop every pick. Else un-pick the picked line and hide the details. When neither is showing, in Your rules: clear the filter. So with `i` on and a filter kept, the first Esc closes `i` and the second brings every rule back. On the Board: close the open ticket, back on the same row; with none open, clear the filter. In a plan: close the ticket opened from it, back on the same ticket; then close the plan, back on the row it was opened from. |
 | `q` | Quit. |
 
 The answer keys (`y`, `n`, Enter, `1` to `9`, and left / right or `h` / `l`) work
@@ -290,6 +291,13 @@ Confirm (the typed answer did not say allow or refuse):
 | `n` | Refuse, with your sentence. |
 | Esc | Cancels. Nothing is written. |
 | Anything else | Nothing. |
+
+Batch (after `A`, or `X`, a reason and Enter, with tickets picked):
+
+| Key | What it does |
+|---|---|
+| `y` | Approves, or rejects with the reason, every picked ticket in one request. |
+| Any other key | Cancels. Nothing is sent, and the picks stay. |
 
 Approve (after `A`):
 
@@ -998,8 +1006,7 @@ shows what would be approved (for an epic, how many proposed tickets it has)
 and asks: `y` approves, any other key cancels. With another section focused
 the line under the rows says to tab there first, since `A` only works there or
 in a plan. Approving an epic releases its proposed
-tickets, except a ticket that needs its own approval. Approving several at
-once is not offered; it stays on the web page.
+tickets, except a ticket that needs its own approval.
 
 It works only in local mode. After `y` the pane, in this order:
 
@@ -1059,9 +1066,63 @@ request, and the cookie is held only for that one call.
 
 The pane stays where it was, and the board is read again. The footer names what
 was rejected and repeats your reason, or gives the server's refusal in its own
-words. Only proposed work is offered: there is no bulk reject and no reject of
-approved or claimed work. `M` on a rejected ticket or epic re-proposes it
-(Moving, above).
+words. Only proposed work is offered: there is no reject of approved or claimed
+work. `M` on a rejected ticket or epic re-proposes it (Moving, below).
+
+## Several tickets at once
+
+Under Waiting on you, space picks the selected proposed ticket row, and space
+again un-picks it. An epic row cannot be picked: an epic is approved alone, as
+above. While any are picked, the heading counts them first (`3 picked`), each
+ticket row shows `●` (picked, in the accent) or `○`, and the lines under the
+rows say what the keys do now:
+
+```text
+╭─ ▸ Waiting on you  3 picked · 1 epic to approve · 8 tasks to approve ────────╮
+│     epic  Product search  3 tasks                                            │
+│   ● task  TDM-60  Send receipts by email                                     │
+│   ● task  TDM-61  Refund page for the admin, with a reason field and a conf… │
+│   ○ task  TDM-62  Invoice PDF download                                       │
+│ › ● task  TDM-63  Dunning emails                                             │
+│   A approves the 3 picked · X rejects them, with one reason                  │
+│   space picks or un-picks · esc drops every pick                             │
+╰──────────────────────────────────────────────────────────────────────────────╯
+```
+
+`A` then asks about all of them, listing every one by ref and title (a title
+wraps to 2 lines; past half the screen the rest are counted, `and N more`):
+
+```text
+Approve these 3 tickets?
+  TDM-60  Send receipts by email
+  TDM-61  Refund page for the admin, with a reason field and a confirmation step
+          before money moves
+  TDM-63  Dunning emails
+Each goes to the ready queue for an agent to take. One request approves them
+all.
+y approves all 3  · any other key cancels
+```
+
+`X` asks for one reason for all of them (an empty one does nothing), then asks
+the same way, with the reason. `y` sends one request; any other key cancels,
+sends nothing and keeps the picks. Esc under Waiting on you drops every pick.
+
+The steps are approve's and reject's: the terminal check; a fresh
+`/api/config` that must say `local: true`; the canvas token; one read of each
+picked ticket (`GET /api/canvas/actions/<id>`, all at once), and when any is no
+longer proposed nothing is sent and the footer names it; the board page for
+the owner cookie; then one POST without the agent marker:
+`/api/canvas/actions/approve-batch` with `{"ids": [...], "approvedBy":
+"human"}` (the web board's body; the server takes the approver from the
+caller), or `/api/canvas/actions/reject-batch` with `{"ids": [...], "reason":
+"..."}`.
+
+The footer then names what the server approved or rejected, and each ticket it
+did not, with why (`Not approved: TDM-63. The server skipped it; it was no
+longer proposed.`, or the server's own words for a reject). Once the request is
+sent the picks are dropped; a refusal before it (the terminal check, a ticket
+that moved) keeps them. A pick also goes when its ticket leaves the list, and
+on a board switch.
 
 ## Moving a ticket or an epic from the pane
 

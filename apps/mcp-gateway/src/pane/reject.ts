@@ -25,7 +25,19 @@
  * tickets stay proposed and each waits on its own. `M` on it later
  * re-proposes it (pane/move.ts).
  */
-import { answeredState, ownerPost, plain, request, serverReason, targetLabel, type ApproveOptions, type ApproveTarget } from "./approve.js";
+import {
+  answeredState,
+  ownerPost,
+  plain,
+  request,
+  serverReason,
+  stillProposed,
+  targetLabel,
+  type ApproveOptions,
+  type ApproveTarget,
+  type BatchOutcome,
+  type BatchTicket,
+} from "./approve.js";
 
 /** What `X` can reject: a proposed epic or a proposed ticket, the same shape `A` approves. */
 export type RejectTarget = ApproveTarget;
@@ -111,4 +123,44 @@ export function describeRejection(o: RejectOutcome): string {
   if (!o.rejected) return `Not rejected: ${o.refused ?? "unknown"}.`;
   const said = `Rejected ${targetLabel(o.target)}. Your reason: "${plain(o.reason)}"`;
   return o.target.kind === "ticket" ? said : `${said}\nIts tickets were not touched; the board is what the server now shows.`;
+}
+
+/**
+ * Reject several proposed tickets in one request, with one reason:
+ * `POST /api/canvas/actions/reject-batch` with `{"ids": [...], "reason": "..."}`
+ * (task_reject.go `RejectActionsBatch`), after a fresh read of each that
+ * refuses the whole call when any is no longer proposed (the server would also
+ * reject approved work nobody has claimed). The server answers per ticket; one
+ * it refused is named with its words. Never throws; an empty reason makes no
+ * request.
+ */
+export async function rejectBatchFromPane(tickets: BatchTicket[], reasonText: string, opts: ApproveOptions): Promise<BatchOutcome> {
+  const reason = rejectReason(reasonText);
+  const out: BatchOutcome = { verb: "reject", tickets, reason, sent: false, done: [], refused: [] };
+  if (!tickets.length) return { ...out, refusedAll: "no ticket is picked" };
+  if (!reason) return { ...out, refusedAll: "a reason is required" };
+  if (reason.length > REJECT_REASON_MAX) return { ...out, refusedAll: `the reason is over ${REJECT_REASON_MAX} characters` };
+  const call = await ownerPost("/api/canvas/actions/reject-batch", { ids: tickets.map((t) => t.id), reason }, { ...opts, onTheWeb: ON_THE_WEB, before: stillProposed(tickets) });
+  if (!call.ok) return { ...out, refusedAll: call.refused, sent: call.refused.startsWith("the server did not answer") };
+  const res = call.res;
+  if (!res.ok) return { ...out, sent: true, refusedAll: `the server said: ${await serverReason(res)}` };
+  let body: { rejected?: unknown; results?: unknown } = {};
+  try {
+    body = (await res.json()) as { rejected?: unknown; results?: unknown };
+  } catch {
+    return { ...out, sent: true, refusedAll: "the server's answer could not be read; the board below shows what landed" };
+  }
+  const rejected = new Set(Array.isArray(body.rejected) ? body.rejected.filter((x): x is string => typeof x === "string") : []);
+  const results = Array.isArray(body.results) ? (body.results as { id?: unknown; message?: unknown; error?: unknown; outcome?: unknown }[]) : [];
+  const why = (id: string) => {
+    const r = results.find((x) => x?.id === id);
+    const said = typeof r?.message === "string" && r.message ? r.message : typeof r?.error === "string" && r.error ? r.error : typeof r?.outcome === "string" ? r.outcome : "";
+    return said ? `the server said: ${said}` : "the server did not reject it";
+  };
+  return {
+    ...out,
+    sent: true,
+    done: tickets.filter((t) => rejected.has(t.id)),
+    refused: tickets.filter((t) => !rejected.has(t.id)).map((ticket) => ({ ticket, why: why(ticket.id) })),
+  };
 }

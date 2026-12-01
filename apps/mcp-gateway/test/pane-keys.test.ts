@@ -277,3 +277,61 @@ test("/ on the Board filters the tickets as typed, by ref, title or holder; Esc 
   assert.deepEqual([second.boardFilter, second.boardKey], [undefined, "ticket:t-3"], "the second clears the filter, on the same ticket");
   assert.equal(press(typing, "escape").ui.boardFilter, undefined, "Esc in the prompt clears it too");
 });
+
+test("space picks and un-picks proposed ticket rows under Waiting on you; with picks, A and X act on them all; Esc drops them", () => {
+  const state: PaneState = {
+    canvas: { name: "Shop", code: "KEYCODE1", url: "" },
+    code: "KEYCODE1",
+    codeSource: { kind: "arg" },
+    offline: false,
+    waitingOnYou: {
+      questions: [],
+      proposedEpics: 1,
+      proposedTasks: 3,
+      proposedTickets: [1, 2, 3].map((n) => ({ id: `t-${n}`, ticketId: `TDM-${n}`, title: `Ticket ${n}` })),
+    },
+    working: [],
+    epics: [{ id: "e-1", title: "Search", state: "proposed", counts: { proposed: 2 }, drained: false }],
+    fires: [],
+    problems: [],
+    readAt: "2026-11-29T12:00:00Z",
+  };
+  const SPACE: PaneKey = { name: "space", sequence: " " };
+  const A: PaneKey = { name: "a", sequence: "A", shift: true };
+  const X: PaneKey = { name: "x", sequence: "X", shift: true };
+  const ui = withState(initialUi(), state);
+  assert.deepEqual(press(ui, SPACE).ui.marked, [], "an epic row cannot be picked");
+  const two = press(ui, "j", SPACE, "j", "j", SPACE).ui;
+  assert.deepEqual(two.marked, ["t-1", "t-3"]);
+  assert.deepEqual(press(two, SPACE).ui.marked, ["t-1"], "space again un-picks");
+  // A acts on the picks, not the selected row; y sends one batch intent.
+  const asked = press(two, "k", A).ui;
+  assert.deepEqual([asked.mode, asked.batch?.verb, asked.batch?.tickets.map((t) => t.ref)], ["batch", "approve", ["TDM-1", "TDM-3"]]);
+  assert.deepEqual(press(asked, "y").intent, {
+    type: "batch",
+    verb: "approve",
+    tickets: [
+      { id: "t-1", ref: "TDM-1", title: "Ticket 1" },
+      { id: "t-3", ref: "TDM-3", title: "Ticket 3" },
+    ],
+  });
+  assert.deepEqual([press(asked, "n").ui.mode, press(asked, "n").intent, press(asked, "n").ui.marked], ["browse", undefined, ["t-1", "t-3"]], "a cancel keeps the picks");
+  // X asks one reason for all, then asks; an empty reason does nothing.
+  const reason = press(two, X).ui;
+  assert.equal(reason.prompt?.purpose.kind, "batchReason");
+  assert.equal(press(reason, "return").ui.mode, "prompt");
+  const typed = [..."Later."].reduce((u, c) => reduceKey(u, { name: c.toLowerCase(), sequence: c }).ui, reason);
+  const sent = press(press(typed, "return").ui, "y").intent as { type: string; verb: string; reason: string; tickets: unknown[] };
+  assert.deepEqual([sent.type, sent.verb, sent.reason, sent.tickets.length], ["batch", "reject", "Later.", 2]);
+  // Esc drops every pick; elsewhere space does nothing; a pick whose row left goes.
+  assert.deepEqual(press(two, "escape").ui.marked, []);
+  assert.deepEqual(press(two, "tab", "escape").ui.marked, ["t-1", "t-3"], "Esc in another section leaves them");
+  assert.deepEqual(press(ui, "tab", SPACE).ui.marked, []);
+  const later = withState(two, { ...state, waitingOnYou: { ...state.waitingOnYou, proposedTickets: state.waitingOnYou.proposedTickets!.slice(0, 2) } });
+  assert.deepEqual(later.marked, ["t-1"]);
+  // The rows show which are picked and how many.
+  const lines = renderPane(state, { width: 80, marked: two.marked, selected: 1 }).join("\n");
+  assert.match(lines, /Waiting on you {2}2 picked · 1 epic to approve/);
+  assert.match(lines, /› ● task {2}TDM-1 {2}Ticket 1\n {2}○ task {2}TDM-2 {2}Ticket 2\n {2}● task {2}TDM-3/);
+  assert.match(lines, /A approves the 2 picked · X rejects them, with one reason/);
+});

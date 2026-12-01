@@ -10,7 +10,8 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 
 import type { Gateway } from "../src/gateway.js";
-import { approveFromPane, describeApproval, type ApproveTarget } from "../src/pane/approve.js";
+import { approveBatchFromPane, approveFromPane, describeApproval, describeBatch, type ApproveTarget, type BatchTicket } from "../src/pane/approve.js";
+import { rejectBatchFromPane } from "../src/pane/reject.js";
 import { initialUi, reduceKey, withState, type PaneKey, type PaneUi } from "../src/pane/keys.js";
 import { renderPane } from "../src/pane/render.js";
 import { readProposedTickets, type PaneState } from "../src/pane/state.js";
@@ -19,7 +20,7 @@ const APPROVE_CODE = "APPRCODE";
 const APPROVE_COOKIE = "sess-approve-0123456789";
 const APPROVE_TICKET: ApproveTarget = { kind: "ticket", id: "t-9", ref: "TDM-9", title: "Send receipts" };
 
-type Seen = { method: string; path: string; headers: http.IncomingHttpHeaders };
+type Seen = { method: string; path: string; headers: http.IncomingHttpHeaders; body: string };
 type Reply = { status: number; body: string; headers?: Record<string, string> };
 const jsonReply = (body: unknown, status = 200): Reply => ({ status, body: JSON.stringify(body), headers: { "content-type": "application/json" } });
 
@@ -27,10 +28,14 @@ const jsonReply = (body: unknown, status = 200): Reply => ({ status, body: JSON.
 async function approveServer(routes: Record<string, Reply>) {
   const seen: Seen[] = [];
   const server = http.createServer((req, res) => {
-    seen.push({ method: req.method ?? "", path: req.url ?? "", headers: req.headers });
-    const reply = routes[`${req.method} ${req.url}`] ?? jsonReply({ error: "not found" }, 404);
-    res.writeHead(reply.status, reply.headers ?? {});
-    res.end(reply.body);
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      seen.push({ method: req.method ?? "", path: req.url ?? "", headers: req.headers, body });
+      const reply = routes[`${req.method} ${req.url}`] ?? jsonReply({ error: "not found" }, 404);
+      res.writeHead(reply.status, reply.headers ?? {});
+      res.end(reply.body);
+    });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
@@ -202,4 +207,77 @@ test("loose tickets are one row each, capped with 'and N more', and the key hint
     }),
   } as unknown as Gateway;
   assert.deepEqual(await readProposedTickets(gateway, approveState().epics), [{ id: "t-2", ticketId: "TDM-2", title: "Own gate" }]);
+});
+
+// ── several at once ──
+
+const PICKED: BatchTicket[] = [
+  { id: "t-1", ref: "TDM-1", title: "Index" },
+  { id: "t-2", ref: "TDM-2", title: "Box" },
+  { id: "t-3", ref: "TDM-3", title: "Results" },
+];
+const proposedRead = (id: string, state = "proposed") => ({ [`GET /api/canvas/actions/${id}`]: jsonReply({ action: { id, state } }) });
+const BATCH_ROUTES: Record<string, Reply> = {
+  ...LOCAL_ROUTES,
+  ...proposedRead("t-1"),
+  ...proposedRead("t-2"),
+  ...proposedRead("t-3"),
+  "POST /api/canvas/actions/approve-batch": jsonReply({ approved: ["t-1", "t-3"], skipped: ["t-2"] }),
+  "POST /api/canvas/actions/reject-batch": jsonReply({
+    rejected: ["t-1", "t-2"],
+    results: [
+      { id: "t-1", outcome: "rejected" },
+      { id: "t-2", outcome: "rejected" },
+      { id: "t-3", outcome: "refused", error: "reject_claimed", message: "worker-3 claimed it first" },
+    ],
+  }),
+};
+const batchOpts = (apiUrl: string, check: () => string[] = passes) => ({ check, apiUrl, code: APPROVE_CODE, canvasToken: async () => "jwt-approve" });
+
+test("3 picked tickets are approved in one approve-batch call with {ids, approvedBy}, after a fresh read of each; the footer names any the server skipped", async () => {
+  const srv = await approveServer(BATCH_ROUTES);
+  try {
+    const out = await approveBatchFromPane(PICKED, batchOpts(srv.apiUrl));
+    const paths = srv.paths();
+    assert.deepEqual(paths.slice(0, 1), ["GET /api/config"]);
+    assert.deepEqual(paths.slice(1, 4).sort(), ["GET /api/canvas/actions/t-1", "GET /api/canvas/actions/t-2", "GET /api/canvas/actions/t-3"]);
+    assert.deepEqual(paths.slice(4), [`GET /c/${APPROVE_CODE}`, "POST /api/canvas/actions/approve-batch"]);
+    const post = srv.seen[5];
+    assert.deepEqual(JSON.parse(post.body), { ids: ["t-1", "t-2", "t-3"], approvedBy: "human" }, "the web board's body");
+    assert.equal(post.headers.cookie, `tandem_session=${APPROVE_COOKIE}`);
+    assert.equal(post.headers["x-tandem-agent"], undefined);
+    assert.ok(!JSON.stringify(out).includes(APPROVE_COOKIE));
+    assert.equal(out.sent, true);
+    assert.equal(describeBatch(out), "Approved 2: TDM-1 and TDM-3.\nNot approved: TDM-2. The server skipped it; it was no longer proposed.");
+
+    const rejected = await rejectBatchFromPane(PICKED, "  Not this quarter. ", batchOpts(srv.apiUrl));
+    assert.deepEqual(JSON.parse(srv.seen.at(-1)!.body), { ids: ["t-1", "t-2", "t-3"], reason: "Not this quarter." });
+    assert.equal(srv.seen.at(-1)!.path, "/api/canvas/actions/reject-batch");
+    assert.equal(describeBatch(rejected), 'Rejected 2: TDM-1 and TDM-2. Your reason: "Not this quarter."\nNot rejected: TDM-3. The server said: worker-3 claimed it first.');
+  } finally {
+    await srv.close();
+  }
+});
+
+test("no request when the terminal check refuses; one picked ticket no longer proposed sends nothing; an empty reason sends nothing", async () => {
+  const srv = await approveServer(BATCH_ROUTES);
+  try {
+    const out = await approveBatchFromPane(PICKED, batchOpts(srv.apiUrl, () => ["it is running inside a Claude Code session"]));
+    assert.equal(describeBatch(out), "Not approved: it is running inside a Claude Code session.");
+    assert.equal(out.sent, false, "the picks stay");
+    assert.deepEqual(srv.paths(), []);
+    const empty = await rejectBatchFromPane(PICKED, "  ", batchOpts(srv.apiUrl));
+    assert.equal(describeBatch(empty), "Not rejected: a reason is required.");
+    assert.deepEqual(srv.paths(), []);
+  } finally {
+    await srv.close();
+  }
+  const moved = await approveServer({ ...BATCH_ROUTES, ...proposedRead("t-2", "approved") });
+  try {
+    const out = await approveBatchFromPane(PICKED, batchOpts(moved.apiUrl));
+    assert.equal(describeBatch(out), 'Not approved: TDM-2 is "approved" now: nothing was sent, and the rest are still picked.');
+    assert.ok(!moved.paths().some((p) => p.startsWith("POST") || p.startsWith("GET /c/")), "no cookie fetched, nothing posted");
+  } finally {
+    await moved.close();
+  }
 });
