@@ -84,17 +84,20 @@ test("the plan puts the deny hit, its ticket and the rule's sentence above the t
   const decisions = await decide([FACTORY_SDK]);
   assert.deepEqual(decisions.hits.map((h) => [h.verdict, h.taskId, h.found]), [["deny", "t-41", "@anthropic-ai/sdk"]]);
   for (const width of [100, 50]) {
-    const lines = renderPane(planState(), { width, section: "board", plan: { epicId: "e-bill", read: planRead(), decisions } });
+    // The selected ticket is open; the others are one line each.
+    const view = (selected: number) => renderPane(planState(), { width, height: 200, section: "board", plan: { epicId: "e-bill", selected, ...(selected ? { at: "tickets" as const } : {}), read: planRead(), decisions } });
+    const lines = view(0);
     for (const l of lines) assert.ok(visible(l) <= width, `over ${width}: ${l}`);
-    const text = lines.join("\n").replace(/\n {2}│ +/g, " ");
+    const flatOf = (ls: string[]) => ls.join("\n").replace(/\n {2}│ +/g, " ");
+    const text = flatOf(lines);
     const at = (re: RegExp) => lines.findIndex((l) => re.test(l));
-    assert.ok(at(/DECISIONS IN THIS PLAN {2}1 deny/) > 0 && at(/DECISIONS IN THIS PLAN/) < at(/TICKETS/), `decisions before the tickets at ${width}`);
-    assert.match(text, /◆ DENY {2}TDM-41 Summarise invoices/);
-    assert.match(text, /your rule "Use the Factory SDK, not the Claude API\."/);
+    assert.ok(at(/DECISIONS {2}1 waiting · 1 deny/) > 0 && at(/DECISIONS/) < at(/TICKETS/), `decisions before the tickets at ${width}`);
+    assert.match(text, /◆ TDM-41 +waiting +DENY your rule "Use the Factory SDK, not the Claude API\."/);
     assert.ok(at(/your rule/) < at(/TICKETS/));
     assert.match(text, /1 {2}TDM-41 {2}Summarise invoices {2}◆ DENY Done when an invoice shows its summary\. check pnpm --filter billing test/);
-    assert.match(text, /2 {2}TDM-42 {2}Invoice list Done when the list shows every invoice\. check pnpm --filter web test/);
-    assert.match(text, /3 {2}TDM-43 {2}Tidy the billing page no done condition no check/);
+    assert.match(lines.find((l) => /TDM-42 {2}Invoice list/.test(l)) ?? "", /^ {2}│ {3}2 {2}TDM-42 {2}Invoice list$/, "folded to one line");
+    assert.match(flatOf(view(1)), /2 {2}TDM-42 {2}Invoice list Done when the list shows every invoice\. check pnpm --filter web test/);
+    assert.match(flatOf(view(2)), /3 {2}TDM-43 {2}Tidy the billing page no done condition no check/);
     assert.match(text, /IF YOU APPROVE/);
     assert.match(text, /with a deny hit is refused when it lands unless it is changed: TDM-41/);
   }
@@ -104,7 +107,7 @@ test("with no rules file the decisions block is the one-line form, and the list 
   const decisions = await decide();
   assert.deepEqual(decisions, { hits: [] });
   const text = renderPane(planState(), { width: 62, section: "board", plan: { epicId: "e-bill", read: planRead(), decisions } }).join("\n");
-  assert.match(text, /DECISIONS IN THIS PLAN\n {2}│ {3}No rule of yours is touched by this plan's text\./);
+  assert.match(text, /DECISIONS\n {2}│ {3}No decision in this plan needed you\./);
   assert.doesNotMatch(text, /◆/);
   // Nothing read yet: the rows from the board state, and the decisions say they are being read.
   const early = renderPane(planState(), { width: 62, section: "board", plan: { epicId: "e-bill" } }).join("\n");
@@ -133,8 +136,10 @@ test("i on a proposed epic opens its plan from the Board and from Waiting on you
   assert.deepEqual(press(fromBoard.ui, SHIFT_A, "y").intent, EPIC_TARGET);
   for (const other of ["n", "escape", "return", "q"]) assert.equal(press(fromBoard.ui, SHIFT_A, other).intent, undefined, other);
 
-  // j/k over its tickets; i opens one, esc comes back to the plan on it, esc again to the same row.
-  const moved = press(fromBoard.ui, "j", "j", "j").ui;
+  // j walks the plan as one document: its landmarks, then its tickets; i opens one, esc comes back to the plan on it, esc again to the same row.
+  assert.deepEqual([press(fromBoard.ui, "j").ui.plan?.at, press(fromBoard.ui, "j", "j").ui.plan?.at, press(fromBoard.ui, "j", "j", "j").ui.plan?.at], ["DECISIONS", "TOUCHES", "tickets"]);
+  assert.equal(press(fromBoard.ui, "j", "j", "j", "k").ui.plan?.at, "TOUCHES", "k on the first ticket goes back up");
+  const moved = press(fromBoard.ui, "j", "j", "j", "j", "j", "j", "j").ui;
   assert.equal(moved.plan?.selected, 2, "j stops at the last ticket");
   assert.deepEqual([press(moved, "down").ui.section, press(fromBoard.ui, "up").ui.section, press(fromBoard.ui, "up").ui.plan?.epicId], ["board", "board", "e-bill"], "up/down never leave a plan for another section");
   const open = press(moved, "i");
@@ -151,9 +156,11 @@ test("i on a proposed epic opens its plan from the Board and from Waiting on you
   assert.deepEqual(press(fromWaiting.ui, SHIFT_A, "y").intent, EPIC_TARGET);
   assert.deepEqual([press(fromWaiting.ui, "escape").ui.plan, press(fromWaiting.ui, "escape").ui.selected], [undefined, 0]);
 
-  // An epic that is not proposed still folds.
+  // An epic that is not proposed still folds with i; p opens its plan.
   const approved = press(withState(initialUi(), planState(undefined, "approved")), "tab", "i").ui;
   assert.deepEqual([approved.plan, approved.boardFolds["e-bill"]], [undefined, true]);
+  // X in the plan of a proposed epic still asks for the reason to reject it.
+  assert.equal(press(fromBoard.ui, { name: "x", sequence: "X", shift: true }).ui.prompt?.purpose.kind, "reason");
 });
 
 test("with a plan open under Waiting on you the answer keys do nothing: the card is not on screen", () => {
@@ -262,25 +269,29 @@ test("a plan draws the epic's chart above the decisions and each ticket's chart 
   assert.deepEqual([state.tickets!.epics[0].charts, ...state.tickets!.epics[0].tickets.map((t) => t.charts)], [1, 1, 1, undefined], "the board rows count the charts");
   for (const width of [100, 50]) {
     const lines = renderPane(state, { width, section: "board", plan: { epicId: "e-share", read, decisions: { hits: [] } } });
-    for (const l of lines) assert.ok(visible(l) <= width, `over ${width}: ${l}`);
+    // TDM-52 open: its chart and its problems are its entry's.
+    const lines52 = renderPane(state, { width, section: "board", plan: { epicId: "e-share", selected: 1, read, decisions: { hits: [] } } });
+    for (const l of [...lines, ...lines52]) assert.ok(visible(l) <= width, `over ${width}: ${l}`);
     const at = (re: RegExp) => lines.findIndex((l) => re.test(l));
+    const at52 = (re: RegExp) => lines52.findIndex((l) => re.test(l));
     assert.match(lines.join("\n"), /3 tickets · 2 carry a chart · 2 chart problems/);
     // The epic's chart: under its label, after the intro, before the decisions.
     assert.ok(at(/Let a user share/) < at(/HOW IT WILL BEHAVE/) && at(/HOW IT WILL BEHAVE/) < at(/Statechart: share a note by email/));
-    assert.ok(at(/give up +→ idle/) < at(/DECISIONS IN THIS PLAN/));
+    assert.ok(at(/give up +→ idle/) < at(/DECISIONS/));
     // TDM-51's chart, its states and transitions, under its check and before TDM-52.
-    const t51 = at(/TDM-51/);
-    assert.ok(t51 < at(/check pnpm --filter web/) && at(/check pnpm --filter web/) < at(/Statechart: the send form/) && at(/send +→ sent/) < at(/TDM-52/));
-    const t52 = at(/TDM-52/);
+    const t51 = at(/\d {2}TDM-51/);
+    assert.ok(t51 < at(/check pnpm --filter web/) && at(/check pnpm --filter web/) < at(/Statechart: the send form/) && at(/send +→ sent/) < at(/\d {2}TDM-52/));
+    const t52 = at(/\d {2}TDM-52/);
     for (const re of [/closed {2}\(start\)/, /click Share +→ open/, /cancel +→ closed/, /sent {2}\(final\)/]) {
       const i = lines.findIndex((l, n) => n > t51 && re.test(l));
       assert.ok(i > t51 && i < t52, `${re} at ${width}`);
     }
-    // TDM-52's problems with its drawing, and the mark on its head.
-    assert.match(lines[at(/TDM-52/)], /Retry a bounced send {2}chart error/);
-    assert.ok(at(/archived {2}\(unreachable\)/) > at(/TDM-52/));
-    assert.match(flat(lines), /2 problems line 6 error cannot read "sending then failed when bounced", no arrow .* line 7 warning nothing leads to "archived" from the start state "failed"/);
-    assert.doesNotMatch(lines[at(/TDM-51/)], /chart error/);
+    // TDM-52's problems with its drawing, and the mark on its head, folded or open.
+    assert.match(lines[at(/\d {2}TDM-52/)], /Retry a bounced send {2}chart error/);
+    assert.match(lines52[at52(/\d {2}TDM-52/)], /Retry a bounced send {2}chart error/);
+    assert.ok(at52(/archived {2}\(unreachable\)/) > at52(/\d {2}TDM-52/));
+    assert.match(flat(lines52), /2 problems line 6 error cannot read "sending then failed when bounced", no arrow .* line 7 warning nothing leads to "archived" from the start state "failed"/);
+    assert.doesNotMatch(lines[at(/\d {2}TDM-51/)], /chart error/);
   }
   // The same chart's problem in TDM-52 opened in full: the drawing in its own block.
   const full = flat(renderTicketView(state.tickets!.epics[0].tickets[1], read.tickets["t-52"], { width: 62 }));
@@ -297,7 +308,7 @@ test("before the bodies arrive a charted ticket says one dim line and the header
   const early = renderPane(state, { width: 62, section: "board", plan: { epicId: "e-share" } }).join("\n");
   assert.match(early, /3 tickets · 2 carry a chart\n/);
   assert.match(early, /HOW IT WILL BEHAVE\n {2}│ {3}the epic's statechart, reading it…/);
-  assert.equal(early.match(/a statechart, reading it…/g)?.length, 2);
+  assert.equal(early.match(/a statechart, reading it…/g)?.length, 1, "the open ticket's; the folded one is one line");
   assert.doesNotMatch(early, /Statechart:|problem/);
   const plain = renderPane(planState(), { width: 62, section: "board", plan: { epicId: "e-bill", read: planRead(), decisions: { hits: [] } } }).join("\n");
   assert.doesNotMatch(plain, /chart|HOW IT WILL BEHAVE/i);
@@ -306,9 +317,9 @@ test("before the bodies arrive a charted ticket says one dim line and the header
 test("taller entries still scroll ticket by ticket: the first ticket shows the plan's top, a later one its whole entry, and the hints count the lines left out", () => {
   const { state, read } = shareState();
   const view = (selected: number) => ({ epicId: "e-share", selected, read, decisions: { hits: [] } });
-  const all = renderPlanView(state, view(1), { width: 62 }).body;
   const ui = { ...withState(initialUi(), state), section: "board" as const, plan: { epicId: "e-share", from: "board" as const, selected: 0 } };
   for (const selected of [0, 1, 2]) {
+    const all = renderPlanView(state, view(selected), { width: 62 }).body;
     const lines = renderFrame(state, { ...ui, plan: { ...ui.plan, selected } }, { width: 62, height: 44, color: false, plan: view(selected) });
     const box = lines.filter((l) => /^ {2}[┌│└]/.test(l)).map((l) => l.replace(/^ {2}[┌│└] ?/, ""));
     const up = Number(/↑ (\d+) more line/.exec(box[0])?.[1] ?? 0);
@@ -327,9 +338,9 @@ test("a Check: that does not start its line is no check, and the plan and the ti
   const body = "Make the billing page look nicer. Done when it looks nicer. Check: `pnpm --filter web test`";
   const read = planRead();
   read.tickets["t-43"] = { ...(read.tickets["t-43"] as PaneTicket), body };
-  const text = renderPane(planState(), { width: 62, section: "board", plan: { epicId: "e-bill", read, decisions: { hits: [] } } }).join("\n").replace(/\n {2}│ +/g, " ");
-  assert.match(text, /3 {2}TDM-43 {2}Tidy the billing page no done condition no check: a Check: must start its own line, so the gate will not run this one/);
-  assert.match(text, /2 {2}TDM-42 {2}Invoice list Done when the list shows every invoice\. check pnpm --filter web test/, "a check on its own line is unchanged");
+  const textAt = (selected: number) => renderPane(planState(), { width: 62, section: "board", plan: { epicId: "e-bill", selected, read, decisions: { hits: [] } } }).join("\n").replace(/\n {2}│ +/g, " ");
+  assert.match(textAt(2), /3 {2}TDM-43 {2}Tidy the billing page no done condition no check: a Check: must start its own line, so the gate will not run this one/);
+  assert.match(textAt(1), /2 {2}TDM-42 {2}Invoice list Done when the list shows every invoice\. check pnpm --filter web test/, "a check on its own line is unchanged");
   const full = renderTicketView(undefined, read.tickets["t-43"], { width: 62, color: false }).join("\n").replace(/\n {2}[│└] +/g, " ");
   assert.match(full, /CHECK no check: a Check: must start its own line, so the gate will not run this one/);
 });
@@ -346,15 +357,19 @@ test("the plan names what each ticket touches and its quality warnings, counts t
   const read = planRead();
   read.tickets["t-44"] = { ok: true, id: "t-44", ticketId: "TDM-44", title: big.title, state: "proposed", body: big.body, check: "pnpm --filter billing test", progress: [], links: [] };
   for (const width of [80, 140]) {
-    const lines = renderPane(planState(rows), { width, section: "board", plan: { epicId: "e-bill", read, decisions: { hits: [] } } });
-    for (const l of lines) assert.ok(visible(l) <= width, `over ${width}: ${l}`);
-    const text = lines.join("\n").replace(/\n {2}│ +/g, " ");
-    // The heading: the packages the plan names, and how many tickets carry each warning.
-    assert.match(text, /4 tickets touches apps\/api, apps\/billing, apps\/web 1 names no surface · 1 no done condition · 1 bigger than one sitting/);
-    // Each ticket: what it touches (2, then +N), its warnings; the check command is not counted as a surface.
+    const at = (selected: number) => {
+      const lines = renderPane(planState(rows), { width, height: 200, section: "board", plan: { epicId: "e-bill", selected, read, decisions: { hits: [] } } });
+      for (const l of lines) assert.ok(visible(l) <= width, `over ${width}: ${l}`);
+      return lines.join("\n").replace(/\n {2}│ +/g, " ");
+    };
+    const text = at(0);
+    // The heading: how many tickets carry each warning; what the plan touches is its own block.
+    assert.match(text, /4 tickets 1 names no surface · 1 no done condition · 1 bigger than one sitting/);
+    assert.match(text, /TOUCHES {2}3 packages/);
+    // Each ticket open: what it touches (2, then +N), its warnings; the check command is not counted as a surface.
     assert.match(text, /TDM-41 {2}Summarise invoices Done when an invoice shows its summary\. check pnpm --filter billing test touches apps\/billing\n/);
-    assert.match(text, /TDM-43 {2}Tidy the billing page no done condition no check names no surface\n/, "no done condition is said once, by the done line");
-    assert.match(text, /TDM-44 {2}Invoices and refunds Done when .* touches apps\/billing\/src\/invoices\.ts,? apps\/web\/src\/Refunds\.tsx \+1 bigger than one sitting/);
+    assert.match(at(2), /TDM-43 {2}Tidy the billing page no done condition no check names no surface\n/, "no done condition is said once, by the done line");
+    assert.match(at(3), /TDM-44 {2}Invoices and refunds Done when .* touches apps\/billing\/src\/invoices\.ts,? apps\/web\/src\/Refunds\.tsx \+1 bigger than one sitting/);
     // Warnings never stand in the way of A.
     assert.match(text, /A approves the plan, after a y/);
   }
@@ -367,4 +382,59 @@ test("the plan names what each ticket touches and its quality warnings, counts t
   assert.doesNotMatch(text, /names no surface|bigger than one sitting|no done condition/);
   // Before the bodies are read the plan says nothing about them.
   assert.doesNotMatch(renderPane(planState(), { width: 80, section: "board", plan: { epicId: "e-bill" } }).join("\n"), /touches|names no surface|Every ticket names/);
+});
+
+// ── the plan as a document: decisions, what it touches, progress, tickets ──
+
+test("p opens the plan of an approved epic and of a finished one; decisions, touches and progress come before the tickets", () => {
+  for (const [epicState, ticketState] of [["approved", "approved"], ["done", "done"]] as const) {
+    const rows = TICKETS.map((t) => ({ ...planRow(t.n, t.title, t.body), state: ticketState }));
+    const state = planState(rows, epicState);
+    const onBoard = press(withState(initialUi(), state), "tab").ui;
+    // Open as the Board shows it (a finished epic folded), from its heading or from one of its tickets.
+    const opened = press(onBoard, "p");
+    assert.deepEqual([opened.intent, opened.ui.plan?.epicId], [{ type: "plan", epicId: "e-bill" }, "e-bill"], epicState);
+    const read = planRead();
+    for (const id of Object.keys(read.tickets)) read.tickets[id] = { ...(read.tickets[id] as PaneTicket), state: ticketState };
+    for (const [width, height] of [[80, 60], [140, 60]]) {
+      const lines = renderFrame(state, opened.ui, { width, height, color: false, frames: true, plan: { epicId: "e-bill", read, decisions: { hits: [] } } });
+      for (const l of lines) assert.ok(visible(l) <= width, `over ${width}: ${l}`);
+      const at = (re: RegExp) => lines.findIndex((l) => re.test(l));
+      assert.ok(at(new RegExp(`PLAN {2}Billing · ${epicState}`)) >= 0, `${epicState} ${width}`);
+      assert.ok(at(/DECISIONS/) < at(/TOUCHES/) || (width >= 140 && at(/DECISIONS/) === at(/TOUCHES/)), `${width}`);
+      assert.ok(at(/TOUCHES/) < at(/PROGRESS/) && at(/PROGRESS/) < at(/TICKETS/), `${epicState} ${width}`);
+      assert.match(lines.join("\n"), new RegExp(`PROGRESS {2}\\S+ ${epicState === "done" ? "3/3" : "0/3"}`));
+    }
+  }
+});
+
+test("DECISIONS lists a held-back ticket and what tripped, or says nothing needed you; a file two tickets name is marked in TOUCHES", () => {
+  const rows = [
+    planRow(41, TICKETS[0].title, TICKETS[0].body),
+    { ...planRow(45, "Store invoices", "Add Supabase for the invoices table in apps/api/src/invoices.ts.\nDone when an invoice survives a restart."), requiresApproval: true as const },
+    planRow(46, "Invoice PDF", "Render the PDF in apps/api/src/invoices.ts.\nDone when it downloads."),
+  ];
+  const read = planRead();
+  read.tickets["t-45"] = { ok: true, id: "t-45", ticketId: "TDM-45", title: "Store invoices", state: "proposed", body: "Add Supabase for the invoices table in apps/api/src/invoices.ts.\nDone when an invoice survives a restart.", progress: [], links: [] };
+  read.tickets["t-46"] = { ok: true, id: "t-46", ticketId: "TDM-46", title: "Invoice PDF", state: "proposed", body: "Render the PDF in apps/api/src/invoices.ts.\nDone when it downloads.", progress: [], links: [] };
+  const hits = [{ verdict: "ask" as const, source: "detector" as const, kind: "datastore", found: "supabase", reason: "New datastore or service supabase.", text: "Add Supabase for the invoices table in apps/api/src/invoices.ts.", taskId: "t-45" }];
+  for (const width of [80, 140]) {
+    const flatText = (h: typeof hits, selected = 1) =>
+      renderPane(planState(rows), { width, height: 200, section: "board", plan: { epicId: "e-bill", selected, at: "tickets", read, decisions: { hits: h } } })
+        .map((l) => (assert.ok(visible(l) <= width, `over ${width}: ${l}`), l))
+        .join("\n");
+    const text = flatText(hits);
+    assert.match(text.replace(/\n {2}│ +/g, " "), /◆ TDM-45 +waiting +ASK names a new datastore or service:/);
+    // TOUCHES: the file both tickets name, marked as a collision, and under its package.
+    assert.match(text, /TOUCHES {2}2 packages · 1 file · 1 collision/);
+    assert.match(text, /◆ apps\/api\/src\/invoices\.ts +TDM-45, TDM-46/);
+    const lines = text.split("\n");
+    const pkg = lines.findIndex((l) => /› apps\/api {2}1 file · 2 tickets/.test(l));
+    assert.ok(pkg > 0 && /◆ src\/invoices\.ts +TDM-45, TDM-46/.test(lines[pkg + 1]), `the file under its package, marked, at ${width}`);
+    // The held-back ticket stays listed even when nothing in the text says why now.
+    assert.match(flatText([]).replace(/\n {2}│ +/g, " "), /◆ TDM-45 +waiting +asked for its own approval/);
+  }
+  // A plan where nothing tripped and nothing waits on its own approval.
+  const plain = renderPane(planState(), { width: 80, section: "board", plan: { epicId: "e-bill", read: planRead(), decisions: { hits: [] } } }).join("\n");
+  assert.match(plain, /DECISIONS\n {2}│ {3}No decision in this plan needed you\./);
 });

@@ -139,6 +139,8 @@ import {
   PANE_SECTIONS,
   questionCards,
   heldTickets,
+  PLAN_LANDMARKS,
+  type PlanStop,
   recentRows,
   waitingRows,
   type ApprovalRow,
@@ -232,6 +234,12 @@ export type PanePlan = {
   from: "waiting" | "board";
   /** Index of the selected ticket in the plan's list. */
   selected: number;
+  /**
+   * Where the view is, read top-down as one document: absent at the plan's top
+   * (just opened); a landmark (PLAN_LANDMARKS) after j from the top; `tickets`
+   * once j reaches the first ticket, where `selected` moves. k walks back.
+   */
+  at?: PlanStop;
   /** The plan's ticket opened in full, by id; absent: the plan. Its scroll is `boardScroll`. */
   open?: string;
 };
@@ -529,6 +537,22 @@ function openPlan(ui: PaneUi, epicId: string, from: PanePlan["from"]): KeyResult
 
 const withPlan = (ui: PaneUi, plan: PanePlan | undefined): PaneUi => ({ ...ui, plan });
 
+/**
+ * `p`: open the plan of an epic in any state: the selected epic heading on the
+ * Board, the epic of the selected ticket there, or the selected epic row under
+ * Waiting on you. Nothing elsewhere, or with a plan already open here.
+ */
+const openPlanOf: Binding = (ui) => {
+  if (planOpen(ui)) return { ui };
+  if (ui.section === "board" && !ui.boardOpen) {
+    const row = selectedBoardRow(ui);
+    const epicId = row?.kind === "epic" ? row.id : row?.ticket.epicId;
+    return epicId && ui.board.epics.some((e) => e.id === epicId) ? openPlan(ui, epicId, "board") : { ui };
+  }
+  const row = ui.section === "waiting" ? ui.approvals[ui.selected] : undefined;
+  return row?.kind === "epic" ? openPlan(ui, row.id, "waiting") : { ui };
+};
+
 /** `i` in a plan: open the selected ticket in full (and ask the screen to read it); again, back to the plan. */
 function planInfo(ui: PaneUi, p: PanePlan): KeyResult {
   if (p.open) return { ui: { ...withPlan(ui, { ...p, open: undefined }), boardScroll: 0 } };
@@ -696,7 +720,17 @@ export function keyName(key: PaneKey): string {
 const move = (by: number): Binding => (ui) => {
   const p = planOpen(ui);
   if (p?.open) return { ui: { ...ui, boardScroll: Math.max(0, ui.boardScroll + by) } };
-  if (p) return { ui: withPlan(ui, { ...p, selected: Math.max(0, Math.min(planTickets(ui).length - 1, p.selected + by)) }) };
+  if (p) {
+    // The plan reads top-down as one document: its top, each landmark, then the tickets one by one.
+    const stops: (PlanStop | undefined)[] = [undefined, ...PLAN_LANDMARKS, ...(planTickets(ui).length ? ["tickets" as const] : [])];
+    const here = stops.indexOf(p.at);
+    if (p.at !== "tickets" || (by < 0 && p.selected === 0)) {
+      const to = stops[Math.max(0, Math.min(stops.length - 1, here + by))];
+      const { at: _was, ...rest } = p;
+      return { ui: withPlan(ui, to ? { ...rest, at: to, selected: 0 } : { ...rest, selected: 0 }) };
+    }
+    return { ui: withPlan(ui, { ...p, selected: Math.max(0, Math.min(planTickets(ui).length - 1, p.selected + by)) }) };
+  }
   const pickedCard = ui.section === "waiting" && ui.picked !== undefined;
   const ticketOpen = ui.section === "board" && !!ui.boardOpen;
   if (!pickedCard && !ticketOpen) {
@@ -1854,6 +1888,7 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     M: askMove,
     space: toggleMark,
     "/": openFilter,
+    p: openPlanOf,
     b: openBoards,
     w: openWatch,
     d: openDocs,

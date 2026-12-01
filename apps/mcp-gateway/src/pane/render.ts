@@ -2516,6 +2516,8 @@ export type PlanRenderView = {
   epicId: string;
   /** Index of the selected ticket in the plan's list. Default 0. */
   selected?: number;
+  /** Where the view is (keys.ts PanePlan `at`): absent, the plan's top; a landmark; or `tickets`, following the selected ticket. */
+  at?: PlanStop;
   /** The epic and its tickets read whole (state.ts `loadPlan`); absent while reading. */
   read?: PlanRead;
   /** The owner's rules over that text (state.ts `planDecisions`); absent while reading. */
@@ -2693,55 +2695,13 @@ function planReviewOf(tickets: PaneTicketRow[], read: PlanRead | undefined): Pla
  */
 function planReviewLines(review: PlanReview | undefined, wrap: PlanTicketCtx["wrap"], paint: Paint, width: number): string[] {
   if (!review || !review.total) return [];
-  const touches = review.packages.length
-    ? `${paint("dim", "touches")} ${review.packages.map(clean).join(", ")}`
-    : paint("dim", "touches no package by name");
   const codes = WARNING_ORDER.filter((c) => (review.counts.get(c) ?? 0) > 0);
   // Each kind kept whole on its line, as the Board's counts are.
   const warnings = codes.length
     ? flow(codes.map((c) => paint("yellow", `${review.counts.get(c)} ${WARNING_LABEL[c]}`)), paint("dim", " · "), width).slice(0, 3)
     : wrap("Every ticket names a surface and states a done condition.", 0, 2, "dim");
-  return [...wrap(touches, 0, 2, undefined, 8), ...warnings];
-}
-
-/** The decisions block: one entry per hit, denies first; or the one-line form when no rule is touched. */
-function planDecisionLines(
-  view: PlanRenderView,
-  tickets: PaneTicketRow[],
-  wrap: PlanTicketCtx["wrap"],
-  hang: PlanTicketCtx["lead"],
-  paint: Paint
-): string[] {
-  const d = view.decisions;
-  const head = paint("bold", "DECISIONS IN THIS PLAN");
-  if (!d) return [head, ...wrap("Reading the tickets, to check their text against your rules…", 2, 2, "dim")];
-  if (d.error) return [head, ...wrap(`Your rules file cannot be read, so the plan was not checked: ${clean(d.error)}`, 2, 4, "yellow")];
-  const unread = tickets.filter((t) => view.read && !view.read.tickets[t.id]?.ok);
-  const missed = unread.length ? wrap(`${refList(unread)} could not be read: ${unread.length === 1 ? "its" : "their"} text is not checked.`, 2, 2, "yellow") : [];
-  if (!d.hits.length) {
-    return [
-      head,
-      ...wrap("No rule of yours is touched by this plan's text.", 2, 2),
-      ...wrap("This only reads the words in the tickets. The gate checks the real change when it lands or is committed.", 2, 3, "dim"),
-      ...missed,
-    ];
-  }
-  const deny = d.hits.filter((h) => h.verdict === "deny").length;
-  const ask = d.hits.length - deny;
-  const counts = [deny ? paint("deny", `${deny} deny`) : "", ask ? paint("ask", `${ask} ask`) : ""].filter(Boolean).join(paint("dim", " · "));
-  const out = [`${head}  ${counts}`];
-  const byId = new Map(tickets.map((t) => [t.id, t]));
-  for (const h of d.hits) {
-    const t = h.taskId ? byId.get(h.taskId) : undefined;
-    const who = h.epic ? paint("dim", "the epic itself") : t ? `${paint("bold", ticketRefOf(t))} ${clean(t.title)}` : paint("dim", "a ticket");
-    out.push("", ...hang(`${paint(h.verdict === "deny" ? "deny" : "ask", `◆ ${h.verdict.toUpperCase()}`)}  `, who, 2, 2));
-    const found = clean(h.found);
-    const excerpt = clean(h.text);
-    out.push(...wrap(`${paint("dim", "found")} ${paint("name", found)}${excerpt && excerpt !== found ? ` ${paint("dim", `in "${excerpt}"`)}` : ""}`, 4, 2));
-    out.push(...wrap(`${paint("dim", "your rule")} ${paint("bold", `"${clean(h.say)}"`)}`, 4, 3));
-  }
-  out.push(...(missed.length ? ["", ...missed] : []));
-  return out;
+  // What the plan touches is its own block (TOUCHES), not a line here.
+  return warnings;
 }
 
 /** What `A` will do, said before it is pressed; or, once it was, what the server now says for each ticket. */
@@ -2823,37 +2783,60 @@ function planEpicOf(model: BoardModel, id: string): BoardEpic | undefined {
   return model.epics.find((e) => e.id === id);
 }
 
-/**
- * A proposed epic's plan, top to bottom: PLAN (the title, who proposed it and
- * when, the counts), the first paragraph of its body, DECISIONS IN THIS PLAN
- * (every hit of the owner's rules in its text, denies first, or the one-line
- * form), TICKETS (numbered, each with its done condition and check, marked
- * when it needs its own approval or has a hit), and what `A` will do. `body`
- * scrolls; `action` stays under it. `selected` is the line span of the
- * selected ticket's entry in `body`.
- */
-export function renderPlanView(
-  state: PaneState,
-  view: PlanRenderView,
-  opts: RenderOptions
-): { body: string[]; action: string[]; selected?: [number, number] } {
-  const paint = painter(opts.color);
-  const inner = Math.max(1, opts.width - 4);
-  const wrap: PlanTicketCtx["wrap"] = (text, indent, max = 400, style, hang = 0) =>
-    wrapWords(text, Math.max(1, inner - indent - hang), max).map((l, i) => `${" ".repeat(indent + (i ? hang : 0))}${style ? paint(style, l) : l}`);
-  const lead: PlanTicketCtx["lead"] = (prefix, text, indent, max = 400, style) => {
-    const w = visibleWidth(prefix);
-    return wrap(text, indent, max, style, w).map((l, i) => (i === 0 ? `${" ".repeat(indent)}${prefix}${l.slice(indent)}` : l));
-  };
-  const epic = planEpicOf(boardModel(state), view.epicId);
-  if (!epic) return { body: wrap("This epic is no longer on the board.", 0, 2, "dim"), action: opts.keys === false ? [] : wrap("esc goes back.", 0, 1, "dim") };
-  const tickets = epic.tickets;
-  const read = view.read;
-  const epicRead = read?.epic.ok ? read.epic : undefined;
-  const now = toMs(opts.now ?? state.readAt);
-  const blocks: string[][] = [];
+// ── the plan's blocks ──
+//
+// A plan is a document of blocks, top to bottom, each drawn by one function
+// from the same context: PLAN (what it is), the epic's first paragraph, HOW IT
+// WILL BEHAVE (the epic's own chart), DECISIONS (what in it needed the owner),
+// TOUCHES (the packages and files it names, and where two tickets meet),
+// PROGRESS (the epic's bar), TICKETS (one line each, the selected one open).
+// A new block is one more function in PLAN_BLOCKS; the others do not change.
 
-  // 1. PLAN: the title, who proposed it and how long ago, the counts.
+/** What every block of a plan is drawn from. */
+type PlanCtx = {
+  state: PaneState;
+  view: PlanRenderView;
+  opts: RenderOptions;
+  epic: BoardEpic;
+  tickets: PaneTicketRow[];
+  read?: PlanRead;
+  /** The ticket-quality contract over the bodies read (surfaces, warnings); absent until they are in. */
+  review?: PlanReview;
+  /** The selected ticket's index. */
+  sel: number;
+  paint: Paint;
+  color: boolean;
+  /** The text helpers for a block `width` wide. */
+  text: (width: number) => { wrap: PlanTicketCtx["wrap"]; lead: PlanTicketCtx["lead"] };
+  /** Set by the TICKETS block: the selected ticket's entry, as lines of that block. */
+  span?: [number, number];
+};
+
+/** One block: its landmark name (the heading the scroll names) and its lines at `width`; none leaves it out. */
+type PlanBlock = { name: string; draw: (c: PlanCtx, width: number) => string[] };
+
+/** The words a plan uses for what a ticket's state means for its decision. */
+function decisionState(paint: Paint, state: string): string {
+  if (state === "proposed") return paint("ask", "waiting");
+  if (state === "rejected") return paint("deny", "refused");
+  if (state === "failed") return paintState(paint, "failed");
+  return paint("allow", "allowed");
+}
+
+/** One reason in a few words: the rule's sentence, or the detector's finding by kind. */
+function hitWords(h: PlanHit, paint: Paint): string {
+  const v = paint(h.verdict === "deny" ? "deny" : "ask", h.verdict.toUpperCase());
+  if (h.source !== "detector" || (h.say && h.ruleId)) return `${v}  your rule ${paint("bold", `"${clean(h.say)}"`)}`;
+  const what = h.kind === "dependency" ? "a new dependency" : h.kind === "datastore" ? "a new datastore or service" : h.kind === "env" ? "a new secret" : `a new ${clean(h.kind)}`;
+  return `${v}  names ${what}: ${paint("name", clean(h.found))}`;
+}
+
+/** PLAN: the title, who proposed it and how long ago, the counts, what the quality contract reads in it. */
+function planHeadBlock(c: PlanCtx, width: number): string[] {
+  const { paint, epic, tickets, read } = c;
+  const { wrap, lead } = c.text(width);
+  const epicRead = read?.epic.ok ? read.epic : undefined;
+  const now = toMs(c.opts.now ?? c.state.readAt);
   const title = clean(epicRead?.title || epic.title) || clean(epic.id).slice(0, 8);
   const proposedBy = clean(epicRead?.proposedBy ?? epic.proposedBy);
   const createdAt = epicRead?.createdAt ?? epic.createdAt;
@@ -2861,14 +2844,12 @@ export function renderPlanView(
   const who = [proposedBy ? `proposed by ${proposedBy}` : "", age !== "?" ? age : ""].filter(Boolean).join(" · ");
   const own = tickets.filter((t) => t.requiresApproval && !FINISHED.has(t.state)).length;
   // Charts: from the bodies once read, from the board rows' counts before; problems only once read.
-  const color = !!opts.color;
-  const epicCharts = chartsOf(epicRead);
   const ticketCharts = tickets.map((t) => {
     const r = read?.tickets[t.id];
     return r?.ok ? chartsOf(r) : undefined;
   });
   const charted = tickets.filter((t, i) => (ticketCharts[i]?.length ?? t.charts ?? 0) > 0).length;
-  const problems = chartProblems([...epicCharts, ...ticketCharts.flatMap((c) => c ?? [])]);
+  const problems = chartProblems([...chartsOf(epicRead), ...ticketCharts.flatMap((x) => x ?? [])]);
   const counts = [
     plural(tickets.length, "ticket"),
     charted ? `${charted} ${charted === 1 ? "carries" : "carry"} a chart` : "",
@@ -2877,69 +2858,354 @@ export function renderPlanView(
   ]
     .filter(Boolean)
     .join(paint("dim", " · "));
-  const state1 = clean(epic.state) || "?";
-  // The ticket-quality contract over the bodies read: what the plan touches and what it warns about.
-  const review = planReviewOf(tickets, read);
-  blocks.push([
-    ...lead(`${paint("bold", "PLAN")}  `, `${paint("bold", title)}${state1 !== "proposed" ? ` ${paint("dim", "·")} ${paintState(paint, state1)}` : ""}`, 0, 3),
+  const st = clean(epic.state) || "?";
+  return [
+    ...lead(`${paint("bold", "PLAN")}  `, `${paint("bold", title)}${st !== "proposed" ? ` ${paint("dim", "·")} ${paintState(paint, st)}` : ""}`, 0, 3),
     ...(who ? wrap(who, 0, 2, "dim") : []),
     ...wrap(counts, 0, 2),
-    ...planReviewLines(review, wrap, paint, inner),
-  ]);
+    ...planReviewLines(c.review, wrap, paint, width),
+  ];
+}
 
-  // 2. The first paragraph of the epic's body.
-  const intro = (epicRead ? firstParagraph(epicRead.body) : undefined) ?? epic.intro;
-  if (intro) blocks.push(wrap(clean(intro), 0, PLAN_INTRO_LINES));
-  else if (!read) blocks.push(wrap("…", 0, 1, "dim"));
-  if (read && !read.epic.ok) blocks.push(wrap(`Could not read the epic itself: ${firstSentence(read.epic.error)}`, 0, 2, "yellow"));
+/** The first paragraph of the epic's body; a read of the epic that failed says so. */
+function planIntroBlock(c: PlanCtx, width: number): string[] {
+  const { wrap } = c.text(width);
+  const epicRead = c.read?.epic.ok ? c.read.epic : undefined;
+  const intro = (epicRead ? firstParagraph(epicRead.body) : undefined) ?? c.epic.intro;
+  const out = intro ? wrap(clean(intro), 0, PLAN_INTRO_LINES) : !c.read ? wrap("…", 0, 1, "dim") : [];
+  if (c.read && !c.read.epic.ok) out.push(...wrap(`Could not read the epic itself: ${firstSentence(c.read.epic.error)}`, 0, 2, "yellow"));
+  return out;
+}
 
-  // 2b. The epic's own statechart: how the whole thing will behave, read first, above the decisions.
+/** HOW IT WILL BEHAVE: the epic's own statechart, drawn with its problems, read before the decisions. */
+function planBehaveBlock(c: PlanCtx, width: number): string[] {
+  const { paint } = c;
+  const { wrap } = c.text(width);
+  const epicCharts = chartsOf(c.read?.epic.ok ? c.read.epic : undefined);
   const behave = paint("bold", "HOW IT WILL BEHAVE");
   if (epicCharts.length) {
     const errors = chartErrors(epicCharts);
     const what = epicCharts.length === 1 ? "the epic's statechart" : `the epic's ${epicCharts.length} statecharts`;
-    blocks.push([`${behave}  ${paint("dim", what)}${errors ? `  ${paint("yellow", chartErrorWord(errors))}` : ""}`, ...chartLines(epicCharts, 2, inner, color)]);
-  } else if (!read && epic.charts) {
-    blocks.push([behave, ...wrap(epic.charts === 1 ? "the epic's statechart, reading it…" : `the epic's ${epic.charts} statecharts, reading them…`, 2, 1, "dim")]);
+    return [`${behave}  ${paint("dim", what)}${errors ? `  ${paint("yellow", chartErrorWord(errors))}` : ""}`, ...chartLines(epicCharts, 2, width, c.color)];
   }
+  if (!c.read && c.epic.charts) return [behave, ...wrap(c.epic.charts === 1 ? "the epic's statechart, reading it…" : `the epic's ${c.epic.charts} statecharts, reading them…`, 2, 1, "dim")];
+  return [];
+}
 
-  // 3. The decisions in it.
-  blocks.push(planDecisionLines(view, tickets, wrap, lead, paint));
+/**
+ * DECISIONS: each ticket in the plan that tripped something, one entry each:
+ * what tripped (your rule's sentence, or what a detector found) and what its
+ * state means now (waiting, allowed, refused). A ticket held back with nothing
+ * worked out again says it asked. None: one line saying nothing needed you.
+ */
+function planDecisionsBlock(c: PlanCtx, width: number): string[] {
+  const { paint, view, tickets } = c;
+  const { wrap, lead } = c.text(width);
+  const d = view.decisions;
+  const head = paint("bold", "DECISIONS");
+  if (!d) return [head, ...wrap("Reading the tickets, to check their text against your rules and this repo…", 2, 2, "dim")];
+  if (d.error) return [head, ...wrap(`Your rules file cannot be read, so the plan was not checked: ${clean(d.error)}`, 2, 4, "yellow")];
+  const unread = tickets.filter((t) => view.read && !view.read.tickets[t.id]?.ok);
+  const missed = unread.length ? wrap(`${refList(unread)} could not be read: ${unread.length === 1 ? "its" : "their"} text is not checked.`, 2, 2, "yellow") : [];
+  // One entry per ticket, in plan order, the epic's own text first; a held-back ticket with no reason still listed.
+  const entries: { who: string; state: string; hits: PlanHit[] }[] = [];
+  const epicHits = d.hits.filter((h) => h.epic);
+  if (epicHits.length) entries.push({ who: paint("dim", "the epic"), state: clean(c.epic.state), hits: epicHits });
+  for (const t of tickets) {
+    const hits = d.hits.filter((h) => h.taskId === t.id);
+    const held = t.requiresApproval && t.state === "proposed";
+    if (hits.length || held) entries.push({ who: paint("bold", ticketRefOf(t)), state: clean(t.state), hits });
+  }
+  if (!entries.length) {
+    return [
+      head,
+      ...wrap("No decision in this plan needed you.", 2, 2),
+      ...wrap("This reads the words in the tickets. The gate checks the real change when it lands or is committed.", 2, 3, "dim"),
+      ...missed,
+    ];
+  }
+  const waiting = entries.filter((e) => e.state === "proposed").length;
+  const deny = d.hits.filter((h) => h.verdict === "deny").length;
+  const ask = d.hits.length - deny;
+  const counts = [waiting ? paint("ask", `${waiting} waiting`) : "", deny ? paint("deny", `${deny} deny`) : "", ask ? paint("ask", `${ask} ask`) : ""].filter(Boolean).join(paint("dim", " · "));
+  const out = [`${head}  ${counts}`];
+  const whoWidth = Math.max(...entries.map((e) => visibleWidth(e.who)));
+  for (const e of entries) {
+    const strong = e.hits.some((h) => h.verdict === "deny") ? "deny" : "ask";
+    const what = e.hits.length ? e.hits.map((h) => hitWords(h, paint)).join(paint("dim", " · ")) : paint("dim", "asked for its own approval; nothing in your rules or this repo says why now");
+    out.push(...lead(`  ${paint(strong, "◆")} ${pad(e.who, whoWidth)}  ${pad(decisionState(paint, e.state), 7)}  `, what, 0, 3));
+  }
+  return [...out, ...missed];
+}
 
-  // 4. The tickets, numbered, in order.
-  const tlist: string[] = [`${paint("bold", "TICKETS")}  ${paint("dim", tickets.length ? "in order" : "none yet")}`];
+/** A surface that is a file or a directory: a path with no space, not an endpoint; or a bare file name. */
+const isPathSurface = (s: string) => !/\s/.test(s) && !s.startsWith("/") && (s.includes("/") || FILE_EXT_RE.test(s));
+const FILE_EXT_RE = /\.(?:[cm]?[jt]sx?|go|sql|json|css|scss|md|py|rs|rb|java|kt|swift|sh|ya?ml|toml)$/i;
+/** A path that starts here is inside the one package its ticket names: `src/pane/keys.ts` in apps/mcp-gateway. */
+const PACKAGE_RELATIVE = /^(?:src|test|tests|lib|cmd|pkg)\//;
+
+/**
+ * The packages a text names at the start of a path (`apps/api`), not inside
+ * one: `internal/store` in `apps/api/internal/store/x.go` is a folder of
+ * apps/api. The shared `namedPackages` reads both.
+ */
+function topPackages(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const m of text.matchAll(/(?<![\w./@-])(apps|internal|packages|services|libs|supabase)\/([\w.-]+)/g)) out.add(`${m[1]}/${m[2]}`);
+  return out;
+}
+
+/** What a plan touches: per package, its files and the tickets naming each; the tickets that name no file. */
+export type PlanTouches = {
+  packages: { name: string; files: Map<string, string[]>; tickets: string[] }[];
+  /** Files two or more tickets name: they may collide. */
+  collisions: { path: string; refs: string[] }[];
+  /** Tickets that name no package and no file. */
+  none: string[];
+};
+
+/**
+ * The packages and files the tickets name, from the surfaces the ticket-quality
+ * contract reads (`namedSurfaces`) and the packages each names at the start of a path.
+ * A file is filed under the package its path starts with; a `src/...` path in
+ * a ticket that names one package, under that package; any other path, under
+ * its first directory. Endpoints and identifiers are not files. Packages with
+ * the most tickets first.
+ */
+export function planTouches(tickets: PaneTicketRow[], read: PlanRead | undefined, review: PlanReview | undefined): PlanTouches {
+  /** A folder named inside a longer path of the same ticket (`internal/api` in `apps/api/internal/api/x.go`) is that path's, not a surface of its own. */
+  const inner = (s: string, all: string[]) => all.some((o) => o !== s && (o.includes(`/${s}/`) || o.endsWith(`/${s}`)));
+  const pkgs = new Map<string, { files: Map<string, Set<string>>; tickets: Set<string> }>();
+  const none: string[] = [];
+  const touch = (pkg: string, file: string, ref: string) => {
+    const p = pkgs.get(pkg) ?? { files: new Map(), tickets: new Set() };
+    pkgs.set(pkg, p);
+    p.tickets.add(ref);
+    if (file) p.files.set(file, (p.files.get(file) ?? new Set()).add(ref));
+  };
+  for (const t of tickets) {
+    const r = read?.tickets[t.id];
+    const rv = review?.byId.get(t.id);
+    if (!r?.ok || !rv) continue;
+    const ref = ticketRefOf(t);
+    const named = [...topPackages(`${r.title}\n${r.body}`)].sort();
+    const check = r.check;
+    let any = false;
+    const paths = rv.surfaces.filter((x) => x !== check && isPathSurface(x));
+    for (const s of paths.filter((x) => !inner(x, paths))) {
+      const own = named.find((p) => s === p || s.startsWith(`${p}/`));
+      if (own) touch(own, s === own ? "" : s.slice(own.length + 1), ref);
+      else if (PACKAGE_RELATIVE.test(s) && named.length === 1) touch(named[0], s, ref);
+      else if (s.includes("/")) touch(s.slice(0, s.indexOf("/")), s.slice(s.indexOf("/") + 1), ref);
+      else touch("(no folder)", s, ref);
+      any = true;
+    }
+    for (const p of named) {
+      if (!pkgs.get(p)?.tickets.has(ref)) touch(p, "", ref);
+      any = true;
+    }
+    if (!any) none.push(ref);
+  }
+  const packages = [...pkgs].map(([name, p]) => ({ name, files: new Map([...p.files].map(([f, refs]) => [f, [...refs]] as [string, string[]])), tickets: [...p.tickets] }));
+  packages.sort((a, b) => b.tickets.length - a.tickets.length || a.name.localeCompare(b.name));
+  const collisions = packages.flatMap((p) => [...p.files].filter(([, refs]) => refs.length > 1).map(([f, refs]) => ({ path: `${p.name}/${f}`, refs })));
+  return { packages, collisions, none };
+}
+
+/** Files listed under the selected package, at most; the rest are counted. */
+const TOUCH_FILES_SHOWN = 8;
+/** Collisions listed at most; the rest are counted. */
+const TOUCH_COLLISIONS_SHOWN = 6;
+
+/**
+ * TOUCHES as a short tree: the files two tickets meet in first, always, in the
+ * accent; then each package with how many files and tickets; the files only
+ * under the package (or packages) the selected ticket touches, each with the
+ * tickets that name it; last, the tickets that name no file.
+ */
+function planTouchesBlock(c: PlanCtx, width: number): string[] {
+  const { paint } = c;
+  const { wrap, lead } = c.text(width);
+  const head = paint("bold", "TOUCHES");
+  if (!c.review) return [head, ...wrap("Reading the tickets…", 2, 1, "dim")];
+  const t = planTouches(c.tickets, c.read, c.review);
+  if (!t.packages.length) return [head, ...wrap("No ticket names a package or a file.", 2, 1, "dim")];
+  const files = t.packages.reduce((n, p) => n + p.files.size, 0);
+  const counts = [paint("dim", plural(t.packages.length, "package")), paint("dim", plural(files, "file")), t.collisions.length ? paint("accent", plural(t.collisions.length, "collision")) : ""].filter(Boolean).join(paint("dim", " · "));
+  const out = [`${head}  ${counts}`];
+  for (const x of t.collisions.slice(0, TOUCH_COLLISIONS_SHOWN)) {
+    out.push(...lead(`  ${paint("accent", "◆")} `, `${paint("accent", clean(x.path))}  ${paint("dim", x.refs.join(", "))}`, 0, 2));
+  }
+  if (t.collisions.length > TOUCH_COLLISIONS_SHOWN) out.push(`    ${paint("dim", `and ${t.collisions.length - TOUCH_COLLISIONS_SHOWN} more`)}`);
+  const selRef = c.tickets[c.sel] ? ticketRefOf(c.tickets[c.sel]) : "";
+  const hot = new Set(t.collisions.map((x) => x.path));
+  for (const p of t.packages) {
+    const open = !!selRef && p.tickets.includes(selRef);
+    const what = [p.files.size ? plural(p.files.size, "file") : "named", plural(p.tickets.length, "ticket")].join(" · ");
+    out.push(fit(`${rowMark(open, paint)}${paint(open ? "bold" : "repo", clean(p.name))}  ${paint("dim", what)}`, width));
+    if (!open) continue;
+    // The selected ticket's own files first, then the rest, each by name.
+    const list = [...p.files].sort(([a, ra], [b, rb]) => Number(rb.includes(selRef)) - Number(ra.includes(selRef)) || a.localeCompare(b));
+    const nameW = Math.min(Math.max(8, Math.floor((width - 6) * 0.6)), Math.max(0, ...list.map(([f]) => visibleWidth(clean(f)))));
+    for (const [f, refs] of list.slice(0, TOUCH_FILES_SHOWN)) {
+      const collide = hot.has(`${p.name}/${f}`);
+      const mark = collide ? `${paint("accent", "◆")} ` : "  ";
+      const name = pad(fit(clean(f), nameW), nameW);
+      out.push(fit(`    ${mark}${collide ? paint("accent", name) : name}  ${refs.map((r) => (r === selRef ? paint("bold", r) : paint("dim", r))).join(paint("dim", ", "))}`, width));
+    }
+    if (list.length > TOUCH_FILES_SHOWN) out.push(`      ${paint("dim", `and ${list.length - TOUCH_FILES_SHOWN} more files`)}`);
+  }
+  if (t.none.length) out.push(...wrap(`${paint("dim", "no file named")}  ${t.none.join(", ")}`, 2, 2));
+  return out;
+}
+
+/** PROGRESS: the epic's segmented bar, done out of total, and the count per state. */
+function planProgressBlock(c: PlanCtx, width: number): string[] {
+  const { paint, tickets } = c;
+  if (!tickets.length) return [];
+  return [`${paint("bold", "PROGRESS")}  ${progressFigure(tickets, paint, true)}`, ...flow(countParts(tickets, paint), paint("dim", " · "), Math.max(1, width - 2)).map((l) => `  ${l}`)];
+}
+
+/** One ticket folded to one line: the mark, the number, the ref, the title cut to fit, its marks. */
+function planTicketFolded(c: PlanTicketCtx): string[] {
+  const { t, paint } = c;
+  const base = `${rowMark(c.selected, paint)}${paint("bold", c.num)}  ${paint("bold", pad(ticketRefOf(t), c.refWidth))}  `;
+  const marks = planMarkParts(c).join(paint("dim", " · "));
+  const room = c.width - visibleWidth(base) - (marks ? 2 + visibleWidth(marks) : 0);
+  const title = clean(c.read?.ok ? c.read.title : t.title) || "(no title)";
+  return [fit(`${base}${fit(title, Math.max(8, room))}${marks ? `  ${marks}` : ""}`, c.width)];
+}
+
+/** TICKETS: one line each, in order; the selected one open, part by part (PLAN_TICKET_PARTS). */
+function planTicketsBlock(c: PlanCtx, width: number): string[] {
+  const { paint, tickets, view, read } = c;
+  const { wrap, lead } = c.text(width);
+  const out: string[] = [`${paint("bold", "TICKETS")}  ${paint("dim", tickets.length ? "in order · j/k move, the selected one open" : "none yet")}`];
   const numWidth = String(Math.max(1, tickets.length)).length;
   const refWidth = Math.max(0, ...tickets.map((t) => visibleWidth(ticketRefOf(t))));
   const indent = 2 + numWidth + 2 + refWidth + 2;
-  const sel = clamp(view.selected ?? 0, 0, Math.max(0, tickets.length - 1));
-  const hitsOf = (id: string) => (view.decisions?.hits ?? []).filter((h) => h.taskId === id);
-  let selected: [number, number] | undefined;
-  const before = blocks.reduce((n, b, i) => n + b.length + (i > 0 ? 1 : 0), 0) + 1;
   tickets.forEach((t, i) => {
     const ctx: PlanTicketCtx = {
       t,
       read: read?.tickets[t.id],
       num: String(i + 1).padStart(numWidth),
       refWidth,
-      selected: i === sel,
-      hits: hitsOf(t.id),
-      indent: Math.min(indent, Math.max(2, inner - 16)),
-      width: inner,
+      selected: i === c.sel,
+      hits: (view.decisions?.hits ?? []).filter((h) => h.taskId === t.id),
+      indent: Math.min(indent, Math.max(2, width - 16)),
+      width,
       wrap,
       lead,
       paint,
-      color,
-      ...(review?.byId.get(t.id) ? { review: review.byId.get(t.id) } : {}),
+      color: c.color,
+      ...(c.review?.byId.get(t.id) ? { review: c.review.byId.get(t.id) } : {}),
     };
+    if (i !== c.sel) {
+      out.push(...planTicketFolded(ctx));
+      return;
+    }
     const entry = PLAN_TICKET_PARTS.flatMap((part) => part(ctx));
-    if (i > 0) tlist.push("");
-    if (i === sel) selected = [before + tlist.length, before + tlist.length + entry.length];
-    tlist.push(...entry);
+    // The open entry stands apart from the folded lines around it.
+    const gapAbove = i > 0 ? 1 : 0;
+    if (gapAbove) out.push("");
+    c.span = [out.length, out.length + entry.length];
+    out.push(...entry, ...(i < tickets.length - 1 ? [""] : []));
   });
-  blocks.push(tlist);
+  return out;
+}
 
-  const body = blocks.flatMap((b, i) => (i > 0 ? ["", ...b] : b));
-  return { body, action: planActionLines(epic, view, opts, wrap, lead, paint), ...(selected ? { selected } : {}) };
+/**
+ * The plan's blocks in order. FLOW (the tickets in waves from their `After:`
+ * lines) goes between TOUCHES and PROGRESS when it is added.
+ */
+const PLAN_BLOCKS: PlanBlock[] = [
+  { name: "PLAN", draw: planHeadBlock },
+  { name: "PLAN", draw: planIntroBlock },
+  { name: "HOW IT WILL BEHAVE", draw: planBehaveBlock },
+  { name: "DECISIONS", draw: planDecisionsBlock },
+  { name: "TOUCHES", draw: planTouchesBlock },
+  { name: "PROGRESS", draw: planProgressBlock },
+  { name: "TICKETS", draw: planTicketsBlock },
+];
+
+/**
+ * The blocks j stops at on the way from the plan's top to its tickets, in
+ * order. A block added to PLAN_BLOCKS that should be a stop is added here too.
+ */
+export const PLAN_LANDMARKS = ["DECISIONS", "TOUCHES"] as const;
+export type PlanStop = (typeof PLAN_LANDMARKS)[number] | "tickets";
+
+/** From this inner width DECISIONS and TOUCHES sit side by side. */
+const PLAN_SIDE_BY_SIDE = 100;
+
+/**
+ * An epic's plan, in any state, top to bottom: the blocks of PLAN_BLOCKS
+ * (blank lines between), then what `A` will do. `body` scrolls; `action`
+ * stays under it. `selected` is the line span of the selected ticket's entry
+ * in `body`; `landmarks` where each block starts, for the scroll's hints.
+ */
+export function renderPlanView(
+  state: PaneState,
+  view: PlanRenderView,
+  opts: RenderOptions
+): { body: string[]; action: string[]; selected?: [number, number]; landmarks: { line: number; name: string }[] } {
+  const paint = painter(opts.color);
+  const inner = Math.max(1, opts.width - 4);
+  const text = (width: number) => {
+    const wrap: PlanTicketCtx["wrap"] = (t, indent, max = 400, style, hang = 0) =>
+      wrapWords(t, Math.max(1, width - indent - hang), max).map((l, i) => `${" ".repeat(indent + (i ? hang : 0))}${style ? paint(style, l) : l}`);
+    const lead: PlanTicketCtx["lead"] = (prefix, t, indent, max = 400, style) => {
+      const w = visibleWidth(prefix);
+      return wrap(t, indent, max, style, w).map((l, i) => (i === 0 ? `${" ".repeat(indent)}${prefix}${l.slice(indent)}` : l));
+    };
+    return { wrap, lead };
+  };
+  const { wrap, lead } = text(inner);
+  const epic = planEpicOf(boardModel(state), view.epicId);
+  if (!epic) return { body: wrap("This epic is no longer on the board.", 0, 2, "dim"), action: opts.keys === false ? [] : wrap("esc goes back.", 0, 1, "dim"), landmarks: [] };
+  const tickets = epic.tickets;
+  const c: PlanCtx = {
+    state,
+    view,
+    opts,
+    epic,
+    tickets,
+    ...(view.read ? { read: view.read } : {}),
+    sel: clamp(view.selected ?? 0, 0, Math.max(0, tickets.length - 1)),
+    paint,
+    color: !!opts.color,
+    text,
+  };
+  const review = planReviewOf(tickets, view.read);
+  if (review) c.review = review;
+
+  const body: string[] = [];
+  const landmarks: { line: number; name: string }[] = [];
+  let selected: [number, number] | undefined;
+  const put = (name: string, lines: string[]) => {
+    if (!lines.length) return;
+    if (body.length) body.push("");
+    landmarks.push({ line: body.length, name });
+    body.push(...lines);
+  };
+  for (let i = 0; i < PLAN_BLOCKS.length; i++) {
+    const b = PLAN_BLOCKS[i];
+    const next = PLAN_BLOCKS[i + 1];
+    // On a wide screen DECISIONS and TOUCHES side by side, each half the width.
+    if (b.name === "DECISIONS" && next?.name === "TOUCHES" && inner >= PLAN_SIDE_BY_SIDE) {
+      const half = Math.floor((inner - 3) / 2);
+      const left = b.draw(c, half);
+      const right = next.draw(c, inner - 3 - half);
+      put("DECISIONS", joinColumns([{ lines: left, width: half }, { lines: right, width: inner - 3 - half }], 3).map((l) => l.trimEnd()));
+      i++;
+      continue;
+    }
+    const lines = b.draw(c, inner);
+    const at = body.length + (body.length && lines.length ? 1 : 0);
+    put(b.name, lines);
+    if (b.name === "TICKETS" && c.span) selected = [at + c.span[0], at + c.span[1]];
+  }
+  return { body, action: planActionLines(epic, view, opts, wrap, lead, paint), ...(selected ? { selected } : {}), landmarks };
 }
 
 /**
@@ -2968,37 +3234,42 @@ function planSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLin
     return [head, ...scrolledView(body, maxLines - 1, view.open.scroll ?? 0, opts, paint)];
   }
   const head = onBoard ? boardHeading(model, true, paint, width, "", "plan") : fit(heading("Waiting on you", waitingParts(state).join(" · "), true, paint), width);
-  const { body, action, selected } = renderPlanView(state, view, opts);
+  const { body, action, selected, landmarks } = renderPlanView(state, view, opts);
+  /** The block a line is in: the landmark the scroll hint names. */
+  const blockAt = (line: number) => [...landmarks].reverse().find((m) => m.line <= line)?.name;
+  /** The landmark the view is at; TOUCHES beside DECISIONS on a wide screen is that one block. */
+  const at = view.at && view.at !== "tickets" ? (landmarks.find((m) => m.name === view.at) ?? (view.at === "TOUCHES" ? landmarks.find((m) => m.name === "DECISIONS") : undefined)) : undefined;
   const room = Math.max(1, maxLines - 1 - action.length - 1);
   let shown = body;
   if (body.length > room) {
     // Keep the selected ticket's entry in view, from the top while it fits there.
-    // On the first ticket, always from the top: the title, the intro and the
-    // epic's chart are what is read first, and j moves on down.
+    // Just opened, the plan shows from its top: the title, the intro, the
+    // decisions and what it touches are read first; the first j moves the
+    // view to the first ticket, and k there back to the top.
     const [from, to] = selected ?? [0, 0];
     const take = Math.max(1, room - 2);
-    let start = to <= take + 1 || (view.selected ?? 0) <= 0 ? 0 : Math.min(to - take, body.length - take);
-    if (from < start) start = from;
+    // At a landmark: that block's heading at the top of the view (as far down as the plan goes).
+    const mark = at;
+    const top = (!view.at || (view.at !== "tickets" && !at)) && (view.selected ?? 0) <= 0;
+    let start = mark ? Math.min(mark.line, Math.max(0, body.length - take)) : top || to <= take + 1 ? 0 : Math.min(to - take, body.length - take);
+    if (!top && !mark && from < start) start = from;
     // Cut between entries, never inside one: start after a blank line, end at one, the selected entry kept whole.
-    if (start > 0) {
+    if (start > 0 && !mark) {
       const b = body.findIndex((l, i) => i >= start && i < from && l === "");
       if (b >= 0) start = b + 1;
     }
-    let end = Math.min(body.length, start === 0 ? room - 1 : start + take);
-    for (let i = end; i >= to && i > start && end < body.length; i--) {
-      if (body[i] === "") {
-        end = i;
-        break;
-      }
-    }
+    // Folded tickets are one line each: the cut at the bottom can fall between any two of them.
+    const end = Math.min(body.length, start === 0 ? room - 1 : start + take);
     shown = [
-      ...(start > 0 ? [paint("dim", `↑ ${plural(start, "more line")}`)] : []),
+      ...(start > 0 ? [paint("dim", `↑ ${plural(start, "more line")}${blockAt(start) ? ` · in ${blockAt(start)}` : ""}`)] : []),
       ...body.slice(start, end),
       ...(end < body.length ? [paint("dim", `↓ ${plural(body.length - end, "more line")} · j moves`)] : []),
     ];
   }
   const all = [...shown, "", ...action];
-  return [head, ...all.map((l, i) => fit(`  ${paint("dim", i === 0 ? "┌ " : i === all.length - 1 ? "└ " : "│ ")}${l}`.trimEnd(), width))];
+  // The landmark the view is at: its heading marked in the box's edge, so j shows where it went even when all fits.
+  const marked = at ? all.indexOf(body[at.line]) : -1;
+  return [head, ...all.map((l, i) => fit(`  ${i === marked && i > 0 && i < all.length - 1 ? paint("cyan", "› ") : paint("dim", i === 0 ? "┌ " : i === all.length - 1 ? "└ " : "│ ")}${l}`.trimEnd(), width))];
 }
 
 // ── the board list ──────────────────────────────────────────────────────────

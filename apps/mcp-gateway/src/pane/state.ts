@@ -1073,12 +1073,23 @@ export type PlanEpicRead =
 /** What opening a plan reads: the epic, and each ticket by id. */
 export type PlanRead = { epic: PlanEpicRead; tickets: Record<string, PaneTicket | PaneTicketError> };
 
-/** One hit of the owner's rules in the plan's text. `taskId` names the ticket; `epic` the epic's own text. */
+/**
+ * One reason in the plan's text that would hold a ticket back: a hit of the
+ * owner's rules, or a built-in detector's finding (decisions.ts
+ * `proposalReasons`). `taskId` names the ticket; `epic` the epic's own text.
+ */
 export type PlanHit = {
   verdict: Verdict;
-  ruleId: string;
-  /** The rule's sentence. */
-  say: string;
+  /** A rule's hit, or a detector's finding. Absent: a rule (older callers). */
+  source?: "rule" | "detector";
+  /** The rule's match kind, or the detector (`dependency`, `datastore`, `env`). */
+  kind?: string;
+  /** The rule's id; for a detector, the rule that settles it, when one does. */
+  ruleId?: string;
+  /** The rule's sentence; absent for a detector finding no rule names. */
+  say?: string;
+  /** One plain sentence for the owner. */
+  reason?: string;
   /** What in the text it caught: "@anthropic-ai/sdk". */
   found: string;
   /** The line of the text it was found in (an excerpt). */
@@ -1133,19 +1144,21 @@ export async function loadPlan(gateway: Gateway, epicId: string, ticketIds: stri
 export async function planDecisions(plan: PlanText, env: Env = process.env): Promise<PlanDecisions> {
   const checked = await vcsProposalCheck({ tickets: plan.tickets.map((t) => ({ title: t.title, body: t.body })), ...(plan.epic ? { epic: plan.epic } : {}) }, env);
   if (!checked) return { hits: [] };
-  // Rule hits only: a built-in detector's reason has no rule to show here yet.
-  const hits: PlanHit[] = checked.warnings.flatMap((w) => {
-    if (w.source !== "rule" || !w.ruleId || !w.say) return [];
+  // Every reason the proposal check holds a ticket back for: the owner's rules and the built-in detectors.
+  const hits: PlanHit[] = checked.warnings.map((w) => {
     const taskId = w.index !== undefined ? plan.tickets[w.index]?.id : undefined;
-    return [{
+    return {
       verdict: w.verdict,
-      ruleId: w.ruleId,
-      say: w.say,
+      source: w.source,
+      kind: w.kind,
+      ...(w.ruleId ? { ruleId: w.ruleId } : {}),
+      ...(w.say ? { say: w.say } : {}),
+      reason: w.reason,
       found: w.found,
       text: w.text,
       ...(taskId ? { taskId } : {}),
       ...(w.epic ? { epic: true as const } : {}),
-    }];
+    };
   });
   // Deny first, then ask; the sort is stable, so each keeps its text order.
   hits.sort((a, b) => VERDICTS.indexOf(a.verdict) - VERDICTS.indexOf(b.verdict));

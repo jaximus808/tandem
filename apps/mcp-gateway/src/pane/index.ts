@@ -378,10 +378,13 @@ export function paneHelp(): string {
     `refuse. Anything else asks once, y or n. Esc cancels and writes nothing.\n` +
     `\n` +
     `i on a proposed epic (its Board heading, or its row under Waiting on you)\n` +
-    `opens its plan: the epic, the decisions your rules find in its text, its\n` +
-    `tickets in order with their done conditions and checks, and what approving\n` +
-    `does. j/k move over the tickets, i opens one, esc goes back. A approves the\n` +
-    `epic from there too.\n` +
+    `opens its plan; p opens the plan of any epic, from its heading or one of\n` +
+    `its tickets on the Board. A plan reads top-down: what tripped your rules or\n` +
+    `the repo's detectors (DECISIONS), the packages and files it names with the\n` +
+    `ones two tickets share (TOUCHES), its progress, then the tickets, one line\n` +
+    `each. j moves from the top to each of those, then over the tickets, the\n` +
+    `selected one open; k goes back up. i opens a ticket, esc goes back. A\n` +
+    `approves a proposed epic from there too.\n` +
     `\n` +
     `A (capital) approves the proposed epic or ticket selected under Waiting on\n` +
     `you, after asking: y approves, any other key cancels. Only in local mode\n` +
@@ -597,6 +600,8 @@ export function boardHint(ui: PaneUi, width = Infinity): string {
     : [
         "↑↓ move",
         !row ? "" : row.kind === "ticket" ? "i open" : row.epic.state === "proposed" ? "i plan" : row.folded ? "i unfold" : "i fold",
+        // p: the plan of the epic in any state, from its heading or one of its tickets.
+        row && (row.kind === "epic" ? row.epic.state !== "proposed" : !!row.ticket.epicId) ? "p plan" : "",
         reject,
         moves,
         filtered ? "/ edit filter" : "/ filter",
@@ -605,7 +610,12 @@ export function boardHint(ui: PaneUi, width = Infinity): string {
         "q quit",
       ].filter(Boolean);
   let hint = parts.join(" · ");
-  for (const drop of ["q quit", "tab section", "N add"]) if (visibleWidth(hint) > width) hint = parts.filter((p) => p !== drop && (drop !== "tab section" || p !== "q quit")).join(" · ");
+  const dropped: string[] = [];
+  for (const drop of ["q quit", "tab section", "N add", "p plan"]) {
+    if (visibleWidth(hint) <= width) break;
+    dropped.push(drop);
+    hint = parts.filter((p) => !dropped.includes(p)).join(" · ");
+  }
   return hint;
 }
 
@@ -991,6 +1001,7 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
                 plan: {
                   epicId: plan.epicId,
                   selected: plan.selected,
+                  ...(plan.at ? { at: plan.at } : {}),
                   ...(data?.read ? { read: data.read } : {}),
                   ...(data?.decisions ? { decisions: data.decisions } : {}),
                   ...(data?.approved ? { approved: data.approved } : {}),
