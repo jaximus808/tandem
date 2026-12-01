@@ -603,7 +603,7 @@ test("i on a ticket opens it in full in place of the list, wrapped, with its che
   assert.match(view, /│ CHECK\n {2}│ {3}pnpm exec tsx --test test\/pane-render\.test\.ts/);
   assert.equal(view.match(/pnpm exec tsx/g)?.length, 1, "the check is shown once");
   assert.match(view, /│ PROGRESS {2}2 entries, newest first\n {2}│ {3}2m ago · board-view-worker\n {2}│ {5}writing the ticket view/);
-  assert.match(lines.at(-1) ?? "", /j\/k scroll · esc back to the list/);
+  assert.match(lines.at(-1) ?? "", /j\/k scroll · M move · esc back to the list/);
 
   const back = reduceKey(ui, { name: "escape" }).ui;
   assert.deepEqual([back.boardOpen, back.boardKey, back.selected], [undefined, "ticket:t-32", atRow], "back on the same row");

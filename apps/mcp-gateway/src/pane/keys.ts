@@ -72,11 +72,22 @@
  * board again. Every other key does nothing there: no answer,
  * approve or reject key can act on what is not on screen. After a switch the
  * screen calls `switchedUi`, which drops everything tied to the old board.
+ *
+ * Moving a ticket is `M` (capital) on a ticket: its row on the Board (or the
+ * ticket open there in full, or a plan's ticket open in full), a row of
+ * Working, or a Fleet card that holds one. It lists the moves the server
+ * allows from the ticket's state, numbered (`move` mode); a ticket with none
+ * (proposed) says why, and any key closes that. A number picks a move and
+ * opens the prompt for an optional note (purpose `note`); Enter, even with no
+ * note, then asks, stating what the move does and, for an executing ticket,
+ * who holds it and for how long: `y` sends the `move` intent, which the screen
+ * carries out through pane/move.ts; any other key cancels.
  */
 import type { Answer } from "../decisions-cli.js";
 import { answerSentence, verdictOfWords } from "./answer.js";
 import type { ApproveTarget } from "./approve.js";
 import { fleetPicks, type FleetPick } from "./fleet.js";
+import { MOVE_NOTE_MAX, ticketMovesFor, type MoveOption, type MoveTarget } from "./move.js";
 import { REJECT_REASON_MAX, type RejectTarget } from "./reject.js";
 import {
   approvalRows,
@@ -109,22 +120,31 @@ import type { PaneBoardList, PaneState, PaneTicketRow } from "./state.js";
  * whether to reject it with the reason just typed (`reject`), or asking
  * whether to retire or bring back the selected rule (`rule`).
  */
-export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "reject" | "rule";
+export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "reject" | "rule" | "move";
 
 /**
  * What a submitted prompt becomes. A new use of the prompt is a new kind here and a case in `submitPrompt`.
  * `say`: the owner's answer in his own words, for the questions in `ids`.
  * `filter`: the text the focused section ("Your rules" or "Board") is filtered by; it filters as it is typed.
  * `reason`: why the owner rejects `target`; Enter asks before anything is sent.
+ * `note`: the optional note for `move` on `target`; Enter, even empty, asks before anything is sent.
  */
-export type PromptPurpose = { kind: "use"; ids: string[] } | { kind: "say"; ids: string[] } | { kind: "filter" } | { kind: "reason"; target: RejectTarget };
+export type PromptPurpose =
+  | { kind: "use"; ids: string[] }
+  | { kind: "say"; ids: string[] }
+  | { kind: "filter" }
+  | { kind: "reason"; target: RejectTarget }
+  | { kind: "note"; target: MoveTarget; move: MoveOption };
 
 /** A one-line text prompt: printable keys type, backspace deletes, enter submits, escape cancels. */
 export type PanePrompt = { label: string; text: string; purpose: PromptPurpose };
 
-/** The longest text the prompt takes; a reason to reject may be longer (REJECT_REASON_MAX). */
+/** The longest text the prompt takes; a reason to reject or a move's note may be longer. */
 export const PROMPT_MAX = 200;
-const promptMax = (p: PromptPurpose) => (p.kind === "reason" ? REJECT_REASON_MAX : PROMPT_MAX);
+const promptMax = (p: PromptPurpose) => (p.kind === "reason" ? REJECT_REASON_MAX : p.kind === "note" ? MOVE_NOTE_MAX : PROMPT_MAX);
+
+/** What `move` mode is asking: which move (none chosen yet: the list), then, once chosen and noted, whether to send it. */
+export type PaneMoving = { target: MoveTarget; moves: readonly MoveOption[]; chosen?: MoveOption; note?: string };
 
 /** Rows the selection can move over, per section. */
 export type PaneRows = Record<PaneSection, number>;
@@ -175,6 +195,10 @@ export type PaneUi = {
   ruleFilter?: string;
   /** What `rule` mode asks to do. */
   ruleChange?: RuleTarget;
+  /** What `move` mode lists or asks about. */
+  moving?: PaneMoving;
+  /** The Working rows' ticket ids, in the order Working lists them (without the Fleet), from the newest state (`withState`). */
+  working: string[];
   /** The Board's epics and tickets, from the newest state (`withState`). */
   board: BoardModel;
   /** The Board's selected row, by `boardRowKey`; while Board has the focus, `selected` is its index. */
@@ -210,6 +234,8 @@ export type PaneIntent =
   | { type: "reject"; target: RejectTarget; reason: string }
   /** Retire this rule, or bring it back (the owner pressed x, then y). */
   | { type: "rule"; target: RuleTarget }
+  /** Make this move on this ticket, with this note (the owner pressed M, a number, Enter, then y). */
+  | { type: "move"; target: MoveTarget; move: MoveOption; note: string }
   /** Read this ticket in full: it was just opened on the Board, or from a plan. */
   | { type: "ticket"; id: string }
   /** Read this epic and its tickets whole: its plan was just opened. */
@@ -242,6 +268,7 @@ export function initialUi(opts: { answerBlocked?: string } = {}): PaneUi {
     boardFolds: {},
     boardScroll: 0,
     fleet: [],
+    working: [],
     ...(opts.answerBlocked ? { answerBlocked: opts.answerBlocked } : {}),
   };
 }
@@ -455,7 +482,14 @@ function keepRule(ui: PaneUi, next: PaneUi): PaneUi {
  */
 export function withState(ui: PaneUi, state: PaneState): PaneUi {
   const cards = questionCards(state.waitingOnYou.questions).map((c) => ({ taskId: c.taskId, ids: c.questions.map((q) => q.id) }));
-  const next = keepRule(ui, { ...withCards(ui, cards), approvals: approvalRows(state), ruleRows: ruleList(state.rules), board: boardModel(state), fleet: state.fleet ? fleetPicks(state) : [] });
+  const next = keepRule(ui, {
+    ...withCards(ui, cards),
+    approvals: approvalRows(state),
+    ruleRows: ruleList(state.rules),
+    board: boardModel(state),
+    fleet: state.fleet ? fleetPicks(state) : [],
+    working: state.working.map((w) => w.taskId),
+  });
   return syncFleet(syncBoard(withRows(next, rowsOf(state)), ui.section === "board" ? ui.selected : undefined));
 }
 
@@ -698,6 +732,68 @@ const confirmReject: Binding = (ui) =>
 /** Any other key in `reject` mode: nothing is rejected. */
 const cancelReject: Binding = (ui) => ({ ui: endReject(ui) });
 
+// ── moving a ticket ──
+
+/** The ticket `id` as the Board has it, wherever it is filed. */
+const boardTicket = (ui: PaneUi, id: string | undefined): PaneTicketRow | undefined =>
+  id ? [...ui.board.epics.flatMap((e) => e.tickets), ...ui.board.loose].find((t) => t.id === id) : undefined;
+
+/**
+ * What `M` would move: in an open plan, its ticket open in full; on the Board,
+ * the open ticket or the selected ticket row (not an epic heading); in Working,
+ * the selected row, or the ticket the selected Fleet card holds. As the last
+ * board read has it, with its holder while executing. None when answering is
+ * off here, and none in any other section.
+ */
+export function moveTarget(ui: PaneUi): MoveTarget | undefined {
+  if (ui.answerBlocked || ui.boards) return undefined;
+  let id: string | undefined;
+  if (planOpen(ui) || ui.section === "board") {
+    const t = planOpen(ui) ? planTarget(ui) : boardTarget(ui);
+    id = t?.kind === "ticket" ? t.id : undefined;
+  } else if (ui.section === "working") {
+    id = ui.fleet.length ? ui.fleet[ui.selected]?.taskId : ui.working[ui.selected];
+  }
+  const t = boardTicket(ui, id);
+  if (!t) return undefined;
+  return {
+    kind: "ticket",
+    id: t.id,
+    ref: oneLine(t.ticketId ?? "") || t.id.slice(0, 8),
+    title: oneLine(t.title),
+    state: t.state,
+    ...(t.state === "executing" && t.holder ? { holder: oneLine(t.holder) } : {}),
+    ...(t.state === "executing" && typeof t.minutesHeld === "number" ? { minutesHeld: t.minutesHeld } : {}),
+    ...(t.state === "executing" && t.stalled ? { stalled: true } : {}),
+  };
+}
+
+/** `M`: list the moves the server allows from the ticket's state (or say why there are none). Nothing where there is no ticket. */
+const askMove: Binding = (ui) => {
+  const target = moveTarget(ui);
+  return target ? { ui: { ...ui, mode: "move", moving: { target, moves: ticketMovesFor(target.state) } } } : { ui };
+};
+
+const endMove = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", moving: undefined });
+
+/** A number in `move` mode, while the list shows: that move, then the prompt for its note. Any other number cancels. */
+const pickMove = (n: number): Binding => (ui) => {
+  const m = ui.moving;
+  const move = m && !m.chosen ? m.moves[n - 1] : undefined;
+  if (!m || !move) return { ui: endMove(ui) };
+  return { ui: openPrompt(endMove(ui), move.notePrompt, { kind: "note", target: m.target, move }) };
+};
+
+/** `y` in `move` mode, once a move is chosen and its note given: the move intent. On the list it cancels. */
+const confirmMove: Binding = (ui) => {
+  const m = ui.moving;
+  if (!m?.chosen) return { ui: endMove(ui) };
+  return { ui: endMove(ui), intent: { type: "move", target: m.target, move: m.chosen, note: m.note ?? "" } };
+};
+
+/** Any other key in `move` mode: nothing is moved. */
+const cancelMove: Binding = (ui) => ({ ui: endMove(ui) });
+
 // ── your rules ──
 
 /** `x` in "Your rules": ask whether to retire the selected active rule, or bring back the selected retired one. */
@@ -858,7 +954,11 @@ export const BOARD_LIST_KEYS: Record<string, Binding> = {
 export function switchedUi(ui: PaneUi): PaneUi {
   const p = ui.prompt?.purpose.kind;
   // Asking about the old board, or typing for it (a reason, the Board's filter, the board list's filter).
-  const asking = ui.mode === "approve" || ui.mode === "reject" || (ui.mode === "prompt" && (p === "reason" || (p === "filter" && (ui.section === "board" || !!ui.boards))));
+  const asking =
+    ui.mode === "approve" ||
+    ui.mode === "reject" ||
+    ui.mode === "move" ||
+    (ui.mode === "prompt" && (p === "reason" || p === "note" || (p === "filter" && (ui.section === "board" || !!ui.boards))));
   // The rows of Waiting on you below the card, the Board and Working are the old board's: back to the top there.
   const local = ui.section === "rules" || ui.section === "recent";
   return {
@@ -867,7 +967,9 @@ export function switchedUi(ui: PaneUi): PaneUi {
     boards: undefined,
     approving: undefined,
     rejecting: undefined,
+    moving: undefined,
     approvals: [],
+    working: [],
     board: EMPTY_BOARD,
     boardKey: undefined,
     boardFilter: undefined,
@@ -908,6 +1010,11 @@ function submitPrompt(ui: PaneUi): KeyResult {
   if (p?.purpose.kind === "filter" && ui.boards) return { ui: syncBoardList({ ...toBrowse(ui), boards: { ...ui.boards, filter: text || undefined } }) };
   if (p?.purpose.kind === "filter" && ui.section === "board") return { ui: syncBoard({ ...toBrowse(ui), boardFilter: text || undefined }) };
   if (p?.purpose.kind === "filter") return { ui: { ...toBrowse(ui), ruleFilter: text || undefined } };
+  // A move's note is optional: Enter with none goes on. Nothing is sent yet: the footer states what the move does and waits for y.
+  if (p?.purpose.kind === "note") {
+    const { target, move } = p.purpose;
+    return { ui: { ...toBrowse(ui), mode: "move", moving: { target, moves: ticketMovesFor(target.state), chosen: move, note: text } } };
+  }
   if (!p || !text) return { ui };
   switch (p.purpose.kind) {
     case "use":
@@ -991,6 +1098,7 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     A: askApprove,
     X: askReject,
     x: askRuleChange,
+    M: askMove,
     "/": openFilter,
     b: openBoards,
     ...NUMBER_KEYS,
@@ -1015,6 +1123,10 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
   rule: {
     y: confirmRuleChange,
   },
+  move: {
+    y: confirmMove,
+    ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [String(n), pickMove(n)])),
+  },
 };
 
 /** For the keys a mode's table does not name. A mode without one ignores them. */
@@ -1023,6 +1135,7 @@ const FALLBACK: Partial<Record<PaneMode, Binding>> = {
   approve: cancelApprove,
   reject: cancelReject,
   rule: cancelRuleChange,
+  move: cancelMove,
 };
 
 /** "A" for a shifted letter key: looked up before the lowercase name, so `A` and `a` can differ. */

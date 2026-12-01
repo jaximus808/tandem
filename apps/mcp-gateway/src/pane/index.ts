@@ -76,8 +76,10 @@ import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, type PaneMarks 
 import { applyAnswer, describeOutcome, describeUndo, undoAnswer, type AnswerOutcome } from "./answer.js";
 import { approveFromPane, approveQuestion, describeApproval } from "./approve.js";
 import { describeRejection, reasonPromptLine, rejectConsequence, rejectFromPane, rejectQuestion } from "./reject.js";
+import { describeMove, holderSentence, moveConsequence, moveFromPane, movePickLine, moveQuestion, noMoveSentence, notePromptLine, ticketMovesFor } from "./move.js";
 import {
   approveTarget,
+  moveTarget,
   boardFilterOf,
   boardListViewOf,
   boardViewOf,
@@ -300,6 +302,14 @@ export function paneHelp(): string {
     `an epic leaves its tickets as they are. The pane cannot undo it. The same\n` +
     `local-mode and terminal checks as A.\n` +
     `\n` +
+    `M (capital) moves the selected ticket (on the Board, in Working or the\n` +
+    `Fleet, or open in full): it lists the moves the server allows from its\n` +
+    `state (start; mark done, mark failed, release; re-queue; reopen;\n` +
+    `re-propose), numbered. A number picks one, then a note is asked for\n` +
+    `(optional: enter with none goes on), then the pane says what the move does\n` +
+    `and who holds the ticket: y moves it, any other key cancels. A proposed\n` +
+    `ticket has no move: approve or reject it. The same checks as A.\n` +
+    `\n` +
     `A new question, a landing or a check one of your rules refused, or a claim\n` +
     `gone stalled rings the bell and sends a desktop notification (OSC 9), and is\n` +
     `marked new until you have seen it. --quiet turns the bell and notification\n` +
@@ -434,9 +444,21 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number, at?: n
   );
 }
 
+/** What an owner call on its way is, in words. */
+const OWNER_CALL_WORD = { approve: "an approval", reject: "a rejection", move: "a move" } as const;
+
 /** The browse hint. The answer keys are listed on the question card itself. On a narrow screen `q quit` goes first. */
 const KEY_HINT = "j/k move · tab section · i details · b boards · q quit";
-const keyHint = (width: number) => (visibleWidth(KEY_HINT) > width ? KEY_HINT.replace(" · q quit", "") : KEY_HINT);
+/** The browse hint; with `M move` after `i details` when the selected row is a ticket the server allows a move on. */
+const keyHint = (width: number, ui?: PaneUi) => {
+  const hint = ui && movable(ui) ? KEY_HINT.replace("i details", "i details · M move") : KEY_HINT;
+  return visibleWidth(hint) > width ? hint.replace(" · q quit", "") : hint;
+};
+/** `M` has a move to offer here: a ticket is selected and its state has one. */
+const movable = (ui: PaneUi) => {
+  const t = moveTarget(ui);
+  return !!t && ticketMovesFor(t.state).length > 0;
+};
 /** The browse hint in Your rules: what `x` does is in the rule's last block. */
 const RULES_HINT = "j/k move · / filter · x retire/restore · tab section · q quit";
 const RULES_FILTERED_HINT = "j/k move · / edit filter · esc all rules · x retire/restore";
@@ -451,12 +473,14 @@ export function boardHint(ui: PaneUi, width = Infinity): string {
   const row = selectedBoardRow(ui);
   const filtered = !!ui.boardFilter;
   const reject = rejectTarget(ui) ? "X reject" : "";
+  const moves = movable(ui) ? "M move" : "";
   const parts = ui.boardOpen
-    ? ["j/k scroll", ...(reject ? [reject] : []), "esc back to the list", "tab section", "q quit"]
+    ? ["j/k scroll", ...(reject ? [reject] : []), ...(moves ? [moves] : []), "esc back to the list", "tab section", "q quit"]
     : [
         "j/k move",
         !row ? "" : row.kind === "ticket" ? "i open" : row.epic.state === "proposed" ? "i plan" : row.folded ? "i unfold" : "i fold",
         reject,
+        moves,
         filtered ? "/ edit filter" : "/ filter",
         filtered ? "esc all tickets" : "tab section",
         "q quit",
@@ -475,7 +499,7 @@ export function planHint(ui: PaneUi, width = Infinity): string {
   const p = planOpen(ui);
   const reject = rejectTarget(ui) ? ["X reject"] : [];
   const parts = p?.open
-    ? ["j/k scroll", ...reject, "esc back to the plan", "q quit"]
+    ? ["j/k scroll", ...reject, ...(movable(ui) ? ["M move"] : []), "esc back to the plan", "q quit"]
     : ["j/k move", "i open", ...(approveTarget(ui) ? ["A approve"] : []), ...reject, "esc back", "q quit"];
   let hint = parts.join(" · ");
   if (visibleWidth(hint) > width) hint = parts.filter((x) => x !== "q quit").join(" · ");
@@ -490,7 +514,7 @@ function promptLine(ui: PaneUi, width: number): string {
   const p = ui.prompt;
   if (!p) return "";
   const head = `${p.label}: `;
-  const tail = p.purpose.kind === "filter" ? "█  enter keeps it · esc clears it" : p.purpose.kind === "reason" ? "█  enter, then y · esc cancels" : "█  enter answers · esc cancels";
+  const tail = p.purpose.kind === "filter" ? "█  enter keeps it · esc clears it" : p.purpose.kind === "reason" || p.purpose.kind === "note" ? "█  enter, then y · esc cancels" : "█  enter answers · esc cancels";
   const room = Math.max(1, width - head.length - tail.length);
   const text = oneLine(p.text);
   return fit(head + (text.length > room ? `…${text.slice(-(room - 1))}` : text) + tail, width);
@@ -527,6 +551,39 @@ function rejectLines(ui: PaneUi, width: number, bold: (s: string) => string): st
     ...cap(wrap(`Reason: "${oneLine(r.reason)}"`, width), 3),
     ...cap(wrap(oneLine(rejectConsequence(r.target)), width), 4),
     fit(`${bold("y rejects")}  · any other key cancels`, width),
+  ];
+}
+
+/**
+ * The move footer. On the list: what is being moved and its state, then each
+ * move the server allows, numbered, then the keys; with none, why. Once a move
+ * is chosen and its note given: the question, the note in quotes, what the
+ * move does (who holds the ticket and for how long, when it takes it from
+ * them), then `y`. Each part is capped and cut with an ellipsis; the last line
+ * is never cut.
+ */
+function moveLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
+  const m = ui.moving;
+  const cap = (lines: string[], n: number) => (lines.length > n ? [...lines.slice(0, n - 1), fit(`${lines[n - 1]} …`, width)] : lines);
+  if (!m) return [fit("any key closes", width)];
+  if (!m.moves.length) return [...cap(wrap(oneLine(noMoveSentence(m.target)), width), 3), fit("any key closes", width)];
+  if (!m.chosen) {
+    const list = m.moves.map((x, i) => `${bold(String(i + 1))} ${x.label}`).join(" · ");
+    return [
+      ...cap(wrap(oneLine(movePickLine(m.target)), width), 2),
+      ...cap(wrap(list, width), 2),
+      fit(`${bold(m.moves.length === 1 ? "1 picks it" : `1-${m.moves.length} pick one`)}  · any other key cancels`, width),
+    ];
+  }
+  return [
+    ...cap(wrap(oneLine(moveQuestion(m.target, m.chosen)), width), 2),
+    ...(m.note ? cap(wrap(`Note: "${oneLine(m.note)}"`, width), 3) : []),
+    ...cap(wrap(oneLine(moveConsequence(m.target, m.chosen)), width), 3),
+    // Who it is taken from: in bold while the claim is live, since an agent may be working on it now.
+    ...(holderSentence(m.target) && m.chosen.label !== "start"
+      ? cap(wrap(oneLine(holderSentence(m.target)), width), 3).map((l) => (m.target.stalled ? l : bold(l)))
+      : []),
+    fit(`${bold(`y ${m.chosen.label === "start" ? "starts it" : "moves it"}`)}  · any other key cancels`, width),
   ];
 }
 
@@ -597,7 +654,11 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
   let footer: string[];
   if (ui.mode === "prompt") {
     const purpose = ui.prompt?.purpose;
-    const above = purpose?.kind === "say" ? [fit(dim(WORDS_HINT), width)] : purpose?.kind === "reason" ? wrap(oneLine(reasonPromptLine(purpose.target)), width).slice(0, 3) : [];
+    const above = purpose?.kind === "say" ? [fit(dim(WORDS_HINT), width)] : purpose?.kind === "reason"
+          ? wrap(oneLine(reasonPromptLine(purpose.target)), width).slice(0, 3)
+          : purpose?.kind === "note"
+            ? wrap(oneLine(notePromptLine(purpose.target, purpose.move)), width).slice(0, 3)
+            : [];
     footer = [...above, promptLine(ui, width)];
   } else if (ui.mode === "confirm") {
     footer = confirmLines(ui, width, bold);
@@ -607,11 +668,13 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     footer = rejectLines(ui, width, bold);
   } else if (ui.mode === "rule") {
     footer = ruleChangeLines(ui, width, bold);
+  } else if (ui.mode === "move") {
+    footer = moveLines(ui, width, bold);
   } else if (ui.boards) {
     const hint = boardListHint(ui.boards, width);
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(hint, width, color) : fit(dim(hint), width)];
   } else {
-    const hint = planOpen(ui) ? planHint(ui, width) : ui.section === "board" ? boardHint(ui, width) : ui.section !== "rules" ? keyHint(width) : ui.ruleFilter ? RULES_FILTERED_HINT : RULES_HINT;
+    const hint = planOpen(ui) ? planHint(ui, width) : ui.section === "board" ? boardHint(ui, width) : ui.section !== "rules" ? keyHint(width, ui) : ui.ruleFilter ? RULES_FILTERED_HINT : RULES_HINT;
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(hint, width, color) : fit(dim(hint), width)];
   }
   // The footer never takes more than half the screen; its last line (the question it asks) is kept.
@@ -753,8 +816,8 @@ function runLive(opts: LiveOptions): Promise<number> {
   /** What is marked "new" on screen, until the owner has seen it. */
   let marks: PaneMarks = NO_MARKS;
   let ended = false;
-  /** An approval or a rejection is on its way: a second one waits for it. */
-  let ownerCall: "approve" | "reject" | undefined;
+  /** An approval, a rejection or a move is on its way: a second one waits for it. */
+  let ownerCall: "approve" | "reject" | "move" | undefined;
   /** The ticket open on the Board and what its last read returned (absent: the first read is on its way). */
   let opened: { id: string; read?: PaneTicket | PaneTicketError } | undefined;
   /** The debounced re-read of the open ticket after a board change. */
@@ -992,7 +1055,7 @@ function runLive(opts: LiveOptions): Promise<number> {
     const switchTo = (code: string, label: string | undefined, fromFolder = false) => {
       const name = label || code;
       if (ownerCall || switching) {
-        notice = ownerCall ? `Not switched: ${ownerCall === "approve" ? "an approval" : "a rejection"} is on its way. Switch once it has landed.` : "A switch is already on its way.";
+        notice = ownerCall ? `Not switched: ${OWNER_CALL_WORD[ownerCall]} is on its way. Switch once it has landed.` : "A switch is already on its way.";
         return;
       }
       switching = true;
@@ -1025,7 +1088,7 @@ function runLive(opts: LiveOptions): Promise<number> {
       });
     };
 
-    const busyNotice = (what: "approve" | "reject") => (what === "approve" ? "An approval is already on its way." : "A rejection is already on its way.");
+    const busyNotice = (what: "approve" | "reject" | "move") => `${OWNER_CALL_WORD[what].replace(/^a/, "A")} is already on its way.`;
 
     /** What the screen does for an intent from the reducer. */
     const handleIntent = (intent: PaneIntent) => {
@@ -1137,6 +1200,33 @@ function runLive(opts: LiveOptions): Promise<number> {
             })
             .catch(() => {
               notice = "Not rejected: reject it on the web page.";
+            })
+            .finally(() => {
+              ownerCall = undefined;
+              draw();
+              feed.reloadBoard();
+            });
+          return;
+        }
+        case "move": {
+          const code = state?.canvas?.code || state?.code;
+          if (switching) {
+            notice = "Not moved: the pane is switching boards.";
+            return;
+          }
+          if (ownerCall || !code) {
+            notice = ownerCall ? busyNotice(ownerCall) : "Not moved: no canvas is open here.";
+            return;
+          }
+          ownerCall = "move";
+          notice = "Moving…";
+          // The pane stays where it is. The server's own fact over the socket marks the row, as for any move on the board.
+          void moveFromPane(intent.target, intent.move, intent.note, ownerOptions(code))
+            .then((out) => {
+              notice = describeMove(out);
+            })
+            .catch(() => {
+              notice = "Not moved: move it on the web page.";
             })
             .finally(() => {
               ownerCall = undefined;

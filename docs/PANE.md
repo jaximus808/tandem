@@ -8,7 +8,8 @@ agent, because it reads Tandem, not the agent.
 It is a viewer. It never starts the Tandem server: start that with
 `tandem-mcp up`. The only things it writes are your answers to decision
 questions (as rules), the undo of the last one, a rule you retire or bring back
-from Your rules, and, in local mode, an approval or a rejection you confirm.
+from Your rules, and, in local mode, an approval, a rejection or a move of a
+ticket you confirm.
 Listing and filtering your rules writes nothing, and so does the Board: reading
 tickets, opening one in full and filtering them change nothing on the server.
 Switching to another board (`b`, below) writes nothing either, on the server or
@@ -259,6 +260,7 @@ Browse:
 | `A` (capital) | Approve the selected epic or ticket under Waiting on you, or the epic of the open plan, after asking (approve mode). Lowercase `a` does nothing. |
 | `X` (capital) | Reject a proposed epic or ticket, with your reason: the selected row under Waiting on you, the selected epic heading or ticket row on the Board (or the ticket open there in full), and in a plan its epic, or the plan's ticket open in full. It opens the prompt for the reason (prompt mode), then asks (reject mode). On anything not proposed it does nothing. In Your rules it does what `x` does. |
 | `x` | In Your rules: retire the selected rule, or bring back the selected retired one, after asking (rule mode). Elsewhere it does nothing. |
+| `M` (capital) | Move a ticket: the selected ticket row on the Board (or the ticket open there in full, or a plan's ticket open in full), the selected Working row, or the ticket the selected Fleet card holds. It lists the moves the server allows from its state (move mode, below). On an epic heading, under Waiting on you, in Recent and in Your rules it does nothing. Lowercase `m` does nothing. |
 | `/` | In Your rules or on the Board: filter the list (prompt mode). On the Board an open ticket closes first. Elsewhere it does nothing. |
 | `b` | List the boards on this server, over the whole screen, from any section (Switching boards, below). |
 | `i` | Show the selected row (or the card) in full. Again to hide it. In Your rules, the selected rule is already in full under the list; `i` gives it its roomiest layout, the list shrinking to a few rows around it. On the Board: on a ticket, open it in full in place of the list; on a proposed epic's heading, open its plan; on any other epic heading, fold or unfold it; with a ticket open, back to the list. Under Waiting on you, on a proposed epic's row: open its plan. In a plan: open the selected ticket in full; again, back to the plan. In the Fleet: open the ticket the selected card holds, in full on the Board (Esc there goes back to the Board's list); on a card that holds nothing, nothing. |
@@ -271,13 +273,13 @@ section they do nothing, nor while a plan is open in Waiting on you (it takes
 the card's place), and a card drawn elsewhere shows no key letters and says to
 tab here to answer it; `u` works in every section.
 
-Prompt (typing an answer, the filter for Your rules or the Board, or the reason to reject):
+Prompt (typing an answer, the filter for Your rules or the Board, the reason to reject, or a move's note):
 
 | Key | What it does |
 |---|---|
-| Any printable key | Types it. 200 characters at most, 500 for a reason. The filter narrows the list as you type. |
+| Any printable key | Types it. 200 characters at most, 500 for a reason or a note. The filter narrows the list as you type. |
 | Backspace | Deletes the last character. |
-| Enter | Submits. Empty text submits nothing, and the prompt stays open. For the filter: keeps it (an empty one is no filter). For a reason: asks before anything is sent (reject mode). |
+| Enter | Submits. Empty text submits nothing, and the prompt stays open. For the filter: keeps it (an empty one is no filter). For a reason: asks before anything is sent (reject mode). For a note, which is optional, even empty: asks before anything is sent (move mode). |
 | Esc | Cancels. Nothing is written. For the filter: clears it. |
 
 Confirm (the typed answer did not say allow or refuse):
@@ -302,6 +304,14 @@ Reject (after `X`, a reason and Enter):
 |---|---|
 | `y` | Rejects, with the reason. |
 | Any other key | Cancels. Nothing is rejected. |
+
+Move (after `M`):
+
+| Key | What it does |
+|---|---|
+| `1` to `9` | On the list: pick that move, then the prompt for its note. |
+| `y` | Once a move is picked and its note given: moves the ticket. On the list it cancels. |
+| Any other key | Cancels. Nothing is moved. |
 
 Rule (after `x` in Your rules):
 
@@ -492,10 +502,10 @@ where it was; a read again that fails keeps the last good one on screen.
 | Last line | Who proposed it and who approved it. |
 
 `j` and `k` scroll a view taller than the screen (`↑ N more lines`, `↓ N more
-lines`). Esc, or `i` again, goes back to the list on the same row. A ticket in
-full only reads: approve its epic from the epic's plan, a loose ticket from
-Waiting on you (`A`), or either on the web page. A proposed ticket open in full
-can be rejected with `X` (below).
+lines`). Esc, or `i` again, goes back to the list on the same row. Approve its
+epic from the epic's plan, a loose ticket from Waiting on you (`A`), or either
+on the web page. A proposed ticket open in full can be rejected with `X`, and
+any other ticket moved with `M` (below).
 
 ## A plan
 
@@ -1052,6 +1062,69 @@ was rejected and repeats your reason, or gives the server's refusal in its own
 words. Only proposed work is offered: there is no bulk reject, no reject of
 approved or claimed work, and no way back from the pane.
 
+## Moving a ticket from the pane
+
+`M` on a ticket (its row on the Board, the ticket open there in full or from a
+plan, a Working row, or a Fleet card that holds it) lists the moves the server
+allows from the state the ticket is in, numbered, in the server's order:
+
+| State | Moves |
+|---|---|
+| approved | start |
+| executing | mark done, mark failed, release |
+| failed | re-queue |
+| done | reopen |
+| rejected | re-propose |
+| proposed | none: a proposed ticket leaves only by approval (`A`) or rejection (`X`), and `M` says so |
+
+```text
+Move TDM-14 "Refunds from the admin page", now executing:
+1 mark done · 2 mark failed · 3 release
+1-3 pick one  · any other key cancels
+```
+
+A number picks one and opens the prompt for a note. The note is optional:
+Enter with none goes on. On mark done it becomes the ticket's result, on mark
+failed the reason it failed; on the others it is kept on the ticket's history
+only. The footer then says what the move does and, for an executing ticket,
+who holds it, for how long, and whether its claim is still live:
+
+```text
+Release TDM-13 "Receipts by email after payment"?
+The claim is cleared and it goes back to the ready queue (approved) for any
+agent to take.
+Still live: worker-receipts has held it for 12m and reported within its lease.
+It may be working on it right now.
+y moves it  · any other key cancels
+```
+
+The still-live line is bold: the agent may be about to lose work it is doing.
+A stalled claim says `is stalled: no heartbeat within its lease.` instead.
+
+What each move does, from the server's code: start claims the ticket as
+`human`, the same atomic claim an agent makes (if an agent took it first, the
+footer names it); mark done and mark failed finish it the way an agent's
+completion does, ending the claim; release, re-queue and reopen put it back in
+the ready queue, clearing the claim, the error or the result; re-propose sends
+a rejected ticket back to proposed, or to approved when it was rejected after
+its approval (the server puts it back where it was).
+
+`y` moves it; any other key cancels and nothing is sent. It takes the same
+steps as rejecting, in this order: the terminal check; a fresh `/api/config`
+that must say `local: true`; the canvas token; one read of `GET
+/api/canvas/actions/<id>`, which refuses unless the ticket is still in the
+state you saw and, while executing, still held by the same holder; the board
+page for the owner cookie; then `POST /api/canvas/actions/<id>/move` with
+`{"to": "...", "note": "..."}` (no `note` when there is none), the canvas
+token and the cookie, without the agent marker. A step that refuses makes no
+later request.
+
+The pane stays where it was, and the board is read again. The footer names what
+was moved (`Released TDM-14 "Refunds from the admin page": back in the ready
+queue.`) and repeats your note, or gives the server's refusal in its own words.
+The server's own fact over the websocket marks the row on the Board, as for a
+move made anywhere else.
+
 ## Alerts
 
 Each new state is compared with the one before. Six things ring:
@@ -1161,7 +1234,7 @@ reads the board (a few local HTTP calls).
 ## Limits
 
 - **The terminal check is an honesty rail, not a guarantee.** Answering, undo,
-  retiring or bringing back a rule, approving and rejecting work only when stdin is a terminal and the process is not
+  retiring or bringing back a rule, approving, rejecting and moving a ticket work only when stdin is a terminal and the process is not
   inside a Claude Code session (`CLAUDECODE` or `CLAUDE_CODE_CHILD_SESSION`
   set). A process running as you can open its own terminal pane, type into one
   (`tmux send-keys`), or edit the rules file directly.
@@ -1202,7 +1275,7 @@ reads the board (a few local HTTP calls).
   page.
 - **Tested by script only.** As of this writing the live screen, the keys, the
   bell, the notification, both `--open` paths (tmux and Ghostty), the
-  session-start hook in Claude Code and Codex, approving and rejecting against a real
+  session-start hook in Claude Code and Codex, approving, rejecting and moving against a real
   server, the Board and its ticket view against a real board, the plan view
   against a real board, the board list and switching against a real server, the Fleet against a real fleet, and the live updates (the folder watch and the websocket against a
   real server) have been tested only by scripts and unit tests with fakes.
