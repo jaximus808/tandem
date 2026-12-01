@@ -1,5 +1,9 @@
 /**
- * Ticket worktrees and landing. OFF unless TANDEM_VCS=1.
+ * Ticket worktrees and landing. ON unless TANDEM_VCS=0 (or false, off, no).
+ *
+ * Only where there is something to branch from: outside a git repo, in a bare
+ * repo, or in a repo with no commits, claim and complete answer exactly as
+ * with the flag off (`workRepo`).
  *
  * A claimed ticket gets its own git worktree and private branch. Completing the
  * ticket squashes that branch into ONE commit on top of the epic's integration
@@ -43,8 +47,9 @@ import { pairStatecharts, parseStatecharts, type Statechart, type StatechartTran
 
 type Env = Record<string, string | undefined>;
 
+/** On unless TANDEM_VCS is 0, false, off or no. Unset, empty or anything else is on. */
 export function vcsEnabled(env: Env = process.env): boolean {
-  return ["1", "true", "on", "yes"].includes((env.TANDEM_VCS ?? "").trim().toLowerCase());
+  return !["0", "false", "off", "no"].includes((env.TANDEM_VCS ?? "").trim().toLowerCase());
 }
 
 // ── process helpers ─────────────────────────────────────────────────────────
@@ -123,6 +128,21 @@ export async function findRepo(cwd: string): Promise<Repo | null> {
   const first = listed.stdout.split("\n").find((l) => l.startsWith("worktree "));
   if (!first) return null;
   return { cwd, mainRoot: first.slice("worktree ".length).trim() };
+}
+
+/**
+ * The repo at `cwd` if a ticket worktree can be made from it: not a bare repo,
+ * and HEAD names a commit. Null otherwise, and then claim and complete behave
+ * as with the flag off.
+ */
+export async function workRepo(cwd: string): Promise<Repo | null> {
+  const repo = await findRepo(cwd);
+  if (!repo) return null;
+  const bare = await git(cwd, ["rev-parse", "--is-bare-repository"]);
+  if (bare.code !== 0 || bare.stdout.trim() !== "false") return null;
+  const head = await git(cwd, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+  if (head.code !== 0) return null;
+  return repo;
 }
 
 function worktreeRoot(repo: Repo, env: Env): string {
@@ -218,7 +238,7 @@ export async function prepareWorkspace(input: {
   workspace?: string;
   env?: Env;
 }): Promise<Workspace | null> {
-  const repo = await findRepo(input.cwd);
+  const repo = await workRepo(input.cwd);
   if (!repo) return null;
   const env = input.env ?? process.env;
   const key = ticketKey(input);
@@ -1086,17 +1106,20 @@ const readTask = (gateway: Gateway, id: string) =>
   gateway.get<TaskRead>(`/api/canvas/actions/${encodeURIComponent(id)}`);
 
 export const VCS_HANDOFF_STEP =
-  "Your task_claim answer carries a `workspace`: a git worktree made for this ticket alone. Do " +
-  "ALL of your work there, using that path, and commit as often as you like. Do not push, open a " +
-  "PR, or touch other checkouts. The ticket's own check is the whole bar: add no tests, gates or " +
-  "review rounds beyond what the ticket asks for.";
+  "If your task_claim answer carries a `workspace`, it is a git worktree made for this ticket " +
+  "alone: do ALL of your work there, using that path, and commit as often as you like. Do not " +
+  "push, open a PR, or touch other checkouts. The ticket's own check is the whole bar: add no " +
+  "tests, gates or review rounds beyond what the ticket asks for. If it carries none (no git repo " +
+  "with a commit where your gateway runs, or TANDEM_VCS=0 there), work in the current checkout " +
+  "as usual.";
 
 export const VCS_COMPLETE_STEP =
-  "task_complete with a result summary (what changed and why). Tandem squashes your worktree " +
-  "into ONE commit and lands it on the epic's branch; your result becomes the commit body. If it " +
-  "answers `completed: false` with a `landing`, do what `_landing` says and call it again.";
+  "task_complete with a result summary (what changed and why). With a `workspace`, Tandem " +
+  "squashes it into ONE commit and lands it on the epic's branch, and your result becomes the " +
+  "commit body; if it answers `completed: false` with a `landing`, do what `_landing` says and " +
+  "call it again. Without one, add `links` to any commit or PR.";
 
-/** task_claim's `workspace` argument, advertised only with TANDEM_VCS on. */
+/** task_claim's `workspace` argument, advertised unless TANDEM_VCS=0. */
 export const VCS_WORKSPACE_PROP = {
   type: "string",
   description:
@@ -1107,7 +1130,9 @@ export const VCS_WORKSPACE_PROP = {
 
 /**
  * After a won claim: open (or adopt) the ticket's worktree, and show the
- * owner's rules for this repo. Never fails the claim.
+ * owner's rules for this repo. Never fails the claim. Outside a repo a worktree
+ * can be made from (`workRepo`), it adds nothing: the claim answer is the
+ * flag-off one.
  */
 export async function vcsAfterClaim(
   gateway: Gateway,
@@ -1115,7 +1140,9 @@ export async function vcsAfterClaim(
   workspace?: string,
   env: Env = process.env
 ): Promise<Record<string, unknown>> {
-  return { ...(await workspaceAfterClaim(gateway, id, workspace, env)), ...(await claimDecisions(env)) };
+  const ws = await workspaceAfterClaim(gateway, id, workspace, env);
+  if (!ws) return {};
+  return { ...ws, ...(await claimDecisions(env)) };
 }
 
 const CLAIM_RULES_MAX = 20;
@@ -1165,7 +1192,9 @@ async function workspaceAfterClaim(
   id: string,
   workspace: string | undefined,
   env: Env
-): Promise<Record<string, unknown>> {
+): Promise<Record<string, unknown> | null> {
+  // Checked before the board read, so a claim outside a usable repo costs one git call and nothing else.
+  if (!(await workRepo(repoDir(env)))) return null;
   try {
     const got = await readTask(gateway, id);
     const chart = builtChartAsk(got.action?.payload?.body);
@@ -1178,7 +1207,7 @@ async function workspaceAfterClaim(
       ...(workspace ? { workspace } : {}),
       env,
     });
-    if (!ws) return chart;
+    if (!ws) return null;
     if (ws.adopted) {
       return {
         workspace: ws,
@@ -1289,6 +1318,8 @@ export async function vcsComplete(
 ): Promise<unknown> {
   const id = String(args.id ?? "");
   if ((args.status ?? "done") !== "done") return complete(args);
+  // No repo a worktree could have been made from: nothing can have been claimed into one.
+  if (!(await workRepo(repoDir()))) return complete(args);
 
   let landing: Landing;
   let ticket: { taskId: string; ticketId?: string };

@@ -390,7 +390,7 @@ as a short thing to compare with the plan, not as evidence.
 
 ### What the agent is asked
 
-With `TANDEM_VCS=1`, when a claimed ticket's body plans a chart, the
+Unless `TANDEM_VCS=0`, when a claimed ticket's body plans a chart, the
 `task_claim` answer carries `_statechart`, one sentence: the ticket plans a
 statechart named X, so end the result with a `Statechart:` block in the same
 format stating what was built (one block per chart, with the same names, when
@@ -405,7 +405,7 @@ not stated. A built chart with no partner is extra and is named.
 
 ### What the landing notes
 
-With `TANDEM_VCS=1`, the landing adds notes of kind `chart` where its other
+Unless `TANDEM_VCS=0`, the landing adds notes of kind `chart` where its other
 notes go: on the answer's `landing.notes`, in `_landing`, and under `Notes for
 the owner (these did not block):` in the result the board keeps. In order:
 
@@ -465,7 +465,7 @@ line. A plan with no chart shows nothing about charts.
 
 ## What the proposing agent is told
 
-With `TANDEM_VCS=1`, `task_propose` and `epic_propose` parse every body they
+Unless `TANDEM_VCS=0`, `task_propose` and `epic_propose` parse every body they
 are given, the epic's and each ticket's. Each problem comes back on the answer
 in `statechartWarnings`, one line each:
 
@@ -480,7 +480,7 @@ problem, the answer is exactly what it was without this.
 
 ### Against the app chart
 
-Also with `TANDEM_VCS=1`, each ticket in the call that carries a chart is
+Also unless `TANDEM_VCS=0`, each ticket in the call that carries a chart is
 composed on top of the app chart, together with the other tickets of the same
 call and the tickets already open on the board (proposed, approved,
 executing) that change the same machine: board tickets first, then the call,

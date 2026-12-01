@@ -3,6 +3,7 @@
  * throwaway git repos, no network, no server. Every test points
  * TANDEM_DECISIONS at a temp dir, so ~/.tandem is never read or written.
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";

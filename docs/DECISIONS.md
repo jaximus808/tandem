@@ -1,9 +1,13 @@
-# Decision gate (dev build)
+# Decision gate
 
-Off by default. It is part of the ticket landing in [VCS.md](VCS.md) and runs
-only with `TANDEM_VCS=1` on the gateway. With the flag off, nothing here reads
-a file or changes an answer, except `tandem-mcp check` and the hooks in
-"Without a board", which need no flag.
+On by default since `@jaximus/tandem-mcp` 3.3.0. It is part of the ticket
+landing in [VCS.md](VCS.md). Set `TANDEM_VCS=0` on the gateway to turn it off.
+With it off, nothing here reads a file or changes an answer, except
+`tandem-mcp check` and the hooks in "Without a board", which need no flag.
+
+With no rules file, the three built-in detectors still run. In a repo, a
+proposal that names a new dependency, datastore or secret env var is held for
+your approval, and a landing that adds one parks with a question.
 
 You write your decisions once, as rules. A script checks every ticket against
 them. A diff that breaks a `deny` rule cannot land. Something new that no rule
@@ -444,7 +448,7 @@ exit 0, and print the hook's JSON or nothing.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `TANDEM_VCS` | off | `1` turns the gate on, with the rest of [VCS.md](VCS.md). |
+| `TANDEM_VCS` | on | `0` (or `false`, `off`, `no`) turns the gate off, with the rest of [VCS.md](VCS.md). |
 | `TANDEM_DATA_DIR` | `~/.tandem` | Where `decisions.json` lives. |
 | `TANDEM_DECISIONS` | none | The rules file's path, overriding the above. Used by tests. |
 
@@ -454,7 +458,7 @@ The questions file `decision-questions.json` and the fire log
 ## Proposal-time matching
 
 At proposal there is only text, so the check reads what the text says it will
-bring in. It runs in the gateway with `TANDEM_VCS=1`, against the repo's main
+bring in. It runs in the gateway unless `TANDEM_VCS=0`, against the repo's main
 checkout at HEAD. A ticket is held back (`requiresApproval: true`) when any of
 these holds; everything else gets no flag.
 

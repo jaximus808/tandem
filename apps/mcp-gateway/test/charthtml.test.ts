@@ -2,6 +2,7 @@
  * CHARTHTML: the whole app chart as one self-contained HTML file. Pure render
  * against a made-up board; the writer and `chart --html` against a temp dir.
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

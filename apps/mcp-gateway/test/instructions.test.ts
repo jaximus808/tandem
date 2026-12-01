@@ -5,6 +5,7 @@
  * (InitializeResult.instructions), and that the `session` line is FRONT-loaded on
  * the longest tool descriptions so a length-capping client can't drop it.
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 

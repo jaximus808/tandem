@@ -6,6 +6,7 @@
  * an agent its content was saved when it was silently dropped. doc_write now
  * confirms the note exists (a notes-only state read) before honouring an update.
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 

@@ -4,6 +4,7 @@
  * machine at its own body lines, and collisions with the other tickets of the
  * call and the open tickets on the board. Warnings only. Against a fake board.
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -43,7 +44,7 @@ async function propose(opts: { vcs: boolean; tab?: string; board?: BoardTask[] }
   const keys = ["TANDEM_VCS", "TANDEM_DECISIONS", "TANDEM_DATA_DIR", "TANDEM_VCS_REPO"] as const;
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   if (opts.vcs) process.env.TANDEM_VCS = "1";
-  else delete process.env.TANDEM_VCS;
+  else process.env.TANDEM_VCS = "0";
   process.env.TANDEM_DECISIONS = path.join(dir, "no-rules.json");
   process.env.TANDEM_DATA_DIR = dir;
   process.env.TANDEM_VCS_REPO = dir;

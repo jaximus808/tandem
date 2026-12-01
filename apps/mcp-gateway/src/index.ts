@@ -94,10 +94,13 @@ function printHelp() {
       `                             exits 1 on a stored machine with an error.\n` +
       `                             --html [FILE] writes it, with the open tickets\n` +
       `                             drawn on it, as one HTML file (--open opens it).\n` +
-      `  tandem-mcp pane          The board and your open decision questions,\n` +
+      `  tandem-mcp pane            The board and your open decision questions,\n` +
       `                             live in this terminal. --once prints one\n` +
       `                             snapshot, --line one summary line.\n` +
       `                             (\`tandem-mcp pane --help\` for its options.)\n` +
+      `  tdm [FOLDER]               The short command. With no subcommand it\n` +
+      `                             opens the pane (for FOLDER when given);\n` +
+      `                             \`tdm <subcommand>\` is \`tandem-mcp <subcommand>\`.\n` +
       `  tandem-mcp --full-tools   Also advertise the full CRUD tool surface\n` +
       `                             (documents, notes, roadmap items, raw\n` +
       `                             actions, …) alongside\n` +
@@ -123,6 +126,8 @@ function printHelp() {
       `  ${CANVAS_CODE_ENV}       This project's canvas code (written by\n` +
       `                             \`init\`). Used as the default for canvas_connect.\n` +
       `  TANDEM_FULL_TOOLS          Set to 1 for the same effect as --full-tools.\n` +
+      `  TANDEM_VCS                 Ticket worktrees, landing and the decision\n` +
+      `                             gate. On by default; 0 turns them off.\n` +
       `  TANDEM_TOKEN               Personal access token for a SELF-HOSTED Tandem\n` +
       `                             running with sign-in (TANDEM_AUTH=google): lets\n` +
       `                             Claude act as you on private / shared canvases.\n` +

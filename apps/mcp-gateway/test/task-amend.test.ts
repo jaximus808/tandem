@@ -13,6 +13,7 @@
  * come back as DATA with a `_next`, never as thrown errors — a refusal an agent
  * meets as `POST … failed: 400 {json}` is one it retries.
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 

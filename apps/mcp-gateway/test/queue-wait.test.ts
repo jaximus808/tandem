@@ -24,6 +24,7 @@
  * builds, the deadline it sets, and the four answers it renders. Nothing here
  * proves a live wait against a running API; that is Jaxon's runtime QA.
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { test, mock, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 

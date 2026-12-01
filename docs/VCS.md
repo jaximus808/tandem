@@ -1,21 +1,40 @@
-# Ticket worktrees and landing (dev build)
+# Ticket worktrees and landing
 
-Off by default. With `TANDEM_VCS=1` set on the gateway, each claimed ticket gets
-its own git worktree, and completing a ticket lands it as one commit on a branch
-for its epic. An epic then reads as one commit per ticket, with no merge
-commits, ready to open as a PR.
+On by default since `@jaximus/tandem-mcp` 3.3.0. Set `TANDEM_VCS=0` on the
+gateway to turn it off. Each claimed ticket gets its own git worktree, and
+completing a ticket lands it as one commit on a branch for its epic. An epic
+then reads as one commit per ticket, with no merge commits, ready to open as a
+PR.
+
+It applies only where the gateway runs in a git repo that has at least one
+commit and is not bare. Anywhere else, `task_claim` and `task_complete` answer
+exactly as with `TANDEM_VCS=0`.
 
 Only the gateway changes. The server, the schema and the board are untouched,
-so this build works against the Tandem you already run. See
-[PSTACK.md](PSTACK.md) for why it has this shape.
+so it works against the Tandem you already run. See [PSTACK.md](PSTACK.md) for
+why it has this shape.
+
+## What changes when you upgrade
+
+- Your next `task_claim` in a repo makes a worktree in `<repo>-tandem/`, beside
+  the repo, on a branch `tandem-wip/<ticket>`. The claim answer carries its
+  path as `workspace`.
+- Your next `task_complete` squashes that worktree into one commit on
+  `tandem/<epic>` (or `tandem/loose`). It does not touch your checked-out
+  branch. Merge or push `tandem/<epic>` yourself when the epic is done.
+- Proposals that name a new dependency, datastore or secret env var are held
+  for your approval under every policy (see [DECISIONS.md](DECISIONS.md)).
+- `After:` lines hold tickets back in `queue_next` and `queue_wait`.
+- To keep the old behaviour, set `TANDEM_VCS=0` in the gateway's environment
+  (for Claude Code: `claude mcp add ... -e TANDEM_VCS=0 ...`).
 
 ## What happens
 
-| Call | With `TANDEM_VCS=1` |
+| Call | With the gate on (the default) |
 |---|---|
-| `queue_next` | The handoff tells the worker to use its worktree. The shared-checkout paragraph is dropped. A ticket whose `After:` line names a ticket that is not done is left out (see "Order"). |
+| `queue_next` | The handoff tells the worker to use its worktree if the claim returns one, and to work in the current checkout if not. For a parallel read the shared-checkout paragraph is kept for that case. A ticket whose `After:` line names a ticket that is not done is left out (see "Order"). |
 | `queue_wait` | The same order applies. It does not answer `ready` with an empty list. |
-| `task_claim` | After a won claim, creates the worktree and returns `workspace: { path, branch, integrationBranch }`. |
+| `task_claim` | After a won claim, creates the worktree and returns `workspace: { path, branch, integrationBranch }`. Outside a repo with a commit, nothing is added. |
 | `task_complete` | Commits anything left in the worktree, squashes the ticket into one commit on top of the integration branch, runs the check, moves the branch, then completes the ticket on the board. |
 
 The commit subject is the ticket title. The commit body is the `result` the
@@ -105,14 +124,14 @@ afterwards: under `auto` the tickets are born approved, and an agent's edit to
 an approved ticket's text sends it back to `proposed`. Propose the earlier
 tickets first and name them by ref.
 
-This is the gateway's view. A session on a gateway without `TANDEM_VCS=1`, or
-the web board, sees every approved ticket as ready.
+This is the gateway's view. A session on a gateway with `TANDEM_VCS=0` or older
+than 3.3.0, or the web board, sees every approved ticket as ready.
 
 ## Settings
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `TANDEM_VCS` | off | `1` turns the feature on. |
+| `TANDEM_VCS` | on | `0` (or `false`, `off`, `no`) turns the feature off. |
 | `TANDEM_VCS_REPO` | the gateway's working directory | The repo to work in. |
 | `TANDEM_VCS_WORKTREES` | `<repo>-tandem` beside the repo | Where worktrees go. |
 | `TANDEM_VCS_CHECK` | none | Check for tickets with no `Check:` line. |
@@ -122,35 +141,14 @@ the web board, sees every approved ticket as ready.
 
 ## Try it
 
-Build the gateway from this branch:
-
-```bash
-cd apps/mcp-gateway && pnpm build
-```
-
-In a test repo, point a second MCP entry at the build. Your normal `tandem`
-entry keeps using the published gateway.
-
-```json
-{
-  "mcpServers": {
-    "tandem-dev": {
-      "command": "node",
-      "args": ["/absolute/path/to/apps/mcp-gateway/dist/index.js"],
-      "env": { "TANDEM_VCS": "1" }
-    }
-  }
-}
-```
-
-Run an epic as usual. When it drains:
+With 3.3.0 or later it is already on. Run an epic as usual from a repo. When it drains:
 
 ```bash
 git log --oneline main..tandem/<epic-slug>   # one commit per ticket
 git push -u origin tandem/<epic-slug>        # then open the PR
 ```
 
-To turn it off, remove `TANDEM_VCS` or the `tandem-dev` entry. Leftover
+To turn it off, set `TANDEM_VCS=0` in the gateway's environment. Leftover
 worktrees are listed by `git worktree list` and removed with
 `git worktree remove`.
 

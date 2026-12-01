@@ -3,6 +3,7 @@
  * server and a fake gateway, the `s` keys, and the view drawn. No real server,
  * nothing under ~/.tandem.
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

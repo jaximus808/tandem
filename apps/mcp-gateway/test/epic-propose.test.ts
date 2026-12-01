@@ -10,6 +10,7 @@
  *
  * No network: global fetch is replaced with a recorder.
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 

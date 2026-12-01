@@ -2,6 +2,7 @@
  * The pane's rendering: a fixed PaneState in, lines out. No terminal, no files,
  * no clock (`now` is passed in).
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 

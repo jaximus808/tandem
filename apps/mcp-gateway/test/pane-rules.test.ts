@@ -4,6 +4,7 @@
  * in a temp dir (TANDEM_DECISIONS), never ~/.tandem, with the terminal check
  * passed in as a function.
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

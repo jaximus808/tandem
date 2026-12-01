@@ -9,6 +9,7 @@
  *    Now each row carries the claim's age, a staleness flag, and the last
  *    progress note — the whole report, from one read.
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 

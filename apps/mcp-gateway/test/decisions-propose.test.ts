@@ -6,6 +6,7 @@
  * untouched; with the flag off nothing changes. No network: fetch is a recorder.
  * The rules file is always a temp file, never ~/.tandem.
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -119,7 +120,7 @@ async function withRules<T>(vcs: boolean, rules: unknown, run: () => Promise<T>,
   const keys = ["TANDEM_VCS", "TANDEM_DECISIONS", "TANDEM_DATA_DIR", "TANDEM_VCS_REPO"] as const;
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   if (vcs) process.env.TANDEM_VCS = "1";
-  else delete process.env.TANDEM_VCS;
+  else process.env.TANDEM_VCS = "0";
   process.env.TANDEM_DECISIONS = file;
   process.env.TANDEM_DATA_DIR = dir;
   process.env.TANDEM_VCS_REPO = repo ?? dir;

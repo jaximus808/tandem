@@ -31,6 +31,7 @@
  * Time is a fake clock the ledger is wound onto, so "15 minutes later" costs
  * nothing.
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { beforeEach, afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 

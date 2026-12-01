@@ -4,6 +4,7 @@
  * the `A` / `y` keys, and the waiting rows they act on. Nothing here reads or
  * writes ~/.tandem.
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";

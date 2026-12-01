@@ -16,6 +16,7 @@
  *   4. prose that used to say "a human approves" is conditioned on the canvas's
  *      policy rather than deleted, because it stays true everywhere else.
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 

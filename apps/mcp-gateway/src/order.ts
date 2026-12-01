@@ -3,7 +3,7 @@
  *
  *   After: TDM-41, TDM-42
  *
- * With TANDEM_VCS=1 the gateway reads these lines and keeps a ready ticket out
+ * Unless TANDEM_VCS=0, the gateway reads these lines and keeps a ready ticket out
  * of `queue_next` / `queue_wait` until every ticket it names is done, so an
  * orchestrator dispatches a wave at a time without being told the order. A
  * ticket whose predecessor failed, was rejected, names nothing, or sits in a

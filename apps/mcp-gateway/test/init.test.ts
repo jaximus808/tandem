@@ -4,6 +4,7 @@
  * the command safe to run twice — the .mcp.json merge never eats another
  * server, and a second run is a no-op.
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";

@@ -3,6 +3,7 @@
  * open and recent tickets numbered on them, and a legend. Fakes only: the
  * stored chart is parsed from note text, the board from a task list.
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

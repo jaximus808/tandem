@@ -4,6 +4,7 @@
  * :7891. The tests that write files point TANDEM_DECISIONS or TANDEM_DATA_DIR
  * at a temp dir.
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

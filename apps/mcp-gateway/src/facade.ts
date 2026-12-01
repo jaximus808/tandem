@@ -148,7 +148,7 @@ function rawOf(name: string): RawTool {
  * the facade composes it: the CRUD tool finishes the task and knows nothing
  * about the batch it belonged to.
  */
-/** task_claim's schema plus the worktree to adopt, for TANDEM_VCS builds only. */
+/** task_claim's schema plus the worktree to adopt, unless TANDEM_VCS=0. */
 function withWorkspaceArg(schema: RawTool["inputSchema"]) {
   return { ...schema, properties: { ...schema.properties, workspace: VCS_WORKSPACE_PROP } };
 }
@@ -1481,9 +1481,14 @@ function buildHandoff(
       `task_claim id "${taskId}"${ticketSuffix} — "${title}". Claim it yourself; the planner deliberately did not claim it for you.`,
       `If it comes back claimed:false, another session got there first — call queue_next and take a different ready task. Never work a task you did not claim.`,
       `task_get id "${taskId}" for the full brief (linked notes and roadmap items), then do the work.`,
-      // With ticket worktrees on (TANDEM_VCS), nobody shares a checkout, so the
-      // conventions paragraph has nothing left to defend against.
-      ...(vcs ? [VCS_HANDOFF_STEP] : parallel ? [SHARED_CHECKOUT_CONVENTIONS] : []),
+      // With ticket worktrees on (the default), a worker with a workspace shares
+      // no checkout. One without (no repo with a commit there, or TANDEM_VCS=0 on
+      // its gateway) still does, so a parallel read keeps the conventions for it.
+      ...(vcs
+        ? [VCS_HANDOFF_STEP, ...(parallel ? [`If you got no workspace: ${SHARED_CHECKOUT_CONVENTIONS}`] : [])]
+        : parallel
+          ? [SHARED_CHECKOUT_CONVENTIONS]
+          : []),
       `task_progress on long work — one line per meaningful step, so the board shows movement instead of silence.`,
       vcs
         ? VCS_COMPLETE_STEP
@@ -4120,7 +4125,7 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
       "branch on, and it means STOP TOUCHING THIS TASK, not try again. Asking a second time for a " +
       "task you already lost is refused without even reaching the server. On success you get the task's `ticketId` " +
       "(e.g. 'TDM-142'); put it in your commit messages so the work traces back.",
-    // Ticket worktrees (TANDEM_VCS) add `workspace`; with the flag off the schema is unchanged.
+    // Ticket worktrees (on unless TANDEM_VCS=0) add `workspace`; with TANDEM_VCS=0 the schema is the old one.
     inputSchema: vcsEnabled() ? withWorkspaceArg(schemaOf("canvas_task_start")) : schemaOf("canvas_task_start"),
   },
   {

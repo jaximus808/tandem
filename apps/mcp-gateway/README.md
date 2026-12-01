@@ -4,6 +4,23 @@ MCP server for [Tandem](https://github.com/jaximus808/tandem) — the shared sta
 
 This is a standard [Model Context Protocol](https://modelcontextprotocol.io) stdio server. It is **not Claude-specific**. Any MCP-aware client — Claude Code, Cursor, Windsurf, Codex CLI, the OpenAI Agents SDK, or a custom orchestrator — can spawn this gateway, connect to a canvas by code, and read or write the same canvas a human is looking at in their browser.
 
+## Upgrading to 3.3.0: ticket worktrees are on by default
+
+From 3.3.0, when the gateway runs in a git repo with at least one commit:
+
+- `task_claim` makes a git worktree for the ticket in `<repo>-tandem/`, beside the repo, and returns its path as `workspace`. The agent works there.
+- `task_complete` squashes that worktree into one commit on a `tandem/<epic>` branch (or `tandem/loose`). Your checked-out branch is not touched. You merge or push `tandem/<epic>` yourself.
+- Proposals that name a new dependency, datastore or secret env var wait for your approval under every policy, and `After:` lines hold tickets back in the queue.
+
+Outside a git repo, in a bare repo, or in a repo with no commits, claim and complete work as before. To turn all of it off, set `TANDEM_VCS=0` in the gateway's environment:
+
+```bash
+claude mcp remove --scope user tandem
+claude mcp add --scope user tandem -e TANDEM_VCS=0 -- npx -y @jaximus/tandem-mcp
+```
+
+Details: [`docs/VCS.md`](https://github.com/jaximus808/tandem/blob/main/docs/VCS.md) and [`docs/DECISIONS.md`](https://github.com/jaximus808/tandem/blob/main/docs/DECISIONS.md).
+
 ## What it does
 
 When you connect, you bind the MCP session to one canvas. From then on, every tool call operates on that canvas, and every write is broadcast over WebSocket to every browser and every other agent subscribed to the same canvas code.
@@ -36,6 +53,13 @@ claude mcp add --scope user tandem -- npx -y @jaximus/tandem-mcp   # just the re
 | `tandem-mcp up --code AB3XK9QZ` | Same, opening on that canvas. `--no-open` skips the browser, `-f` runs attached.     |
 | `tandem-mcp open [CODE]`     | Open the board (or one canvas), starting the server first if needed.                    |
 | `tandem-mcp down`            | Stop the server `up` started.                                                           |
+| `tandem-mcp pane`            | The board, the fleet and your open decision questions, live in this terminal. `--once` prints one snapshot, `--line` one summary line. |
+| `tdm [FOLDER]`               | The short command. With no subcommand it opens the pane (for `FOLDER` when given). `tdm <subcommand>` is `tandem-mcp <subcommand>`. |
+| `tandem-mcp chart`           | Print the board's app chart. `--check` exits 1 on a stored machine with an error, `--html [FILE]` writes it as one HTML file. |
+| `tandem-mcp decisions`       | List the decision gate's open questions. `decisions answer <id> allow\|deny\|use <text>` answers one as a rule. |
+| `tandem-mcp rule "<sentence>" --deny\|--ask\|--allow ...` | Write a rule, checked against its example and replayed over git history before it is saved. |
+| `tandem-mcp rules`           | List your rules. `rules drop <id>` retires one, `rules restore <id>` brings it back.     |
+| `tandem-mcp check`           | Run the decision gate over a diff with no ticket: `--staged` (default), `--worktree`, or `<base>..<head>`. Exit 0 clean, 1 refused, 2 asked. |
 
 You don't even have to run `up` yourself: the MCP server **auto-starts the backend** the first time a tool call finds nothing listening on the local port, then retries the call — so an agent's first `canvas_connect` on a cold machine brings the board up. Set `TANDEM_AUTOSTART=0` to turn that off, `TANDEM_AUTOSTART_OPEN=1` to have it open the browser too.
 
@@ -118,6 +142,7 @@ pnpm --filter @jaximus/tandem-mcp build
 | `TANDEM_AUTOSTART`  | _(unset = on)_             | Set to `0` to stop the MCP server from starting the local backend itself when a tool call finds nothing listening. Only ever applies to a loopback `API_URL`. |
 | `TANDEM_AUTOSTART_OPEN` | _(unset)_              | Set to `1` to also open the browser when the MCP server auto-starts the backend.                                                                   |
 | `TANDEM_TOKEN`      | _(unset)_                  | Personal access token, for a **self-hosted** Tandem running with sign-in (`TANDEM_AUTH=google`) — lets the agent act as **you** on private and shared canvases. Mint one at `<API_URL>/me`. Locally there are no accounts and it is never needed. |
+| `TANDEM_VCS`        | _(unset = on)_             | Ticket worktrees, landing and the decision gate. Set to `0` (or `false`, `off`, `no`) to turn them off. See the upgrade note above.                  |
 | `TANDEM_FULL_TOOLS` | _(unset)_                  | Set to `1` to also advertise the full CRUD surface (documents, notes, roadmap items, raw actions, …) alongside the default intent facade. Same as `--full-tools`.    |
 | `TANDEM_CANVAS_CODE` | _(unset)_                 | This project's canvas code, written by `init`. Named in the `canvas_connect` tool description so the agent knows which canvas it belongs to, and used as the default when it calls `canvas_connect` without one. |
 | `MCP_TRACE`         | _(unset)_                  | Per-tool-call timing on stderr, plus a session summary on exit. `1` for human-readable lines, `json` for one JSON object per line. See [Tracing](#tracing). |

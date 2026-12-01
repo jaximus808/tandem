@@ -4,6 +4,7 @@
  * the stored machine; `tandem-mcp chart` prints it. Against a fake board, no
  * network.
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -16,7 +17,7 @@ import { parseAppChartNotes, renderRegionNote, type AppChartIO } from "../src/ap
 import { runChartCli } from "../src/chart-cli.js";
 
 process.env.TANDEM_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "appchart-"));
-delete process.env.TANDEM_VCS;
+process.env.TANDEM_VCS = "0";
 
 type Task = { id: string; ticketId: string; state: string; claimedBy?: string; payload: Record<string, unknown> };
 type Note = { id: string; body: string; documentId: string; sortOrder: number };

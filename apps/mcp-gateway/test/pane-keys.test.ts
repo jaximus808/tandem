@@ -4,6 +4,7 @@
  * runs against a port nothing listens on, never :7891, and TANDEM_DECISIONS
  * points at a temp dir, so ~/.tandem is never read.
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";

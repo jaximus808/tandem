@@ -5,6 +5,7 @@
  * the session handle, and the standing invariant that no manifest may ever
  * carry a webhook tool.
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 

@@ -18,6 +18,7 @@
  *      copy. The reason reaches a worker one call later, on task_get, which the
  *      handoff already tells it to make.
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 

@@ -17,6 +17,7 @@ import {
   readQuestions,
   removeWorkspace,
   vcsAfterClaim,
+  vcsComplete,
   vcsEnabled,
 } from "../src/vcs.js";
 import type { Gateway } from "../src/gateway.js";
@@ -79,9 +80,73 @@ const factoryRule = {
   example: 'import Anthropic from "@anthropic-ai/sdk";',
 };
 
-test("off unless TANDEM_VCS is set", () => {
-  assert.equal(vcsEnabled({}), false);
+test("on unless TANDEM_VCS is 0, false, off or no", () => {
+  assert.equal(vcsEnabled({}), true, "unset is on");
+  assert.equal(vcsEnabled({ TANDEM_VCS: "" }), true, "empty is on");
   assert.equal(vcsEnabled({ TANDEM_VCS: "1" }), true);
+  for (const off of ["0", "false", "off", "no", " OFF ", "No"]) {
+    assert.equal(vcsEnabled({ TANDEM_VCS: off }), false, `${JSON.stringify(off)} is off`);
+  }
+});
+
+/** A folder that is not a git repo, a repo with no commits, and a bare repo. */
+function noWorktreePlaces(): Array<{ name: string; dir: string }> {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tandem-vcs-none-")));
+  const plain = path.join(root, "plain");
+  fs.mkdirSync(plain);
+  const empty = path.join(root, "empty");
+  fs.mkdirSync(empty);
+  sh(empty, "init", "-q", "-b", "main");
+  const bare = path.join(root, "bare.git");
+  fs.mkdirSync(bare);
+  sh(bare, "init", "-q", "--bare", "-b", "main");
+  return [
+    { name: "not a git repo", dir: plain },
+    { name: "a repo with no commits", dir: empty },
+    { name: "a bare repo", dir: bare },
+  ];
+}
+
+test("with the gate on, claim and complete outside a repo with a commit answer as with the flag off", async () => {
+  assert.equal(vcsEnabled({}), true);
+  for (const { name, dir } of noWorktreePlaces()) {
+    // A rules file is present, so the claim would show rules if it got that far.
+    const env = { ...gateEnv(dir), TANDEM_VCS_REPO: dir };
+    writeRules(dir, JSON.stringify({ rules: [{ ...factoryRule, id: "ask-db", verdict: "ask", say: "Ask first." }] }));
+    let reads = 0;
+    const gw = {
+      get: async () => {
+        reads++;
+        return { action: { id: "task-1", ticketId: "TDM-1", state: "executing", payload: { title: "T", body: SHARE_PLAN } } };
+      },
+      claimant: () => "me",
+    } as unknown as Gateway;
+
+    assert.equal(await prepareWorkspace({ cwd: dir, taskId: "task-1", ticketId: "TDM-1", ...EPIC }), null, `${name}: no workspace`);
+    assert.deepEqual(await vcsAfterClaim(gw, "task-1", undefined, env), {}, `${name}: the claim answer gains nothing`);
+
+    const before = process.env.TANDEM_VCS_REPO;
+    process.env.TANDEM_VCS_REPO = dir;
+    try {
+      const sent: unknown[] = [];
+      const args = { id: "task-1", result: "Did it." };
+      const out = await vcsComplete(gw, args, async (a) => {
+        sent.push(a);
+        return { completed: true, action: { id: "task-1" } };
+      });
+      assert.deepEqual(out, { completed: true, action: { id: "task-1" } }, `${name}: the board's answer, unchanged`);
+      assert.deepEqual(sent, [args], `${name}: completed once, with the caller's own arguments`);
+    } finally {
+      if (before === undefined) delete process.env.TANDEM_VCS_REPO;
+      else process.env.TANDEM_VCS_REPO = before;
+    }
+    assert.equal(reads, 0, `${name}: no extra board read`);
+    assert.equal(fs.existsSync(`${dir}-tandem`), false, `${name}: no worktree folder made`);
+    if (name !== "not a git repo") {
+      assert.throws(() => sh(dir, "config", "--local", "--get-regexp", "^tandem\\."), undefined, `${name}: no tandem.* git config written`);
+      assert.equal(sh(dir, "branch", "--list", "tandem/*"), "", `${name}: no tandem branch made`);
+    }
+  }
 });
 
 test("many messy commits land as one commit per ticket, with no merge commits", async () => {

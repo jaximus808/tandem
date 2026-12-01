@@ -22,6 +22,7 @@
  * them fails; the assertions are all of the form "this call's answer names this
  * call's agent".
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 

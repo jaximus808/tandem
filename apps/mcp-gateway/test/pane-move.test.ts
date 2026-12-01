@@ -4,6 +4,7 @@
  * 7891), and the `M`, number, note, Enter, `y` keys that lead to it. Nothing
  * here reads or writes ~/.tandem, and nothing is moved anywhere real.
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";

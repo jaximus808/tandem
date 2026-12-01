@@ -1198,8 +1198,8 @@ view says so. A private board answers the policy read with `canvas not found`.
 `P` in the settings lists the four policies, numbered, one sentence each, the
 one in force marked `now`. The policy in force stays on screen above. `auto` is
 named by what it does, approve by exception, and marked `recommended` when the
-decision gate is on for this machine: a rules file exists, or `TANDEM_VCS` is
-set in the pane's environment.
+decision gate is on for this machine: `TANDEM_VCS` is not `0` in the pane's
+environment (the default), or a rules file exists.
 
 ```text
 Approval policy now: epic. Change it to:
@@ -1231,7 +1231,7 @@ Change this board's approval policy from epic to auto?
 From now on agents start at once: each ticket an agent proposes is born
 approved, unless the proposal check holds it back for tripping one of your rules
 or naming a new dependency, datastore or secret. Not covered: a ticket proposed
-through a gateway without that check (TANDEM_VCS off there) is not held back, so
+through a gateway without that check (an older gateway, or one with TANDEM_VCS=0) is not held back, so
 work can reach an agent without you seeing it first; the landing gate still
 checks its diff. Tickets already on the board keep the state they are in now.
 Type auto to confirm: au█  enter answers · esc cancels
@@ -1254,13 +1254,14 @@ cross-model setting is not sent, so the server leaves it as it was.
 
 The server's `auto` policy births every agent ticket approved, and a ticket
 proposed with `requiresApproval` still waits. The gateway's proposal check
-(DECISIONS.md, Proposal-time matching, with `TANDEM_VCS=1`) sets that on a
+(DECISIONS.md, Proposal-time matching, unless `TANDEM_VCS=0`) sets that on a
 ticket that trips one of your rules or names a new dependency, datastore or
 service, or secret. Together: agents start at once, and a ticket waits for you
 only when it trips something. The pane calls `auto` that.
 
 What it does not cover: a ticket proposed through a gateway without the
-proposal check (`TANDEM_VCS` off where the agent runs) is not held back, so
+proposal check (`TANDEM_VCS=0` where the agent runs, or a gateway older than
+3.3.0) is not held back, so
 work can reach an agent without you seeing it first. The landing gate still
 checks its diff when it lands.
 

@@ -18,6 +18,7 @@
  *   4. the surface advertises ONE review verb, and the name it shipped under
  *      (task_approve) still routes.
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 

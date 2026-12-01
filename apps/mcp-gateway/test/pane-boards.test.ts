@@ -6,6 +6,7 @@
  * from folders.json in a temp TANDEM_DATA_DIR. Nothing here reads or writes
  * ~/.tandem.
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

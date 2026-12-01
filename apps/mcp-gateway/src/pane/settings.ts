@@ -57,7 +57,7 @@ export const EXCEPTION_NAME = "approve by exception";
 export const EXCEPTION_SENTENCE = "Agents start at once. A ticket waits for you only when it trips one of your rules or names something new.";
 /** What approve by exception does not cover, said in its confirmation and in PANE.md. */
 export const EXCEPTION_LIMIT =
-  "Not covered: a ticket proposed through a gateway without that check (TANDEM_VCS off there) is not held back, so work can reach an agent without you seeing it first; the landing gate still checks its diff.";
+  "Not covered: a ticket proposed through a gateway without that check (an older gateway, or one with TANDEM_VCS=0) is not held back, so work can reach an agent without you seeing it first; the landing gate still checks its diff.";
 
 /**
  * The policy in one sentence, as the web's Settings says it
@@ -422,8 +422,9 @@ export function describePolicyChange(o: PolicyOutcome): string {
 // ── approve by exception: the gate on this machine, and the offer ───────────
 
 /**
- * The decision gate is on for this machine: a rules file exists (decisions.ts
- * `decisionsPath`) or TANDEM_VCS is set in the pane's environment. Then
+ * The decision gate is on for this machine: the gate is on in the pane's
+ * environment (the default, vcs.ts `vcsEnabled`) or a rules file exists
+ * (decisions.ts `decisionsPath`) though TANDEM_VCS=0 is set here. Then
  * approve by exception is the policy the pane recommends. Reads one path.
  */
 export function gateOnHere(env: Env = process.env): boolean {

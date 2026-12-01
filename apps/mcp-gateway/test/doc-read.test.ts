@@ -7,6 +7,7 @@
  * are as much about what doc_read does NOT request as about what it returns:
  * the happy path is one scoped call and never touches the state read.
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 

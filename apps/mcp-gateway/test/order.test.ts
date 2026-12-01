@@ -3,6 +3,7 @@
  * queue holds it until that is done (order.ts, the queue cases in facade.ts).
  * No network: fetch is a fake board whose task states a test can change.
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -83,7 +84,7 @@ function gateway(): Gateway {
 
 const vcs = (on: boolean) => {
   if (on) process.env.TANDEM_VCS = "1";
-  else delete process.env.TANDEM_VCS;
+  else process.env.TANDEM_VCS = "0";
 };
 
 const queueNext = async () => (await handleFacadeTool(gateway(), "queue_next", {})) as Record<string, any>;

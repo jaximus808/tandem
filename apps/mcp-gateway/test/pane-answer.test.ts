@@ -8,6 +8,7 @@
  * typed sentence answer too: the first words pick the verdict, and the
  * sentence is the rule's `say`, word for word.
  */
+import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
