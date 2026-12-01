@@ -20,7 +20,7 @@ From the top:
 
 | Part | What is in it |
 |---|---|
-| Header | `Tandem`, the canvas name and code, then one dim word for the board's feed: `live` or `polling` (below), or `reading…` just after a switch to another board, until its first read is in. Or `no canvas for this folder`. |
+| Header | `Tandem`, the canvas name and code, then where the board came from when it was not passed (`this folder` or `picked`, below), then one dim word for the board's feed: `live` or `polling` (below), or `reading…` just after a switch to another board, until its first read is in. Or `no canvas for this folder`, with a line under it: `b` lists the boards, or start with `--code CODE`. |
 | `OFFLINE` banner | Only when a canvas code was found but the board could not be read. It says why, then `Showing local questions and rule fires only.` The pane keeps polling until the server is back. |
 | Problems | One `!` entry per local file that could not be read (a malformed questions or rules file, a `.mcp.json` that is not JSON), wrapped over up to 4 lines so the bad rule's id is never cut off. |
 | Waiting on you | Your open decision questions as cards (below), then the proposed epics and the proposed tickets outside a proposed epic, one row each (8 tickets at most, then `and N more`). `i` on an epic's row opens its plan (below). |
@@ -80,12 +80,31 @@ the server adds the pane to the canvas's list of sockets and sends the
 current state to it alone, so the pane does not show as a viewer, a cursor or a
 user on the web board.
 
-Which canvas: `--code` if given, else the nearest `.mcp.json` at or above the
-folder you run it in that has `mcpServers.tandem.env.TANDEM_CANVAS_CODE` (the
-entry `tandem-mcp init` writes). The server is `API_URL` if set, else that
-entry's `API_URL`, else `http://127.0.0.1:7891`. `b` switches the pane to
-another board on the same server for the rest of the run (Switching boards,
-below).
+Which canvas, at start:
+
+1. `--code` if given;
+2. else the nearest `.mcp.json` at or above the folder you run it in that has
+   `mcpServers.tandem.env.TANDEM_CANVAS_CODE` (the entry `tandem-mcp init`
+   writes);
+3. else the boards used from this folder. The gateway notes the folder each
+   time an agent connects to a board or creates one (`folders.json` in the
+   Tandem data dir; a worktree counts as its repo). One board: it opens, and
+   the header says `this folder`. Several: the pane opens in the board list
+   (Switching boards, below) showing only those, the most recently used first.
+   None: the board list with every board on the server.
+
+A board picked from that list shows `picked` in the header. When this folder's
+one board is no longer on the server, the pane opens the list of every board
+and the footer says why. When the server does not answer, that board opens
+anyway and reads as offline until the server is back. When the list cannot be
+read (the server is down or not in local mode), several boards open the most
+recently used one, and none gives the screen with no board.
+
+`--once` and `--line` never open the list: several boards give the most
+recently used one (`--once` says so under the header), none gives the screen
+with no board. The server is `API_URL` if set, else the `.mcp.json` entry's
+`API_URL`, else `http://127.0.0.1:7891`. `b` switches the pane to another
+board on the same server for the rest of the run (Switching boards, below).
 
 ## Opening it
 
@@ -103,7 +122,7 @@ command it runs has a short timeout (1 second in all for tmux, 1.5 for Ghostty).
 
 | Flag | What it does |
 |---|---|
-| `--code CODE` | The canvas code. Default: the one in the nearest `.mcp.json`. |
+| `--code CODE` | The canvas code. Default: the one in the nearest `.mcp.json`, else this folder's board (Live updates, Which canvas). |
 | `--interval SECONDS` | The fallback timer: how often to read what cannot be followed live (the board with no `WebSocket` in the runtime, the local files when their folder cannot be watched). Default 2, at least 0.5. |
 | `--once` | Print one plain snapshot and exit. Works without a terminal. It has every block of the card but no key hints, since no key works there. |
 | `--line` | Print one summary line and exit, for a status bar. |
@@ -190,8 +209,10 @@ Rule (after `x` in Your rules):
 the footer, from any section. It reads the list when it opens, showing
 `reading the boards…` until the answer is in. Each board is two lines: its name
 and its code, then what it is to the pane (`on screen`, `this folder's board`,
-the one `.mcp.json` names) and when anything on it last changed. The board on
-screen comes first, then the most recently changed. The server gives no counts
+the one `.mcp.json` names or one used from this folder) and when anything on it
+last changed. The board on screen comes first, then the most recently changed.
+When the pane opened the list by itself for this folder's boards, it shows only
+those, the most recently used first, and `a` shows every board (and back). The server gives no counts
 in that list, so none are shown, and the pane makes no request per board to
 find them. The last line says a switch saves nothing.
 
@@ -236,6 +257,7 @@ The list's keys are the only ones while it is open:
 |---|---|
 | `j` / `k`, down / up | Move over the boards. |
 | `/` | Filter by name or code as you type (prompt mode, as for the other filters: Enter keeps it, Esc clears it). |
+| `a` | This folder's boards only, or every board. Only when boards are recorded for this folder. |
 | Enter | Switch to the selected board; the list closes. On the board already on screen: just close the list. |
 | Esc, `b` | Close the list. Everything under it is as it was. |
 | `q` | Quit. |

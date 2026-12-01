@@ -68,7 +68,8 @@
  * only one: j and k move, `/` filters by name or code (the same prompt as the
  * other filters), Enter on another board sends the `switch` intent and closes
  * the list, Enter on the board on screen just closes it, and Esc closes it,
- * leaving everything as it was. Every other key does nothing there: no answer,
+ * leaving everything as it was. `a` shows only this folder's boards, or every
+ * board again. Every other key does nothing there: no answer,
  * approve or reject key can act on what is not on screen. After a switch the
  * screen calls `switchedUi`, which drops everything tied to the old board.
  */
@@ -736,11 +737,37 @@ const openBoards: Binding = (ui) => ({ ui: { ...ui, boards: {} }, intent: { type
  * screen, `folder` the one recorded for this folder: the list marks both and
  * puts the current one first. The selection starts on it.
  */
-export function withBoardList(ui: PaneUi, read: PaneBoardList, marks: { current?: string; folder?: string } = {}): PaneUi {
+export function withBoardList(
+  ui: PaneUi,
+  read: PaneBoardList,
+  marks: { current?: string; folder?: string; folderCodes?: string[]; scope?: "folder" | "all" } = {}
+): PaneUi {
   if (!ui.boards) return ui;
-  const boards: BoardListView = { ...ui.boards, read, ...(marks.current ? { current: marks.current } : {}), ...(marks.folder ? { folder: marks.folder } : {}) };
+  const boards: BoardListView = {
+    ...ui.boards,
+    read,
+    ...(marks.current ? { current: marks.current } : {}),
+    ...(marks.folder ? { folder: marks.folder } : {}),
+    ...(marks.folderCodes?.length ? { folderCodes: marks.folderCodes } : {}),
+    ...(marks.scope ? { scope: marks.scope } : {}),
+  };
   return syncBoardList({ ...ui, boards });
 }
+
+/**
+ * The pane starts in the board list it opened by itself (resolvePaneStart):
+ * the list open over the screen, already read, with no `boards` intent.
+ */
+export function startInBoardList(ui: PaneUi, read: PaneBoardList, marks: { folderCodes?: string[]; scope?: "folder" | "all" }): PaneUi {
+  return withBoardList({ ...ui, boards: {} }, read, marks);
+}
+
+/** `a` in the board list: this folder's boards only, or every board. Only when boards are recorded for this folder. */
+const toggleScope: Binding = (ui, key) => {
+  if (!ui.boards?.read?.ok || !ui.boards.folderCodes?.length || key.sequence === "A") return { ui };
+  const scope = ui.boards.scope === "folder" ? ("all" as const) : ("folder" as const);
+  return { ui: syncBoardList({ ...ui, boards: { ...ui.boards, scope } }) };
+};
 
 /** j/k in the board list. */
 const moveInList = (by: number): Binding => (ui) => {
@@ -784,6 +811,7 @@ export const BOARD_LIST_KEYS: Record<string, Binding> = {
   return: switchToSelected,
   enter: switchToSelected,
   "/": filterBoards,
+  a: toggleScope,
   escape: closeBoards,
   b: closeBoards,
   q: quit,

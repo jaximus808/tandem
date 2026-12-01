@@ -2,19 +2,25 @@
  * Switching boards from the pane: the board list (`b`) read from a throwaway
  * HTTP server this test starts on a random free port on 127.0.0.1 (never the
  * live one on 7891), its keys, and a switch through the live feed with fake
- * timers and sockets. Nothing here reads or writes ~/.tandem.
+ * timers and sockets; and which board the pane starts on with no code passed,
+ * from folders.json in a temp TANDEM_DATA_DIR. Nothing here reads or writes
+ * ~/.tandem.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
 
 import { alertsFor } from "../src/pane/alert.js";
 import { Gateway } from "../src/gateway.js";
-import { renderFrame } from "../src/pane/index.js";
-import { BOARD_LIST_KEYS, initialUi, reduceKey, switchedUi, withBoardList, withState, type PaneKey, type PaneUi } from "../src/pane/keys.js";
+import { renderFrame, runPane } from "../src/pane/index.js";
+import { BOARD_LIST_KEYS, initialUi, reduceKey, startInBoardList, switchedUi, withBoardList, withState, type PaneKey, type PaneUi } from "../src/pane/keys.js";
+import { renderPane } from "../src/pane/render.js";
 import { createPaneFeed, paneSocketUrl, type PaneSocket, type PaneTimers } from "../src/pane/live.js";
-import { connectForSwitch, loadBoardList, mergePaneState, type PaneBoard, type PaneBoardList, type PaneLocal, type PaneState } from "../src/pane/state.js";
+import { connectForSwitch, loadBoardList, mergePaneState, resolvePaneStart, type PaneBoard, type PaneBoardList, type PaneLocal, type PaneStart, type PaneState } from "../src/pane/state.js";
 import type { DecisionQuestion } from "../src/vcs.js";
 
 const COOKIE = "sess-boards-0123456789";
@@ -281,7 +287,7 @@ test("Enter on the second board switches: the next read uses its code, the heade
     assert.equal(placeholder.tickets.epics.length, 0, "none of the old board's tickets under the new name");
     ui = withState(ui, placeholder);
     const head = frame(placeholder, ui)[0];
-    assert.match(head, /^Tandem {2}Bird survey · BIRD5678 {2}reading…$/);
+    assert.match(head, /^Tandem {2}Bird survey · BIRD5678 {2}picked {2}reading…$/);
     assert.equal(reads.at(-1), "BIRD5678", "the next read is of the new board");
     assert.ok(sockets[0].closed, "the old board's socket is closed");
     assert.equal(sockets.at(-1)!.url, paneSocketUrl(srv.apiUrl, "BIRD5678"));
@@ -306,4 +312,125 @@ test("Enter on the second board switches: the next read uses its code, the heade
   } finally {
     await srv.close();
   }
+});
+
+// ── which board the pane starts on, with no code passed (folders.json) ──
+
+/** A temp data dir with folders.json recording `codes` (newest first) against a temp project folder. */
+function folderStartEnv(codes: string[]) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tandem-pane-start-")));
+  const cwd = path.join(root, "project");
+  fs.mkdirSync(path.join(root, "data"), { recursive: true });
+  fs.mkdirSync(cwd);
+  const env = { TANDEM_DATA_DIR: path.join(root, "data") };
+  const boards = codes.map((code, i) => ({ root: cwd, code, name: `Board ${code}`, lastUsed: new Date(Date.UTC(2026, 10, 30, 12 - i)).toISOString() }));
+  // Another folder's board: never this folder's.
+  boards.push({ root: path.join(root, "elsewhere"), code: "ELSE0000", name: "Elsewhere", lastUsed: "2026-11-30T13:00:00.000Z" });
+  fs.writeFileSync(path.join(env.TANDEM_DATA_DIR, "folders.json"), JSON.stringify({ boards }));
+  return { cwd, env };
+}
+
+const SERVER_BOARDS: PaneBoardList = {
+  ok: true,
+  boards: [
+    { code: "AAAA1111", name: "Board AAAA1111", updatedAt: "2026-11-30T09:00:00Z" },
+    { code: "BBBB2222", name: "Board BBBB2222", updatedAt: "2026-11-30T11:00:00Z" },
+    { code: "CCCC3333", name: "Other board", updatedAt: "2026-11-30T12:00:00Z" },
+  ],
+};
+const DOWN: PaneBoardList = { ok: false, onTheWeb: false, why: "the server did not answer" };
+
+test("with no code the pane starts on this folder's one board, a list of its several, or every board; the local screen only when no list can be read", async () => {
+  const connected: string[] = [];
+  const start = (codes: string[], list: PaneBoardList, connect: (code: string) => Promise<unknown> = async (c) => connected.push(c)) => {
+    const { cwd, env } = folderStartEnv(codes);
+    return resolvePaneStart({ cwd, env, connect, listBoards: async () => list });
+  };
+
+  // One: it opens, from this folder, once the server says it has it.
+  assert.deepEqual(pick(await start(["AAAA1111"], SERVER_BOARDS)), { kind: "board", code: "AAAA1111", codeSource: { kind: "folder", of: 1 } });
+  assert.deepEqual(connected, ["AAAA1111"]);
+
+  // Several: this folder's boards only, newest used first; `a` widens to every board.
+  const several = await start(["BBBB2222", "AAAA1111"], SERVER_BOARDS);
+  assert.equal(several.kind, "list");
+  if (several.kind !== "list") return;
+  assert.equal(several.scope, "folder");
+  let ui = startInBoardList(initialUi(), several.read, { folderCodes: several.folderBoards.map((b) => b.code), scope: several.scope });
+  const state = mergePaneState({ ...local, questions: [] }, { ...board("X", "X"), canvas: null, code: null, codeSource: { kind: "none" }, epics: [], tickets: { epics: [], loose: [] }, proposedEpics: 0, proposedTasks: 0 });
+  let text = frame(state, ui, 80).join("\n");
+  assert.match(text, /Boards {2}2 boards used from this folder/);
+  assert.ok(text.indexOf("BBBB2222") < text.indexOf("AAAA1111"), "the most recently used first");
+  assert.doesNotMatch(text, /CCCC3333/);
+  assert.match(text, /a all boards/);
+  ui = press(ui, k("a"));
+  text = frame(state, ui, 80).join("\n");
+  assert.match(text, /3 boards on this server/);
+  assert.match(text, /CCCC3333/);
+  assert.match(text, /a this folder only/);
+  // The selection stays on the same board across the widen; Enter picks it, the same switch as `b`.
+  assert.deepEqual(reduceKey(ui, k("return")).intent, { type: "switch", code: "BBBB2222", name: "Board BBBB2222" });
+
+  // Several, the list unreadable: the newest opens, as --once does.
+  assert.deepEqual(pick(await start(["BBBB2222", "AAAA1111"], DOWN)), { kind: "board", code: "BBBB2222", codeSource: { kind: "folder", of: 2 } });
+
+  // None: every board on the server.
+  const none = await start([], SERVER_BOARDS);
+  assert.equal(none.kind === "list" && none.scope, "all");
+  // None, and the server cannot list: the local-only screen, whose hint names b and --code.
+  assert.deepEqual(pick(await start([], DOWN)), { kind: "none" });
+  const bare = renderPane(state, { width: 80, color: false });
+  assert.match(bare[0], /no canvas for this folder/);
+  assert.match(bare.join("\n"), /b lists the boards, or start with --code CODE/);
+  assert.doesNotMatch(bare.join("\n"), /tandem-mcp init/);
+
+  // One that the server no longer has: the list of every board, with why.
+  const gone = await start(["DEAD0000"], SERVER_BOARDS, async () => {
+    throw new Error("Auth failed (404): canvas not found");
+  });
+  assert.equal(gone.kind, "list");
+  assert.equal(gone.kind === "list" && gone.why, "Not opened Board DEAD0000, this folder's board: the server has no board with that code.");
+  // One, the server down: it opens and reads as offline until the server is back.
+  const down = await start(["AAAA1111"], DOWN, async () => {
+    throw new TypeError("fetch failed");
+  });
+  assert.deepEqual(pick(down), { kind: "board", code: "AAAA1111", codeSource: { kind: "folder", of: 1 } });
+
+  // --code and .mcp.json still win, with no server read.
+  const { cwd, env } = folderStartEnv(["AAAA1111"]);
+  const noRead = async (): Promise<never> => assert.fail("no server read");
+  assert.deepEqual(pick(await resolvePaneStart({ code: "gard1234", cwd, env, connect: noRead, listBoards: noRead })), { kind: "board", code: "GARD1234", codeSource: { kind: "arg" } });
+  fs.writeFileSync(path.join(cwd, ".mcp.json"), JSON.stringify({ mcpServers: { tandem: { env: { TANDEM_CANVAS_CODE: "MCPJ0000" } } } }));
+  assert.equal(pick(await resolvePaneStart({ cwd, env, connect: noRead, listBoards: noRead })).code, "MCPJ0000");
+});
+
+/** The start without the folder boards it carries. */
+const pick = (s: PaneStart) => {
+  const { folderBoards: _f, ...rest } = s;
+  return rest as Record<string, unknown>;
+};
+
+test("--once with no code and one board used from this folder prints that board, marked as this folder's", async () => {
+  const { cwd, env } = folderStartEnv(["AAAA1111"]);
+  const realFetch = globalThis.fetch;
+  const realWrite = process.stdout.write;
+  let out = "";
+  const reply = (body: unknown) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/api/mcp/auth") return reply({ token: "t", canvasId: "c-a", canvasName: "Board AAAA1111", canvasCode: "AAAA1111" });
+    if (url.pathname === "/api/canvas/epics") return reply({ epics: [] });
+    if (url.pathname === "/api/canvas/actions") return reply({ actions: [] });
+    throw new Error(`unexpected request: ${url.pathname}`);
+  }) as typeof globalThis.fetch;
+  process.stdout.write = ((chunk: string) => ((out += chunk), true)) as typeof process.stdout.write;
+  try {
+    assert.equal(await runPane(["--once"], { ...env, API_URL: "http://api.test", COLUMNS: "80" }, cwd), 0);
+  } finally {
+    process.stdout.write = realWrite;
+    globalThis.fetch = realFetch;
+  }
+  const first = out.split("\n")[0];
+  assert.equal(first, "Tandem  Board AAAA1111 · AAAA1111  this folder");
+  assert.doesNotMatch(out, /no canvas for this folder/);
 });

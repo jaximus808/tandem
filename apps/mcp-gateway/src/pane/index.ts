@@ -90,6 +90,7 @@ import {
   ruleFilterOf,
   selectedBoardRow,
   shownRuleRows,
+  startInBoardList,
   switchedUi,
   withBoardList,
   withState,
@@ -125,6 +126,10 @@ import {
   loadPlan,
   loadTicket,
   planDecisions,
+  resolvePaneCodeSync,
+  resolvePaneStart,
+  type PaneCodeSource,
+  type PaneStart,
   type PaneState,
   type PaneTicket,
   type PaneTicketError,
@@ -660,6 +665,8 @@ export type LiveOptions = {
   quiet: boolean;
   gateway: Gateway;
   apiUrl: string;
+  /** Which board it opens on (resolvePaneStart). Absent: `code`, or the nearest `.mcp.json`'s, as before. */
+  start?: PaneStart;
   /** The folder watcher and the socket. Defaults: `fs.watch`, and the runtime's WebSocket (none before Node 22). */
   watch?: WatchFactory | null;
   socket?: SocketFactory | null;
@@ -678,13 +685,18 @@ function runLive(opts: LiveOptions): Promise<number> {
   // The terminal check `decisions answer` makes, asked once for the footer and
   // again by applyAnswer before every write.
   const blocked = answerRefusals();
+  const start = opts.start;
+  /** The boards used from this folder (folders.json), newest first: marked in the board list, which `a` narrows to them. */
+  const folderCodes = (start?.folderBoards ?? []).map((b) => b.code.toUpperCase());
   let ui: PaneUi = initialUi({ answerBlocked: blocked.length ? blocked.join(", and ") : undefined });
+  // No board passed and none or several for this folder: the pane opens in the board list.
+  if (start?.kind === "list") ui = startInBoardList(ui, start.read, { folderCodes, scope: start.scope });
   let state: PaneState | null = null;
   let lastFrame = "";
   /** The board's feed, for the header. */
   let feedWord: FeedWord = "polling";
-  /** What the last answer or undo wrote, until the next key. */
-  let notice: string | undefined;
+  /** What the last answer or undo wrote, until the next key. At start: why this folder's board did not open. */
+  let notice: string | undefined = start && start.kind !== "board" ? start.why : undefined;
   /** The newest answer of this run that wrote a rule: what `u` undoes. */
   let lastAnswer: AnswerOutcome | undefined;
   /** What is marked "new" on screen, until the owner has seen it. */
@@ -705,7 +717,9 @@ function runLive(opts: LiveOptions): Promise<number> {
   /** When the plan's epic was approved from here (ms): a board read started before it does not count as the server's answer. */
   let approvedAt = 0;
   /** The board the feed reads: `--code` (or none, for the folder's) until a switch names another. */
-  let boardCode = opts.code;
+  let boardCode = start?.kind === "board" ? start.code : opts.code;
+  /** Where `boardCode` came from, for the header. */
+  let boardSource: PaneCodeSource | undefined = start?.kind === "board" ? start.codeSource : undefined;
   /** The board recorded for this folder: marked in the board list. */
   const folderCode = findCanvasCode(opts.cwd)?.code;
   /** Counts the board list's reads: only the newest one's answer is shown. */
@@ -908,7 +922,7 @@ function runLive(opts: LiveOptions): Promise<number> {
           const n = ++listReads;
           void loadBoardList({ apiUrl: opts.apiUrl }).then((read) => {
             if (ended || n !== listReads || !ui.boards) return;
-            ui = withBoardList(ui, read, { current: state?.canvas?.code || state?.code || boardCode, folder: folderCode });
+            ui = withBoardList(ui, read, { current: state?.canvas?.code || state?.code || boardCode, folder: folderCode, folderCodes });
             draw();
           });
           return;
@@ -932,6 +946,7 @@ function runLive(opts: LiveOptions): Promise<number> {
             }
             // Everything tied to the old board goes; the local half stays as it is, unread.
             boardCode = out.board.code ?? intent.code;
+            boardSource = out.board.codeSource;
             ui = switchedUi(ui);
             opened = undefined;
             plan = undefined;
@@ -1049,7 +1064,7 @@ function runLive(opts: LiveOptions): Promise<number> {
     const feed = createPaneFeed({
       readLocal: () => loadPaneLocal(opts.env),
       // The board on screen: --code or the folder's at first, the one switched to after a switch.
-      readBoard: () => loadPaneBoard({ gateway: opts.gateway, env: opts.env, cwd: opts.cwd, code: boardCode }),
+      readBoard: () => loadPaneBoard({ gateway: opts.gateway, env: opts.env, cwd: opts.cwd, code: boardCode, ...(boardSource ? { codeSource: boardSource } : {}) }),
       onState: (next) => applyState(state, next),
       onFeed: (word) => {
         feedWord = word;
@@ -1144,7 +1159,11 @@ export async function runPane(argv: string[], env: Env = process.env, cwd: strin
 
   const gateway = paneGateway(env, cwd, args.code);
   const apiUrl = paneApiUrl(env, cwd, args.code);
-  const load = (more: { decisionCounts?: boolean } = {}) => loadPaneState({ gateway, env, cwd, code: args.code, ...more });
+  // --once and --line open no list: --code, .mcp.json, else the newest board used from this folder.
+  const load = (more: { decisionCounts?: boolean } = {}) => {
+    const sync = resolvePaneCodeSync({ code: args.code, cwd, env });
+    return loadPaneState({ gateway, env, cwd, ...(sync.code ? { code: sync.code, codeSource: sync.codeSource } : {}), ...more });
+  };
 
   if (args.line) {
     process.stdout.write(`${renderLine(await load())}\n`);
@@ -1164,5 +1183,6 @@ export async function runPane(argv: string[], env: Env = process.env, cwd: strin
     }
     return 0;
   }
-  return runLive({ env, cwd, code: args.code, intervalMs: args.interval * 1000, quiet: args.quiet, gateway, apiUrl });
+  const start = await resolvePaneStart({ code: args.code, cwd, env, connect: (code) => gateway.connectWithCode(code), listBoards: () => loadBoardList({ apiUrl }) });
+  return runLive({ env, cwd, code: args.code, intervalMs: args.interval * 1000, quiet: args.quiet, gateway, apiUrl, start });
 }

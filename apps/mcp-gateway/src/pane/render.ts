@@ -2447,6 +2447,10 @@ export type BoardListView = {
   current?: string;
   /** The board recorded for this folder (`.mcp.json`), by code: marked. */
   folder?: string;
+  /** The boards used from this folder (folders.json), by code, newest first: marked. */
+  folderCodes?: string[];
+  /** `folder`: only `folderCodes`, newest first (`a` widens it). Absent or `all`: every board. */
+  scope?: "folder" | "all";
   /** The selected board, by code. */
   selected?: string;
   /** Text the list is filtered by (name or code). Absent or empty: every board. */
@@ -2472,12 +2476,17 @@ export function boardListMatches(e: PaneBoardEntry, filter: string | undefined):
  */
 export function boardListRows(view: BoardListView): BoardListRow[] {
   if (!view.read?.ok) return [];
+  const used = (view.folderCodes ?? []).map((c) => c.toUpperCase());
+  const usedAt = (e: PaneBoardEntry) => used.indexOf(e.code.toUpperCase());
+  const onlyFolder = folderScoped(view);
   const rows = view.read.boards
-    .filter((e) => boardListMatches(e, view.filter))
-    .map((entry) => ({ entry, here: sameCode(entry.code, view.current), folder: sameCode(entry.code, view.folder) }));
+    .filter((e) => boardListMatches(e, view.filter) && (!onlyFolder || usedAt(e) >= 0))
+    .map((entry) => ({ entry, here: sameCode(entry.code, view.current), folder: sameCode(entry.code, view.folder) || usedAt(entry) >= 0 }));
   const time = (e: PaneBoardEntry) => (e.updatedAt ? Date.parse(e.updatedAt) : NaN);
   return rows.sort((a, b) => {
     if (a.here !== b.here) return a.here ? -1 : 1;
+    // This folder's boards only: the most recently used from it first.
+    if (onlyFolder) return usedAt(a.entry) - usedAt(b.entry);
     const ta = time(a.entry);
     const tb = time(b.entry);
     if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return tb - ta;
@@ -2486,12 +2495,16 @@ export function boardListRows(view: BoardListView): BoardListRow[] {
   });
 }
 
+/** The list shows only this folder's boards. */
+export const folderScoped = (view: BoardListView): boolean => view.scope === "folder" && !!view.folderCodes?.length;
+
 /** The board list's last line: a switch is for this run only. */
 export const BOARD_LIST_NOTE = "Switching saves nothing: the pane starts on this folder's board (or --code) next time.";
 
 /** The browse hint under the board list. */
 export function boardListHint(view: BoardListView, width = Infinity): string {
-  const parts = view.read?.ok ? ["j/k move", "enter switch", clean(view.filter) ? "/ edit filter" : "/ filter", "esc back", "q quit"] : ["esc back", "q quit"];
+  const scope = view.folderCodes?.length ? [folderScoped(view) ? "a all boards" : "a this folder only"] : [];
+  const parts = view.read?.ok ? ["j/k move", "enter switch", clean(view.filter) ? "/ edit filter" : "/ filter", ...scope, "esc back", "q quit"] : ["esc back", "q quit"];
   const hint = parts.join(" · ");
   return visibleWidth(hint) > width ? parts.filter((p) => p !== "q quit").join(" · ") : hint;
 }
@@ -2522,8 +2535,10 @@ export function renderBoardList(state: PaneState | null, view: BoardListView, op
   const note = view.read && !view.read.ok ? [] : wrapWords(BOARD_LIST_NOTE, Math.max(1, width - 2), 2).map((l) => fit(`  ${paint("dim", l)}`, width));
   const filter = clean(view.filter);
   const rows = boardListRows(view);
-  const all = view.read?.ok ? view.read.boards.length : 0;
-  const detail = !view.read ? "" : !view.read.ok ? "" : filter ? `${rows.length} of ${all} match "${filter}"` : `${plural(all, "board")} on this server`;
+  const onlyFolder = folderScoped(view);
+  const all = !view.read?.ok ? 0 : onlyFolder ? boardListRows({ ...view, filter: undefined }).length : view.read.boards.length;
+  const where = onlyFolder ? "used from this folder" : "on this server";
+  const detail = !view.read ? "" : !view.read.ok ? "" : filter ? `${rows.length} of ${all} match "${filter}"` : `${plural(all, "board")} ${where}`;
   const top = [head, "", fit(heading("Boards", detail, true, paint), width)];
   const body: string[] = [];
   let blocks: { lines: string[]; row: number }[] = [];
@@ -2561,12 +2576,19 @@ export function renderBoardList(state: PaneState | null, view: BoardListView, op
 function header(state: PaneState, paint: Paint, feed?: "live" | "polling"): string {
   // With no canvas there is no board feed to name; a board just switched to is being read.
   const word = state.reading ? paint("dim", "  reading…") : feed ? paint("dim", `  ${feed}`) : "";
+  // Where the board came from, when it was not passed (--code or .mcp.json).
+  const from = state.codeSource.kind === "folder" ? paint("dim", "  this folder") : state.codeSource.kind === "picked" ? paint("dim", "  picked") : "";
   if (state.canvas) {
     const name = clean(state.canvas.name) || "canvas";
-    return `${paint("bold", "Tandem")}  ${name}${state.canvas.code ? paint("dim", ` · ${clean(state.canvas.code)}`) : ""}${word}`;
+    return `${paint("bold", "Tandem")}  ${name}${state.canvas.code ? paint("dim", ` · ${clean(state.canvas.code)}`) : ""}${from}${word}`;
   }
-  if (state.code) return `${paint("bold", "Tandem")}  ${paint("dim", clean(state.code))}${word}`;
+  if (state.code) return `${paint("bold", "Tandem")}  ${paint("dim", clean(state.code))}${from}${word}`;
   return `${paint("bold", "Tandem")}  ${paint("dim", "no canvas for this folder")}`;
+}
+
+/** The hint on the screen with no board: how to open one. A snapshot names the live pane's key. */
+export function noBoardHint(keys: boolean): string {
+  return keys ? "No board for this folder: b lists the boards, or start with --code CODE." : "No board for this folder: start with --code CODE, or press b in the live pane.";
 }
 
 function isEmpty(state: PaneState): boolean {
@@ -2603,14 +2625,20 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
   for (const p of state.problems) {
     wrapWords(clean(p), Math.max(1, width - 2), 4).forEach((l, j) => lines.push(fit(`${j === 0 ? paint("yellow", "!") : " "} ${l}`, width)));
   }
+  // No board: how to open one, under the header whatever else is on screen.
+  if (!state.code && !state.canvas) wrapWords(noBoardHint(opts.keys !== false), Math.max(1, width), 2).forEach((l) => lines.push(fit(paint("dim", l), width)));
+  // Several boards are used from this folder and the pane opened the newest by itself: say so.
+  if (state.codeSource.kind === "folder" && state.codeSource.of > 1) {
+    const other = opts.keys === false ? "--code CODE opens another." : "b lists them.";
+    wrapWords(`The most recently used of ${state.codeSource.of} boards for this folder. ${other}`, Math.max(1, width), 2).forEach((l) => lines.push(fit(paint("dim", l), width)));
+  }
 
   if (isEmpty(state)) {
     lines.push("");
     lines.push(fit("Nothing waiting on you, nothing in flight.", width));
-    const watching = state.canvas
-      ? `Watching ${clean(state.canvas.name) || "the board"}${state.canvas.code ? ` (${clean(state.canvas.code)})` : ""} and your decision questions.`
-      : "Watching your decision questions and rule fires. Link a canvas: tandem-mcp init";
-    lines.push(fit(paint("dim", watching), width));
+    if (state.canvas) {
+      lines.push(fit(paint("dim", `Watching ${clean(state.canvas.name) || "the board"}${state.canvas.code ? ` (${clean(state.canvas.code)})` : ""} and your decision questions.`), width));
+    } else lines.push(fit(paint("dim", "Watching your decision questions and rule fires."), width));
     return cut(lines, opts.height, width, paint);
   }
 

@@ -28,6 +28,7 @@ import path from "node:path";
 import { openQuestions, retiredRules, type RetiredRule } from "../decisions-cli.js";
 import { loadRules, VERDICTS, type Provenance, type Rule, type RuleExample, type Verdict } from "../decisions.js";
 import { handleFacadeTool } from "../facade.js";
+import { boardsForFolder, type FolderBoard } from "../folders.js";
 import type { Gateway } from "../gateway.js";
 import { MCP_SERVER_KEY, mcpConfigPath, parseMcpConfig, readExistingCode } from "../init.js";
 import { builtVerdict, pairStatecharts, parseStatecharts } from "../statechart.js";
@@ -358,10 +359,16 @@ export type PaneWaiting = {
   proposedTickets?: PaneProposedTicket[];
 };
 
-/** Where the canvas code came from. */
+/**
+ * Where the canvas code came from. `folder`: the board recorded for this folder
+ * in folders.json, the newest of `of` boards used from it. `picked`: picked from
+ * the board list.
+ */
 export type PaneCodeSource =
   | { kind: "arg" }
   | { kind: "mcp.json"; file: string }
+  | { kind: "folder"; of: number }
+  | { kind: "picked" }
   | { kind: "none" };
 
 export type PaneState = {
@@ -400,6 +407,8 @@ export type LoadPaneStateOptions = {
   cwd?: string;
   /** The canvas code. Wins over `.mcp.json`. */
   code?: string;
+  /** Where `code` came from, when the caller resolved it (resolvePaneStart). Default: `arg`. */
+  codeSource?: PaneCodeSource;
   /** Count each proposed epic's decision hits (`decisionHits`) from the bodies the board read holds. No extra request; it reads the rules file. */
   decisionCounts?: boolean;
 };
@@ -977,10 +986,10 @@ export function loadPaneLocal(env: Env = process.env): PaneLocal {
 }
 
 /** Which canvas: `code` if given, else the nearest `.mcp.json`'s. Synchronous, reads no server. */
-export function resolvePaneCode(opts: { code?: string; cwd?: string }): { code: string | null; codeSource: PaneCodeSource; problems: string[] } {
+export function resolvePaneCode(opts: { code?: string; cwd?: string; codeSource?: PaneCodeSource }): { code: string | null; codeSource: PaneCodeSource; problems: string[] } {
   const problems: string[] = [];
   const given = opts.code?.trim();
-  if (given) return { code: given.toUpperCase(), codeSource: { kind: "arg" }, problems };
+  if (given) return { code: given.toUpperCase(), codeSource: opts.codeSource ?? { kind: "arg" }, problems };
   const found = findCanvasCode(opts.cwd ?? process.cwd(), problems);
   return found ? { code: found.code, codeSource: { kind: "mcp.json", file: found.file }, problems } : { code: null, codeSource: { kind: "none" }, problems };
 }
@@ -1124,8 +1133,10 @@ export async function loadBoardList(opts: { apiUrl: string; timeoutMs?: number }
  * board before is not carried over.
  */
 export function switchedBoard(canvas: PaneCanvas): PaneBoard {
-  return { ...emptyPaneBoard({ code: canvas.code, codeSource: { kind: "arg" }, problems: [] }), canvas, reading: true };
+  return { ...emptyPaneBoard({ code: canvas.code, codeSource: { kind: "picked" }, problems: [] }), canvas, reading: true };
 }
+
+const DID_NOT_ANSWER = "the server did not answer";
 
 /** Why connecting to a board for a switch failed, in plain words for the footer. */
 function switchRefusal(err: unknown): string {
@@ -1134,7 +1145,7 @@ function switchRefusal(err: unknown): string {
   const m = /^Auth failed \((\d+)\)/.exec(msg);
   if (m && m[1] === "404") return "the server has no board with that code";
   if (m) return `the server refused it (HTTP ${m[1]})`;
-  if (/fetch failed|ECONNREFUSED|timed out|aborted/i.test(msg)) return "the server did not answer";
+  if (/fetch failed|ECONNREFUSED|timed out|aborted/i.test(msg)) return DID_NOT_ANSWER;
   return plain(msg.split(/(?<=\.)\s/)[0] ?? msg);
 }
 
@@ -1152,4 +1163,85 @@ export async function connectForSwitch(gateway: Gateway, code: string): Promise<
   } catch (err) {
     return { ok: false, why: switchRefusal(err) };
   }
+}
+
+// ── which board the pane starts on ────────────────────────────────────────
+
+/**
+ * Which board, without a server read: `--code`, else the nearest `.mcp.json`'s,
+ * else the newest board recorded for this folder (folders.json), with every
+ * board recorded for it. What `--once` and `--line` use: they never open a list.
+ */
+export function resolvePaneCodeSync(opts: { code?: string; cwd: string; env: Env }): {
+  code: string | null;
+  codeSource: PaneCodeSource;
+  problems: string[];
+  folderBoards: FolderBoard[];
+} {
+  const resolved = resolvePaneCode(opts);
+  const folderBoards = boardsForFolder(opts.cwd, opts.env);
+  if (resolved.code || !folderBoards.length) return { ...resolved, folderBoards };
+  return { ...resolved, code: folderBoards[0].code.toUpperCase(), codeSource: { kind: "folder", of: folderBoards.length }, folderBoards };
+}
+
+/** What the live pane opens on. */
+export type PaneStart =
+  | { kind: "board"; code: string; codeSource: PaneCodeSource; folderBoards: FolderBoard[] }
+  /** The board list, opened by itself: this folder's boards (`folder`) or every board (`all`). `why`: a one-line reason for the footer. */
+  | { kind: "list"; scope: "folder" | "all"; read: PaneBoardList; folderBoards: FolderBoard[]; why?: string }
+  /** No board, and no list to offer (the server is down or not in local mode): the local-only screen. */
+  | { kind: "none"; folderBoards: FolderBoard[]; why?: string };
+
+/**
+ * Which board the live pane starts on. `--code` or a `.mcp.json` code opens that
+ * board with no other read. Else the boards recorded for this folder decide:
+ *
+ *   - one: it opens, once the server confirms it has it (`connect`). A server
+ *     that answers it has no such board gets the list of every board, with the
+ *     reason. A server that does not answer opens it anyway: it reads as
+ *     offline until the server is back.
+ *   - several: the list of this folder's boards, newest first. Where the list
+ *     cannot be read, the newest opens, as `--once` does.
+ *   - none: the list of every board on the server.
+ *
+ * Where the list cannot be read (not local mode, or down), the local-only
+ * screen. Never throws.
+ */
+export async function resolvePaneStart(opts: {
+  code?: string;
+  cwd: string;
+  env: Env;
+  /** Connect to a board by code (Gateway.connectWithCode): throws when the server refuses or does not answer. */
+  connect: (code: string) => Promise<unknown>;
+  /** The board list (loadBoardList). */
+  listBoards: () => Promise<PaneBoardList>;
+}): Promise<PaneStart> {
+  const sync = resolvePaneCodeSync(opts);
+  const { folderBoards } = sync;
+  if (sync.code && sync.codeSource.kind !== "folder") return { kind: "board", code: sync.code, codeSource: sync.codeSource, folderBoards };
+  const listAll = async (why?: string): Promise<PaneStart> => {
+    const read = await opts.listBoards().catch((): PaneBoardList => ({ ok: false, onTheWeb: false, why: DID_NOT_ANSWER }));
+    return read.ok ? { kind: "list", scope: "all", read, folderBoards, ...(why ? { why } : {}) } : { kind: "none", folderBoards, ...(why ? { why } : {}) };
+  };
+  if (folderBoards.length === 1) {
+    const only = folderBoards[0];
+    const code = only.code.toUpperCase();
+    try {
+      await opts.connect(code);
+    } catch (err) {
+      const why = switchRefusal(err);
+      if (why !== DID_NOT_ANSWER) return listAll(`Not opened ${plain(only.name) || code}, this folder's board: ${why}.`);
+    }
+    return { kind: "board", code, codeSource: { kind: "folder", of: 1 }, folderBoards };
+  }
+  if (folderBoards.length > 1) {
+    const read = await opts.listBoards().catch((): PaneBoardList => ({ ok: false, onTheWeb: false, why: DID_NOT_ANSWER }));
+    if (!read.ok) return { kind: "board", code: sync.code!, codeSource: sync.codeSource, folderBoards };
+    const known = new Set(read.boards.map((b) => b.code.toUpperCase()));
+    if (!folderBoards.some((b) => known.has(b.code.toUpperCase()))) {
+      return { kind: "list", scope: "all", read, folderBoards, why: "None of the boards used from this folder is on this server." };
+    }
+    return { kind: "list", scope: "folder", read, folderBoards };
+  }
+  return listAll();
 }
