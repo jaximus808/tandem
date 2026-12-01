@@ -63,6 +63,13 @@ does not parse is an error, never an empty rulebook.
 
 Every pattern comes from what you typed. Nothing is derived from the sentence.
 
+The pane writes rules too: answering a card, and after a rejection or a
+send-back with a reason, `R` (PANE.md, A rule from a correction), where you pick
+what the rule matches from what the ticket names, the files its landing
+changed, or a line pattern you type. Its provenance names the ticket. It saves
+through the same check as `tandem-mcp rule`: the example must be caught, after
+a replay you can read, and only from a terminal.
+
 At one place (an added line or a changed file), the most specific scope wins
 first: a rule scoped to paths beats one scoped to repos, which beats an
 unscoped one. Among rules of the same scope, deny beats ask beats allow. So a

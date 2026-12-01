@@ -80,9 +80,24 @@ import { answerRefusals } from "../decisions-cli.js";
 import { Gateway } from "../gateway.js";
 import { DEFAULT_API_URL, VERSION } from "../server.js";
 import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, type PaneMarks } from "./alert.js";
-import { answerHeld, applyAnswer, describeHeld, describeOutcome, describeUndo, heldRules, undoAnswer, type AnswerOutcome } from "./answer.js";
+import { answerHeld, applyAnswer, describeHeld, describeOutcome, describeUndo, heldRules, matchWords, ruleScope, undoAnswer, type AnswerOutcome } from "./answer.js";
 import { approveBatchFromPane, approveFromPane, approveQuestion, describeApproval, describeBatch, refsInWords, type BatchTicket } from "./approve.js";
 import { describeRejection, reasonPromptLine, rejectBatchFromPane, rejectConsequence, rejectFromPane, rejectQuestion } from "./reject.js";
+import {
+  correctionCandidates,
+  correctionReplay,
+  correctionRule,
+  describeCorrection,
+  exampleCheck,
+  replayLines,
+  saveCorrection,
+  CANDIDATES_SHOWN,
+  CORRECTION_OFFER,
+  offerOfBatch,
+  offerOfMove,
+  offerOfRejection,
+  type CorrectionSource,
+} from "./correction.js";
 import { describeMove, holderSentence, moveConsequence, moveFromPane, movePickLine, moveQuestion, noMoveSentence, notePromptLine, movesFor } from "./move.js";
 import {
   approveTarget,
@@ -405,6 +420,13 @@ export function paneHelp(): string {
     `X rejects them all with one reason, in one request, after a y that follows\n` +
     `a list of every one. Esc there drops every pick.\n` +
     `\n` +
+    `R (capital), right after a rejection or a send-back with a reason, while\n` +
+    `the footer offers it: turn the reason into a rule. Edit its sentence, pick\n` +
+    `what it matches (a name or path the ticket names, a file its landing\n` +
+    `changed, or l for a line pattern you type), d deny or a ask, h this repo\n` +
+    `or e every repo; it shows the rule, whether it catches its example and what\n` +
+    `it would have caught in recent commits, and y saves it.\n` +
+    `\n` +
     `M (capital) moves the selected ticket (on the Board, in Working or the\n` +
     `Fleet, or open in full) or epic (its Board heading, or an open plan): it\n` +
     `lists the moves the server allows from its state, numbered. A ticket:\n` +
@@ -649,7 +671,7 @@ function promptLine(ui: PaneUi, width: number): string {
       ? "█  enter keeps it · esc clears it"
       : p.purpose.kind === "reason" || p.purpose.kind === "batchReason" || p.purpose.kind === "note"
         ? "█  enter, then y · esc cancels"
-        : p.purpose.kind === "title"
+        : p.purpose.kind === "title" || p.purpose.kind.startsWith("rule")
           ? "█  enter goes on · esc cancels"
           : p.purpose.kind === "body"
             ? "█  enter, then y or h · esc cancels"
@@ -793,6 +815,85 @@ function moveLines(ui: PaneUi, width: number, bold: (s: string) => string): stri
   ];
 }
 
+/** What a correction was: "your rejection of TDM-41", "sending TDM-41 back". */
+function correctionWhat(s: CorrectionSource): string {
+  const refs = s.items.map((i) => i.ref).join(", ");
+  const what = s.kind === "epic" ? `the epic ${s.items[0]?.title ? `"${oneLine(s.items[0].title)}"` : refs}` : refs;
+  return s.from === "reject" ? `your rejection of ${what}` : `sending ${what} back`;
+}
+
+/**
+ * The rule form's footer, one step at a time: above the sentence's prompt,
+ * what the rule is made from; at the match step, the candidates numbered and
+ * `l` for a pattern; above the pattern's prompts, what each is for; deny or
+ * ask; this repo or every repo; at the review, the rule in full, its example
+ * check and its replay, then `y`. The last line is the keys and is never cut.
+ */
+function ruleFormLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
+  const f = ui.ruleForm;
+  const cancelLine = "any other key cancels";
+  if (!f) return [fit(cancelLine, width)];
+  const cap = (lines: string[], n: number) => (lines.length > n ? [...lines.slice(0, n - 1), fit(`${lines[n - 1]} …`, width)] : lines);
+  const say = cap(wrap(`Rule: "${oneLine(f.say)}"`, width), 2);
+  const kind = ui.prompt?.purpose.kind;
+  if (ui.mode === "prompt") {
+    if (kind === "ruleSay") return cap(wrap(`A rule from ${correctionWhat(f.source)}. Its sentence is what an agent it stops reads: edit it, then Enter.`, width), 3);
+    if (kind === "rulePattern")
+      return [...say, ...cap(wrap("A regular expression an added line must match, as the gate reads it: useEffect\\( matches useEffect(.", width), 2)];
+    if (kind === "rulePaths")
+      return [...say, ...cap(wrap(`Pattern: ${oneLine(f.pattern ?? "")}. Only in these paths, a glob like src/**/*.tsx; Enter with none: every file.`, width), 3)];
+    if (kind === "ruleExample")
+      return [...say, ...cap(wrap(`A line it must catch${f.paths ? ` in ${oneLine(f.paths)}` : ""}. It is not saved unless the pattern catches it.`, width), 2)];
+    return [];
+  }
+  if (f.step === "match") {
+    const cands = f.read?.candidates.slice(0, CANDIDATES_SHOWN) ?? [];
+    const what = (c: (typeof cands)[number]) =>
+      c.kind === "deps" ? `the dependency ${c.name}` : c.kind === "env" ? `the env var ${c.name}` : c.kind === "hosts" ? `calls to ${c.name}` : `${c.from === "landing" ? "the landed file" : "the path"} ${c.name}`;
+    const list = !f.read
+      ? [fit("Reading what it names…", width)]
+      : cands.length
+        ? cands.map((c, i) => fit(`  ${bold(String(i + 1))} ${what(c)}`, width))
+        : cap(wrap("It names no dependency, env var, host or path to match.", width), 2);
+    const notes = (f.read?.notes ?? []).flatMap((n) => cap(wrap(n, width), 2));
+    return [
+      ...say,
+      fit("What should it match?", width),
+      ...cap(list, CANDIDATES_SHOWN),
+      fit(`  ${bold("l")} a line pattern you type`, width),
+      ...notes,
+      fit(`${bold(cands.length ? `1-${cands.length} or l` : "l")}  · ${cancelLine}`, width),
+    ];
+  }
+  const matched = f.match?.kind === "lines" ? `added lines matching ${f.match.pattern}${f.match.paths ? ` in ${f.match.paths}` : ""}` : f.match ? matchWords(candidateWords(f.match.candidate)).join("; ") : "";
+  const head = [...say, ...cap(wrap(`Matches: ${matched}`, width), 2)];
+  if (f.step === "verdict")
+    return [...head, fit(`${bold("d")} deny: refuse a landing that has it · ${bold("a")} ask: stop and ask you`, width), fit(`${bold("d or a")}  · ${cancelLine}`, width)];
+  if (f.step === "scope")
+    return [...head, fit(`${bold("h")} only in ${f.repoName ?? "this repo"} · ${bold("e")} in every repo`, width), fit(`${bold("h or e")}  · ${cancelLine}`, width)];
+  // The review: the rule in full, its example check, its replay.
+  const r = f.review;
+  const rule = r?.rule;
+  const out = [...say];
+  if (!r) return [...out, fit("Checking it…", width), fit(cancelLine, width)];
+  if (!rule) return [...out, ...cap(wrap(`It cannot be saved: ${oneLine(r.error ?? "unknown")}.`, width), 3), fit(`${bold("esc")} closes it`, width)];
+  out.push(...cap(wrap(`${rule.verdict.toUpperCase()} ${ruleScope(rule) ? `in ${ruleScope(rule)} only` : "in every repo"} · matches ${matchWords(rule.match).join("; ")}`, width), 3));
+  const ex = rule.example.file ? `${rule.example.file}: + ${rule.example.text}` : `+ ${rule.example.text}`;
+  out.push(...cap(wrap(r.caught ? `Example: ${ex}  · it catches this` : `Example: ${ex}  · it does NOT catch this, so it will not be saved.`, width), 3));
+  const rp = r.replay;
+  if (rp && "reading" in rp) out.push(fit("Replaying it over this repo's recent commits…", width));
+  else if (rp && "why" in rp) out.push(...cap(wrap(`No replay: ${oneLine(rp.why)}.`, width), 2));
+  // A commit is one line, its subject cut; the count and the warning wrap.
+  else if (rp) out.push(...rp.lines.flatMap((l) => (l.startsWith("  ") ? [fit(l, width)] : cap(wrap(l, width), 2))));
+  out.push(fit(`${bold(r.caught ? "y saves it" : "y")}${r.caught ? "" : " says why it is not saved"}  · ${cancelLine}`, width));
+  return out;
+}
+
+/** A candidate's match, as matchWords reads one. */
+function candidateWords(c: { kind: string; name: string }) {
+  return c.kind === "deps" ? { deps: [c.name], imports: [c.name] } : c.kind === "env" ? { env: [c.name] } : c.kind === "hosts" ? { hosts: [c.name] } : { paths: [c.name] };
+}
+
 /** The line over the reason prompt for several tickets: how many, which, and who reads the reason. */
 function batchReasonLine(tickets: BatchTicket[]): string {
   const n = tickets.length;
@@ -924,6 +1025,8 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
                 ? wrap(oneLine(`Renaming "${purpose.from || purpose.code}" (${purpose.code}). Type its new name; Enter asks before anything is sent.`), width).slice(0, 2)
               : purpose?.kind === "policyName"
                 ? [...wrap(oneLine(policyQuestion(purpose.from, purpose.to)), width).slice(0, 2), ...wrap(oneLine(policyConsequence(purpose.to)), width).slice(0, 7)]
+              : purpose?.kind.startsWith("rule")
+                ? ruleFormLines(ui, width, bold)
               : purpose?.kind === "title" || purpose?.kind === "body"
                 ? [
                     ...(purpose.kind === "body" ? wrap(`Title: "${oneLine(purpose.title)}"`, width).slice(0, 2) : []),
@@ -949,6 +1052,8 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     footer = policyLines(ui, width, bold);
   } else if (ui.mode === "board") {
     footer = boardChangeLines(ui, width, bold);
+  } else if (ui.mode === "ruleForm") {
+    footer = ruleFormLines(ui, width, bold);
   } else if (ui.mode === "move") {
     // A refused move offers the moves again: its refusal stays above the list.
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), ...moveLines(ui, width, bold)];
@@ -1221,6 +1326,8 @@ function runLive(opts: LiveOptions): Promise<number> {
   let feedWord: FeedWord = "polling";
   /** What the last answer or undo wrote, until the next key. At start: why this folder's board did not open. */
   let notice: string | undefined = start && start.kind !== "board" ? start.why : undefined;
+  /** The footer that offers `R` (a rule from a correction): the offer goes when the footer changes. */
+  let offerNotice: string | undefined;
   /** The newest answer of this run that wrote a rule: what `u` undoes. */
   let lastAnswer: AnswerOutcome | undefined;
   /** What is marked "new" on screen, until the owner has seen it. */
@@ -1367,6 +1474,8 @@ function runLive(opts: LiveOptions): Promise<number> {
 
   const draw = () => {
     if (ended || suspended) return;
+    // The offer to make a rule from a correction lives as long as the footer that made it.
+    if (ui.ruleOffer && notice !== offerNotice) ui = { ...ui, ruleOffer: undefined };
     if (drawSplash()) return;
     // Home's reveal: a step at a time over at most 600 ms, then no timer. Closing home ends it.
     if (homeReveal && !ui.home) endHomeReveal();
@@ -1681,6 +1790,14 @@ function runLive(opts: LiveOptions): Promise<number> {
           feed.reloadLocal();
           feed.reloadBoard();
         });
+    };
+
+    /** The footer's offer to make a rule from this correction (`R`): it lives as long as this footer does. */
+    const offerCorrection = (source: CorrectionSource | undefined) => {
+      if (!source || ui.answerBlocked) return;
+      notice = `${notice}\n${CORRECTION_OFFER}`;
+      offerNotice = notice;
+      ui = { ...ui, ruleOffer: { source, ...(repoRoot ? { repoName: path.basename(repoRoot) } : {}) } };
     };
 
     const busyNotice = (what: keyof typeof OWNER_CALL_WORD) => `${OWNER_CALL_WORD[what].replace(/^a/, "A")} is already on its way.`;
@@ -2051,6 +2168,51 @@ function runLive(opts: LiveOptions): Promise<number> {
             });
           return;
         }
+        case "ruleCandidates": {
+          // The texts of what was rejected or sent back, one read each, then what they name (and a landing's files).
+          const source = intent.source;
+          void Promise.all(source.items.map((i) => loadTicket(opts.gateway, i.id)))
+            .then((reads) => {
+              const texts = reads.flatMap((r) => (r.ok ? [`${r.title}\n${r.body}`] : []));
+              const unread = reads.filter((r) => !r.ok).length;
+              return correctionCandidates(texts.length ? texts : source.items.map((i) => i.title), {
+                ...(repoRoot ? { repo: repoRoot } : {}),
+                ...(source.resultLine ? { resultLine: source.resultLine } : {}),
+                sentBackDone: source.from === "send-back" && !!source.resultLine,
+              }).then((read) => (unread ? { ...read, notes: [...read.notes, `${unread === 1 ? "One text" : `${unread} texts`} could not be read: only the titles were.`] } : read));
+            })
+            .catch(() => ({ candidates: [], notes: ["Its text could not be read: only a line pattern is offered."] }))
+            .then((read) => {
+              if (ended || ui.ruleForm?.source !== source) return;
+              ui = { ...ui, ruleForm: { ...ui.ruleForm, read } };
+              draw();
+            });
+          return;
+        }
+        case "ruleReview": {
+          const f = intent.form;
+          if (!f.match || !f.verdict) return;
+          const built = correctionRule(
+            { say: f.say, match: f.match, verdict: f.verdict, everyRepo: !!f.everyRepo },
+            { ...(repoRoot ? { repo: repoRoot } : {}), existing: state?.rules?.rules ?? [], at: new Date().toISOString().slice(0, 10), ...(f.source.items.length === 1 && f.source.kind === "ticket" ? { ticket: f.source.items[0].ref } : {}) }
+          );
+          const rule = built.rule;
+          const review: NonNullable<typeof f.review> = rule ? { rule, caught: exampleCheck(rule).caught, replay: { reading: true } } : { error: built.error ?? "unknown" };
+          ui = { ...ui, ruleForm: { ...f, review } };
+          if (!rule) return;
+          void correctionReplay(rule, repoRoot).then((r) => {
+            if (ended || ui.ruleForm?.review?.rule !== rule) return;
+            ui = { ...ui, ruleForm: { ...ui.ruleForm, review: { ...review, replay: r.ok ? { lines: replayLines(rule, r.replay) } : { why: r.why } } } };
+            draw();
+          });
+          return;
+        }
+        case "ruleSave": {
+          const rule = intent.form.review?.rule;
+          notice = rule ? describeCorrection(saveCorrection(rule, { env: opts.env })) : `Not saved: ${intent.form.review?.error ?? "the rule was not built"}.`;
+          feed.reloadLocal();
+          return;
+        }
         case "reject": {
           const code = state?.canvas?.code || state?.code;
           if (switching) {
@@ -2072,6 +2234,7 @@ function runLive(opts: LiveOptions): Promise<number> {
           void rejectFromPane(intent.target, intent.reason, ownerOptions(code))
             .then((out) => {
               notice = describeRejection(out);
+              offerCorrection(offerOfRejection(out));
             })
             .catch(() => {
               notice = "Not rejected: reject it on the web page.";
@@ -2129,6 +2292,7 @@ function runLive(opts: LiveOptions): Promise<number> {
               notice = describeBatch(out);
               // Sent: the picks are spent. Refused before sending: they stay, for another try.
               if (out.sent) ui = { ...ui, marked: [] };
+              offerCorrection(offerOfBatch(out));
             })
             .catch(() => {
               notice = `${Not}: ${intent.verb} them on the web page.`;
@@ -2153,9 +2317,12 @@ function runLive(opts: LiveOptions): Promise<number> {
           ownerCall = "move";
           notice = "Moving…";
           // The pane stays where it is. The server's own fact over the socket marks the row, as for any move on the board.
+          // Finished work sent back: its result names the landing, and the move clears it. Kept from the board read now.
+          const resultLine = intent.target.kind === "ticket" && intent.target.state === "done" ? state?.tickets?.epics.flatMap((e) => e.tickets).concat(state.tickets.loose).find((t) => t.id === intent.target.id)?.resultLine : undefined;
           void moveFromPane(intent.target, intent.move, intent.note, ownerOptions(code))
             .then((out) => {
               notice = describeMove(out);
+              offerCorrection(offerOfMove(out, resultLine));
               // It had moved: its moves now are offered again, the refusal above them.
               if (out.now) ui = reofferMoves(ui, intent.target, out.now);
             })

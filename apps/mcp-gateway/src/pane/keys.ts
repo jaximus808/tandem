@@ -154,6 +154,8 @@ import {
   type PaneSection,
 } from "./render.js";
 import { filterRules, ruleList, ruleTarget, type RuleRow, type RuleTarget } from "./rules.js";
+import { CANDIDATES_SHOWN, literalOf, type CandidateRead, type CorrectionSource, type RuleFormMatch } from "./correction.js";
+import type { Rule } from "../decisions.js";
 import type { PaneBoardList, PaneState, PaneTicketRow } from "./state.js";
 
 /**
@@ -163,7 +165,7 @@ import type { PaneBoardList, PaneState, PaneTicketRow } from "./state.js";
  * whether to reject it with the reason just typed (`reject`), or asking
  * whether to retire or bring back the selected rule (`rule`).
  */
-export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "reject" | "rule" | "move" | "batch" | "compose" | "edit" | "policy" | "board";
+export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "reject" | "rule" | "move" | "batch" | "compose" | "edit" | "policy" | "board" | "ruleForm";
 
 /**
  * What a submitted prompt becomes. A new use of the prompt is a new kind here and a case in `submitPrompt`.
@@ -189,7 +191,12 @@ export type PromptPurpose =
   /** A board's new name (`R` in the board list). */
   | { kind: "boardRename"; code: string; from: string }
   /** The board's code, typed to confirm deleting it (`D` in the board list), after its contents were read. */
-  | { kind: "deleteCode"; code: string; name: string; contents: BoardContents };
+  | { kind: "deleteCode"; code: string; name: string; contents: BoardContents }
+  /** A rule from a correction (`R`, `ui.ruleForm`): its sentence, a line pattern, the paths it is kept to, a line it must catch. */
+  | { kind: "ruleSay" }
+  | { kind: "rulePattern" }
+  | { kind: "rulePaths" }
+  | { kind: "ruleExample" };
 
 /** A one-line text prompt: printable keys type, backspace deletes, enter submits, escape cancels. */
 export type PanePrompt = { label: string; text: string; purpose: PromptPurpose };
@@ -208,6 +215,31 @@ const promptMax = (p: PromptPurpose) =>
           : p.kind === "boardName" || p.kind === "boardRename"
             ? BOARD_NAME_MAX
             : PROMPT_MAX;
+
+/**
+ * The rule a correction becomes (`R` after a rejection or a send-back), asked
+ * step by step: the sentence (a prompt, his reason in it), what to match (a
+ * numbered candidate, or `l` and a line pattern, its paths and a line it must
+ * catch, each a prompt), deny or ask, this repo or every repo, then the rule
+ * shown with its example check and its replay, and `y` saves it.
+ */
+export type PaneRuleForm = {
+  source: CorrectionSource;
+  /** The repo the pane runs in, by folder name, for "this repo"; absent outside one: every repo only. */
+  repoName?: string;
+  /** The candidates, read in the background (the ticket's text, a landing's files); absent while reading. */
+  read?: CandidateRead;
+  say: string;
+  step: "match" | "verdict" | "scope" | "review";
+  /** A typed pattern being built, before its example. */
+  pattern?: string;
+  paths?: string;
+  match?: RuleFormMatch;
+  verdict?: "deny" | "ask";
+  everyRepo?: boolean;
+  /** Set by the screen at the review: the rule or why there is none, its example check, its replay. */
+  review?: { rule?: Rule; error?: string; caught?: boolean; replay?: { reading: true } | { lines: string[] } | { why: string } };
+};
 
 /** What `batch` mode asks: approve the picked tickets, or reject them with one reason. */
 export type PaneBatch = { verb: "approve" | "reject"; tickets: BatchTicket[]; reason?: string };
@@ -327,6 +359,10 @@ export type PaneUi = {
   homeBoards?: HomeBoard[];
   /** The offer of approve by exception under Waiting on you (settings.ts offerFor): set by the screen once the board's policy is read. Absent: not shown. */
   offer?: PolicyOffer;
+  /** The offer to turn a correction into a rule (`R`): set by the screen with the footer of a rejection or a send-back with a reason, gone with that footer. */
+  ruleOffer?: { source: CorrectionSource; repoName?: string };
+  /** The rule being made from a correction: kept across its steps (prompt and `ruleForm` mode). */
+  ruleForm?: PaneRuleForm;
 };
 
 /** A change to a board from the board list that a `y` sends. */
@@ -388,7 +424,13 @@ export type PaneIntent =
   /** Delete this board (its code typed out, then Enter). */
   | { type: "deleteBoard"; code: string; name: string }
   /** The code typed to confirm a delete was not the board's: nothing is sent. */
-  | { type: "deleteMismatch"; typed: string; code: string };
+  | { type: "deleteMismatch"; typed: string; code: string }
+  /** Read what a rule from this correction could match: the form just opened (`R`). */
+  | { type: "ruleCandidates"; source: CorrectionSource }
+  /** Build the form's rule, check it against its example and replay it: the form reached its review. */
+  | { type: "ruleReview"; form: PaneRuleForm }
+  /** Save the form's rule (the owner pressed y at its review). */
+  | { type: "ruleSave"; form: PaneRuleForm };
 
 /** A key as `node:readline`'s keypress event reports it. */
 export type PaneKey = { name?: string; sequence?: string; ctrl?: boolean; meta?: boolean; shift?: boolean };
@@ -1735,6 +1777,68 @@ export const HOME_KEYS: Record<string, Binding> = {
   H: closeHome,
 };
 
+// ── a rule from a correction ──
+
+/**
+ * `R` while a rejection's or a send-back's footer offers it: the form, its
+ * first step the sentence (his reason, to edit), and the read of what it could
+ * match. Nothing without the offer, or where answering is off.
+ */
+const openRuleForm: Binding = (ui) => {
+  const o = ui.ruleOffer;
+  if (!o || ui.answerBlocked) return { ui };
+  const form: PaneRuleForm = { source: o.source, ...(o.repoName ? { repoName: o.repoName } : {}), say: o.source.reason, step: "match" };
+  const next: PaneUi = { ...ui, ruleOffer: undefined, ruleForm: form, mode: "prompt", prompt: { label: "Rule", text: o.source.reason, purpose: { kind: "ruleSay" } } };
+  return { ui: next, intent: { type: "ruleCandidates", source: o.source } };
+};
+
+const endRuleForm = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", ruleForm: undefined });
+
+/** Esc, or any key a step does not take: the form closes and nothing is written. */
+const cancelRuleForm: Binding = (ui) => ({ ui: endRuleForm(ui) });
+
+/** A number at the match step: that candidate. A number past the list (or while it is read) does nothing. */
+const ruleFormPick = (n: number): Binding => (ui) => {
+  const f = ui.ruleForm;
+  if (f?.step !== "match") return { ui: endRuleForm(ui) };
+  const c = f.read?.candidates.slice(0, CANDIDATES_SHOWN)[n - 1];
+  return c ? { ui: { ...ui, ruleForm: { ...f, match: { kind: "candidate", candidate: c }, step: "verdict" } } } : { ui };
+};
+
+/** `l` at the match step: a line pattern he types, then the paths it is kept to, then a line it must catch. */
+const ruleFormPattern: Binding = (ui) => {
+  const f = ui.ruleForm;
+  if (f?.step !== "match") return { ui: endRuleForm(ui) };
+  return { ui: openPrompt(ui, "Pattern", { kind: "rulePattern" }) };
+};
+
+/** `d` or `a` at the verdict step. Outside a repo the rule is for every repo: on to the review. */
+const ruleFormVerdict = (verdict: "deny" | "ask"): Binding => (ui) => {
+  const f = ui.ruleForm;
+  if (f?.step !== "verdict") return { ui: endRuleForm(ui) };
+  if (!f.repoName) return toReview(ui, { ...f, verdict, everyRepo: true });
+  return { ui: { ...ui, ruleForm: { ...f, verdict, step: "scope" } } };
+};
+
+/** `h` (this repo) or `e` (every repo) at the scope step: on to the review. */
+const ruleFormScope = (everyRepo: boolean): Binding => (ui) => {
+  const f = ui.ruleForm;
+  if (f?.step !== "scope") return { ui: endRuleForm(ui) };
+  return toReview(ui, { ...f, everyRepo });
+};
+
+const toReview = (ui: PaneUi, f: PaneRuleForm): KeyResult => {
+  const form: PaneRuleForm = { ...f, step: "review" };
+  return { ui: { ...ui, ruleForm: form }, intent: { type: "ruleReview", form } };
+};
+
+/** `y` at the review: save it (the screen refuses one that does not catch its example, and says why). */
+const ruleFormSave: Binding = (ui) => {
+  const f = ui.ruleForm;
+  if (f?.step !== "review") return { ui: endRuleForm(ui) };
+  return { ui: endRuleForm(ui), intent: { type: "ruleSave", form: f } };
+};
+
 // ── the prompt ──
 
 const toBrowse = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", prompt: undefined });
@@ -1767,6 +1871,11 @@ function submitPrompt(ui: PaneUi): KeyResult {
   if (p?.purpose.kind === "note") {
     const { target, move } = p.purpose;
     return { ui: { ...toBrowse(ui), mode: "move", moving: { target, moves: movesFor(target), chosen: move, note: text } } };
+  }
+  // The paths a typed pattern is kept to may be empty (every file): Enter goes on to the line it must catch.
+  if (p?.purpose.kind === "rulePaths" && ui.ruleForm) {
+    const form = { ...ui.ruleForm, paths: text || undefined };
+    return { ui: { ...toBrowse(ui), ruleForm: form, mode: "prompt", prompt: { label: "Example", text: literalOf(form.pattern ?? ""), purpose: { kind: "ruleExample" } } } };
   }
   // A new task's body may be empty: Enter with none goes on. Nothing is sent yet: the footer asks, y or h.
   if (p?.purpose.kind === "body") {
@@ -1808,6 +1917,16 @@ function submitPrompt(ui: PaneUi): KeyResult {
         ? { ui: toBrowse(ui), intent: { type: "deleteBoard", code, name } }
         : { ui: toBrowse(ui), intent: { type: "deleteMismatch", typed: text, code } };
     }
+    case "ruleSay":
+      return ui.ruleForm ? { ui: { ...toBrowse(ui), mode: "ruleForm", ruleForm: { ...ui.ruleForm, say: text, step: "match" } } } : { ui: toBrowse(ui) };
+    case "rulePattern":
+      return ui.ruleForm ? { ui: openPrompt({ ...toBrowse(ui), ruleForm: { ...ui.ruleForm, pattern: text } }, "Only in", { kind: "rulePaths" }) } : { ui: toBrowse(ui) };
+    case "ruleExample": {
+      const f = ui.ruleForm;
+      if (!f?.pattern) return { ui: toBrowse(ui) };
+      const match: RuleFormMatch = { kind: "lines", pattern: f.pattern, ...(f.paths ? { paths: f.paths } : {}), example: text };
+      return { ui: { ...toBrowse(ui), mode: "ruleForm", ruleForm: { ...f, match, step: "verdict" } } };
+    }
     case "policyName": {
       // The policy's name, exactly (case aside), or nothing is sent.
       const { from, to } = p.purpose;
@@ -1826,6 +1945,7 @@ const confirmAs = (verdict: Answer["verdict"]): Binding => (ui) => {
 
 /** Escape: drop the prompt (and in `confirm`, the typed text with it). Nothing is written. In the filter prompt: no filter. */
 const cancel: Binding = (ui) => {
+  if (ui.prompt?.purpose.kind.startsWith("rule")) return { ui: { ...toBrowse(ui), ruleForm: undefined } };
   if (ui.prompt?.purpose.kind !== "filter") return { ui: toBrowse(ui) };
   if (ui.boards) return { ui: syncBoardList({ ...toBrowse(ui), boards: { ...ui.boards, filter: undefined } }) };
   if (ui.docs) return { ui: syncDocs({ ...toBrowse(ui), docs: { ...ui.docs, filter: undefined } }) };
@@ -1899,6 +2019,7 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     // On a landing card Y stays what y is, as before it was bound.
     Y: heldOr(approveHeld(true), answerCard({ verdict: "allow" })),
     H: openHome,
+    R: openRuleForm,
     ...NUMBER_KEYS,
   },
   prompt: {
@@ -1935,6 +2056,16 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     y: confirmBoardChange,
     e: createOnEpic,
   },
+  ruleForm: {
+    l: ruleFormPattern,
+    d: ruleFormVerdict("deny"),
+    a: ruleFormVerdict("ask"),
+    h: ruleFormScope(false),
+    e: ruleFormScope(true),
+    y: ruleFormSave,
+    escape: cancelRuleForm,
+    ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [String(n), ruleFormPick(n)])),
+  },
   policy: {
     y: confirmPolicy,
     ...Object.fromEntries([1, 2, 3, 4].map((n) => [String(n), pickPolicy(n)])),
@@ -1957,6 +2088,7 @@ const FALLBACK: Partial<Record<PaneMode, Binding>> = {
   edit: cancelNoteEdit,
   policy: cancelPolicy,
   board: cancelBoardChange,
+  ruleForm: cancelRuleForm,
 };
 
 /** "A" for a shifted letter key: looked up before the lowercase name, so `A` and `a` can differ. */

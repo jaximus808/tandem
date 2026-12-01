@@ -1493,6 +1493,30 @@ function textLines(text: string): { line: string; fenced: boolean }[] {
 }
 
 /**
+ * The dependency and env names ticket text names as things it adds, read the
+ * way `proposalReasons` reads them (the same lines skipped, the same names a
+ * clause takes out left out), but without asking the repo whether they are
+ * new: for the owner to choose from when he turns a correction into a rule.
+ * Weak dependency names (a proper noun after "add") are kept. In text order.
+ */
+export function proseNames(text: string): { deps: string[]; env: string[] } {
+  const deps: string[] = [];
+  const env: string[] = [];
+  const add = (list: string[], name: string) => {
+    if (!list.includes(name)) list.push(name);
+  };
+  for (const { line, fenced } of textLines(text)) {
+    if (notPlan(line)) continue;
+    for (const c of fenced ? dependencyCandidates(line).filter((x) => x.strong) : dependencyCandidates(line)) add(deps, c.name);
+    if (fenced) continue;
+    for (const hit of line.matchAll(/(?<![A-Za-z0-9_])([A-Z][A-Z0-9]*_[A-Z0-9_]+)(?![A-Za-z0-9_])/g)) {
+      if (!removedAt(line, hit.index ?? 0)) add(env, hit[1]);
+    }
+  }
+  return { deps, env };
+}
+
+/**
  * Why this ticket text would be held back for the owner, if at all: the
  * owner's deny and ask rules over the text (`matchText`), and the three
  * built-in detectors read from prose against the repo at `repoRoot`'s HEAD.

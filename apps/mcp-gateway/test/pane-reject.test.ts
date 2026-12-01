@@ -6,11 +6,17 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import type { AddressInfo } from "node:net";
 
+import { catchExample } from "../src/decisions-cli.js";
+import { loadRules, matchRules } from "../src/decisions.js";
+import { correctionCandidates, correctionRule, offerOfMove, offerOfRejection, saveCorrection, type CorrectionSource } from "../src/pane/correction.js";
 import { renderFrame } from "../src/pane/index.js";
-import { initialUi, reduceKey, withState, type PaneKey, type PaneUi } from "../src/pane/keys.js";
+import { initialUi, reduceKey, withState, type PaneKey, type PaneRuleForm, type PaneUi } from "../src/pane/keys.js";
 import { describeRejection, rejectFromPane, type RejectTarget } from "../src/pane/reject.js";
 import type { RuleRow } from "../src/pane/rules.js";
 import type { PaneState, PaneTicketRow } from "../src/pane/state.js";
@@ -213,4 +219,108 @@ test("X works only on proposed work, only where it is shown; in Your rules it is
   assert.match(text, /Reject epic "Search"\?\nReason: "Too big\."\nOnly the epic is rejected: none of its tickets is touched/);
   assert.match(text, /M on it later can re-propose it\./);
   assert.match(text, /y rejects {2}· any other key cancels$/);
+});
+
+// ── a rule from the correction ──
+
+
+const SOURCE: CorrectionSource = { from: "reject", kind: "ticket", items: [{ id: "t-9", ref: "TDM-9", title: "Send receipts" }], reason: "No lodash here." };
+const keyOf = (k: string): PaneKey => (/^[A-Z]$/.test(k) ? { name: k.toLowerCase(), sequence: k, shift: true } : { name: k, sequence: k });
+const typeIn = (ui: PaneUi, text: string) => [...text].reduce((u, ch) => reduceKey(u, { name: ch, sequence: ch }).ui, ui);
+const tempRules = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pane-correction-"));
+  return { dir, env: { TANDEM_DECISIONS: path.join(dir, "decisions.json"), TANDEM_DATA_DIR: dir } };
+};
+/** The form's answers as the screen builds the rule at its review. */
+const ruleOf = (f: PaneRuleForm, repo = "/work/shop") =>
+  correctionRule({ say: f.say, match: f.match!, verdict: f.verdict!, everyRepo: !!f.everyRepo }, { repo, existing: [], at: "2026-12-01", ticket: "TDM-9" });
+
+test("a rejection that went through offers R; R opens the form with the reason to edit; Esc writes nothing; no offer, R does nothing", () => {
+  assert.deepEqual(offerOfRejection({ target: TICKET, reason: "No lodash here.", rejected: true }), SOURCE);
+  assert.equal(offerOfRejection({ target: TICKET, reason: "No lodash here.", rejected: false, refused: "x" }), undefined);
+  // A send-back with a note offers it; a start, or a send-back with no note, does not.
+  const target = { kind: "ticket" as const, id: "t-9", ref: "TDM-9", title: "Send receipts", state: "done" };
+  const reopen = { to: "proposed", label: "reopen to proposed", notePrompt: "", door: "gate" as const };
+  assert.equal(offerOfMove({ target, move: reopen, note: "Not like this.", moved: true }, "Landed 1a2b3c4d5e on main (2 file(s))")?.resultLine, "Landed 1a2b3c4d5e on main (2 file(s))");
+  assert.equal(offerOfMove({ target, move: reopen, note: "", moved: true }), undefined);
+  assert.equal(offerOfMove({ target, move: { ...reopen, label: "start", to: "executing" }, note: "x", moved: true }), undefined);
+
+  const { dir, env } = tempRules();
+  try {
+    const base = withState(initialUi(), rejectState());
+    assert.equal(reduceKey(base, keyOf("R")).intent, undefined, "no offer: R does nothing");
+    const opened = reduceKey({ ...base, ruleOffer: { source: SOURCE, repoName: "shop" } }, keyOf("R"));
+    assert.deepEqual(opened.intent, { type: "ruleCandidates", source: SOURCE });
+    assert.equal(opened.ui.mode, "prompt");
+    assert.equal(opened.ui.prompt?.text, "No lodash here.");
+    const shown = renderFrame(rejectState(), opened.ui, { width: 80, height: 24, color: false }).join("\n");
+    assert.match(shown, /A rule from your rejection of TDM-9\./);
+    const declined = reduceKey(opened.ui, { name: "escape" });
+    assert.equal(declined.ui.mode, "browse");
+    assert.equal(declined.ui.ruleForm, undefined);
+    assert.equal(declined.intent, undefined);
+    assert.equal(fs.existsSync(env.TANDEM_DECISIONS), false, "declining wrote nothing");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a dependency candidate makes a deny rule with the edited sentence, which catches its example and is saved", async () => {
+  const read = await correctionCandidates(["Send receipts\nAdd `lodash` to package.json for the date helpers; read MAILER_API_KEY and post to api.mailer.dev from apps/api/src/receipts.ts."]);
+  assert.deepEqual(read.candidates.map((c) => `${c.kind}:${c.name}`), ["deps:lodash", "env:MAILER_API_KEY", "hosts:api.mailer.dev", "paths:apps/api/src/receipts.ts"]);
+  // Finished work sent back, with no repo to read its landing from: said, and the text's candidates only.
+  const noRepo = await correctionCandidates(["x"], { resultLine: "Landed 1a2b3c4d5e on main (1 file(s))", sentBackDone: true });
+  assert.match(noRepo.notes.join(" "), /not running inside a git repo/);
+
+  let ui = reduceKey({ ...withState(initialUi(), rejectState()), ruleOffer: { source: SOURCE, repoName: "shop" } }, keyOf("R")).ui;
+  ui = typeIn(ui, " Use the stdlib.");
+  ui = reduceKey(ui, { name: "return" }).ui;
+  ui = { ...ui, ruleForm: { ...ui.ruleForm!, read } };
+  assert.match(renderFrame(rejectState(), ui, { width: 80, height: 30, color: false }).join("\n"), /1 the dependency lodash\n {2}2 the env var MAILER_API_KEY/);
+  for (const k of ["1", "d"]) ui = reduceKey(ui, keyOf(k)).ui;
+  const review = reduceKey(ui, keyOf("h"));
+  assert.equal(review.intent?.type, "ruleReview");
+  const { rule } = ruleOf(review.ui.ruleForm!);
+  assert.ok(rule);
+  assert.equal(rule.say, "No lodash here. Use the stdlib.");
+  assert.equal(rule.verdict, "deny");
+  assert.deepEqual(rule.scope, { repos: ["/work/shop"] });
+  assert.ok(catchExample(rule), "its example is caught");
+  const { dir, env } = tempRules();
+  try {
+    assert.match(saveCorrection(rule, { env, check: () => ["stdin is not a terminal"] }).refused ?? "", /off here: stdin is not a terminal/);
+    assert.equal(fs.existsSync(env.TANDEM_DECISIONS), false, "the terminal check refused: nothing written");
+    assert.equal(saveCorrection(rule, { env, check: () => [] }).saved?.say, "No lodash here. Use the stdlib.");
+    assert.deepEqual(loadRules(env).rules.map((r) => [r.verdict, r.say, r.match.deps]), [["deny", "No lodash here. Use the stdlib.", ["lodash"]]]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a typed line pattern kept to a path matches an added line there and not outside it; one that misses its example is refused with the reason", () => {
+  let ui = reduceKey({ ...withState(initialUi(), rejectState()), ruleOffer: { source: { ...SOURCE, reason: "No more useEffect for data." }, repoName: "shop" } }, keyOf("R")).ui;
+  ui = reduceKey(ui, { name: "return" }).ui;
+  ui = reduceKey(ui, keyOf("l")).ui;
+  ui = reduceKey(typeIn(ui, "useEffect\\("), { name: "return" }).ui;
+  ui = reduceKey(typeIn(ui, "src/**/*.tsx"), { name: "return" }).ui;
+  assert.equal(ui.prompt?.text, "useEffect(", "the example starts as the pattern's literal text");
+  ui = reduceKey(ui, { name: "return" }).ui;
+  for (const k of ["d", "e"]) ui = reduceKey(ui, keyOf(k)).ui;
+  const { rule } = ruleOf(ui.ruleForm!);
+  assert.ok(rule);
+  assert.deepEqual([rule.match.lines, rule.scope.paths, rule.scope.repos], [["useEffect\\("], ["src/**/*.tsx"], undefined]);
+  const added = (file: string) => matchRules([rule], { files: [file], added: [{ file, line: 3, text: "  useEffect(() => load(), []);" }] }).length;
+  assert.equal(added("src/ui/Sidebar.tsx"), 1, "in the path");
+  assert.equal(added("lib/Sidebar.tsx"), 0, "outside it");
+
+  const { dir, env } = tempRules();
+  try {
+    const miss = ruleOf({ ...ui.ruleForm!, match: { kind: "lines", pattern: "useEffect\\(", paths: "src/**/*.tsx", example: "componentDidMount() {" } }).rule!;
+    assert.match(saveCorrection(miss, { env, check: () => [] }).refused ?? "", /does not catch its own example "componentDidMount\(\) \{"/);
+    assert.equal(fs.existsSync(env.TANDEM_DECISIONS), false);
+    // A pattern that is not a regular expression is no rule at all.
+    assert.match(ruleOf({ ...ui.ruleForm!, match: { kind: "lines", pattern: "useEffect(", example: "useEffect(" } }).error ?? "", /bad regex "useEffect\(": Invalid regular expression/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

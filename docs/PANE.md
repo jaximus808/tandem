@@ -8,7 +8,8 @@ agent, because it reads Tandem, not the agent.
 It is a viewer. It never starts the Tandem server: start that with
 `tandem-mcp up`. The only things it writes are your answers to decision
 questions (as rules), the undo of the last one, a rule you retire or bring back
-from Your rules, and, in local mode, an approval, a rejection or a move of a
+from Your rules, a rule you make from a rejection or a send-back (`R`,
+below), and, in local mode, an approval, a rejection or a move of a
 ticket, a task you add, a document's note you edit, the board's approval
 policy, or a board you make, rename or delete, once you confirm it. Hiding the
 offer of approve by exception for a board (below) writes one local note.
@@ -292,6 +293,7 @@ Browse:
 | `d` | List the board's documents, over the whole screen, from any section (Documents, below). |
 | `s` | Show the board's settings, over the whole screen, from any section (Settings, below). |
 | `H` (capital) | Open home over the whole screen, from any section (Home, below). Esc or `H` there comes back to everything as it was. Lowercase `h` still flips cards. |
+| `R` (capital) | Right after a rejection, a batch rejection or a send-back with a reason, while its footer offers it: turn that reason into a rule (A rule from a correction, below). Elsewhere it does nothing. |
 | `N` (capital) | On the Board: add a task, after its title, its body and a `y` or `h` (Adding a task, below). Elsewhere it does nothing. |
 | `w` | In the Fleet: open the selected agent's Claude Code session in the Fleet's place (Watching an agent, below). Elsewhere it does nothing. |
 | `i` | Show the selected row (or the card) in full. Again to hide it. In Your rules, the selected rule is already in full under the list; `i` gives it its roomiest layout, the list shrinking to a few rows around it. On the Board: on a ticket, open it in full in place of the list; on a proposed epic's heading, open its plan; on any other epic heading, fold or unfold it; with a ticket open, back to the list. Under Waiting on you, on a proposed epic's row: open its plan. In a plan: open the selected ticket in full; again, back to the plan. In the Fleet: open the ticket the selected card holds, in full on the Board (Esc there goes back to the Board's list); on a card that holds nothing, nothing. |
@@ -426,6 +428,17 @@ Edit (a note came back changed from your editor):
 |---|---|
 | `y` | Saves it, unless it changed on the server since you opened it. |
 | Any other key | Sends nothing. The footer says where your text is kept. |
+
+Rule form (after `R` and the sentence; each step names its keys in the footer):
+
+| Key | What it does |
+|---|---|
+| `1` to `9` | What to match: that candidate. A number past the list does nothing. |
+| `l` | What to match: a line pattern you type, then the paths it is kept to, then a line it must catch (prompt mode, one after another). |
+| `d` / `a` | Deny, or ask. |
+| `h` / `e` | This repo only, or every repo. Outside a repo this step is skipped: every repo. |
+| `y` | At the review: saves it. One that does not catch its example is not saved, and the footer says why. |
+| Esc, any other key | Closes the form. Nothing is written. |
 
 Rule (after `x` in Your rules):
 
@@ -1757,6 +1770,68 @@ The pane stays where it was, and the board is read again. The footer names what
 was rejected and repeats your reason, or gives the server's refusal in its own
 words. Only proposed work is offered: there is no reject of approved or claimed
 work. `M` on a rejected ticket or epic re-proposes it (Moving, below).
+
+## A rule from a correction
+
+A reason you type when you reject is read by one agent once. To make it hold
+for every agent from now on, the footer after a rejection that went through
+(one ticket, an epic, or a batch), or after a send-back with a note (`send back
+to proposed`, `reopen to proposed`, `reopen to the queue`, an epic's `reopen`
+or `retire`), ends with:
+
+```text
+R turns your reason into a rule the gate enforces: you pick what it matches,
+and see what it would have caught first.
+```
+
+The offer goes with that footer. It is not made after `N` on a held-back card,
+which saves its rule already.
+
+`R` opens a short form, one step at a time, in the footer:
+
+1. The sentence, in the prompt, starting as your reason: it is what an agent
+   the rule stops reads. Edit it, then Enter.
+2. What to match, numbered, from what was rejected or sent back: the
+   dependency names and env names its text names (read the way the proposal
+   check reads them), hosts, file paths, and for finished work sent back the
+   files its landing changed (read with git from the commit its result names,
+   when the pane runs inside that repo; when it cannot, the form says so and
+   offers the text's only). Or `l`, a line pattern you type: a regular
+   expression an added line must match (`useEffect\(`), then the paths it is
+   kept to (`src/**/*.tsx`; Enter with none for every file), then a line it
+   must catch, which starts as the pattern's literal text.
+3. `d` deny (refuse a landing that has it) or `a` ask (stop and ask you).
+4. `h` this repo only, or `e` every repo.
+5. The review: the rule in full, whether it catches its example, and a replay
+   over the repo's last 300 commits:
+
+```text
+Rule: "No more useEffect for data. Read it through the store's subscribe."
+DENY in apps/**/*.tsx in agentcanvas only · matches added lines matching
+useEffect\(
+Example: apps/example.tsx: + useEffect(() => { · it catches this
+35 of the last 300 commits of agentcanvas would have been refused, the newest:
+  d6bb6c1 One-page landing with a live scheduler hero, plus /docs
+  0a0d907 Live watch-agent pane in the Agents detail slot
+  e5d636b Agents surface: fleet roster promoted from the header popover
+That is more than a few. If you meant less, Esc and narrow the pattern or its
+paths.
+y saves it  · any other key cancels
+```
+
+More than 3 commits caught gets that warning line; it does not stop the save.
+A pattern that is not a valid regular expression says so and cannot be saved.
+
+`y` saves it through the same path `tandem-mcp rule` takes: the terminal check
+first, then `saveRule`, which refuses a rule whose own patterns do not catch its
+example (`Not saved: it does not catch its own example ...`). Nothing is
+derived by a model: every pattern is a pick or what you typed. Esc, or any key
+a step does not take, closes the form and writes nothing. The rule shows in
+Your rules at once, and `x` there retires it.
+
+What it reads: one request per ticket or epic it was made from, for its text,
+when `R` is pressed; git, for a landing's files and for the replay. Nothing
+else, and nothing while the form is not open.
 
 ## Several tickets at once
 

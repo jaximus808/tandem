@@ -248,7 +248,8 @@ function verdictFor(rules: Rule[], q: DecisionQuestion): Verdict | undefined {
   return strongestVerdict(hits.filter((h) => (kind === "paths" ? h.kind === "paths" : h.kind !== "paths")));
 }
 
-const slug = (s: string) =>
+/** A rule id from its sentence: lower case words joined by dashes, at most 40 characters. */
+export const slug = (s: string) =>
   s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "rule";
 
 /**
