@@ -125,6 +125,7 @@ import { answerSentence, verdictOfWords } from "./answer.js";
 import type { ApproveTarget, BatchTicket } from "./approve.js";
 import { TASK_BODY_MAX, TASK_TITLE_MAX, type TaskAssignee, type TaskDraft } from "./compose.js";
 import { docRows, type DocList, type DocTab, type DocsView, type NoteDraft } from "./docs.js";
+import { appModelOf, selectedEntry, selectedMachine, type AppChartFocus, type AppChartRead, type AppChartView } from "./appview.js";
 import { fleetPicks, type FleetPick } from "./fleet.js";
 import type { WatchAgent } from "./watch.js";
 import { MOVE_NOTE_MAX, movesFor, type MoveOption, type MoveTarget } from "./move.js";
@@ -167,6 +168,7 @@ import {
 import { filterRules, ruleList, ruleTarget, type RuleRow, type RuleTarget } from "./rules.js";
 import { CANDIDATES_SHOWN, literalOf, type CandidateRead, type CorrectionSource, type RuleFormMatch } from "./correction.js";
 import type { Rule } from "../decisions.js";
+import { machineAddress, parseStatecharts } from "../statechart.js";
 import type { Suggestion } from "../suggest.js";
 import type { PaneBoardList, PaneState, PaneTicketRow } from "./state.js";
 
@@ -365,6 +367,8 @@ export type PaneUi = {
   noteEdit?: NoteDraft;
   /** The board's settings, open over the whole screen (`s`); absent: closed. */
   settings?: SettingsView;
+  /** The app chart, open over the whole screen (`c`); absent: closed. */
+  appChart?: AppChartView;
   /** What `policy` mode lists (no `to` yet: the four policies) or asks about (`to`: a `y` sends it). */
   policyChange?: { from: ApprovalPolicy; to?: ApprovalPolicy };
   /** What `board` mode asks a `y` for, in the board list. */
@@ -430,6 +434,8 @@ export type PaneIntent =
   | { type: "watch"; agent: WatchAgent }
   /** Read the board's list of documents: it was just opened (`d`). */
   | { type: "docs" }
+  /** Read the app chart tab: it was just opened (`c`). */
+  | { type: "appChart" }
   /** Read this document tab's notes: it was just opened from the list. */
   | { type: "doc"; id: string }
   /** Open the selected note of the open tab in the owner's editor (`e`). */
@@ -601,7 +607,7 @@ export function planTarget(ui: PaneUi): BoardTarget | undefined {
 
 /** The ticket shown in full, wherever: from a plan, else on the Board. At most one is open at a time. */
 export function openTicketId(ui: PaneUi): string | undefined {
-  return ui.plan?.open ?? ui.boardOpen;
+  return ui.appChart?.open?.id ?? ui.plan?.open ?? ui.boardOpen;
 }
 
 /** Open the plan of `epicId` in `from`, its first ticket selected, and ask the screen to read it. */
@@ -1874,6 +1880,135 @@ export const DOC_KEYS: Record<string, Binding> = {
   q: quit,
 };
 
+// ── the app chart ──
+
+/**
+ * `c`: open the app chart over the screen, the machines list focused, and ask
+ * the screen to read it. From a plan, on the first machine its tickets change.
+ * What was open under it stays.
+ */
+const openAppChart: Binding = (ui) => {
+  const machine = planOpen(ui) ? planMachines(planTickets(ui))[0] : undefined;
+  return { ui: { ...ui, appChart: { focus: "machines", scroll: 0, ...(machine ? { machine } : {}) } }, intent: { type: "appChart" } };
+};
+
+/** The machines a plan's tickets' charts address, by key, in plan order. */
+export function planMachines(tickets: PaneTicketRow[]): string[] {
+  const body = (t: PaneTicketRow) => t.chartText?.body;
+  return [...new Set(tickets.flatMap((t) => (body(t) && /state[\s-]?chart/i.test(body(t)!) ? parseStatecharts(body(t)).map((c) => machineAddress(c.name).key) : [])))];
+}
+
+/** Esc on the chart, or `c` anywhere in it: close it. Nothing under it changed. */
+const closeAppChart: Binding = (ui) => {
+  const { appChart: _closed, ...rest } = ui;
+  return { ui: rest };
+};
+
+/**
+ * The chart with what reading the tab returned, if it is still open, and when
+ * (ms). A read that fails after a good one keeps the good one on screen.
+ */
+export function withAppChart(ui: PaneUi, read: AppChartRead, at: number): PaneUi {
+  const v = ui.appChart;
+  if (!v) return ui;
+  if (!read.ok && v.read?.ok) return ui;
+  return { ...ui, appChart: { ...v, read, at } };
+}
+
+const appModelOfUi = (ui: PaneUi) => (ui.appChart ? appModelOf(ui.appChart.read, ui.board, ui.appChart.at) : undefined);
+const withAppView = (ui: PaneUi, v: Partial<AppChartView>): PaneUi => (ui.appChart ? { ...ui, appChart: { ...ui.appChart, ...v } } : ui);
+
+/** h/l, and j/k with the machines focused: the next machine, stopping at both ends. Its diagram starts at its top, its first ticket selected. */
+const moveMachine = (by: number): Binding => (ui) => {
+  const model = appModelOfUi(ui);
+  const m = selectedMachine(model, ui.appChart ?? {});
+  if (!model || !m) return { ui };
+  const to = model.machines[Math.max(0, Math.min(model.machines.length - 1, model.machines.indexOf(m) + by))];
+  return to === m ? { ui } : { ui: withAppView(ui, { machine: to.view.key, ticket: undefined, scroll: 0 }) };
+};
+
+/** j/k with the legend focused: the next ticket of the machine's legend, stopping at both ends. */
+const moveAppTicket = (by: number): Binding => (ui) => {
+  const m = selectedMachine(appModelOfUi(ui), ui.appChart ?? {});
+  const e = selectedEntry(m, ui.appChart ?? {});
+  if (!m || !e) return { ui };
+  const to = m.legend[Math.max(0, Math.min(m.legend.length - 1, m.legend.indexOf(e) + by))];
+  return { ui: withAppView(ui, { ticket: to.ref }) };
+};
+
+/** j/k with the diagram focused: its scroll (the screen keeps it within the diagram, layout.appScrollMax). */
+const scrollDiagram = (by: number): Binding => (ui) => (ui.appChart ? { ui: withAppView(ui, { scroll: Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, ui.appChart.scroll + by)) }) } : { ui });
+
+/** What j/k (and the movement keys) do on the chart: by what has the focus. */
+const appChartBy = (n: number): Binding => (ui, key) => {
+  const focus = ui.appChart?.focus;
+  return (focus === "legend" ? moveAppTicket(n) : focus === "diagram" ? scrollDiagram(n) : moveMachine(n))(ui, key);
+};
+
+const APP_FOCUS: AppChartFocus[] = ["machines", "legend", "diagram"];
+
+/** tab and shift-tab: the focus round the machines, the legend and the diagram. */
+const cycleAppFocus = (by: number): Binding => (ui) => {
+  const v = ui.appChart;
+  if (!v?.read?.ok) return { ui };
+  return { ui: withAppView(ui, { focus: APP_FOCUS[(APP_FOCUS.indexOf(v.focus) + by + APP_FOCUS.length) % APP_FOCUS.length] }) };
+};
+
+/** Enter: on the machines, on to the legend; on a legend ticket, open it in full and ask the screen to read it. */
+const appChartEnter: Binding = (ui) => {
+  const v = ui.appChart;
+  if (!v?.read?.ok) return { ui };
+  if (v.focus !== "legend") return { ui: withAppView(ui, { focus: "legend" }) };
+  const e = selectedEntry(selectedMachine(appModelOfUi(ui), v), v);
+  if (!e?.id) return { ui };
+  return { ui: withAppView(ui, { ticket: e.ref, open: { id: e.id, scroll: 0 } }), intent: { type: "ticket", id: e.id } };
+};
+
+/** Esc in a ticket opened from the legend: back to the chart, on the same ticket. */
+const closeAppTicket: Binding = (ui) => {
+  if (!ui.appChart?.open) return { ui };
+  const { open: _closed, ...rest } = ui.appChart;
+  return { ui: { ...ui, appChart: rest } };
+};
+
+/** j/k in a ticket opened from the legend: its scroll (the screen keeps it within the ticket). */
+const scrollAppTicket = (by: number): Binding => (ui) => {
+  const o = ui.appChart?.open;
+  return o ? { ui: withAppView(ui, { open: { ...o, scroll: Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, o.scroll + by)) } }) } : { ui };
+};
+
+/** The app chart's keys: while it is open in browse mode, the only ones. */
+export const APP_CHART_KEYS: Record<string, Binding> = {
+  ...motionKeys(clampedMotion(appChartBy)),
+  j: appChartBy(1),
+  down: appChartBy(1),
+  k: appChartBy(-1),
+  up: appChartBy(-1),
+  h: moveMachine(-1),
+  left: moveMachine(-1),
+  l: moveMachine(1),
+  right: moveMachine(1),
+  tab: cycleAppFocus(1),
+  "shift-tab": cycleAppFocus(-1),
+  return: appChartEnter,
+  enter: appChartEnter,
+  escape: closeAppChart,
+  c: closeAppChart,
+  q: quit,
+};
+
+/** A ticket opened from the chart's legend: the only keys while it is open. */
+export const APP_TICKET_KEYS: Record<string, Binding> = {
+  ...motionKeys(clampedMotion(scrollAppTicket)),
+  j: scrollAppTicket(1),
+  down: scrollAppTicket(1),
+  k: scrollAppTicket(-1),
+  up: scrollAppTicket(-1),
+  escape: closeAppTicket,
+  c: closeAppChart,
+  q: quit,
+};
+
 /** The keys while a session is open over the Fleet: the only ones (no answer, approve, reject or move key acts on what is not on screen). */
 export const WATCH_KEYS: Record<string, Binding> = {
   // Forward in time is down: Ctrl-d toward the newest line, Home and gg back to the oldest.
@@ -1937,6 +2072,7 @@ export function switchedUi(ui: PaneUi): PaneUi {
     boards: undefined,
     docs: undefined,
     settings: undefined,
+    appChart: undefined,
     approving: undefined,
     rejecting: undefined,
     moving: undefined,
@@ -2295,6 +2431,7 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     w: openWatch,
     d: openDocs,
     s: openSettings,
+    c: openAppChart,
     N: heldOr(rejectHeld(true), askCompose),
     // On a landing card Y stays what y is, as before it was bound.
     Y: heldOr(approveHeld(true), answerCard({ verdict: "allow" })),
@@ -2397,7 +2534,25 @@ export function reduceKey(ui: PaneUi, key: PaneKey, now: number = Date.now()): K
   const upper = shiftedLetter(key);
   // The board list, home, the documents, the settings, or a session open over the Fleet, has its own table and no fallback.
   const over =
-    ui.mode === "browse" ? (ui.boards ? BOARD_LIST_KEYS : ui.home ? HOME_KEYS : ui.docs ? (ui.docs.open ? DOC_KEYS : DOC_LIST_KEYS) : ui.settings ? SETTINGS_KEYS : ui.watch ? WATCH_KEYS : undefined) : undefined;
+    ui.mode === "browse"
+      ? ui.boards
+        ? BOARD_LIST_KEYS
+        : ui.home
+          ? HOME_KEYS
+          : ui.appChart
+            ? ui.appChart.open
+              ? APP_TICKET_KEYS
+              : APP_CHART_KEYS
+            : ui.docs
+              ? ui.docs.open
+                ? DOC_KEYS
+                : DOC_LIST_KEYS
+              : ui.settings
+                ? SETTINGS_KEYS
+                : ui.watch
+                  ? WATCH_KEYS
+                  : undefined
+      : undefined;
   const table = over ?? KEYMAPS[ui.mode];
   const fallback = over ? undefined : FALLBACK[ui.mode];
   if (ui.gAt !== undefined) {

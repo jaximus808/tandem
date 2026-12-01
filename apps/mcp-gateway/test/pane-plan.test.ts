@@ -275,9 +275,14 @@ test("a plan draws the epic's chart above the decisions and each ticket's chart 
     const at = (re: RegExp) => lines.findIndex((l) => re.test(l));
     const at52 = (re: RegExp) => lines52.findIndex((l) => re.test(l));
     assert.match(lines.join("\n"), /3 tickets · 2 carry a chart · 2 chart problems/);
-    // The epic's chart: under its label, after the intro, before the decisions.
-    assert.ok(at(/Let a user share/) < at(/HOW IT WILL BEHAVE/) && at(/HOW IT WILL BEHAVE/) < at(/Statechart: share a note by email/));
-    assert.ok(at(/give up +→ idle/) < at(/DECISIONS/));
+    // HOW IT WILL BEHAVE, after the intro: the machine TDM-51 changes, drawn with its number; then the epic's chart, drawn; both before the decisions.
+    assert.ok(at(/Let a user share/) < at(/HOW IT WILL BEHAVE {2}1 machine it changes/) && at(/HOW IT WILL BEHAVE/) < at(/app \/ the send form {2}not built yet/));
+    assert.ok(at(/app \/ the send form/) < at(/click Share/) && at(/click Share/) < at(/\(1\) TDM-51 {2}creates/));
+    assert.match(lines.slice(at(/app \/ the send form/), at(/\(1\) TDM-51 {2}creates/)).join("\n"), /┆ closed ├/, "what TDM-51 adds is drawn dashed");
+    assert.match(flat(lines), /\(2\) TDM-52's chart has an error, so it is not drawn here/);
+    const epicName = /^ {2}│ {3}share a note by email$/;
+    assert.ok(at(/\(1\) TDM-51 {2}creates/) < at(/the epic's statechart/) && at(/the epic's statechart/) < at(epicName));
+    assert.ok(at(epicName) < at(/give up/) && at(/give up/) < at(/DECISIONS/));
     // TDM-51's chart, its states and transitions, under its check and before TDM-52.
     const t51 = at(/\d {2}TDM-51/);
     assert.ok(t51 < at(/check pnpm --filter web/) && at(/check pnpm --filter web/) < at(/Statechart: the send form/) && at(/send +→ sent/) < at(/\d {2}TDM-52/));
@@ -307,7 +312,9 @@ test("before the bodies arrive a charted ticket says one dim line and the header
   const { state } = shareState();
   const early = renderPane(state, { width: 62, section: "board", plan: { epicId: "e-share" } }).join("\n");
   assert.match(early, /3 tickets · 2 carry a chart\n/);
-  assert.match(early, /HOW IT WILL BEHAVE\n {2}│ {3}the epic's statechart, reading it…/);
+  // The tickets' machines draw from the bodies the board read holds; the epic's chart waits for its read.
+  assert.match(early, /HOW IT WILL BEHAVE {2}1 machine it changes/);
+  assert.match(early, /\n {2}│ {3}the epic's statechart, reading it…/);
   assert.equal(early.match(/a statechart, reading it…/g)?.length, 1, "the open ticket's; the folded one is one line");
   assert.doesNotMatch(early, /Statechart:|problem/);
   const plain = renderPane(planState(), { width: 62, section: "board", plan: { epicId: "e-bill", read: planRead(), decisions: { hits: [] } } }).join("\n");

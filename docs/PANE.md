@@ -174,6 +174,13 @@ The board's documents (`d`) are read only while they are open: the list of
 tabs once when it opens, a tab's notes once when it opens and once more after
 each board read while it stays open (300 ms after the board goes quiet), and
 nothing added to a board read (Documents, below).
+The app chart (`c`) is read only while it is open: the `App chart` tab once
+when it opens (one request, the scoped notes endpoint) and once more after each
+board read while it stays open (300 ms after the board goes quiet). The
+tickets on it cost nothing more: the board read's task list already holds
+every body and result, and a row keeps them when either says "statechart"
+(The app chart, below). A plan whose tickets carry a chart reads the tab once
+more when it opens, for HOW IT WILL BEHAVE.
 The board list (`b`) is read once when it opens, with the ticket counts of up
 to 8 boards linked to a folder, two requests each, and nothing while it is
 closed (Switching boards, below).
@@ -283,8 +290,8 @@ The pane starts in browse mode. Ctrl-C quits from any mode.
 
 Moving works the same way in every list and every scrolling view: the main
 screen's sections, the Board, a ticket in full, a plan, the board list,
-home's menu, the documents and an open one, the settings, an agent's session
-and Your rules.
+home's menu, the documents and an open one, the settings, the app chart, an
+agent's session and Your rules.
 
 | Key | Moves |
 |---|---|
@@ -326,6 +333,7 @@ Browse:
 | `p` | On the Board: open the plan of the selected epic heading, or of the selected ticket's epic, in any state (A plan, below). Under Waiting on you, on an epic row: its plan. Elsewhere it does nothing. |
 | `b` | List the boards on this server, over the whole screen, from any section (Switching boards, below). |
 | `d` | List the board's documents, over the whole screen, from any section (Documents, below). |
+| `c` | Show the app chart, over the whole screen, from any section (The app chart, below). From an open plan, on the first machine its tickets change. |
 | `s` | Show the board's settings, over the whole screen, from any section (Settings, below). |
 | `H` (capital) | Open home over the whole screen, from any section (Home, below). Esc or `H` there comes back to everything as it was. Lowercase `h` still flips cards. |
 | `R` (capital) | Right after a rejection, a batch rejection or a send-back with a reason, while its footer offers it: turn that reason into a rule (A rule from a correction, below). Elsewhere it does nothing. |
@@ -1010,6 +1018,89 @@ cookie, without the agent marker. A step that refuses makes no later request,
 and every refusal names the temp file. The file is removed once the server
 says it is saved, and only then; the tab is read again.
 
+## The app chart
+
+`c` shows the app chart over the whole screen above the footer, from any
+section: the board's state machines (docs/STATECHART.md "The app chart"),
+grouped in regions, with what the open and recently finished tickets do to
+them. On the left the machines, each region a heading, each machine with how
+many open tickets change it and a red `!` when two of them collide there. On
+the right the selected machine drawn as boxes and arrows, and under it its
+tickets. Under 110 columns, or when the diagram would only fit as a list beside
+the machines, the list is one line above the diagram instead (`‹ checkout /
+payment ›  2 of 4`), and the diagram gets the whole width.
+
+```text
+▸ App chart  4 machines · 5 open tickets · 1 collision
+  ‹ auth / session ›  3 of 4 · 3 states built · 1 open ticket
+     ╭────────────╮                 ╭────────╮                   ╭┄┄┄┄┄(4)┄╮
+●─┬─▶│ signed out ├── sign in ───┬─▶│ active ├─┬┄ too many ┄┄┄┄┄▶┆ locked  ├┄┄┄╮
+  │  ╰────────────╯   [password  │  ╰────────╯ │  attempts (4)   ╰┄┄┄┄┄┄┄┄┄╯   ┆
+  │                   ok]        │             │                               ┆
+  │                              │             │                 ╭─────────╮   ┆
+  │                              │             ├─ idle 30 ──────▶│ expired ├─╮ ┆
+  │                              │             │  minutes        ╰─────────╯ │ ┆
+  │                              │             │                             │ ┆
+  │                              ╰─────────────│─────────◀ sign in ──────────╯ ┆
+  │                                            │           again               ┆
+  ├────────────────◀ sign out ─────────────────╯                               ┆
+  ╰┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄◀ unlock by ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄╯
+                                     email (4)
+
+▸ Tickets
+› (4) TDM-42  ● approved  Lock the account after too many attempts
+      adds state  locked
+      adds        locked -> signed out : unlock by email
+      changes     active -> locked : too many attempts  (was -> signed out)
+  solid built · ┄ dashed planned · × removed · (n) ticket
+j/k ticket · enter open · h/l machine · tab diagram · esc close · q quit
+```
+
+From 110 columns the machines sit in a list on the left instead, each region a
+heading:
+
+```text
+▸ Machines               checkout / payment  4 states built
+  checkout                  ╭──────────╮
+    flow           1   ●─┬┄▶│ idle     ├── charge ──── …
+  › payment      ! 3     ┆  ╰──────────╯
+  auth                   ┆
+    session        1     ┆
+    signup         ·
+```
+
+What is on it:
+
+| What | How it shows |
+|---|---|
+| Built | Solid, in the plain colour: the machine as the `App chart` tab holds it. |
+| Planned | Dashed (`┄`): what an open ticket adds or changes, until it is built. |
+| Removed | Dim, with `×`: what an open ticket takes out. |
+| A number | `(3)` on a state's box and after a transition's label: the ticket that adds, changes, renames or removes it, in that ticket's state colour. Every ticket on the chart has one number, by ticket order, the same on every machine. |
+| Several tickets | One number: the selected ticket's when it is one of them, else the lowest, with `+` (`2+`). The legend lists every ticket in full. |
+| A collision | Both numbers, `6·7`, in red, on the transition two open tickets disagree about, and a line at the top of the legend saying how. |
+| A finished ticket | Shown for a day after it is done, its number on what it built, solid. The tab keeps who changed each transition, not each state: a state counts as the ticket's when every line in and out of it is one it added. |
+| The legend | One entry per numbered ticket: its number, ref, state, title and what it does to this machine. The selected one lists it item by item instead, each transition in full (a label the diagram cut reads whole here). `no open ticket changes this machine` when none does. |
+| A list | A machine the diagram cannot draw (over 16 states or 32 transitions, or too wide even at the full width) is drawn as an indented list that keeps the marks: `┄` before what is planned, `×` before what is removed, the number after. |
+
+Keys while it is open (no other key acts):
+
+| Key | What it does |
+|---|---|
+| tab / shift-tab | Move the focus between the machines, the tickets and the diagram. The footer says which keys do what there. |
+| `j` / `k`, down / up | On the machines: the next or previous machine. On the tickets: the next or previous ticket; its marks keep their colour and the other tickets' go dim. On the diagram: scroll it, when it is taller than the room it has. The movement keys (`gg`, `G`, Ctrl-d and the rest) do the same. |
+| `h` / `l`, left / right | The previous or next machine, whatever has the focus. |
+| Enter | On the machines: to the tickets. On a ticket: open it in full (j/k scroll, Esc comes back to the same ticket). |
+| Esc, `c` | Close the chart: everything under it is as it was. |
+| `q` | Quit. |
+
+A board with no `App chart` tab says `No app chart yet. A ticket finished with
+a built chart starts one.`, and still draws any machine an open ticket plans.
+What the tab's own notes get wrong is counted under the heading in yellow, with
+the first two lines; `tandem-mcp chart --check` lists them all. A read that
+fails says why and Esc still closes the view; a later read that fails keeps the
+last good one on screen.
+
 ## Settings
 
 `s` shows the board's settings over the whole screen above the footer, from
@@ -1356,7 +1447,7 @@ The plan is a document of blocks, top to bottom:
 |---|---|
 | Plan | The epic's title (and its state when it is not proposed), who proposed it and how long ago, how many tickets, how many of them carry a statechart and how many chart problems the plan has (in yellow), and how many need their own approval. A part with nothing to count is left out. Once the bodies are read: how many tickets carry each ticket-quality warning, in yellow (`1 names no surface · 1 bigger than one sitting`), or `Every ticket names a surface and states a done condition.` |
 | First paragraph | The epic's body up to its first blank line. |
-| How it will behave | Only when the epic's own body carries a statechart: the chart of the whole flow, drawn, with its problems under it. |
+| How it will behave | Only when a ticket or the epic carries a statechart. First the machines the plan's tickets change, each drawn as the app chart draws it (below): what is built (the `App chart` tab, read when the plan opens), with the plan's tickets composed on top in plan order and marked by their plan numbers, then one line per ticket saying what it does there, collisions in red, and a ticket whose chart has an error named in yellow. `c` opens the app chart on the first of them. Then the epic's own chart of the whole flow, drawn, with its problems under it. |
 | Decisions | Each ticket that tripped something, one entry each: `◆`, the ticket, what its state means for the decision now (`waiting` while proposed, `allowed` once approved, `refused` when rejected), then what tripped: `DENY` or `ASK` and your rule's sentence, or what a built-in detector found (`names a new dependency: stripe`, a new datastore or service, a new secret). These are the reasons the proposal check holds a ticket back (DECISIONS.md), worked out from the plan's text by the same function. A ticket that waits on its own approval with nothing found says it asked for it. The epic's own text comes first when it trips something. With none: `No decision in this plan needed you.` and one dim line saying this reads only the words, and the gate checks the real change when it lands or is committed. A rules file that cannot be read is said here. |
 | Touches | A short tree of what the tickets name. First, every file two or more tickets name, in the accent with `◆` and the tickets: they may collide. Then each package with how many files and tickets name it, the most tickets first; the files only under the package the selected ticket touches, each with the tickets that name it, `◆` again on a collision; last, the tickets that name no file. Packages are `apps/x`, `internal/x`, `packages/x`, `services/x`, `libs/x` at the start of a path; a `src/` or `test/` path in a ticket that names one package is under that package; any other path is under its first folder. Endpoints and identifiers are not files. |
 | Flow | The order the tickets' `After:` lines declare, as waves (Flow, below). With no `After:` line in the plan, one dim line: no order declared, everything can run at once. |

@@ -113,6 +113,7 @@ import {
   boardViewOf,
   docsViewOf,
   initialUi,
+  withAppChart,
   openTicketId,
   planOpen,
   planTickets,
@@ -166,6 +167,8 @@ import { HOME_REVEAL_STEPS, renderHome, type HomeBoard, type HomeInfo } from "./
 import { runPaneOpen, selfCommand, spawnExec } from "./open.js";
 import { startWatch, type WatchData, type Watcher } from "./watch.js";
 import { spawn } from "node:child_process";
+import { appChartHint, loadAppChart, renderAppChart } from "./appview.js";
+import type { StoredAppChart } from "../appchart.js";
 import { describeNoteEdit, describeSavedNote, docsHint, editNote, keptSentence, loadDocList, loadDocTab, renderDocs, saveNoteFromPane, saveNoteQuestion, shellEditor, type NoteToEdit } from "./docs.js";
 import { composePromptLine, composeQuestion, createTaskFromPane, describeCreated } from "./compose.js";
 import {
@@ -369,8 +372,8 @@ export function paneHelp(): string {
     `up/down to themselves. i shows the selected row in full (esc hides it), q\n` +
     `or Ctrl-C quits.\n` +
     `Moving is the same in every list and scrolling view (sections, the Board, a\n` +
-    `ticket, a plan, the board list, home, documents, settings, a session, your\n` +
-    `rules):\n` +
+    `ticket, a plan, the board list, home, documents, settings, the app chart, a\n` +
+    `session, your rules):\n` +
     `  j/k, up/down                a row or a line\n` +
     `  gg, Home                    to the first row or the top\n` +
     `  G, End                      to the last row or the end\n` +
@@ -405,6 +408,12 @@ export function paneHelp(): string {
     `one (j/k scroll, g top, G end), esc goes back. They are read only while open.\n` +
     `e in a tab opens the selected note (its line marked ›) in $VISUAL, $EDITOR\n` +
     `or vi; a changed note is saved after a y, unless it changed on the server.\n` +
+    `c shows the app chart: the board's state machines by region, the selected\n` +
+    `one drawn as boxes and arrows, the open and recently finished tickets that\n` +
+    `change it numbered on it and listed under it. j/k move over the machines,\n` +
+    `h/l switch machine, tab moves between the machines, the tickets and the\n` +
+    `diagram (j/k scroll it), enter opens a ticket in full, esc or c closes it.\n` +
+    `It reads the App chart tab when opened and after a board read, nothing else.\n` +
     `s shows the board's settings: its approval policy, the gate record (with\n` +
     `the server's caveat) and how many webhooks it has. Read once when opened;\n` +
     `j/k scroll, esc goes back. P there changes the approval policy: 1-4 picks\n` +
@@ -644,12 +653,12 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number, at?: n
 const OWNER_CALL_WORD = { approve: "an approval", reject: "a rejection", move: "a move", batch: "a batch", create: "a new task", edit: "a note's save", policy: "a policy change", board: "a board change" } as const;
 
 /** The browse hint. The answer keys are listed on the question card itself. On a narrow screen `q quit` goes first, then `H home`, then `s settings`. */
-const KEY_HINT = "↑↓ move · tab section · i details · b boards · d docs · s settings · H home · q quit";
+const KEY_HINT = "↑↓ move · tab section · i details · b boards · d docs · c chart · s settings · H home · q quit";
 /** The browse hint; with `M move` after `i details` when the selected row is a ticket the server allows a move on, and `w watch` on a Fleet card. */
 const keyHint = (width: number, ui?: PaneUi) => {
   let hint = ui && movable(ui) ? KEY_HINT.replace("i details", "i details · M move") : KEY_HINT;
   if (ui && ui.section === "working" && ui.fleet[ui.selected]) hint = hint.replace(" · b boards", " · w watch · b boards");
-  for (const drop of [" · q quit", " · H home", " · s settings"]) if (visibleWidth(hint) > width) hint = hint.replace(drop, "");
+  for (const drop of [" · q quit", " · H home", " · s settings", " · c chart"]) if (visibleWidth(hint) > width) hint = hint.replace(drop, "");
   return hint;
 };
 /** `M` has a move to offer here: a ticket is selected and its state has one. */
@@ -1086,6 +1095,8 @@ export type PlanData = {
   decisions?: PlanDecisions;
   /** This pane approved it: `reading` until a board read made after that is on screen, then `read`. */
   approved?: "reading" | "read";
+  /** The board's app chart, read with the plan when a ticket of it carries a chart. */
+  appChart?: StoredAppChart;
 };
 
 /**
@@ -1146,6 +1157,9 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
   } else if (ui.mode === "move") {
     // A refused move offers the moves again: its refusal stays above the list.
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), ...moveLines(ui, width, bold)];
+  } else if (ui.appChart && !ui.boards) {
+    const hint = appChartHint(ui.appChart, width);
+    footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(hint, width, color) : fit(dim(hint), width)];
   } else if (ui.docs && !ui.boards) {
     const hint = docsHint(docsViewOf(ui)!, width);
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(hint, width, color) : fit(dim(hint), width)];
@@ -1201,6 +1215,7 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
                   ...(data?.read ? { read: data.read } : {}),
                   ...(data?.decisions ? { decisions: data.decisions } : {}),
                   ...(data?.approved ? { approved: data.approved } : {}),
+                  ...(data?.appChart ? { appChart: data.appChart } : {}),
                   ...(plan.open ? { open: { id: plan.open, scroll: ui.boardScroll, ...(opts.ticket ? { read: opts.ticket } : {}) } } : {}),
                 },
               }
@@ -1230,6 +1245,24 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     if (ui.mode === "browse") return renderHome({ ...home, height, ...(opts.notice ? { notice: noticeLines(opts.notice, width).map(bold) } : {}) });
     const h = Math.max(0, height - footer.length);
     return [...renderHome({ ...home, height: h, bottom: false }), ...footer].slice(-height);
+  }
+  // The app chart takes the whole screen above the footer.
+  const chart = !ui.boards ? ui.appChart : undefined;
+  if (chart) {
+    const shared = {
+      width,
+      color,
+      ...(opts.frames ? { frames: true } : {}),
+      ...(opts.feed ? { feed: opts.feed } : {}),
+      ...(opts.now !== undefined ? { now: opts.now } : {}),
+      ...(opts.layout ? { layout: opts.layout } : {}),
+      ...(opts.ticket ? { ticket: opts.ticket } : {}),
+    };
+    if (height < 3) return ui.mode === "browse" ? renderAppChart(state, chart, { ...shared, height }).slice(0, height) : footer.slice(-height);
+    const h = height - footer.length;
+    const body = renderAppChart(state, chart, { ...shared, height: h });
+    while (body.length < h) body.push("");
+    return [...body.slice(0, h), ...footer];
   }
   // The documents take the whole screen above the footer.
   const docs = !ui.boards ? docsViewOf(ui) : undefined;
@@ -1481,6 +1514,10 @@ function runLive(opts: LiveOptions): Promise<number> {
   const heldCache: HeldCache = new Map();
   /** The debounced re-read of the open document tab after a board read. */
   let docTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The debounced re-read of the app chart tab after a board read, while the chart is open. */
+  let appTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Counts the reads of the app chart tab: only the newest one's answer is shown. */
+  let appReads = 0;
   /** A switch is on its way (connecting): a second one waits for it. */
   let switching = false;
   /** The splash, while it holds the screen: when it started, and the timer of its next reveal step. */
@@ -1633,6 +1670,12 @@ function runLive(opts: LiveOptions): Promise<number> {
     shownNoteId = layout.docNoteId;
     // The same for a document scrolled past its last note (G, or j at the end).
     if (ui.docs?.open && layout.docScrollMax !== undefined && ui.docs.open.scroll > layout.docScrollMax) ui = { ...ui, docs: { ...ui.docs, open: { ...ui.docs.open, scroll: layout.docScrollMax } } };
+    // The same for the app chart's diagram, or a ticket opened from its legend.
+    if (ui.appChart && layout.appScrollMax !== undefined) {
+      const v = ui.appChart;
+      if (v.open && v.open.scroll > layout.appScrollMax) ui = { ...ui, appChart: { ...v, open: { ...v.open, scroll: layout.appScrollMax } } };
+      else if (!v.open && v.scroll > layout.appScrollMax) ui = { ...ui, appChart: { ...v, scroll: layout.appScrollMax } };
+    }
     // The same for the settings scrolled past their last line.
     if (ui.settings && layout.settingsScrollMax !== undefined && ui.settings.scroll > layout.settingsScrollMax) ui = { ...ui, settings: { ...ui.settings, scroll: layout.settingsScrollMax } };
     // A plan at a landmark: whether its block goes on below the view, so j scrolls through it first.
@@ -1666,6 +1709,20 @@ function runLive(opts: LiveOptions): Promise<number> {
     void loadDocTab(docGet, id).then((read) => {
       if (ended || ui.docs?.open?.id !== id) return;
       ui = withDocTab(ui, id, read);
+      draw();
+    });
+  };
+
+  /** Read the app chart tab (one request); its answer fills the chart if it is still open. With no board on screen, nothing is read. */
+  const readAppChartTab = () => {
+    const n = ++appReads;
+    if (!(state?.canvas?.code || state?.code)) {
+      ui = withAppChart(ui, { ok: false, why: "no board is open here; b lists the boards" }, Date.now());
+      return;
+    }
+    void loadAppChart(opts.gateway).then((read) => {
+      if (ended || n !== appReads || !ui.appChart) return;
+      ui = withAppChart(ui, read, Date.now());
       draw();
     });
   };
@@ -1721,6 +1778,14 @@ function runLive(opts: LiveOptions): Promise<number> {
    */
   const readPlan = (epicId: string) => {
     const ids = planTickets(ui).map((t) => t.id);
+    // The app chart too (one request), only when a ticket of the plan carries a chart: what HOW IT WILL BEHAVE draws on.
+    if (planTickets(ui).some((t) => t.charts)) {
+      void loadAppChart(opts.gateway).then((read) => {
+        if (ended || plan?.epicId !== epicId || !read.ok) return;
+        plan = { ...plan, appChart: read.chart };
+        draw();
+      });
+    }
     void loadPlan(opts.gateway, epicId, ids).then((read) => {
       if (ended || plan?.epicId !== epicId) return;
       // A ticket that failed to read again keeps its last good read.
@@ -1741,6 +1806,7 @@ function runLive(opts: LiveOptions): Promise<number> {
       if (rereadTimer) clearTimeout(rereadTimer);
       if (planTimer) clearTimeout(planTimer);
       if (docTimer) clearTimeout(docTimer);
+      if (appTimer) clearTimeout(appTimer);
       if (fleetTimer) clearTimeout(fleetTimer);
       fleetTimer = undefined;
       watcher?.loop.stop();
@@ -1766,8 +1832,8 @@ function runLive(opts: LiveOptions): Promise<number> {
       onKey,
       stopTimers: () => {
         endSplash();
-        for (const t of [fleetTimer, rereadTimer, planTimer, docTimer]) if (t) clearTimeout(t);
-        fleetTimer = rereadTimer = planTimer = docTimer = undefined;
+        for (const t of [fleetTimer, rereadTimer, planTimer, docTimer, appTimer]) if (t) clearTimeout(t);
+        fleetTimer = rereadTimer = planTimer = docTimer = appTimer = undefined;
       },
       ended: () => ended,
       redraw: () => {
@@ -1839,8 +1905,10 @@ function runLive(opts: LiveOptions): Promise<number> {
         if (rereadTimer) clearTimeout(rereadTimer);
         if (planTimer) clearTimeout(planTimer);
         if (docTimer) clearTimeout(docTimer);
-        rereadTimer = planTimer = docTimer = undefined;
+        if (appTimer) clearTimeout(appTimer);
+        rereadTimer = planTimer = docTimer = appTimer = undefined;
         docListReads++;
+        appReads++;
         settingsReads++;
         notice = then?.notice ?? (fromFolder ? `Opened ${board.canvas?.name || name}: a board was just made for this folder.` : `Switched to ${board.canvas?.name || name}, for this run.`);
         then?.after?.();
@@ -2037,6 +2105,10 @@ function runLive(opts: LiveOptions): Promise<number> {
           readDoc(intent.id);
           return;
         }
+        case "appChart": {
+          readAppChartTab();
+          return;
+        }
         case "createBoard": {
           if (switching) {
             notice = "Not created: the pane is switching boards.";
@@ -2149,8 +2221,10 @@ function runLive(opts: LiveOptions): Promise<number> {
                 if (rereadTimer) clearTimeout(rereadTimer);
                 if (planTimer) clearTimeout(planTimer);
                 if (docTimer) clearTimeout(docTimer);
-                rereadTimer = planTimer = docTimer = undefined;
+                if (appTimer) clearTimeout(appTimer);
+                rereadTimer = planTimer = docTimer = appTimer = undefined;
                 docListReads++;
+                appReads++;
                 settingsReads++;
                 fleetLog.reset();
                 boardFlashes.reset();
@@ -2568,6 +2642,17 @@ function runLive(opts: LiveOptions): Promise<number> {
           if (ui.docs?.open?.id === id) readDoc(id);
         }, TICKET_REREAD_MS);
       }
+      // A board read with the app chart open: read its tab again, once the changes settle (a completion writes it).
+      if (ui.appChart) {
+        if (appTimer) clearTimeout(appTimer);
+        appTimer = setTimeout(() => {
+          appTimer = undefined;
+          if (ui.appChart) {
+            readAppChartTab();
+            draw();
+          }
+        }, TICKET_REREAD_MS);
+      }
       // The board changed with a ticket open: read it again, once the changes settle.
       if (opened && opened.id === openTicketId(ui)) {
         if (rereadTimer) clearTimeout(rereadTimer);
@@ -2667,6 +2752,12 @@ function runLive(opts: LiveOptions): Promise<number> {
       if (docTimer && !ui.docs?.open) {
         clearTimeout(docTimer);
         docTimer = undefined;
+      }
+      // The app chart closed: its pending re-read goes too, and an answer on its way is dropped.
+      if (!ui.appChart) {
+        if (appTimer) clearTimeout(appTimer);
+        appTimer = undefined;
+        appReads++;
       }
       if (out.intent) handleIntent(out.intent);
       draw();

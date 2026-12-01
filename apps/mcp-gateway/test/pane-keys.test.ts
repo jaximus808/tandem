@@ -187,11 +187,11 @@ test("left/right and h/l flip cards, wrapping; a number picks one line; esc un-p
   assert.deepEqual(press(ui, "right", "y").intent, { type: "answer", ids: ["q-b1"], answer: { verdict: "allow" } });
 });
 
-test("q and Ctrl-C quit; a plain c or an unbound key does nothing", () => {
+test("q and Ctrl-C quit; a plain c opens the app chart, not a quit; an unbound key does nothing", () => {
   const ui = paneKeysUi();
   assert.deepEqual(press(ui, "q").intent, { type: "quit" });
   assert.deepEqual(press(ui, { name: "c", ctrl: true }).intent, { type: "quit" });
-  assert.equal(press(ui, "c").intent, undefined);
+  assert.deepEqual(press(ui, "c").intent, { type: "appChart" });
   const x = press(ui, "x");
   assert.equal(x.intent, undefined);
   assert.equal(x.ui, ui, "an unbound key returns the same ui");

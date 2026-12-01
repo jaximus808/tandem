@@ -45,6 +45,9 @@ import {
   type PlanRead,
 } from "./state.js";
 import { POLICY_WORDS, type PolicyOffer } from "./settings.js";
+import { planChartLines } from "./appview.js";
+import { drawStatechart } from "./chartdraw.js";
+import type { StoredAppChart } from "../appchart.js";
 import { flowLines, flowModel, type FlowTask } from "./flow.js";
 import type { OrderTask } from "../order.js";
 
@@ -134,6 +137,8 @@ export type PaneLayout = {
   docNoteId?: string;
   /** With the settings open (`s`): the largest scroll that still moves the view. */
   settingsScrollMax?: number;
+  /** With the app chart open (`c`): the largest scroll of its diagram, or of a ticket opened from its legend. */
+  appScrollMax?: number;
   /**
    * With a plan open at a landmark: how many lines of that block are still
    * below the view (`more`), and how far one j scrolls (`step`). j scrolls
@@ -2590,6 +2595,8 @@ export type PlanRenderView = {
   approved?: "reading" | "read";
   /** A ticket of the plan opened in full: its id, its read, how far it is scrolled. */
   open?: { id: string; read?: PaneTicket | PaneTicketError; scroll?: number };
+  /** The board's app chart (appview.ts), read when the plan opened and a ticket of it carries a chart; absent: not read. */
+  appChart?: StoredAppChart;
 };
 
 /** Lines a ticket's done condition may take in the plan; its check, and the title. */
@@ -2938,19 +2945,47 @@ function planIntroBlock(c: PlanCtx, width: number): string[] {
   return out;
 }
 
-/** HOW IT WILL BEHAVE: the epic's own statechart, drawn with its problems, read before the decisions. */
+/**
+ * HOW IT WILL BEHAVE, read before the decisions: the machines the plan's
+ * tickets change, drawn as the app chart view draws them (appview.ts
+ * `planChartLines`) with the plan's numbers on what each ticket adds, changes
+ * or removes; then the epic's own statechart, drawn, with its problems.
+ */
 function planBehaveBlock(c: PlanCtx, width: number): string[] {
   const { paint } = c;
   const { wrap } = c.text(width);
   const epicCharts = chartsOf(c.read?.epic.ok ? c.read.epic : undefined);
   const behave = paint("bold", "HOW IT WILL BEHAVE");
+  const tickets = c.tickets.map((t, i) => {
+    const r = c.read?.tickets[t.id];
+    const body = r?.ok ? r.body : t.chartText?.body;
+    return { num: i + 1, ref: ticketRefOf(t), state: clean(r?.ok ? r.state : t.state) || "?", title: clean(r?.ok ? r.title : t.title), ...(body ? { body } : {}) };
+  });
+  const machines = planChartLines(c.view.appChart, tickets, { width: Math.max(1, width - 2), ...(c.color ? { color: c.opts.color ?? true } : {}) });
+  const out: string[] = [];
+  if (machines) {
+    const n = machines.machines.length;
+    out.push(`${behave}  ${paint("dim", `${plural(n, "machine")} it changes${c.opts.keys === false ? "" : " · c opens the app chart"}`)}`, ...machines.lines.map((l) => `  ${l}`));
+  }
   if (epicCharts.length) {
     const errors = chartErrors(epicCharts);
     const what = epicCharts.length === 1 ? "the epic's statechart" : `the epic's ${epicCharts.length} statecharts`;
-    return [`${behave}  ${paint("dim", what)}${errors ? `  ${paint("yellow", chartErrorWord(errors))}` : ""}`, ...chartLines(epicCharts, 2, width, c.color)];
+    const drawn = epicCharts.flatMap((ch, i) => {
+      const d = drawStatechart(ch, { width: Math.max(1, width - 2), ...(c.color ? { color: c.opts.color ?? true } : {}) });
+      return [...(i ? [""] : []), paint("bold", clean(ch.name) || "(unnamed)"), ...d.lines.slice(d.form === "list" ? 2 : 0)];
+    });
+    const problems = epicCharts.flatMap((ch) => ch.problems).map((p) => `${paint("dim", `line ${p.line}`)}  ${paint(p.level === "error" ? "red" : "yellow", p.level)}  ${clean(p.message)}`);
+    if (out.length) out.push("");
+    out.push(
+      machines ? paint("dim", what) : `${behave}  ${paint("dim", what)}${errors ? `  ${paint("yellow", chartErrorWord(errors))}` : ""}`,
+      ...[...drawn, ...problems].map((l) => fit(`  ${l}`, width))
+    );
   }
-  if (!c.read && c.epic.charts) return [behave, ...wrap(c.epic.charts === 1 ? "the epic's statechart, reading it…" : `the epic's ${c.epic.charts} statecharts, reading them…`, 2, 1, "dim")];
-  return [];
+  if (!c.read && c.epic.charts) {
+    const reading = wrap(c.epic.charts === 1 ? "the epic's statechart, reading it…" : `the epic's ${c.epic.charts} statecharts, reading them…`, 2, 1, "dim");
+    return out.length ? [...out, "", ...reading] : [behave, ...reading];
+  }
+  return out;
 }
 
 /**

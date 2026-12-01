@@ -295,6 +295,12 @@ export type PaneTicketRow = {
   createdAt?: string;
   /** The refs its `After:` lines name (order.ts `parseAfter`), upper-cased; absent for none. The plan's FLOW draws them. */
   after?: string[];
+  /**
+   * Its body and result as the task list holds them, when either says
+   * "statechart": what the app chart view (appview.ts) composes, with no
+   * request of its own. `updatedAt` says how recently a finished one finished.
+   */
+  chartText?: { body?: string; result?: string; updatedAt?: string };
 };
 
 /** One epic with its tickets, by ticket number. */
@@ -851,6 +857,11 @@ function ticketRowOf(t: TaskListRow & { id: string }, working: Map<string, PaneW
   const charts = chartCount(t.payload?.body);
   const built = state === "done" && charts ? builtOf(t.payload?.body, t.result) : undefined;
   const after = parseAfter(t.payload?.body)?.refs;
+  const said = (x: string | undefined) => !!x && /state[\s-]?chart/i.test(x);
+  const chartText =
+    said(t.payload?.body) || said(t.result)
+      ? { ...(t.payload?.body ? { body: t.payload.body } : {}), ...(t.result ? { result: t.result } : {}), ...(text(t.updatedAt) ? { updatedAt: t.updatedAt } : {}) }
+      : undefined;
   return {
     id: t.id,
     ...(t.ticketId ? { ticketId: t.ticketId } : {}),
@@ -874,6 +885,7 @@ function ticketRowOf(t: TaskListRow & { id: string }, working: Map<string, PaneW
     ...(check === undefined && checkNotOnOwnLine(t.payload?.body) ? { checkNotOwnLine: true as const } : {}),
     ...(text(t.createdAt) ? { createdAt: t.createdAt } : {}),
     ...(after?.length ? { after } : {}),
+    ...(chartText ? { chartText } : {}),
   };
 }
 
