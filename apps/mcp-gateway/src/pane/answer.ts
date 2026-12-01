@@ -19,9 +19,11 @@
  */
 import path from "node:path";
 
-import { answerQuestion, dropRule, ruleForAnswer, type Answer } from "../decisions-cli.js";
-import { matchRules, settleFinding, type Detector, type Rule, type RuleMatch } from "../decisions.js";
+import { answerQuestion, dropRule, ruleForAnswer, RuleNotCaughtError, saveRule, type Answer } from "../decisions-cli.js";
+import { loadRules, matchRules, settleFinding, type Detector, type ProposalReason, type Rule, type RuleMatch } from "../decisions.js";
 import { checkSubject, type DecisionQuestion } from "../vcs.js";
+import { approveFromPane, describeApproval, plain, type ApproveOptions, type ApproveOutcome } from "./approve.js";
+import { describeRejection, rejectFromPane, type RejectOutcome } from "./reject.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -274,4 +276,163 @@ export function describeUndo(o: UndoOutcome): string {
   }
   for (const f of o.failed) parts.push(`${f.ruleId}: ${f.error}`);
   return parts.join(" ") || "Nothing to undo.";
+}
+
+// ── a held-back ticket ──
+//
+// A ticket the proposal check held back (decisions.ts `proposalReasons`, run
+// at propose time by the gateway) waits as `proposed` with `requiresApproval`.
+// The pane works the reasons out again from the ticket's text and the local
+// rules, with that same function, and shows them on a card. Its answers are
+// the owner path's approve and reject (approve.ts, reject.ts); "always" adds
+// one rule per thing that tripped, built by `ruleForAnswer` (the landing
+// answer's own rule-building) and saved through `saveRule` (its example check).
+
+/** A held-back ticket as its card and its answers see it. */
+export type HeldTicket = {
+  id: string;
+  ref: string;
+  title: string;
+  body: string;
+  /** The main checkout the reasons were worked out against; absent outside a repo. */
+  repo?: string;
+  /** Why it was held back, worked out again here; empty or absent when nothing can be (the rules changed since, or no repo here). */
+  reasons?: ProposalReason[];
+};
+
+/** A file and an added line a rule for this kind of thing must catch, as a landing would show it. */
+function exampleOf(kind: string, name: string): { file: string; text: string } {
+  switch (kind) {
+    case "dependency":
+    case "deps":
+      return { file: "package.json", text: `"${name}": "*",` };
+    case "imports":
+      return { file: "src/example.ts", text: `import "${name}";` };
+    case "env":
+      return { file: ".env.example", text: `${name}=` };
+    case "hosts":
+      return { file: "src/example.ts", text: `fetch("https://${name}/");` };
+    case "datastore":
+      // The detector's rule for a datastore is a path: the directory named after it.
+      return { file: `${name}/${name}`, text: `${name}/${name}` };
+    default:
+      return { file: "src/example.ts", text: name };
+  }
+}
+
+/**
+ * One reason as the landing question it would be, so `ruleForAnswer` writes
+ * the rule a landing answer would: the same match by kind, scoped to `repo`.
+ */
+export function questionOfReason(t: HeldTicket, r: ProposalReason, repo: string): DecisionQuestion {
+  const ex = exampleOf(r.kind, r.name);
+  return {
+    id: `q-held-${t.id.slice(0, 8)}-${r.kind}-${r.name}`.replace(/[^\w.@/-]+/g, "-"),
+    key: `held:${t.id}:${r.kind}:${r.name}`,
+    status: "open",
+    question: r.reason,
+    repo,
+    branch: "",
+    ticket: { taskId: t.id, ticketId: t.ref, title: t.title },
+    about: { source: r.source, kind: r.kind, name: r.name, file: ex.file, line: 1, text: ex.text },
+    askedAt: "",
+  };
+}
+
+/** The rules "always" would save for this ticket: one per thing that tripped (`names[i]` is what `rules[i]` is for), and the names no rule can settle. */
+export type HeldRules = { rules: Rule[]; names: string[]; stuck: string[] };
+
+/**
+ * The rules `answerHeld` would save, without saving anything: allow (or deny,
+ * with `say` as the sentence) for each distinct thing that tripped, in this
+ * repo. Built in order, each checked against the ones before it, as the
+ * writes are. No repo, or no reason: nothing to save.
+ */
+export function heldRules(t: HeldTicket, verdict: "allow" | "deny", say: string | undefined, rules: Rule[], provenance = { by: "owner", at: "" }): HeldRules {
+  const out: HeldRules = { rules: [], names: [], stuck: [] };
+  if (!t.repo || !t.reasons?.length) return out;
+  const repoName = path.basename(t.repo) || t.repo;
+  // One rule per thing: your rule's hit on "Supabase" and the detector's "supabase" are the same thing.
+  const seen = new Set<string>();
+  let known = rules;
+  for (const r of t.reasons) {
+    const key = r.name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    // ruleForAnswer has no words for a datastore; the sentence says what it is.
+    const sentence = say || (r.kind === "datastore" ? `${verdict === "allow" ? "Allow" : "Do not add"} the datastore or service ${r.name} in ${repoName}.` : undefined);
+    let rule: Rule | undefined;
+    try {
+      rule = ruleForAnswer(questionOfReason(t, r, t.repo), { verdict, ...(sentence ? { say: sentence } : {}) }, known, provenance);
+    } catch {
+      rule = undefined;
+    }
+    if (rule) {
+      out.rules.push(rule);
+      out.names.push(r.name);
+      known = [...known, rule];
+    } else out.stuck.push(r.name);
+  }
+  return out;
+}
+
+/** What answering a held-back ticket came to: the approve or reject, then each rule saved or why it was not. */
+export type HeldOutcome = {
+  verdict: "allow" | "deny";
+  approve?: ApproveOutcome;
+  reject?: RejectOutcome;
+  saved: Rule[];
+  notSaved: string[];
+};
+
+/**
+ * Answer a held-back ticket: approve it (`allow`) or reject it with `reason`
+ * (`deny`) through the owner path, and with `always`, once the server has
+ * done that, save the rules `heldRules` names, through `saveRule` (a rule
+ * whose own patterns do not catch its example is not saved). Nothing is
+ * saved when the approve or reject did not go through. Never throws.
+ */
+export async function answerHeld(
+  t: HeldTicket,
+  verdict: "allow" | "deny",
+  opts: ApproveOptions & { reason?: string; always?: boolean; env?: Env; now?: Date; by?: string }
+): Promise<HeldOutcome> {
+  const env = opts.env ?? process.env;
+  const target = { kind: "ticket" as const, id: t.id, ref: t.ref, title: t.title };
+  const out: HeldOutcome = { verdict, saved: [], notSaved: [] };
+  if (verdict === "allow") {
+    out.approve = await approveFromPane(target, opts).catch((): ApproveOutcome => ({ target, approved: false, refused: "the server did not answer" }));
+    if (!out.approve.approved) return out;
+  } else {
+    out.reject = await rejectFromPane(target, opts.reason ?? "", opts).catch((): RejectOutcome => ({ target, reason: opts.reason ?? "", rejected: false, refused: "the server did not answer" }));
+    if (!out.reject.rejected) return out;
+  }
+  if (!opts.always) return out;
+  let rules: Rule[];
+  try {
+    rules = loadRules(env).rules;
+  } catch (err) {
+    out.notSaved.push(`no rule saved: the rules file cannot be read (${plain((err as Error).message)})`);
+    return out;
+  }
+  const at = (opts.now ?? new Date()).toISOString().slice(0, 10);
+  const plan = heldRules(t, verdict, verdict === "deny" ? opts.reason?.trim() : undefined, rules, { by: opts.by ?? "owner", at });
+  for (const name of plan.stuck) out.notSaved.push(`no rule saved for ${name}: a rule you already have outranks any rule the pane can write`);
+  if (!t.repo) out.notSaved.push("no rule saved: the pane is not in a repo, so there is no repo to scope one to");
+  for (const rule of plan.rules) {
+    try {
+      out.saved.push(saveRule(rule, env).rule);
+    } catch (err) {
+      out.notSaved.push(err instanceof RuleNotCaughtError ? `"${rule.say}" was not saved: it does not catch its own example` : `"${rule.say}" was not saved: ${plain((err as Error).message)}`);
+    }
+  }
+  return out;
+}
+
+/** The footer after answering a held-back ticket: the server's answer, then one line per rule saved or not. */
+export function describeHeld(o: HeldOutcome): string {
+  const head = o.approve ? describeApproval(o.approve) : o.reject ? describeRejection(o.reject) : "Nothing was sent.";
+  const saved = o.saved.map((r) => `${r.verdict === "allow" ? "Allowed" : "Denied"} ${ruleScope(r) ? `in ${ruleScope(r)} only` : "in every repo"}: "${r.say}"`);
+  const not = o.notSaved.map((n) => `${n.charAt(0).toUpperCase()}${n.slice(1)}.`);
+  return [head, ...saved, ...not].join("\n");
 }

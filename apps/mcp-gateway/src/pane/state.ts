@@ -26,7 +26,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { openQuestions, retiredRules, type RetiredRule } from "../decisions-cli.js";
-import { loadRules, VERDICTS, type Provenance, type Rule, type RuleExample, type Verdict } from "../decisions.js";
+import { loadRules, proposalReasons, VERDICTS, type ProposalReason, type Provenance, type Rule, type RuleExample, type Verdict } from "../decisions.js";
 import { handleFacadeTool } from "../facade.js";
 import { boardsForFolder, type FolderBoard } from "../folders.js";
 import type { Gateway } from "../gateway.js";
@@ -246,6 +246,13 @@ export type PaneProposedTicket = {
   /** Absent only for a task made before ticket numbering. */
   ticketId?: string;
   title: string;
+  /** Its body, from the task list the board read already holds. */
+  body?: string;
+  /**
+   * It asked for its own approval (`requiresApproval`): the proposal check
+   * held it back, or its proposer asked. Shown as a card, not a row.
+   */
+  held?: true;
 };
 
 /**
@@ -432,6 +439,14 @@ export type PaneState = {
    * agents. Absent when the board was not read.
    */
   todos?: PaneTicketRow[];
+  /**
+   * Why each held-back ticket was held back, by ticket id, worked out again
+   * from its text and the local rules (`withHeldReasons`). Absent: not worked
+   * out (the card says the ticket asked for approval and shows its body).
+   */
+  heldReasons?: Record<string, ProposalReason[]>;
+  /** The main checkout the held reasons were worked out against; absent outside a repo. */
+  repoRoot?: string;
 };
 
 export type LoadPaneStateOptions = {
@@ -691,7 +706,50 @@ export function proposedTicketsOf(tasks: TaskListRow[], epics: PaneEpicRow[]): P
   const proposedEpics = new Set(epics.filter((e) => e.state === "proposed").map((e) => e.id));
   return tasks
     .filter((a) => a.state === "proposed" && typeof a.id === "string" && a.id && !proposedEpics.has(a.payload?.epicId ?? ""))
-    .map((a) => ({ id: a.id as string, ...(a.ticketId ? { ticketId: a.ticketId } : {}), title: a.payload?.title ?? "" }));
+    .map((a) => ({
+      id: a.id as string,
+      ...(a.ticketId ? { ticketId: a.ticketId } : {}),
+      title: a.payload?.title ?? "",
+      ...(typeof a.payload?.body === "string" ? { body: a.payload.body } : {}),
+      ...(a.payload?.requiresApproval === true ? { held: true as const } : {}),
+    }));
+}
+
+/** What `withHeldReasons` keeps between reads: per ticket, the text and rules its reasons were worked out from. */
+export type HeldCache = Map<string, { key: string; reasons: ProposalReason[] }>;
+
+/**
+ * The state with each held-back ticket's reasons worked out again
+ * (decisions.ts `proposalReasons`, the function the proposal check runs) from
+ * its title and body, the rules this state loaded and `repoRoot`. A ticket
+ * whose text, the rules and the root are as they were last time takes its
+ * reasons from `cache`, so a board read that changed nothing about it costs
+ * nothing, and a redraw never runs it. Never throws.
+ */
+export function withHeldReasons(state: PaneState, repoRoot: string | undefined, cache: HeldCache = new Map()): PaneState {
+  const held = (state.waitingOnYou.proposedTickets ?? []).filter((t) => t.held);
+  if (!held.length) return state.heldReasons || state.repoRoot ? { ...state, heldReasons: undefined, repoRoot: undefined } : state;
+  const rules = state.rules?.rules ?? [];
+  const rulesKey = JSON.stringify(rules);
+  const out: Record<string, ProposalReason[]> = {};
+  for (const t of held) {
+    const text = [t.title, t.body].filter((x): x is string => typeof x === "string" && x.trim() !== "").join("\n");
+    const key = `${repoRoot ?? ""}\0${rulesKey}\0${text}`;
+    const hit = cache.get(t.id);
+    if (hit?.key === key) {
+      out[t.id] = hit.reasons;
+      continue;
+    }
+    let reasons: ProposalReason[] = [];
+    try {
+      reasons = proposalReasons(text, repoRoot, rules);
+    } catch {
+      reasons = [];
+    }
+    cache.set(t.id, { key, reasons });
+    out[t.id] = reasons;
+  }
+  return { ...state, heldReasons: out, ...(repoRoot ? { repoRoot } : { repoRoot: undefined }) };
 }
 
 /**

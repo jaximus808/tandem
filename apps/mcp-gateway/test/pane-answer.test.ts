@@ -10,16 +10,19 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 
 import { loadRules } from "../src/decisions.js";
-import { applyAnswer, describeOutcome, describeUndo, undoAnswer, verdictOfWords } from "../src/pane/answer.js";
+import { answerHeld, applyAnswer, describeHeld, describeOutcome, describeUndo, undoAnswer, verdictOfWords } from "../src/pane/answer.js";
 import { paneGateway } from "../src/pane/index.js";
 import { initialUi, openPrompt, reduceKey, withState, type KeyResult, type PaneKey, type PaneUi } from "../src/pane/keys.js";
-import { renderPane } from "../src/pane/render.js";
-import { loadPaneState } from "../src/pane/state.js";
+import { heldTickets, renderPane } from "../src/pane/render.js";
+import { loadPaneState, withHeldReasons, type PaneState } from "../src/pane/state.js";
 import { readQuestions, writeQuestions, type DecisionQuestion } from "../src/vcs.js";
 
 const press = (ui: PaneUi, ...keys: (string | PaneKey)[]) =>
@@ -325,4 +328,170 @@ test("the word list decides on whole first words only", () => {
     ["only on the billing page", undefined],
   ];
   for (const [text, verdict] of cases) assert.equal(verdictOfWords(text), verdict, text);
+});
+
+// ── a held-back ticket's card ──
+
+/** A git repo whose package.json lists express only, a temp rules file, and a board state holding one held-back ticket. */
+function heldEnv(body = "Take card payments.\nInstall it with `pnpm add stripe` in apps/shop.\nDone when a test card pays.") {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tandem-pane-held-")));
+  const repo = path.join(root, "shop");
+  fs.mkdirSync(repo);
+  fs.writeFileSync(path.join(repo, "package.json"), JSON.stringify({ name: "shop", dependencies: { express: "^4.0.0" } }));
+  execFileSync("git", ["init", "-q"], { cwd: repo });
+  execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "add", "."], { cwd: repo });
+  execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "init"], { cwd: repo });
+  const env = { TANDEM_DECISIONS: path.join(root, "tandem", "decisions.json"), TANDEM_DATA_DIR: path.join(root, "tandem") };
+  const state = (): PaneState => ({
+    canvas: { name: "Shop", code: HELD_CODE, url: "" },
+    code: HELD_CODE,
+    codeSource: { kind: "arg" },
+    offline: false,
+    waitingOnYou: { questions: [], proposedEpics: 0, proposedTasks: 1, proposedTickets: [{ id: "t-40", ticketId: "TDM-40", title: "Card payments", body, held: true }] },
+    working: [],
+    epics: [],
+    tickets: { epics: [], loose: [] },
+    fires: [],
+    rules: { rules: loadRules(env).rules, active: [], retired: [] } as unknown as PaneState["rules"],
+    problems: [],
+    readAt: "2026-11-30T12:00:00Z",
+  });
+  return { root, repo, env, state };
+}
+
+const HELD_CODE = "HELD0001";
+const HELD_TICKET = { kind: "ticket" as const, id: "t-40", ref: "TDM-40", title: "Card payments" };
+const json = (body: unknown, status = 200) => ({ status, body: JSON.stringify(body) });
+
+/** A fake local Tandem for the owner path: config, the board page's cookie, the ticket (proposed), approve and reject. */
+async function heldServer() {
+  const seen: { method: string; path: string; body: string }[] = [];
+  const routes: Record<string, { status: number; body: string; headers?: Record<string, string> }> = {
+    "GET /api/config": json({ auth: "none", local: true, version: "0.0.0" }),
+    [`GET /c/${HELD_CODE}`]: { status: 200, body: "<!doctype html>", headers: { "set-cookie": "tandem_session=held-cookie; Path=/; HttpOnly" } },
+    "GET /api/canvas/actions/t-40": json({ action: { id: "t-40", state: "proposed" } }),
+    "POST /api/canvas/actions/t-40/approve": json({ action: { id: "t-40", state: "approved" } }),
+    "POST /api/canvas/actions/t-40/reject": json({ action: { id: "t-40", state: "rejected" } }),
+  };
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      seen.push({ method: req.method ?? "", path: req.url ?? "", body });
+      const r = routes[`${req.method} ${req.url}`] ?? json({ error: "not found" }, 404);
+      res.writeHead(r.status, { "content-type": "application/json", ...(r.headers ?? {}) });
+      res.end(r.body);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  assert.notEqual(port, 7891, "never the live server");
+  const opts = { check: ok, apiUrl: `http://127.0.0.1:${port}`, code: HELD_CODE, canvasToken: async () => "jwt-held" };
+  return { seen, opts, writes: () => seen.filter((s) => s.method !== "GET").map((s) => `${s.method} ${s.path}`), close: () => new Promise<void>((r) => server.close(() => r())) };
+}
+
+test("a held-back ticket is a PLAN card naming what tripped and the line it was found in; y asks, then approves it alone", async () => {
+  const { repo, state } = heldEnv();
+  const s = withHeldReasons(state(), repo);
+  const text = renderPane(s, { width: 80, now: Date.parse(s.readAt) }).join("\n");
+  assert.match(text, /PLAN DECISION 1 of 1 +TDM-40 Card payments/);
+  assert.match(text, /ask +names a new dependency: stripe/);
+  assert.match(text, /in "Install it with `pnpm add stripe` in apps\/shop\."/);
+  assert.match(text, /packages \(1\): express/, "what the repo already has");
+  assert.match(text, /Y {2}APPROVE, ALWAYS ALLOW[\s\S]*"Allow the dependency stripe in shop\."/);
+
+  const ui = withState(initialUi(), s);
+  const asked = press(ui, "y");
+  assert.equal(asked.ui.mode, "approve");
+  assert.equal(asked.intent, undefined, "nothing is sent on the first y");
+  assert.deepEqual(press(asked.ui, "y").intent, { type: "approve", target: HELD_TICKET });
+
+  const srv = await heldServer();
+  try {
+    const out = await answerHeld(heldTickets(s)[0], "allow", srv.opts);
+    assert.equal(out.approve?.approved, true);
+    assert.deepEqual(srv.writes(), ["POST /api/canvas/actions/t-40/approve"]);
+    assert.deepEqual(out.saved, [], "no rule without always");
+  } finally {
+    await srv.close();
+  }
+});
+
+test("Y approves and saves an allow rule scoped to the repo, which then silences the same ticket text", async () => {
+  const { repo, env, state } = heldEnv();
+  const s = withHeldReasons(state(), repo);
+  const ui = withState(initialUi(), s);
+  const asked = press(ui, { name: "y", sequence: "Y", shift: true });
+  assert.equal(asked.ui.mode, "approve");
+  assert.deepEqual(press(asked.ui, "y").intent, { type: "approve", target: HELD_TICKET, always: true });
+
+  const srv = await heldServer();
+  try {
+    const out = await answerHeld(heldTickets(s)[0], "allow", { ...srv.opts, always: true, env });
+    assert.deepEqual(srv.writes(), ["POST /api/canvas/actions/t-40/approve"]);
+    const { rules } = loadRules(env);
+    assert.deepEqual(rules.map((r) => [r.verdict, r.say, r.scope.repos]), [["allow", "Allow the dependency stripe in shop.", [repo]]]);
+    assert.deepEqual(out.saved.map((r) => r.id), rules.map((r) => r.id));
+    assert.match(describeHeld(out), /^Approved TDM-40 "Card payments"\.\nAllowed in shop only: "Allow the dependency stripe in shop\."$/);
+    // The same text, read again with the new rule: nothing holds it back now.
+    assert.deepEqual(withHeldReasons(state(), repo).heldReasons?.["t-40"], []);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("N rejects with the reason and saves it as a deny rule's sentence", async () => {
+  const { repo, env, state } = heldEnv();
+  const s = withHeldReasons(state(), repo);
+  const ui = withState(initialUi(), s);
+  let r = press(ui, { name: "n", sequence: "N", shift: true });
+  assert.equal(r.ui.mode, "prompt");
+  for (const ch of "Use the billing service") r = press(r.ui, ch);
+  r = press(r.ui, "return");
+  assert.equal(r.ui.mode, "reject");
+  assert.deepEqual(press(r.ui, "y").intent, { type: "reject", target: HELD_TICKET, reason: "Use the billing service", always: true });
+  // n alone saves nothing: no always on its intent.
+  let plain = press(ui, "n");
+  for (const ch of "later") plain = press(plain.ui, ch);
+  assert.deepEqual(press(press(plain.ui, "return").ui, "y").intent, { type: "reject", target: HELD_TICKET, reason: "later" });
+
+  const srv = await heldServer();
+  try {
+    const out = await answerHeld(heldTickets(s)[0], "deny", { ...srv.opts, always: true, env, reason: "Use the billing service" });
+    assert.deepEqual(srv.writes(), ["POST /api/canvas/actions/t-40/reject"]);
+    assert.deepEqual(JSON.parse(srv.seen.find((x) => x.method === "POST")!.body), { reason: "Use the billing service" });
+    const { rules } = loadRules(env);
+    assert.deepEqual(rules.map((x) => [x.verdict, x.say, x.scope.repos]), [["deny", "Use the billing service", [repo]]]);
+    assert.equal(out.saved.length, 1);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("a held-back ticket whose reason cannot be worked out again still shows, with its body, and can be approved", async () => {
+  const { state } = heldEnv("Sort the invoice list by date.\nDone when the list is sorted.");
+  const s = withHeldReasons(state(), undefined);
+  const text = renderPane(s, { width: 80 }).join("\n");
+  assert.match(text, /PLAN DECISION 1 of 1 +TDM-40 Card payments/);
+  assert.match(text.replace(/\n +│ +/g, " "), /It asked for your approval, and nothing in your rules or this repo says why now/);
+  assert.match(text, /Sort the invoice list by date\./);
+  assert.doesNotMatch(text, /ALWAYS ALLOW/, "nothing named: no always");
+  const ui = withState(initialUi(), s);
+  assert.deepEqual(press(press(ui, "y").ui, "y").intent, { type: "approve", target: HELD_TICKET });
+  // Its keys are the card's only while Waiting on you has the focus.
+  assert.equal(press(press(ui, "tab").ui, "y").ui.mode, "browse");
+});
+
+test("landing questions come first, then the held-back tickets, in one sequence flipped with left and right", async () => {
+  const { load } = paneCardsEnv();
+  const loaded = await load();
+  const { repo, state } = heldEnv();
+  const held = withHeldReasons({ ...state(), waitingOnYou: { ...state().waitingOnYou, questions: loaded.waitingOnYou.questions } }, repo);
+  const ui = withState(initialUi(), held);
+  assert.equal(ui.cards.length, 3);
+  const at = (u: PaneUi) => renderPane(held, { width: 80, card: u.card }).join("\n");
+  assert.match(at(ui), /CODE DECISION 1 of 3/);
+  const third = press(ui, "right", "right").ui;
+  assert.match(at(third), /PLAN DECISION 3 of 3 +TDM-40/);
+  assert.match(at(press(third, "right").ui), /CODE DECISION 1 of 3/, "wraps");
 });

@@ -80,7 +80,7 @@ import { answerRefusals } from "../decisions-cli.js";
 import { Gateway } from "../gateway.js";
 import { DEFAULT_API_URL, VERSION } from "../server.js";
 import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, type PaneMarks } from "./alert.js";
-import { applyAnswer, describeOutcome, describeUndo, undoAnswer, type AnswerOutcome } from "./answer.js";
+import { answerHeld, applyAnswer, describeHeld, describeOutcome, describeUndo, heldRules, undoAnswer, type AnswerOutcome } from "./answer.js";
 import { approveBatchFromPane, approveFromPane, approveQuestion, describeApproval, describeBatch, refsInWords, type BatchTicket } from "./approve.js";
 import { describeRejection, reasonPromptLine, rejectBatchFromPane, rejectConsequence, rejectFromPane, rejectQuestion } from "./reject.js";
 import { describeMove, holderSentence, moveConsequence, moveFromPane, movePickLine, moveQuestion, noMoveSentence, notePromptLine, movesFor } from "./move.js";
@@ -120,6 +120,7 @@ import {
 import {
   boardListHint,
   fit,
+  heldTickets,
   OUTCOME_WORD,
   questionCards,
   recentRows,
@@ -131,7 +132,7 @@ import {
   visibleWidth,
   type PaneLayout,
 } from "./render.js";
-import { fromWords } from "../vcs.js";
+import { findRepo, fromWords } from "../vcs.js";
 import { changeRule, describeRuleChange, ruleQuestion, ruleQuestionKeys } from "./rules.js";
 import { colorDepth, keyCaps, type Color } from "./theme.js";
 import { createFleetLog, fleetEventOfMessage, FLEET_FRAME_MS, FLEET_SETTLE_MS, type FleetRenderView } from "./fleet.js";
@@ -205,6 +206,8 @@ import {
   resolvePaneCodeSync,
   resolvePaneStart,
   emptyPaneBoard,
+  withHeldReasons,
+  type HeldCache,
   type PaneCodeSource,
   type PaneStart,
   type PaneState,
@@ -363,6 +366,12 @@ export function paneHelp(): string {
     `card. Left/right (or h/l) flip cards; y allows and n denies everything on\n` +
     `the card at once, or press 1-9 first to answer one line alone. u undoes the\n` +
     `last answer.\n` +
+    `A ticket the proposal check held back (it trips one of your rules or names\n` +
+    `something new) is a card too, after the landing questions: PLAN on its\n` +
+    `heading where a landing question says CODE. There y approves it and n\n` +
+    `rejects it with your reason, each after a confirmation and saving no rule;\n` +
+    `Y (capital) approves it and saves an allow rule for what tripped, in this\n` +
+    `repo; N (capital) rejects it and saves your reason as a deny rule.\n` +
     `Enter answers in your own words instead: what you type is the sentence an\n` +
     `agent reads when the rule refuses it. Start with yes, ok, sure, fine, allow\n` +
     `or go ahead to allow; no, nope, deny, don't, never, stop, use or instead to\n` +
@@ -695,9 +704,30 @@ function boardChangeLines(ui: PaneUi, width: number, bold: (s: string) => string
 }
 
 /** The approve footer: what `y` would approve, then the question. */
-function approveLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
+function approveLines(ui: PaneUi, width: number, bold: (s: string) => string, state: PaneState | null): string[] {
   const asked = ui.approving ? wrap(oneLine(approveQuestion(ui.approving)), width).slice(0, 3) : [];
-  return [...asked, fit(`${bold("y approves")}  · any other key cancels`, width)];
+  const saves = ui.approvingAlways && ui.approving ? alwaysLines(state, ui.approving.id, "allow", undefined, width) : [];
+  return [...asked, ...saves, fit(`${bold("y approves")}  · any other key cancels`, width)];
+}
+
+/**
+ * What Y or N on a held-back card saves besides the approve or reject: each
+ * rule's sentence in quotes and where it applies, from `heldRules`, the
+ * function `answerHeld` saves with, so the sentence read is the one written.
+ */
+function alwaysLines(state: PaneState | null, id: string, verdict: "allow" | "deny", say: string | undefined, width: number): string[] {
+  const t = state ? heldTickets(state).find((x) => x.id === id) : undefined;
+  if (!t || !state) return [];
+  const plan = heldRules(t, verdict, say, state.rules?.rules ?? []);
+  const where = t.repo ? path.basename(t.repo) : "";
+  const out = plan.rules.length
+    ? [
+        ...wrap(`And saves ${plan.rules.length === 1 ? "this rule" : `${plan.rules.length} rules`}, in ${where} only, checked against its own example first:`, width).slice(0, 2),
+        ...plan.rules.flatMap((r, i) => wrap(`  "${oneLine(r.say)}"${verdict === "deny" ? ` for ${plan.names[i]}` : ""}`, width).slice(0, 2)),
+      ]
+    : wrap("No rule can be saved for it here; only the ticket is answered.", width).slice(0, 2);
+  if (plan.stuck.length) out.push(...wrap(`No rule for ${plan.stuck.join(", ")}: a rule you already have outranks it.`, width).slice(0, 2));
+  return out;
 }
 
 /**
@@ -706,7 +736,7 @@ function approveLines(ui: PaneUi, width: number, bold: (s: string) => string): s
  * the reason 3 and the consequence 4, each cut with an ellipsis; the question
  * is never cut.
  */
-function rejectLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
+function rejectLines(ui: PaneUi, width: number, bold: (s: string) => string, state: PaneState | null): string[] {
   const r = ui.rejecting;
   if (!r) return [fit(`${bold("y rejects")}  · any other key cancels`, width)];
   const cap = (lines: string[], n: number) => (lines.length > n ? [...lines.slice(0, n - 1), fit(`${lines[n - 1]} …`, width)] : lines);
@@ -714,6 +744,7 @@ function rejectLines(ui: PaneUi, width: number, bold: (s: string) => string): st
     ...cap(wrap(oneLine(rejectQuestion(r.target)), width), 2),
     ...cap(wrap(`Reason: "${oneLine(r.reason)}"`, width), 3),
     ...cap(wrap(oneLine(rejectConsequence(r.target)), width), 4),
+    ...(r.always ? alwaysLines(state, r.target.id, "deny", r.reason, width) : []),
     fit(`${bold("y rejects")}  · any other key cancels`, width),
   ];
 }
@@ -871,7 +902,7 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
   if (ui.mode === "prompt") {
     const purpose = ui.prompt?.purpose;
     const above = purpose?.kind === "say" ? [fit(dim(WORDS_HINT), width)] : purpose?.kind === "reason"
-          ? wrap(oneLine(reasonPromptLine(purpose.target)), width).slice(0, 3)
+          ? wrap(oneLine(`${reasonPromptLine(purpose.target)}${purpose.always ? " It is also saved as a deny rule's sentence." : ""}`), width).slice(0, 4)
           : purpose?.kind === "note"
             ? wrap(oneLine(notePromptLine(purpose.target, purpose.move)), width).slice(0, 3)
             : purpose?.kind === "batchReason"
@@ -892,9 +923,9 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
   } else if (ui.mode === "confirm") {
     footer = confirmLines(ui, width, bold);
   } else if (ui.mode === "approve") {
-    footer = approveLines(ui, width, bold);
+    footer = approveLines(ui, width, bold, state);
   } else if (ui.mode === "reject") {
-    footer = rejectLines(ui, width, bold);
+    footer = rejectLines(ui, width, bold, state);
   } else if (ui.mode === "rule") {
     footer = ruleChangeLines(ui, width, bold);
   } else if (ui.mode === "batch") {
@@ -1219,6 +1250,10 @@ function runLive(opts: LiveOptions): Promise<number> {
   let boardGone = false;
   /** Bumped by each settings read and by a switch: an answer for an older one is dropped. */
   let settingsReads = 0;
+  /** The main checkout of the folder the pane runs in, for the held-back tickets' reasons; undefined outside a repo, or until it is known. */
+  let repoRoot: string | undefined;
+  /** The held-back tickets' reasons, per ticket, with the text and rules they were worked out from. */
+  const heldCache: HeldCache = new Map();
   /** The debounced re-read of the open document tab after a board read. */
   let docTimer: ReturnType<typeof setTimeout> | undefined;
   /** A switch is on its way (connecting): a second one waits for it. */
@@ -1612,6 +1647,30 @@ function runLive(opts: LiveOptions): Promise<number> {
       });
     };
 
+    /** Approve or reject a held-back ticket and save its rules (answer.ts `answerHeld`); `ownerCall` is already set. */
+    const answerHeldIntent = (id: string, verdict: "allow" | "deny", code: string, reason?: string) => {
+      const t = state ? heldTickets(state).find((x) => x.id === id) : undefined;
+      if (!t) {
+        ownerCall = undefined;
+        notice = "Nothing sent: that ticket is no longer held back here.";
+        return;
+      }
+      void answerHeld(t, verdict, { ...ownerOptions(code), always: true, env: opts.env, ...(reason !== undefined ? { reason } : {}) })
+        .then((out) => {
+          notice = describeHeld(out);
+        })
+        .catch(() => {
+          notice = "Nothing sent: answer it on the web page.";
+        })
+        .finally(() => {
+          ownerCall = undefined;
+          draw();
+          // The rules file and the board, as they are now.
+          feed.reloadLocal();
+          feed.reloadBoard();
+        });
+    };
+
     const busyNotice = (what: keyof typeof OWNER_CALL_WORD) => `${OWNER_CALL_WORD[what].replace(/^a/, "A")} is already on its way.`;
 
     /** What the screen does for an intent from the reducer. */
@@ -1955,6 +2014,11 @@ function runLive(opts: LiveOptions): Promise<number> {
           }
           ownerCall = "approve";
           notice = "Approving…";
+          // Y on a held-back card: the approval, then an allow rule per thing that tripped.
+          if (intent.always) {
+            answerHeldIntent(intent.target.id, "allow", code);
+            return;
+          }
           void approveFromPane(intent.target, ownerOptions(code))
             .then((out) => {
               notice = describeApproval(out);
@@ -1987,6 +2051,11 @@ function runLive(opts: LiveOptions): Promise<number> {
           }
           ownerCall = "reject";
           notice = "Rejecting…";
+          // N on a held-back card: the rejection, then the reason saved as a deny rule.
+          if (intent.always) {
+            answerHeldIntent(intent.target.id, "deny", code, intent.reason);
+            return;
+          }
           // The pane stays where it is: a plan, the Board row or the ticket open in full shows the new state once the board is read again.
           void rejectFromPane(intent.target, intent.reason, ownerOptions(code))
             .then((out) => {
@@ -2096,7 +2165,9 @@ function runLive(opts: LiveOptions): Promise<number> {
      * the first read). Whatever is new in it is marked, and, unless --quiet,
      * rings: one bell, and a notification per ticket, after the frame.
      */
-    const applyState = (prev: PaneState | null, next: PaneState) => {
+    const applyState = (prev: PaneState | null, fresh: PaneState) => {
+      // Why each held-back ticket was held back, worked out on this read (cached per ticket text and rules).
+      const next = withHeldReasons(fresh, repoRoot, heldCache);
       const alerts = alertsFor(prev, next);
       marks = markAlerts(marks, alerts);
       // A read of this board: the Fleet's new facts arrive now (the first read is history).
@@ -2270,6 +2341,19 @@ function runLive(opts: LiveOptions): Promise<number> {
     stdout.on("resize", onResize);
     draw();
     feed.start();
+    // The repo this pane runs in, once: the held-back tickets' reasons are worked out against its main checkout.
+    void findRepo(opts.cwd)
+      .then((repo) => {
+        if (ended || !repo?.mainRoot) return;
+        repoRoot = repo.mainRoot;
+        if (!state) return;
+        state = withHeldReasons(state, repoRoot, heldCache);
+        ui = withState(ui, state);
+        draw();
+      })
+      .catch(() => {
+        /* outside a repo: rule hits only */
+      });
   });
 }
 
@@ -2317,7 +2401,11 @@ export async function runPane(argv: string[], env: Env = process.env, cwd: strin
     const width = process.stdout.columns || Number(env.COLUMNS) || 100;
     // A snapshot keeps every block of the card and leaves out the keys: none works here.
     // A proposed epic's line says how many decisions its plan has: counted from the bodies the board read holds.
-    process.stdout.write(`${renderPane(await load({ decisionCounts: true }), { width, color: false, keys: false }).join("\n")}\n`);
+    // A held-back ticket's card names what tripped: worked out against this folder's repo, as the live screen does.
+    // Only when one is held back: the repo is not looked up for nothing.
+    const snap = await load({ decisionCounts: true });
+    const repo = snap.waitingOnYou.proposedTickets?.some((t) => t.held) ? await findRepo(cwd).catch(() => null) : null;
+    process.stdout.write(`${renderPane(withHeldReasons(snap, repo?.mainRoot), { width, color: false, keys: false }).join("\n")}\n`);
     if (!args.once) {
       process.stdout.write(
         `\nThe live screen needs a terminal: run \`tandem-mcp pane\` in one. ` +

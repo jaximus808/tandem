@@ -138,6 +138,7 @@ import {
   everyBoardTicket,
   PANE_SECTIONS,
   questionCards,
+  heldTickets,
   recentRows,
   waitingRows,
   type ApprovalRow,
@@ -172,7 +173,7 @@ export type PromptPurpose =
   | { kind: "use"; ids: string[] }
   | { kind: "say"; ids: string[] }
   | { kind: "filter" }
-  | { kind: "reason"; target: RejectTarget }
+  | { kind: "reason"; target: RejectTarget; /** N on a held-back ticket's card: the reason also becomes a deny rule. */ always?: true }
   | { kind: "batchReason"; tickets: BatchTicket[] }
   | { kind: "note"; target: MoveTarget; move: MoveOption }
   /** A new task's title, then its body (`N` on the Board); the epic it goes under, when any. */
@@ -214,8 +215,12 @@ export type PaneMoving = { target: MoveTarget; moves: readonly MoveOption[]; cho
 /** Rows the selection can move over, per section. */
 export type PaneRows = Record<PaneSection, number>;
 
-/** One question card as the keys see it: the ticket, and its open questions' ids in card order. */
-export type UiCard = { taskId: string; ids: string[] };
+/**
+ * One card as the keys see it: the ticket, and its open questions' ids in card
+ * order. A held-back ticket's card (`held`) has no questions: its keys approve
+ * or reject the ticket.
+ */
+export type UiCard = { taskId: string; ids: string[]; held?: { ref: string; title: string } };
 
 /** An agent's session open over the Fleet (`w`): who, and how many lines back from the newest the view is (0: following the tail). */
 export type PaneWatch = { agent: WatchAgent; scroll: number };
@@ -255,8 +260,10 @@ export type PaneUi = {
   approvals: ApprovalRow[];
   /** What `approve` mode asks to approve. */
   approving?: ApproveTarget;
-  /** What `reject` mode asks to reject, and the reason typed for it. */
-  rejecting?: { target: RejectTarget; reason: string };
+  /** `Y` on a held-back ticket's card: the approval also saves an allow rule per thing that tripped. */
+  approvingAlways?: true;
+  /** What `reject` mode asks to reject, and the reason typed for it; `always`: the reason also becomes a deny rule (N on a held-back card). */
+  rejecting?: { target: RejectTarget; reason: string; always?: true };
   /** Every row of "Your rules", active then retired, from the newest state (`withState`); the filter picks from these. */
   ruleRows: RuleRow[];
   /** The filter "Your rules" is narrowed by, once Enter kept it; absent: none. */
@@ -323,10 +330,10 @@ export type PaneIntent =
   | { type: "answer"; ids: string[]; answer: Answer }
   /** Retire the rules the last answer of this run wrote. */
   | { type: "undo" }
-  /** Approve this proposed epic or ticket (the owner pressed A, then y). */
-  | { type: "approve"; target: ApproveTarget }
-  /** Reject this proposed epic or ticket with this reason (the owner pressed X, typed it, Enter, then y). */
-  | { type: "reject"; target: RejectTarget; reason: string }
+  /** Approve this proposed epic or ticket (the owner pressed A, or y on a held-back card, then y). `always`: Y on the card, so an allow rule is saved too. */
+  | { type: "approve"; target: ApproveTarget; always?: true }
+  /** Reject this proposed epic or ticket with this reason (X, or n on a held-back card, the reason, Enter, then y). `always`: N on the card, so a deny rule is saved too. */
+  | { type: "reject"; target: RejectTarget; reason: string; always?: true }
   /** Retire this rule, or bring it back (the owner pressed x, then y). */
   | { type: "rule"; target: RuleTarget }
   /** Approve, or reject with this reason, every one of these tickets in one request (the owner picked them, pressed A or X, then y). */
@@ -611,7 +618,11 @@ function keepRule(ui: PaneUi, next: PaneUi): PaneUi {
  * stays open, scrolled where it was.
  */
 export function withState(ui: PaneUi, state: PaneState): PaneUi {
-  const cards = questionCards(state.waitingOnYou.questions).map((c) => ({ taskId: c.taskId, ids: c.questions.map((q) => q.id) }));
+  // One sequence: the landing questions first, then the held-back tickets.
+  const cards: UiCard[] = [
+    ...questionCards(state.waitingOnYou.questions).map((c) => ({ taskId: c.taskId, ids: c.questions.map((q) => q.id) })),
+    ...heldTickets(state).map((t) => ({ taskId: t.id, ids: [], held: { ref: t.ref, title: t.title } })),
+  ];
   const next = keepRule(ui, {
     ...withCards(ui, cards),
     approvals: approvalRows(state),
@@ -841,10 +852,40 @@ export function answerIds(ui: PaneUi): string[] {
   return [...card.ids];
 }
 
-const answerCard = (answer: Answer): Binding => (ui) => {
+const answerCard = (answer: Answer): Binding => (ui, key) => {
+  // A held-back ticket's card: y approves the ticket, n rejects it, each after the existing confirmation.
+  if (heldOnScreen(ui)) return answer.verdict === "allow" ? approveHeld(false)(ui, key) : rejectHeld(false)(ui, key);
   const ids = answerIds(ui);
   return ids.length ? { ui: { ...ui, picked: undefined }, intent: { type: "answer", ids, answer } } : { ui };
 };
+
+// ── a held-back ticket's card ──
+
+/**
+ * The held-back ticket whose card is on screen, as approve and reject take it:
+ * only where the card's keys work (Waiting on you focused, no plan open there,
+ * answering not off here, no board list over it).
+ */
+export function heldOnScreen(ui: PaneUi): ApproveTarget | undefined {
+  if (ui.answerBlocked || ui.boards || ui.section !== "waiting" || planOpen(ui)) return undefined;
+  const card = ui.cards[ui.card];
+  return card?.held ? { kind: "ticket", id: card.taskId, ref: card.held.ref, title: card.held.title } : undefined;
+}
+
+/** `y` (or `Y`, `always`) on a held-back card: ask, as `A` asks; `Y` names the rules it saves too. */
+const approveHeld = (always: boolean): Binding => (ui) => {
+  const target = heldOnScreen(ui);
+  return target ? { ui: { ...ui, mode: "approve", approving: target, ...(always ? { approvingAlways: true as const } : {}) } } : { ui };
+};
+
+/** `n` (or `N`, `always`) on a held-back card: the prompt for the reason, as `X` opens it; with `N` it becomes the deny rule's sentence. */
+const rejectHeld = (always: boolean): Binding => (ui) => {
+  const target = heldOnScreen(ui);
+  return target ? { ui: openPrompt(ui, always ? "Reason, saved as the rule's sentence" : "Reason", { kind: "reason", target, ...(always ? { always: true as const } : {}) }) } : { ui };
+};
+
+/** `Y` and `N` act only on a held-back card on screen; `N` elsewhere is what it was (a task on the Board). */
+const heldOr = (always: Binding, otherwise: Binding): Binding => (ui, key) => (heldOnScreen(ui) ? always(ui, key) : otherwise(ui, key));
 
 /** Enter on a card: the prompt for an answer in the owner's own words. Nothing when there is nothing to answer. */
 const answerInWords: Binding = (ui) => {
@@ -903,11 +944,11 @@ const askApprove: Binding = (ui) => {
   return target ? { ui: { ...ui, mode: "approve", approving: target } } : { ui };
 };
 
-const endApprove = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", approving: undefined });
+const endApprove = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", approving: undefined, approvingAlways: undefined });
 
 /** `y` in `approve` mode: the approve intent for what was asked about. */
 const confirmApprove: Binding = (ui) =>
-  ui.approving ? { ui: endApprove(ui), intent: { type: "approve", target: ui.approving } } : { ui: endApprove(ui) };
+  ui.approving ? { ui: endApprove(ui), intent: { type: "approve", target: ui.approving, ...(ui.approvingAlways ? { always: true as const } : {}) } } : { ui: endApprove(ui) };
 
 /** Any other key in `approve` mode: nothing is approved. */
 const cancelApprove: Binding = (ui) => ({ ui: endApprove(ui) });
@@ -952,7 +993,9 @@ const endReject = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", rejecting: u
 
 /** `y` in `reject` mode: the reject intent for what was asked about, with its reason. */
 const confirmReject: Binding = (ui) =>
-  ui.rejecting ? { ui: endReject(ui), intent: { type: "reject", target: ui.rejecting.target, reason: ui.rejecting.reason } } : { ui: endReject(ui) };
+  ui.rejecting
+    ? { ui: endReject(ui), intent: { type: "reject", target: ui.rejecting.target, reason: ui.rejecting.reason, ...(ui.rejecting.always ? { always: true as const } : {}) } }
+    : { ui: endReject(ui) };
 
 /** Any other key in `reject` mode: nothing is rejected. */
 const cancelReject: Binding = (ui) => ({ ui: endReject(ui) });
@@ -1705,7 +1748,7 @@ function submitPrompt(ui: PaneUi): KeyResult {
     }
     case "reason":
       // Nothing is sent yet: the footer states what will be rejected, the reason and what it does, and waits for y.
-      return { ui: { ...toBrowse(ui), mode: "reject", rejecting: { target: p.purpose.target, reason: text } } };
+      return { ui: { ...toBrowse(ui), mode: "reject", rejecting: { target: p.purpose.target, reason: text, ...(p.purpose.always ? { always: true as const } : {}) } } };
     case "batchReason":
       // The same, for every picked ticket, with the one reason.
       return { ui: { ...toBrowse(ui), mode: "batch", batch: { verb: "reject", tickets: p.purpose.tickets, reason: text } } };
@@ -1815,7 +1858,9 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     w: openWatch,
     d: openDocs,
     s: openSettings,
-    N: askCompose,
+    N: heldOr(rejectHeld(true), askCompose),
+    // On a landing card Y stays what y is, as before it was bound.
+    Y: heldOr(approveHeld(true), answerCard({ verdict: "allow" })),
     H: openHome,
     ...NUMBER_KEYS,
   },

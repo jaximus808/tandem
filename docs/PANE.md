@@ -297,7 +297,7 @@ Browse:
 | Esc | Under Waiting on you, with tickets picked: drop every pick. Else un-pick the picked line and hide the details. When neither is showing, in Your rules: clear the filter. So with `i` on and a filter kept, the first Esc closes `i` and the second brings every rule back. On the Board: close the open ticket, back on the same row; with none open, clear the filter. In a plan: close the ticket opened from it, back on the same ticket; then close the plan, back on the row it was opened from. |
 | `q` | Quit. |
 
-The answer keys (`y`, `n`, Enter, `1` to `9`, and left / right or `h` / `l`) work
+The answer keys (`y`, `n`, `Y`, `N`, Enter, `1` to `9`, and left / right or `h` / `l`) work
 only while Waiting on you has the focus and a card is on screen. Arrowing away
 from Waiting on you and back answers, picks and changes nothing. In any other
 section they do nothing, nor while a plan is open in Waiting on you (it takes

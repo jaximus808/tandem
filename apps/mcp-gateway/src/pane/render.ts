@@ -14,14 +14,14 @@ import path from "node:path";
 
 import { reviewPlan, WARNING_LABEL, WARNING_ORDER, type PlanReview, type TicketReview } from "@agentcanvas/shared/ticket-quality";
 
-import { strongestVerdict, type Rule, type Verdict } from "../decisions.js";
+import { strongestVerdict, type ProposalReason, type Rule, type Verdict } from "../decisions.js";
 import { pairStatecharts, parseStatecharts, renderStatechart, renderStatechartDiff, type Statechart, type StatechartPairing } from "../statechart.js";
 import { checkSubject, fromWords, gateSubject, type DecisionQuestion, type GateFrom, type RuleFire } from "../vcs.js";
 import type { PaneMarks } from "./alert.js";
 import { FLEET_SETTLE_MS, renderFleet, type FleetEvent, type FleetRenderView } from "./fleet.js";
 import type { BoardFlash } from "./live.js";
 import { watchDetail, watchLines, type WatchData } from "./watch.js";
-import { matchWords, previewAnswer, ruleScope, rulesNear, type AnswerPreview } from "./answer.js";
+import { heldRules, matchWords, previewAnswer, ruleScope, rulesNear, type AnswerPreview, type HeldTicket } from "./answer.js";
 import { filterRules, ruleConsequence, ruleList, type RuleRow } from "./rules.js";
 import { BOX_INSET, ELLIPSIS, FRAME_CHARS, STATE_TONE, box, dot, dropColumns, fit, joinColumns, painter, rule, spread, stateChip, visibleWidth, type Color, type Paint, type Tone } from "./theme.js";
 import {
@@ -202,19 +202,40 @@ export function ago(at: string, now: number): string {
 
 // ── counts ──────────────────────────────────────────────────────────────────
 
-/** Proposed tasks NOT under a proposed epic: those are one approval each. */
+/** Proposed tasks NOT under a proposed epic, and not held back (those are cards): one approval each. */
 function looseProposedTasks(state: PaneState): number {
   const listed = state.waitingOnYou.proposedTickets;
-  if (listed) return listed.length;
+  if (listed) return listed.filter((t) => !t.held).length;
   const underEpics = state.epics
     .filter((e) => e.state === "proposed")
     .reduce((n, e) => n + (e.counts.proposed ?? 0), 0);
   return Math.max(0, state.waitingOnYou.proposedTasks - underEpics);
 }
 
-/** Things the owner has to act on: questions, epics to approve, loose tasks to approve. */
+/** Things the owner has to act on: questions, held-back tickets, epics to approve, loose tasks to approve. */
 function waitingCount(state: PaneState): number {
-  return state.waitingOnYou.questions.length + state.waitingOnYou.proposedEpics + looseProposedTasks(state);
+  return state.waitingOnYou.questions.length + heldCount(state) + state.waitingOnYou.proposedEpics + looseProposedTasks(state);
+}
+
+/** Proposed tickets that asked for their own approval: the proposal check held them back. */
+const heldCount = (state: PaneState): number => (state.waitingOnYou.proposedTickets ?? []).filter((t) => t.held).length;
+
+/**
+ * The held-back tickets as their cards show them, in the order the board
+ * lists them: each with the reasons worked out again on the board read
+ * (state.ts `withHeldReasons`) and the repo they were worked out against.
+ */
+export function heldTickets(state: PaneState): HeldTicket[] {
+  return (state.waitingOnYou.proposedTickets ?? [])
+    .filter((t) => t.held)
+    .map((t) => ({
+      id: t.id,
+      ref: clean(ticketRef({ taskId: t.id, ticketId: t.ticketId })),
+      title: clean(t.title),
+      body: t.body ?? "",
+      ...(state.repoRoot ? { repo: state.repoRoot } : {}),
+      ...(state.heldReasons?.[t.id] ? { reasons: state.heldReasons[t.id] } : {}),
+    }));
 }
 
 // ── sections ────────────────────────────────────────────────────────────────
@@ -293,7 +314,7 @@ export function approvalRows(state: PaneState): ApprovalRow[] {
     .map((e) => ({ kind: "epic", id: e.id, title: clean(e.title), proposed: e.counts.proposed ?? 0 }));
   const listed = state.waitingOnYou.proposedTickets;
   if (listed) {
-    for (const t of listed.slice(0, PANE_TICKETS_SHOWN)) rows.push({ kind: "ticket", id: t.id, ref: clean(ticketRef({ taskId: t.id, ticketId: t.ticketId })), title: clean(t.title) });
+    for (const t of listed.filter((x) => !x.held).slice(0, PANE_TICKETS_SHOWN)) rows.push({ kind: "ticket", id: t.id, ref: clean(ticketRef({ taskId: t.id, ticketId: t.ticketId })), title: clean(t.title) });
   } else {
     const loose = looseProposedTasks(state);
     if (loose) rows.push({ kind: "count", count: loose });
@@ -390,6 +411,8 @@ export type CardOptions = {
   level?: number;
   /** What "asked 4m ago" is measured from (ms). Absent: no age. */
   now?: number;
+  /** How many cards are in the one sequence the owner flips through (landing questions, then held-back tickets). Default: `cards.length`. */
+  of?: number;
 };
 
 /**
@@ -532,7 +555,8 @@ export function renderCard(cards: QuestionCard[], opts: CardOptions): string[] {
       : `${paint("repo", card.repo)} on ${paint("bold", card.check.branch)}`
     : `${paint("bold", card.ref)}${card.title ? ` ${card.title}` : ""}`;
   blocks.push([
-    `${paint("bold", "DECISION")} ${paint("cyan", `${at + 1} of ${cards.length}`)}  ${news.map((n) => `${n}  `).join("")}${subject}`,
+    // CODE: about code that exists, a landing or a check. A held-back ticket's card says PLAN.
+    `${paint("bold", "CODE DECISION")} ${paint("cyan", `${at + 1} of ${Math.max(cards.length, opts.of ?? 0)}`)}  ${news.map((n) => `${n}  `).join("")}${subject}`,
     card.check ? `${checkedWords(card)}${waited}` : `in ${paint("repo", card.repo)}${waited}`,
   ]);
 
@@ -631,7 +655,7 @@ export function renderCard(cards: QuestionCard[], opts: CardOptions): string[] {
     const nav = (k: string, what: string) => `${paint("bold", k)} ${paint("dim", what)}`;
     const n = card.questions.length;
     const parts = [
-      cards.length > 1 ? nav("←/→", "next decision") : "",
+      Math.max(cards.length, opts.of ?? 0) > 1 ? nav("←/→", "next decision") : "",
       opts.answerBlocked ? "" : picked ? nav("esc", n === 2 ? "back to both" : `back to all ${n}`) : several ? nav(`1-${Math.min(9, n)}`, "pick one line") : "",
       nav("i", "details"),
       opts.answerBlocked ? "" : nav("u", "undo"),
@@ -645,6 +669,132 @@ export function renderCard(cards: QuestionCard[], opts: CardOptions): string[] {
       else rows.push(p);
     }
     body.push(...(level < 5 ? [""] : []), ...rows);
+  }
+  return body.map((l, i) => fit(`  ${paint("dim", i === 0 ? "┌ " : i === body.length - 1 ? "└ " : "│ ")}${l}`.trimEnd(), width));
+}
+
+/** What tripped, in a few words: the rule's sentence, or the detector's finding by kind. */
+function trippedWords(r: ProposalReason): string {
+  if (r.source === "rule") return `your rule: "${clean(r.say)}"`;
+  const what = r.kind === "dependency" ? "a new dependency" : r.kind === "datastore" ? "a new datastore or service" : r.kind === "env" ? "a new secret" : `a new ${clean(r.kind)}`;
+  return `names ${what}: ${clean(r.name)}`;
+}
+
+/** The plain kind word for what the repo already has of a detector's kind. */
+const HAS_WORDS: Record<string, string> = { dependency: "packages", datastore: "services or datastores", env: "secrets" };
+
+/** Lines of a body as the card shows them: blank runs kept to one, the rest wrapped. */
+function bodyExcerpt(body: string, width: number, max: number): string[] {
+  const lines = body.split(/\r?\n/).map((l) => clean(l));
+  const out: string[] = [];
+  for (const l of lines) {
+    if (!l && (!out.length || out[out.length - 1] === "")) continue;
+    out.push(...(l ? wrapWords(l, width, 4) : [""]));
+  }
+  while (out.length && out[out.length - 1] === "") out.pop();
+  return out.length > max ? [...out.slice(0, max - 1), cutAtWord(`${out[max - 1]} ${ELLIPSIS}`, width)] : out;
+}
+
+/**
+ * A held-back ticket's card, in the landing card's form: the heading (PLAN,
+ * which of the sequence, the ticket), WHAT TRIPPED (each rule sentence or
+ * detector finding with the line of ticket text it was found in), what the
+ * repo already has, then the choices: y approve, n reject (each sends one
+ * owner call, after the existing confirmation), and Y and N, which also save
+ * a rule per thing (`heldRules`, so the sentence shown is the one saved).
+ * When nothing can be worked out again, it says the ticket asked for approval
+ * and shows its body. `level` leaves blocks out to fit, as the landing card.
+ */
+export function renderHeldCard(t: HeldTicket, opts: CardOptions & { at: number; of: number }): string[] {
+  const { width } = opts;
+  const paint = painter(opts.color);
+  const keys = opts.keys !== false && !opts.elsewhere;
+  const level = clamp(opts.level ?? 0, 0, CARD_LEVELS - 1);
+  const inner = Math.max(1, width - 4);
+  const wrap = (text: string, indent: number, max = 12, style?: Style) =>
+    wrapWords(text, Math.max(1, inner - indent), max).map((l) => `${" ".repeat(indent)}${style ? paint(style, l) : l}`);
+  const label = (text: string, style: Style = "dim") => paint(style, text);
+  const blocks: string[][] = [];
+  const repo = t.repo ? path.basename(t.repo) : "";
+  const fresh = (opts.fresh ?? []).includes(t.id) ? `${paint("magenta", "new")}  ` : "";
+
+  // 1. The heading: PLAN, so y reads as "let the work start", not "let the code land".
+  blocks.push([
+    `${paint("bold", "PLAN DECISION")} ${paint("cyan", `${opts.at + 1} of ${opts.of}`)}  ${fresh}${paint("bold", t.ref)}${t.title ? ` ${t.title}` : ""}`,
+    `held back before any work${repo ? ` · in ${paint("repo", clean(repo))}` : ""} · nothing is written yet`,
+  ]);
+
+  // 2. What tripped, with the line of the ticket it was found in.
+  const reasons = t.reasons ?? [];
+  if (reasons.length) {
+    const lines = [label(reasons.length > 1 ? `WHAT TRIPPED  ${reasons.length} things` : "WHAT TRIPPED")];
+    for (const r of reasons) {
+      const verdict = r.verdict === "deny" ? paint("deny", "deny") : `${paint("ask", "ask")} `;
+      const said = wrapWords(trippedWords(r), Math.max(1, inner - 8), 3);
+      lines.push(`  ${verdict}  ${said[0] ?? ""}`, ...said.slice(1).map((l) => `        ${l}`));
+      if (clean(r.text)) lines.push(...wrap(`in "${clean(r.text)}"`, 8, level < 4 ? 2 : 1, "dim"));
+    }
+    blocks.push(lines);
+  } else {
+    blocks.push([
+      label("WHAT TRIPPED"),
+      ...wrap("It asked for your approval, and nothing in your rules or this repo says why now: the rules may have changed since, or this pane is not in its repo.", 2, 4),
+    ]);
+    const body = bodyExcerpt(t.body, Math.max(1, inner - 2), level < 2 ? 10 : 4);
+    if (body.length) blocks.push([label("THE TICKET"), ...body.map((l) => `  ${l}`)]);
+  }
+
+  // 3. What the repo already has of each detector kind.
+  if (level < 1) {
+    const has = new Map<string, string[]>();
+    for (const r of reasons) if (r.source === "detector" && r.has) has.set(HAS_WORDS[r.kind] ?? clean(r.kind), r.has.map(clean).filter(Boolean));
+    if (has.size) {
+      const lines = [label("ALREADY IN THIS REPO")];
+      for (const [kind, list] of has) lines.push(...wrap(list.length ? `${kind} (${list.length}): ${list.join(", ")}` : `${kind}: none yet`, 2, 2));
+      blocks.push(lines);
+    }
+  }
+
+  // 4. The choices: y and n answer this ticket alone; Y and N also save a rule per thing.
+  const key = (k: string) => (keys ? `${paint("bold", k)}  ` : "");
+  const rules = opts.rules ?? [];
+  if (opts.answerBlocked && keys) {
+    blocks.push(wrap(`Answering is off here: ${clean(opts.answerBlocked)}. Answer from your own terminal, or on the board.`, 0, 3, "yellow"));
+  } else {
+    const choice = (k: string, word: string, style: Style, what: string) =>
+      level < 3 ? [`${key(k)}${label(word, style)}`, ...wrap(what, 2)] : [`${key(k)}${label(word, style)}`];
+    blocks.push([
+      ...choice("y", "APPROVE", "allow", `${t.ref} goes to the ready queue and an agent can start it. No rule is saved.`),
+      ...choice("n", "REJECT", "deny", `Asks your reason; the agent that proposed ${t.ref} gets it back with it. No rule is saved.`),
+    ]);
+    const allow = heldRules(t, "allow", undefined, rules);
+    const names = listJoin(allow.names.map(clean));
+    if (allow.rules.length && !opts.rulesError) {
+      blocks.push([
+        `${key("Y")}${label("APPROVE, ALWAYS ALLOW", "allow")}`,
+        ...wrap(`Approves ${t.ref} and saves ${allow.rules.length === 1 ? "this rule" : `${allow.rules.length} rules`}, in ${paint("repo", clean(repo))} only:`, 2),
+        ...allow.rules.flatMap((r) => wrap(`"${clean(r.say)}"`, 4, 2)),
+        ...(level < 2 ? wrap(`A later ticket that names ${names} is not held back for it.`, 2) : []),
+      ]);
+      blocks.push([
+        `${key("N")}${label("REJECT, ALWAYS DENY", "deny")}`,
+        ...wrap(`Asks your reason, rejects ${t.ref}, and saves your reason as a deny rule for ${names} in ${paint("repo", clean(repo))}.`, 2),
+        ...(level < 2 ? wrap("A later ticket that names it is held back, and its landing refused with your reason.", 2) : []),
+      ]);
+    } else if (reasons.length && level < 4) {
+      const why = opts.rulesError ? "the rules file cannot be read" : !t.repo ? "this pane is not in the ticket's repo" : "a rule you already have outranks any rule the pane can write";
+      blocks.push(wrap(`No "always" answer here: ${why}.`, 0, 2, "dim"));
+    }
+  }
+
+  // 5. Navigation, as the landing card.
+  const body = blocks.flatMap((b, i) => (i > 0 && level < 5 ? ["", ...b] : b));
+  if (opts.elsewhere) body.push(...(level < 5 ? [""] : []), ...wrap(opts.answerBlocked ? `Answering is off here: ${clean(opts.answerBlocked)}.` : "Tab here to answer it.", 0, 3, "dim"));
+  else if (!keys) body.push(...(level < 5 ? [""] : []), paint("dim", "Answer it in the live pane: tandem-mcp pane"));
+  else if (level < 6) {
+    const nav = (k: string, what: string) => `${paint("bold", k)} ${paint("dim", what)}`;
+    const parts = [opts.of > 1 ? nav("←/→", "next decision") : "", nav("i", "details")].filter(Boolean);
+    body.push(...(level < 5 ? [""] : []), parts.join(paint("dim", " · ")));
   }
   return body.map((l, i) => fit(`  ${paint("dim", i === 0 ? "┌ " : i === body.length - 1 ? "└ " : "│ ")}${l}`.trimEnd(), width));
 }
@@ -682,6 +832,7 @@ function waitingParts(state: PaneState): string[] {
   return [
     // How many tickets they come from is the card's "n of m".
     questions.length ? plural(questions.length, "question") : "",
+    heldCount(state) ? `${heldCount(state)} held back` : "",
     proposedEpics ? `${plural(proposedEpics, "epic")} to approve` : "",
     loose ? `${plural(loose, "task")} to approve` : "",
   ].filter(Boolean);
@@ -728,23 +879,28 @@ function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint, lev
     return lines;
   }
   const now = toMs(opts.now ?? state.readAt);
-  lines.push(
-    ...renderCard(cards, {
-      width,
-      card: opts.card,
-      picked: opts.picked,
-      answerBlocked: opts.answerBlocked,
-      color: opts.color,
-      fresh: opts.fresh?.cards,
-      rules: opts.rules ?? state.rules?.rules,
-      rulesError: opts.rulesError ?? state.rules?.error,
-      keys: opts.keys,
-      // Focused elsewhere, the card's keys do nothing: drawn without them.
-      ...(opts.keys !== false && !focused ? { elsewhere: true } : {}),
-      level,
-      ...(Number.isFinite(now) ? { now } : {}),
-    })
-  );
+  // One sequence: the landing questions first (they hold work in flight), then the held-back tickets.
+  const held = heldTickets(state);
+  const of = cards.length + held.length;
+  const at = of ? clamp(opts.card ?? 0, 0, of - 1) : 0;
+  const cardOpts: CardOptions = {
+    width,
+    card: at,
+    picked: opts.picked,
+    answerBlocked: opts.answerBlocked,
+    color: opts.color,
+    fresh: opts.fresh?.cards,
+    rules: opts.rules ?? state.rules?.rules,
+    rulesError: opts.rulesError ?? state.rules?.error,
+    keys: opts.keys,
+    // Focused elsewhere, the card's keys do nothing: drawn without them.
+    ...(opts.keys !== false && !focused ? { elsewhere: true } : {}),
+    level,
+    ...(Number.isFinite(now) ? { now } : {}),
+    of,
+  };
+  if (at < cards.length) lines.push(...renderCard(cards, cardOpts));
+  else if (held.length) lines.push(...renderHeldCard(held[at - cards.length], { ...cardOpts, fresh: opts.fresh?.board, at, of }));
   // The approval rows below the card are what j/k select in this section.
   const rows = approvalRows(state);
   const selected = focused ? clamp(opts.selected ?? 0, 0, Math.max(0, rows.length - 1)) : -1;
@@ -762,7 +918,7 @@ function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint, lev
       lines.push(fit(`${mark}${paint("dim", "task")}  ${plural(r.count, "task")} outside an epic`, width));
     }
   });
-  const hidden = (state.waitingOnYou.proposedTickets?.length ?? 0) - PANE_TICKETS_SHOWN;
+  const hidden = (state.waitingOnYou.proposedTickets?.filter((t) => !t.held).length ?? 0) - PANE_TICKETS_SHOWN;
   if (hidden > 0) lines.push(fit(`  ${paint("dim", `and ${hidden} more`)}`, width));
   const keysHere = focused && opts.keys !== false && !opts.answerBlocked;
   if (keysHere && marked.size) {
@@ -3330,7 +3486,7 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
   // rules shrink to their heading line (while Waiting on you has the focus),
   // then the card leaves blocks out.
   const compact = [...boardShort.slice(1), asHead(workHead), asHead(recentHeading(state, o, paint)), ...rulesShort];
-  const shrink = focus === "waiting" && state.waitingOnYou.questions.length > 0;
+  const shrink = focus === "waiting" && (state.waitingOnYou.questions.length > 0 || heldCount(state) > 0);
   // The lines one Recent row takes, when there is one.
   const need = state.fires.length ? (width < RECENT_ONE_LINE ? 2 : 1) : 0;
   // Before Recent loses rows: Your rules gives way to its heading, then the Board to its,
