@@ -57,11 +57,19 @@ The live screen is drawn in frames:
 ```
 
 - The header is one bar. On the left: `Tandem`, the board's name and code, and
-  where it came from. On the right: a dot for the feed (green `live`, amber
-  `polling`, red `offline`) and the counts: waiting on you, working, stalled,
-  and tickets done out of all of them. On a narrow screen these go first, in
-  this order: where the board came from, the done count, the working count,
-  the stalled count, the feed's word.
+  where it came from. On the right: the activity strip, a dot for the feed
+  (green `live`, amber `polling`, red `offline`) and the counts: waiting on
+  you, working, stalled, and tickets done out of all of them. On a narrow
+  screen these go first, in this order: the activity strip, where the board
+  came from, the done count, the working count, the stalled count, the feed's
+  word.
+- The activity strip is the board's last minute: 12 cells of 5 seconds, the
+  newest on the right, each as tall as the board events in it (`▂` for one up
+  to `█` for 7 or more; a dim `▁` for none). The events are the Fleet's facts
+  (below), from the reads and from the socket; an agent waiting on the queue
+  is not one. The cells are fixed to the clock, so they move left together
+  every 5 seconds while the strip shows anything, and only then: an empty strip
+  redraws when an event arrives.
 - Each section is a box with rounded corners, its heading and counts set into
   the top border. The focused section's border is the accent colour and its
   title starts with `▸`; the other borders are grey.
@@ -90,7 +98,8 @@ The live screen is drawn in frames:
   screen is one column for that frame, so the card has the whole width.
 
 `--once`, `--line` and a run without a terminal print flat text with no colour,
-the same as before frames.
+the same as before frames: no bars by colour, no activity strip, no marked
+rows.
 
 When the live screen starts it shows a splash until its first read is in:
 the Tandem mark and wordmark, the version (`tandem-mcp 3.2.0`) and one dim line
@@ -152,7 +161,7 @@ The pane changes the moment something happens. There is no reload key.
 |---|---|
 | The local files (rules, questions, rule fires) | The folder that holds them is watched (`fs.watch`), since they are replaced by rename. A change is read 100 ms after the first event, so a landing that writes the questions file and the fires file a few milliseconds apart is one read and rings once. A safety read runs every 15 seconds. If the folder does not exist yet (it appears with the first rule or question) or watching fails, they are read every `--interval` seconds, and each time the pane tries to watch again. |
 | A board made for this folder (`folders.json`) | The gateway rewrites the file on every connect and create, in the same data folder, so the same watch sees it (and the 15-second safety read, when `TANDEM_DECISIONS` puts the decision files elsewhere). A rewrite is read 100 ms after its event, and only when the file changed on disk; a rewrite that adds no board for this folder reads nothing else and redraws nothing. A new board for this folder (below) switches a pane with no board to it, or adds a footer note on a pane that has one. |
-| The board, socket up (`live`) | The pane opens the server's websocket the way the web board does, `ws://<server>/ws?code=<CODE>`, and only listens: it sends nothing. A `state` push (every change to the canvas sends one) or a lifecycle `activity` fact (claimed, completed, approved and so on) reads the board 100 ms later. A lifecycle fact also goes on its agent's Fleet card at once, before that read; the read then finds it and does not add it twice. The bare `activity` read pulse is ignored, since the pane's own reads cause it. A safety read runs every 15 seconds. |
+| The board, socket up (`live`) | The pane opens the server's websocket the way the web board does, `ws://<server>/ws?code=<CODE>`, and only listens: it sends nothing. A `state` push (every change to the canvas sends one) or a lifecycle `activity` fact (claimed, completed, approved and so on) reads the board 100 ms later. A lifecycle fact also goes on its agent's Fleet card at once, before that read, and marks its ticket's row on the Board (below); the read then finds it and does not add it twice. The bare `activity` read pulse is ignored, since the pane's own reads cause it. A safety read runs every 15 seconds. |
 | The board, socket down (`polling`) | Read every 2 seconds, and the socket is retried after 1 second, then 2, 4 and so on up to 30, with some jitter. It is retried at once when the server comes back from offline. On open the board is read once, through the gateway, which renews its canvas token when it must. |
 | The board, no `WebSocket` in the runtime (Node before 22) | Read every `--interval` seconds (`polling`). |
 
@@ -437,6 +446,17 @@ Recent and Your rules to theirs below it.
   blue, executing bold teal, done green, rejected rose, failed bold red (at 16
   colours: yellow, blue, bold cyan, green, magenta, bold red). A state word the
   pane does not know is printed as the server sent it, plain.
+- A ticket whose state changed is marked for 1.5 seconds: its ref and title in
+  the new state's colour and a word against the right edge of its first line,
+  so the row keeps its height: `claimed`, `landed` (done), `failed`,
+  `refused` (rejected), `approved`, `released` (a claim let go or lapsed),
+  `sent back` (reworked), `proposed` (new on the board), or `parked` (in the
+  accent) for a ticket with a new decision question, which comes from the local
+  questions file. A fact from the socket marks the row the moment it arrives,
+  before the read it causes; that read changes the chip and the epic's bar,
+  and does not mark the row again. Without the focus, the summary's line for
+  the epic carries the newest marked ticket's ref and word the same way. The
+  first read after start or after a switch marks nothing.
 - `j` and `k` move over headings and tickets as one list; folded tickets are
   skipped. The selection is held by the epic or ticket it is on, so it stays
   there when the board changes; when that row is gone it moves to the row now
@@ -615,9 +635,10 @@ what it did on the board, one line per fact, newest at the bottom.
   card is full the oldest lines scroll off the top. A live agent (holding a
   claim still reporting, or waiting on the queue) has a spinner on its newest
   line. A stalled agent's card is dim, with no spinner. The screen draws again
-  every 125 ms only while a spinner is on screen or a line is settling, and
-  writes only the rows that changed; with no live agent and nothing settling
-  there is no timer.
+  every 125 ms only while a spinner is on screen, a line is settling or a Board
+  row is marked, and writes only the rows that changed; with no live agent and
+  nothing settling there is no timer but the activity strip's, at its next
+  5-second step while it shows anything.
 - **Keys.** `j` and `k` move between cards; the selected card's border is the
   accent, with `▸` before its name. `i` opens the ticket it holds.
 

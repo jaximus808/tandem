@@ -115,10 +115,12 @@ import {
 import { fromWords } from "../vcs.js";
 import { changeRule, describeRuleChange, ruleQuestion, ruleQuestionKeys } from "./rules.js";
 import { colorDepth, keyCaps, type Color } from "./theme.js";
-import { createFleetLog, fleetEventOfMessage, FLEET_FRAME_MS, type FleetRenderView } from "./fleet.js";
+import { createFleetLog, fleetEventOfMessage, FLEET_FRAME_MS, FLEET_SETTLE_MS, type FleetRenderView } from "./fleet.js";
 import { renderSplash, splashConnecting, splashHoldMs, splashLineCount, splashWanted } from "./splash.js";
 import { runPaneOpen, selfCommand, spawnExec } from "./open.js";
 import {
+  boardChanges,
+  createBoardFlashes,
   createPaneFeed,
   folderFollower,
   followFolderBoards,
@@ -128,6 +130,7 @@ import {
   paneWatchTarget,
   runtimeSocket,
   withoutQuestions,
+  type BoardFlash,
   type FeedWord,
   type SocketFactory,
   type WatchFactory,
@@ -567,6 +570,8 @@ export type FrameOptions = {
   plan?: PlanData;
   /** The Fleet's facts as the live screen has seen them (fleet.ts FleetLog), and when each arrived. The selected card comes from `ui`. */
   fleet?: Omit<FleetRenderView, "selected">;
+  /** Board rows marked right now (live.ts createBoardFlashes), by ticket id. */
+  flashes?: ReadonlyMap<string, BoardFlash>;
 };
 
 /** What the live screen holds for an open plan. */
@@ -651,6 +656,7 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
             : {}),
           ...(opts.layout ? { layout: opts.layout } : {}),
           ...(opts.fleet || ui.fleetKey ? { fleet: { ...opts.fleet, ...(ui.fleetKey ? { selected: ui.fleetKey } : {}) } } : {}),
+          ...(opts.flashes ? { flashes: opts.flashes } : {}),
           ...(opts.feed ? { feed: opts.feed } : {}),
           ...(opts.now !== undefined ? { now: opts.now } : {}),
           ...(opts.frames ? { frames: true } : {}),
@@ -728,8 +734,16 @@ function runLive(opts: LiveOptions): Promise<number> {
   let lastRows: string[] = [];
   /** The Fleet's facts: from each board read and from the socket, with when each reached the screen. */
   const fleetLog = createFleetLog();
-  /** The Fleet's next animation frame (a spinner, a line settling); none while nothing moves. */
+  /** The Board's rows marked for a moment: from each read's changes and from the socket's facts. */
+  const boardFlashes = createBoardFlashes(FLEET_SETTLE_MS);
+  /**
+   * The screen's one frame timer: the Fleet's next animation frame (a spinner,
+   * a line settling) and a Board row settling, 125 ms; else the activity
+   * strip's next bucket. None while nothing moves.
+   */
   let fleetTimer: ReturnType<typeof setTimeout> | undefined;
+  /** When `fleetTimer` fires (ms). */
+  let fleetDue = 0;
   /** The board's feed, for the header. */
   let feedWord: FeedWord = "polling";
   /** What the last answer or undo wrote, until the next key. At start: why this folder's board did not open. */
@@ -866,14 +880,19 @@ function runLive(opts: LiveOptions): Promise<number> {
       ...(opened?.read && opened.id === openTicketId(ui) ? { ticket: opened.read } : {}),
       ...(plan && plan.epicId === ui.plan?.epicId ? { plan } : {}),
       fleet: { events: fleetLog.events(), arrivals: fleetLog.arrivals() },
+      flashes: boardFlashes.current(Date.now()),
       layout,
     });
-    // A spinner on screen or a line settling: one more frame soon, 8 a second at most. Nothing moving: no timer.
-    if (layout.fleetTick && !fleetTimer) {
+    // A spinner on screen, a line or a row settling: one more frame soon, 8 a second at most. Else the
+    // activity strip's next bucket, while it shows anything. Nothing moving: no timer.
+    const wait = layout.fleetTick ? FLEET_FRAME_MS : layout.wakeInMs;
+    if (wait !== undefined && (!fleetTimer || Date.now() + wait < fleetDue)) {
+      if (fleetTimer) clearTimeout(fleetTimer);
+      fleetDue = Date.now() + wait;
       fleetTimer = setTimeout(() => {
         fleetTimer = undefined;
         draw();
-      }, FLEET_FRAME_MS);
+      }, wait);
     }
     // j past the end of an open ticket drew its last line: keep the scroll there, so k scrolls back at once.
     if (layout.ticketScrollMax !== undefined && ui.boardScroll > layout.ticketScrollMax) ui = { ...ui, boardScroll: layout.ticketScrollMax };
@@ -1001,6 +1020,7 @@ function runLive(opts: LiveOptions): Promise<number> {
         notice = fromFolder ? `Opened ${board.canvas?.name || name}: a board was just made for this folder.` : `Switched to ${board.canvas?.name || name}, for this run.`;
         // The new board's first read is history, as at start.
         fleetLog.reset();
+        boardFlashes.reset();
         feed.switchBoard(board);
       });
     };
@@ -1138,6 +1158,8 @@ function runLive(opts: LiveOptions): Promise<number> {
       marks = markAlerts(marks, alerts);
       // A read of this board: the Fleet's new facts arrive now (the first read is history).
       if (next.fleet) fleetLog.read(next.fleet.events, Date.now());
+      // The tickets whose state changed since the last read, and a ticket newly parked on a question, are marked.
+      boardFlashes.read(boardChanges(prev, next), Date.now());
       state = next;
       ui = withState(ui, next);
       // The rules changed with a plan open: its decisions again, from the bodies held.
@@ -1197,7 +1219,11 @@ function runLive(opts: LiveOptions): Promise<number> {
       // A fact from the socket goes on its card at once; the read it also causes confirms it without a second flash.
       onActivity: (data) => {
         const event = fleetEventOfMessage(data);
-        if (event && fleetLog.live(event, Date.now())) draw();
+        if (!event) return;
+        // On its agent's card, and on its ticket's row, the moment it arrives.
+        const onCard = fleetLog.live(event, Date.now());
+        const onRow = boardFlashes.live(event, Date.now());
+        if (onCard || onRow) draw();
       },
       onFeed: (word) => {
         feedWord = word;

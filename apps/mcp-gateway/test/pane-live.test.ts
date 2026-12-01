@@ -16,6 +16,8 @@ import { paneHelp, renderFrame } from "../src/pane/index.js";
 import { initialUi, reduceKey, withState, type PaneUi } from "../src/pane/keys.js";
 import {
   boardChanged,
+  boardChanges,
+  createBoardFlashes,
   createPaneFeed,
   folderFollower,
   followFolderBoards,
@@ -26,7 +28,8 @@ import {
   type PaneSocket,
   type PaneTimers,
 } from "../src/pane/live.js";
-import { loadPaneLocal, switchedBoard, type PaneBoard, type PaneLocal, type PaneState } from "../src/pane/state.js";
+import { loadPaneLocal, mergePaneState, switchedBoard, type PaneBoard, type PaneLocal, type PaneState, type PaneTicketRow } from "../src/pane/state.js";
+import { fleetEventOfMessage } from "../src/pane/fleet.js";
 import { writeQuestions, type DecisionQuestion } from "../src/vcs.js";
 
 /** Virtual time: timers run only when `advance` reaches them, in order. */
@@ -523,4 +526,53 @@ test("a pane on a board the owner chose is not moved: it gets a one-line note na
   const lines = renderFrame(states.at(-1)!, ui, { width: 80, height: 24, color: false, notice: notes[0] });
   assert.ok(lines.includes("New board for this folder: Made here (MADE0001). b opens it."), "the note is one footer line at 80 columns");
   feed.stop();
+});
+
+// ── what changed on the board ──
+
+/** A read of the board with these tickets (id: state) under one epic, and these open questions. */
+function liveRead(states: Record<string, string>, questions: DecisionQuestion[] = [], over: Partial<PaneBoard> = {}): PaneState {
+  const tickets: PaneTicketRow[] = Object.entries(states).map(([id, state]) => ({ id, ticketId: `TDM-${id.slice(2)}`, title: `Ticket ${id}`, state, epicId: "e-1", hasCheck: true }));
+  return mergePaneState(liveLocal(questions), { ...liveBoard(), tickets: { epics: [{ id: "e-1", title: "Epic", state: "approved", tickets }], loose: [] }, ...over } as PaneBoard);
+}
+
+test("two reads: exactly the tickets whose state changed, each with its marker; a first read, a switch or a read back from offline marks none", () => {
+  const before = liveRead({ "t-1": "approved", "t-2": "executing", "t-3": "executing", "t-4": "proposed", "t-5": "proposed", "t-6": "done", "t-7": "executing", "t-8": "proposed" });
+  const after = liveRead(
+    { "t-1": "executing", "t-2": "done", "t-3": "approved", "t-4": "approved", "t-5": "rejected", "t-6": "approved", "t-7": "failed", "t-8": "proposed", "t-9": "proposed" },
+    [{ ...liveQuestion("q-park0001"), ticket: { taskId: "t-8", ticketId: "TDM-8", title: "Ticket t-8" } }]
+  );
+  assert.deepEqual(
+    boardChanges(before, after).map((c) => [c.taskId, c.marker]),
+    [
+      ["t-1", "claimed"],
+      ["t-2", "landed"],
+      ["t-3", "released"],
+      ["t-4", "approved"],
+      ["t-5", "refused"],
+      ["t-6", "sent back"],
+      ["t-7", "failed"],
+      ["t-9", "proposed"],
+      ["t-8", "parked"],
+    ]
+  );
+  assert.deepEqual(boardChanges(after, after), [], "the same read again: nothing");
+  assert.deepEqual(boardChanges(null, after), [], "the first read");
+  // The board just switched to is being read; another board; a read back from offline: first reads for the board
+  // (the question is local, and new, either way).
+  assert.deepEqual(boardChanges({ ...before, reading: true }, after).filter((c) => c.marker !== "parked"), []);
+  assert.deepEqual(boardChanges(liveRead({ "t-2": "executing" }, [], { code: "OTHER123", canvas: { name: "Other", code: "OTHER123", url: "" } }), after).filter((c) => c.marker !== "parked"), []);
+  assert.deepEqual(boardChanges({ ...before, offline: true }, after).filter((c) => c.marker !== "parked"), []);
+});
+
+test("a socket fact marks its row at once; the read it causes does not mark it again; nothing before the first read", () => {
+  const flashes = createBoardFlashes(1500);
+  const fact = fleetEventOfMessage(JSON.stringify({ type: "activity", action: "completed", actor: "w", at: "2026-11-29T12:00:00Z", actionId: "t-2", actionType: "task", ticketId: "TDM-2", state: "done", result: "abc1234" }))!;
+  assert.equal(flashes.live(fact, 1000), false, "before the first read");
+  flashes.read([], 1000);
+  assert.equal(flashes.live(fact, 2000), true);
+  assert.deepEqual(flashes.current(2100).get("t-2"), { marker: "landed", state: "done", at: 2000 });
+  flashes.read([{ taskId: "t-2", marker: "landed", state: "done" }], 2100);
+  assert.equal(flashes.current(2100).get("t-2")?.at, 2000, "the read confirms it: it keeps the moment it arrived");
+  assert.equal(flashes.current(3500).size, 0, "settled after 1.5 s");
 });

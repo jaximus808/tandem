@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import type { Rule } from "../src/decisions.js";
 import { parsePaneArgs, renderFrame } from "../src/pane/index.js";
 import { initialUi, reduceKey, withState } from "../src/pane/keys.js";
-import { BAR_CELLS, barSegments, firstSentence, questionCards, renderLine, renderPane, renderRuleView, renderTicketView } from "../src/pane/render.js";
+import { ACTIVITY_CELL_MS, activityStrip, BAR_CELLS, barSegments, firstSentence, headerBar, questionCards, renderLine, renderPane, renderRuleView, renderTicketView } from "../src/pane/render.js";
 import { builtOf, paneRulesOf, type PaneState, type PaneTicket, type PaneTicketRow, type PaneWorkingRow } from "../src/pane/state.js";
 import { box, colorDepth, joinColumns, keyCaps, painter, rule, toneCode } from "../src/pane/theme.js";
 import { createFleetLog, fleetEventOfMessage, fleetNeedsTick, fleetOf, FLEET_SETTLE_MS } from "../src/pane/fleet.js";
@@ -1075,8 +1075,8 @@ test("Fleet: a fact from the socket lands on its agent's card and on no other", 
   assert.ok(after.slice(card.top, card.bottom).some((l) => l.slice(card.left, card.right).includes("claimed: false")), "on bravo's card, newest at the bottom");
   let changed = 0;
   for (let i = 0; i < after.length; i++) {
-    // The Fleet's heading counts the refusal: that row is not a card.
-    if (/╭─ (▸ )?Fleet /.test(after[i])) continue;
+    // The Fleet's heading counts the refusal, and the header's activity strip the fact: those rows are not a card.
+    if (i === 0 || /╭─ (▸ )?Fleet /.test(after[i])) continue;
     for (let j = 0; j < Math.max(after[i].length, before[i].length); j++) {
       if (after[i][j] === before[i][j]) continue;
       changed++;
@@ -1114,4 +1114,49 @@ test("Fleet: no animation timer when no agent is live and nothing is settling", 
   };
   assert.deepEqual(layoutOf(paneFleetState({ stalled: ["fleet-alpha", "fleet-bravo", "fleet-charlie"], waiting: false })), {}, "every claim stalled, nobody waiting: no timer");
   assert.deepEqual(layoutOf(paneFleetState()), { fleetTick: true });
+});
+
+// ── state changes landing ──
+
+test("a marked row: its marker against the right edge in the new state's colour, then it settles back; a frame timer only while it is marked", () => {
+  const state = paneRenderBoard();
+  const now = Date.parse(NOW);
+  const draw = (at: number, color: false | "16" = false) => {
+    const layout: { fleetTick?: boolean } = {};
+    const lines = renderPane(state, { width: 100, height: 60, section: "board", color, now, layout, flashes: new Map([["t-34", { marker: "approved", state: "approved", at }]]) });
+    return { row: lines.find((l) => l.includes("TDM-34"))!, layout };
+  };
+  const marked = draw(now - 300);
+  const settled = draw(now - 1600);
+  assert.match(marked.row, /TDM-34 {2}● approved +Reject a ticket with a reason +approved$/);
+  assert.equal(visible(marked.row), 100, "the marker at the right edge");
+  assert.ok(!settled.row.trimEnd().endsWith("reason approved") && settled.row.trimEnd().endsWith("Reject a ticket with a reason"));
+  assert.notEqual(marked.row, settled.row);
+  assert.ok(draw(now - 300, "16").row.includes("\x1b[34mReject a ticket with a reason\x1b[0m"), "the title in the state's colour");
+  assert.deepEqual([marked.layout.fleetTick, settled.layout.fleetTick], [true, undefined]);
+});
+
+test("the activity strip: the last minute in 5-second buckets, fixed to the clock; it wakes the screen only while it shows something", () => {
+  const now = Date.parse(NOW) + 2_000; // 2 s into a bucket
+  const s = activityStrip([now - 1_000, now - 1_500, now - 4_000, now - 9_000, now - 56_000, now - 70_000, now + 300], now);
+  assert.equal(s.cells.length, 12);
+  // The newest bucket holds now-1.0, now-1.5 and the one a little ahead; now-4 and now-9 are one bucket each
+  // before it; now-56 is the oldest bucket and now-70 is out.
+  assert.deepEqual(s.cells, [1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 3]);
+  assert.equal(s.wakeInMs, ACTIVITY_CELL_MS - 2_000, "the next bucket boundary");
+  assert.deepEqual(activityStrip([now - 61_000], now), { cells: new Array(12).fill(0) }, "empty: no wake");
+  const state = paneRenderBoard();
+  const bar = headerBar(state, { width: 140, feed: "live", activity: s.cells });
+  assert.ok(bar.includes("▂▁▁▁▁▁▁▁▁▂▂▄  ● live"), bar);
+  // On a narrow screen the strip goes first.
+  assert.ok(!headerBar(state, { width: 80, feed: "live", activity: s.cells }).includes("▁"));
+  // The live screen draws it from the Fleet's facts and asks for the next bucket; with none, no timer.
+  const layoutOf = (at: number) => {
+    const layout: { wakeInMs?: number } = {};
+    const fact = { key: "k", verb: "claimed" as const, actor: "w", at, actionId: "t-34", kind: "task" as const };
+    renderPane(state, { width: 140, height: 40, color: false, frames: true, now, layout, fleet: { events: [fact] } });
+    return layout.wakeInMs;
+  };
+  assert.equal(layoutOf(now - 1_000), ACTIVITY_CELL_MS - 2_000);
+  assert.equal(layoutOf(now - 120_000), undefined);
 });

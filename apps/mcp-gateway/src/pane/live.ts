@@ -44,6 +44,7 @@ import { decisionsPath } from "../decisions.js";
 import { boardsForFolder, foldersPath, type FolderBoard } from "../folders.js";
 import { plain } from "./approve.js";
 import { firesPath, questionsPath } from "../vcs.js";
+import type { FleetEvent } from "./fleet.js";
 import { mergePaneState, type PaneBoard, type PaneLocal, type PaneState } from "./state.js";
 
 type Env = Record<string, string | undefined>;
@@ -584,5 +585,121 @@ export function followFolderBoards(o: {
     const newest = fresh[0];
     if (o.following()) o.switchTo(newest);
     else o.note(`New board for this folder: ${plain(newest.name) || newest.code} (${plain(newest.code)}). b opens it.`);
+  };
+}
+
+// ── what changed on the board ───────────────────────────────────────────────
+
+/** A ticket row marked for a moment: the word on it, the state whose colour it takes, and when it arrived (ms). */
+export type BoardFlash = { marker: string; state: string; at: number };
+
+/** One ticket whose state changed: its id, its ref, the marker word and the state it is in now. */
+export type BoardChange = { taskId: string; ticketId?: string; marker: string; state: string };
+
+/** The marker for a ticket now in `state` that was in `before` (undefined: new on the board). Undefined: nothing to mark. */
+export function changeMarker(before: string | undefined, state: string): string | undefined {
+  if (before === state) return undefined;
+  if (state === "executing") return "claimed";
+  if (state === "done") return "landed";
+  if (state === "failed") return "failed";
+  if (state === "rejected") return "refused";
+  if (state === "proposed") return "proposed";
+  if (state === "approved") return before === "executing" ? "released" : before === "done" ? "sent back" : "approved";
+  return undefined;
+}
+
+/**
+ * The tickets whose state changed from one read of the board to the next, with
+ * the marker each takes: `claimed`, `landed`, `failed`, `refused` (rejected),
+ * `approved`, `released` (a claim let go), `sent back` (reworked), `proposed`
+ * (new on the board), and `parked` for a ticket with a new open decision
+ * question. None for a first read: `previous` null, or one that had no board
+ * (offline, reading a board just switched to, or another board).
+ */
+export function boardChanges(previous: PaneState | null, next: PaneState): BoardChange[] {
+  if (!previous) return [];
+  const out: BoardChange[] = [];
+  const sameBoard = (previous.canvas?.code ?? previous.code) === (next.canvas?.code ?? next.code);
+  const hadBoard = sameBoard && !previous.offline && !previous.reading && !!previous.tickets && !next.offline && !next.reading && !!next.tickets;
+  if (hadBoard) {
+    const all = (s: PaneState) => [...(s.tickets?.epics.flatMap((e) => e.tickets) ?? []), ...(s.tickets?.loose ?? [])];
+    const before = new Map(all(previous).map((t) => [t.id, t.state]));
+    for (const t of all(next)) {
+      const marker = changeMarker(before.get(t.id), t.state);
+      if (marker) out.push({ taskId: t.id, ...(t.ticketId ? { ticketId: t.ticketId } : {}), marker, state: t.state });
+    }
+  }
+  // A ticket parked on a decision question: from the local questions file, not the server.
+  const asked = new Set(previous.waitingOnYou.questions.map((q) => q.id));
+  const parked = new Set<string>();
+  for (const q of next.waitingOnYou.questions) {
+    const id = q.ticket?.taskId;
+    if (!id || asked.has(q.id) || parked.has(id)) continue;
+    parked.add(id);
+    out.push({ taskId: id, ...(q.ticket?.ticketId ? { ticketId: q.ticket.ticketId } : {}), marker: "parked", state: "parked" });
+  }
+  return out;
+}
+
+/** A socket fact as a change on its ticket's row, before the read it causes. Null for a fact that changes no ticket's state. */
+export function changeOfFact(e: FleetEvent): BoardChange | null {
+  if (e.kind === "epic" || !e.actionId) return null;
+  const by: Partial<Record<FleetEvent["verb"], [string, string]>> = {
+    claimed: ["claimed", "executing"],
+    approved: ["approved", "approved"],
+    rejected: ["refused", "rejected"],
+    released: ["released", "approved"],
+    requeued: ["released", "approved"],
+    claim_expired: ["released", "approved"],
+    reworked: ["sent back", "approved"],
+    proposed: ["proposed", "proposed"],
+    completed: e.state === "failed" || e.error ? ["failed", "failed"] : ["landed", "done"],
+  };
+  const hit = by[e.verb];
+  return hit ? { taskId: e.actionId, ...(e.ticketId ? { ticketId: e.ticketId } : {}), marker: hit[0], state: hit[1] } : null;
+}
+
+/** The same marker on the same ticket within this is one change: the read that confirms a socket fact does not mark it again. */
+const FLASH_MATCH_MS = 15_000;
+
+export type BoardFlashes = {
+  /** A read's changes (boardChanges), arriving `now`. */
+  read(changes: BoardChange[], now: number): void;
+  /** A socket fact. False when it marks nothing new, or before the first read. */
+  live(fact: FleetEvent, now: number): boolean;
+  /** The marks still settling at `now`, by ticket id. */
+  current(now: number): ReadonlyMap<string, BoardFlash>;
+  /** A switch to another board: nothing is marked, and the next read is a first read again. */
+  reset(): void;
+};
+
+/** The rows marked on screen, from the reads and the socket. Each lasts FLEET_SETTLE_MS on screen; renderPane draws it. */
+export function createBoardFlashes(settleMs: number): BoardFlashes {
+  let marks = new Map<string, BoardFlash>();
+  let ready = false;
+  const add = (c: BoardChange, now: number): boolean => {
+    const had = marks.get(c.taskId);
+    if (had && had.marker === c.marker && now - had.at < FLASH_MATCH_MS) return false;
+    marks.set(c.taskId, { marker: c.marker, state: c.state, at: now });
+    return true;
+  };
+  return {
+    read(changes, now) {
+      for (const c of changes) add(c, now);
+      ready = true;
+    },
+    live(fact, now) {
+      const c = ready ? changeOfFact(fact) : null;
+      return c ? add(c, now) : false;
+    },
+    current(now) {
+      // Kept past the settle as long as the read that confirms a socket fact may take.
+      for (const [id, f] of marks) if (now - f.at >= FLASH_MATCH_MS) marks.delete(id);
+      return new Map([...marks].filter(([, f]) => now - f.at < settleMs));
+    },
+    reset() {
+      marks = new Map();
+      ready = false;
+    },
   };
 }

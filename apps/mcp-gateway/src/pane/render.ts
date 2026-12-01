@@ -16,7 +16,8 @@ import { strongestVerdict, type Rule, type Verdict } from "../decisions.js";
 import { pairStatecharts, parseStatecharts, renderStatechart, renderStatechartDiff, type Statechart, type StatechartPairing } from "../statechart.js";
 import { checkSubject, fromWords, gateSubject, type DecisionQuestion, type GateFrom, type RuleFire } from "../vcs.js";
 import type { PaneMarks } from "./alert.js";
-import { renderFleet, type FleetRenderView } from "./fleet.js";
+import { FLEET_SETTLE_MS, renderFleet, type FleetEvent, type FleetRenderView } from "./fleet.js";
+import type { BoardFlash } from "./live.js";
 import { matchWords, previewAnswer, ruleScope, rulesNear, type AnswerPreview } from "./answer.js";
 import { filterRules, ruleConsequence, ruleList, type RuleRow } from "./rules.js";
 import { BOX_INSET, ELLIPSIS, FRAME_CHARS, STATE_TONE, box, dot, dropColumns, fit, joinColumns, painter, rule, spread, stateChip, visibleWidth, type Color, type Paint, type Tone } from "./theme.js";
@@ -100,14 +101,18 @@ export type RenderOptions = {
   inset?: number;
   /** The live screen's Fleet: the facts it has seen, when each arrived, the selected card. Absent: the state's facts, all history. */
   fleet?: FleetRenderView;
+  /** Ticket rows marked for a moment (live.ts createBoardFlashes), by ticket id: drawn for FLEET_SETTLE_MS after they arrived. Absent: none. */
+  flashes?: ReadonlyMap<string, BoardFlash>;
 };
 
 /** What renderPane reports back about the frame it drew. */
 export type PaneLayout = {
   /** With a ticket open on the Board (or from a plan): the largest scroll that still shows its last line. */
   ticketScrollMax?: number;
-  /** The Fleet drawn needs another frame soon (fleet.ts fleetNeedsTick): a spinner, or a line settling. */
+  /** The Fleet drawn needs another frame soon (fleet.ts fleetNeedsTick): a spinner, or a line settling; or a Board row is marked. */
   fleetTick?: boolean;
+  /** The header's activity strip changes in this many ms (a bucket ages out). Absent: it is empty and waits for an event. */
+  wakeInMs?: number;
 };
 
 // ── width and color ─────────────────────────────────────────────────────────
@@ -1602,10 +1607,12 @@ type TicketCols = { ref: number; state: number };
  * line of its result, dim. When the title would have too little room beside
  * the ref and state, it goes on the lines under them.
  */
-function ticketLines(t: PaneTicketRow, selected: boolean, cols: TicketCols, width: number, paint: Paint): string[] {
+function ticketLines(t: PaneTicketRow, selected: boolean, cols: TicketCols, width: number, paint: Paint, flash?: BoardFlash): string[] {
   const st = clean(t.state) || "?";
+  // Marked: the ref and title in the new state's colour, the marker word against the right edge.
+  const tone = flash ? flashTone(flash) : undefined;
   // The state as a chip, `● executing`: the dot and the word in the state's colour.
-  const head = `${rowMark(selected, paint)}  ${paint("bold", pad(ticketRefOf(t), cols.ref))}  ${stateChip(st, paint, pad(st, cols.state))}  `;
+  const head = `${rowMark(selected, paint)}  ${paint(tone ?? "bold", pad(ticketRefOf(t), cols.ref))}  ${stateChip(st, paint, pad(st, cols.state))}  `;
   const lead = BOARD_LEAD + cols.ref + 2 + CHIP_DOT + cols.state + 2;
   const title = clean(t.title) || "(no title)";
   const finished = FINISHED.has(st);
@@ -1616,7 +1623,7 @@ function ticketLines(t: PaneTicketRow, selected: boolean, cols: TicketCols, widt
   const result = st === "done" ? clean(t.resultLine) : "";
   const withResult = !!result && !narrow && titleRoom >= 60;
   const titleWidth = withResult ? Math.min(visibleWidth(title), Math.floor(titleRoom * 0.55)) : titleRoom;
-  const titleLines = finished ? [cutAtWord(title, titleWidth)] : wrapWords(title, titleRoom, 2);
+  const titleLines = (finished ? [cutAtWord(title, titleWidth)] : wrapWords(title, titleRoom, 2)).map((l) => (tone ? paint(tone, l) : l));
   const lines = narrow
     ? [head.trimEnd(), ...titleLines.map((l) => `${" ".repeat(indent)}${l}`)]
     : titleLines.map((l, i) => `${i === 0 ? head : " ".repeat(indent)}${l}`);
@@ -1648,7 +1655,20 @@ function ticketLines(t: PaneTicketRow, selected: boolean, cols: TicketCols, widt
     const room = width - visibleWidth(lines[0]) - 2;
     if (room >= 16) lines[0] += `  ${paint("dim", fit(result, room))}`;
   }
+  // The marker on the first line, so the row keeps its height and nothing under it moves.
+  if (flash && tone) lines[0] = spread(lines[0], paint(tone, clean(flash.marker)), width);
   return lines.map((l) => fit(l, width));
+}
+
+/** A marked row's colour: its new state's, or the accent for one parked on a question. */
+function flashTone(flash: BoardFlash): Tone {
+  return Object.hasOwn(STATE_STYLE, flash.state) ? STATE_STYLE[flash.state] : "accent";
+}
+
+/** The mark on this ticket's row while it settles at `now`: FLEET_SETTLE_MS after it arrived. */
+function flashOf(opts: RenderOptions, id: string, now: number): BoardFlash | undefined {
+  const f = opts.flashes?.get(id);
+  return f && now >= f.at && now - f.at < FLEET_SETTLE_MS ? f : undefined;
 }
 
 /**
@@ -1704,13 +1724,25 @@ function boardSummary(state: PaneState, opts: RenderOptions, paint: Paint): stri
     const lead = (e: BoardEpic) => `${" ".repeat(BOARD_LEAD)}${pad(fit(titleOf(e), titleCol), titleCol)}  ${e.tickets.length ? progressFigure(e.tickets, paint, true) : ""}`;
     const beside = shown.every((e) => visibleWidth(lead(e)) + 2 + visibleWidth(countsOf(e).join(sep)) <= width);
     const under = BOARD_LEAD + titleCol + 2;
+    const now = toMs(opts.now ?? state.readAt);
     for (const e of shown) {
       const parts = countsOf(e);
+      const first = lines.length;
       if (!e.tickets.length) lines.push(fit(`${lead(e)}${parts.join(sep)}`, width));
       else if (beside) lines.push(fit(`${lead(e)}  ${parts.join(sep)}`, width));
       else {
         lines.push(fit(lead(e), width));
         lines.push(...flow(parts, sep, Math.max(8, width - under)).map((l) => fit(`${" ".repeat(under)}${l}`, width)));
+      }
+      // A ticket of it marked right now: its ref and marker against the right edge of the epic's line, the newest one.
+      const marked = e.tickets
+        .map((t) => ({ t, f: flashOf(opts, t.id, now) }))
+        .filter((x): x is { t: PaneTicketRow; f: BoardFlash } => !!x.f)
+        .sort((a, b) => b.f.at - a.f.at)[0];
+      if (marked) {
+        if (opts.layout) opts.layout.fleetTick = true;
+        const tone = flashTone(marked.f);
+        lines[first] = spread(lines[first], `${paint(tone, ticketRefOf(marked.t))} ${paint(tone, clean(marked.f.marker))}`, width);
       }
     }
   } else {
@@ -1809,6 +1841,7 @@ function boardSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
     return lines;
   }
   const at = Math.max(0, rows.findIndex((r) => boardRowKey(r) === key));
+  const now = toMs(opts.now ?? state.readAt);
   const tickets = rows.flatMap((r) => (r.kind === "ticket" ? [r.ticket] : []));
   const cols: TicketCols = {
     ref: Math.max(0, ...tickets.map((t) => visibleWidth(ticketRefOf(t)))),
@@ -1831,7 +1864,9 @@ function boardSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
       blocks.push({ lines: [fit(`    ${paint("bold", "Outside an epic")}  ${paint("dim", plural(n, "ticket"))}`, width)], row: -1 });
       looseHeading = true;
     }
-    blocks.push({ lines: ticketLines(r.ticket, focused && i === at, cols, width, paint), row: i });
+    const flash = flashOf(opts, r.ticket.id, now);
+    if (flash && opts.layout) opts.layout.fleetTick = true;
+    blocks.push({ lines: ticketLines(r.ticket, focused && i === at, cols, width, paint, flash), row: i });
   });
   lines.push(...windowBlocks(blocks, at, maxLines - lines.length, width, paint));
   return lines;
@@ -2662,15 +2697,48 @@ export function renderBoardList(state: PaneState | null, view: BoardListView, op
 /** Narrower than this, the live screen is drawn flat even with `frames` on: a frame would leave too little inside. */
 export const FRAMES_MIN_WIDTH = 30;
 
+/** The activity strip's span, and the time one of its cells covers: 12 cells of 5 seconds. */
+export const ACTIVITY_WINDOW_MS = 60_000;
+export const ACTIVITY_CELL_MS = 5_000;
+
+/**
+ * The board's events of the last minute in ACTIVITY_CELL_MS buckets, oldest
+ * first; the last bucket is the one `now` is in. The buckets are fixed to the
+ * clock, so every cell moves left at once. `wakeInMs`: when the next bucket
+ * starts, the moment the strip changes by itself; absent when it is empty, so
+ * nothing redraws until an event arrives.
+ */
+export function activityStrip(times: Iterable<number>, now: number): { cells: number[]; wakeInMs?: number } {
+  const count = Math.round(ACTIVITY_WINDOW_MS / ACTIVITY_CELL_MS);
+  const end = (Math.floor(now / ACTIVITY_CELL_MS) + 1) * ACTIVITY_CELL_MS;
+  const start = end - count * ACTIVITY_CELL_MS;
+  const cells: number[] = new Array(count).fill(0);
+  for (const raw of times) {
+    // A server clock a little ahead of this one: now.
+    const t = Math.min(raw, now);
+    if (t >= start) cells[Math.floor((t - start) / ACTIVITY_CELL_MS)]++;
+  }
+  return cells.some((c) => c > 0) ? { cells, wakeInMs: end - now } : { cells };
+}
+
+/** Heights for 1 to 7 events and more; an empty cell is the dim floor. */
+const STRIP_BLOCKS = "▂▃▄▅▆▇█";
+
+/** The strip as one block per cell: the dim floor `▁` for none, then taller by count. */
+function stripText(cells: number[], paint: Paint): string {
+  return cells.map((c) => (c > 0 ? paint("mid", STRIP_BLOCKS[Math.min(STRIP_BLOCKS.length, c) - 1]) : paint("frame", "▁"))).join("");
+}
+
 /**
  * The header as one bar, `width` columns: `Tandem`, the board's name and code
- * and where it came from on the left; on the right a dot for the feed (green
- * live, amber polling, red offline) and the counts: what waits on the owner,
- * the claims working and stalled, the tickets done out of all of them. On a
- * narrow screen the parts least needed go first: where the board came from,
- * the done count, the working count, the stalled count, the feed's word.
+ * and where it came from on the left; on the right the activity strip (the
+ * board's last minute, activityStrip), a dot for the feed (green live, amber
+ * polling, red offline) and the counts: what waits on the owner, the claims
+ * working and stalled, the tickets done out of all of them. On a narrow screen
+ * the parts least needed go first: the strip, where the board came from, the
+ * done count, the working count, the stalled count, the feed's word.
  */
-export function headerBar(state: PaneState, opts: { width: number; feed?: "live" | "polling"; color?: Color }): string {
+export function headerBar(state: PaneState, opts: { width: number; feed?: "live" | "polling"; color?: Color; activity?: number[] }): string {
   const width = Math.floor(opts.width);
   if (width <= 0) return "";
   const paint = painter(opts.color);
@@ -2695,6 +2763,7 @@ export function headerBar(state: PaneState, opts: { width: number; feed?: "live"
   const stalled = state.working.filter((r) => r.stalled).length;
   const live = state.working.length - stalled;
   const parts = {
+    strip: !!code && !!opts.activity?.length,
     from: !!from,
     word: !!word,
     waiting: waiting > 0,
@@ -2711,10 +2780,11 @@ export function headerBar(state: PaneState, opts: { width: number; feed?: "live"
       parts.done ? paint("dim", `${done} of ${tickets.length} done`) : "",
     ].filter(Boolean);
     const status = tone ? `${dot(tone, paint)}${parts.word ? ` ${paint("dim", word)}` : ""}` : "";
-    const right = [status, counts.join(paint("dim", " · "))].filter(Boolean).join("  ");
+    const strip = parts.strip ? stripText(opts.activity!, paint) : "";
+    const right = [strip, status, counts.join(paint("dim", " · "))].filter(Boolean).join("  ");
     return { left, right: right ? `${right} ` : "" };
   };
-  for (const drop of ["from", "done", "working", "stalled", "word"] as const) {
+  for (const drop of ["strip", "from", "done", "working", "stalled", "word"] as const) {
     const { left, right } = draw();
     // The board's name keeps at least 12 columns before anything on the right is given up.
     if (visibleWidth(left) + 2 + visibleWidth(right) <= width) break;
@@ -2827,7 +2897,23 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
   const cost = (pieces: Piece[]) => piecesCost(pieces, framed);
   // A box costs a row more than its lines: the bottom border (the top one is the heading's row).
   const boxRow = framed ? 1 : 0;
-  const pre: Piece[] = [asLine(framed ? headerBar(state, { width, color: opts.color, ...(opts.feed ? { feed: opts.feed } : {}) }) : fit(header(state, paint, opts.feed), width))];
+  // The live screen's activity strip: the Fleet's facts of the last minute (an open wait is not an event).
+  const nowMs = toMs(opts.now ?? state.readAt);
+  const strip =
+    framed && opts.fleet?.events && Number.isFinite(nowMs)
+      ? activityStrip(
+          opts.fleet.events.filter((e: FleetEvent) => e.verb !== "waiting").map((e) => e.at),
+          nowMs
+        )
+      : undefined;
+  if (strip?.wakeInMs !== undefined && opts.layout) opts.layout.wakeInMs = strip.wakeInMs;
+  const pre: Piece[] = [
+    asLine(
+      framed
+        ? headerBar(state, { width, color: opts.color, ...(opts.feed ? { feed: opts.feed } : {}), ...(strip ? { activity: strip.cells } : {}) })
+        : fit(header(state, paint, opts.feed), width)
+    ),
+  ];
   const say = (l: string) => pre.push(asLine(l));
 
   if (state.offline) {
