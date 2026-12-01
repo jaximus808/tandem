@@ -58,8 +58,13 @@ const RED: Rgb = [226, 109, 100];
 const BLUE: Rgb = [109, 141, 248];
 const VIOLET: Rgb = [169, 139, 245];
 const CLAY: Rgb = [224, 149, 111];
-// The logo's own teal, #0D6E66 (assets/svg/tandem-mark-teal.svg), used flat: no ramp.
-const BRAND: Rgb = [13, 110, 102];
+// The logo's teal is #0D6E66 (assets/svg/tandem-mark-teal.svg). That is drawn for a light
+// page and is too dark on a dark screen, so the art's face is the same hue a step lighter
+// and the logo's own teal is its shadow. Flat colours: no ramp.
+const BRAND: Rgb = [38, 166, 154];
+const BRAND_DEEP: Rgb = [13, 110, 102];
+// DESIGN.md's `agent` colour on a dark page: the solid bead of the mark is the agent.
+const BRAND_AGENT: Rgb = [224, 122, 84];
 
 /**
  * Every tone by name. The first group are the pane's roles; the second keep the
@@ -74,8 +79,12 @@ export const TONES = {
   mid: { c16: "", c256: 248, rgb: MID },
   /** The thing happening now. */
   bright: { c16: "1", c256: 254, rgb: BRIGHT, bold: true },
-  /** The Tandem mark and wordmark: the logo's teal, one flat colour. */
-  brand: { c16: "36", c256: 23, rgb: BRAND, bold: true },
+  /** The Tandem mark's orbit and the wordmark's face: the logo's teal, a step lighter. */
+  brand: { c16: "36", c256: 37, rgb: BRAND, bold: true },
+  /** The wordmark's shadow: the logo's own teal. */
+  brandDeep: { c16: "36", c256: 23, rgb: BRAND_DEEP },
+  /** The mark's solid bead: the agent. */
+  brandAgent: { c16: "33", c256: 173, rgb: BRAND_AGENT, bold: true },
   /** What waits on the owner, and the focus: one accent. */
   accent: { c16: "33", c256: 179, rgb: AMBER },
   /** A key on the footer's bar. The only background the pane paints, behind the key's own letters. */

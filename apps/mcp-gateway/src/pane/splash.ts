@@ -134,7 +134,7 @@ export function artTier(width: number, rows: number): ArtTier {
   return TIERS.find((t) => t === "line" || (ART_SIZE[t].width <= width && ART_SIZE[t].rows <= rows)) ?? "line";
 }
 
-/** A row of a mark in the logo's teal, one flat colour: the solid bead is told apart by being solid. */
+/** A row of a mark: the orbit in the logo's teal, the agent's bead in the agent colour, the human's bright. */
 function markRow(row: string, parts: string, paint: (tone: Tone, text: string) => string): string {
   const cells = [...row];
   const kinds = [...parts];
@@ -146,7 +146,8 @@ function markRow(row: string, parts: string, paint: (tone: Tone, text: string) =
     run = "";
   };
   cells.forEach((ch, j) => {
-    const t: Tone | undefined = ch === " " ? undefined : "brand";
+    // The orbit in the logo's teal, the agent's solid bead in the agent colour, the human's hollow bead bright.
+    const t: Tone | undefined = ch === " " ? undefined : kinds[j] === "a" ? "brandAgent" : kinds[j] === "h" ? "bright" : "brand";
     if (t !== tone) {
       flush();
       tone = t;
@@ -169,7 +170,7 @@ function wordRow(i: number, color: Color | undefined): string {
   let run = "";
   let kind: "block" | "shadow" | "space" | undefined;
   const flush = () => {
-    if (run) out += kind === "block" ? block(run) : kind === "shadow" ? paint("dim", run) : run;
+    if (run) out += kind === "block" ? block(run) : kind === "shadow" ? paint("brandDeep", run) : run;
     run = "";
   };
   for (const ch of WORDMARK_LARGE[i]) {
@@ -209,7 +210,7 @@ export function titleArt(tier: ArtTier, o: { color?: Color; version: string }): 
     case "small":
       return WORDMARK.map((l) => ({ text: paint("brand", l), block: SMALL_WIDTH }));
     case "line": {
-      const text = `${paint("brand", SMALL_MARK)}  ${paint("bright", "Tandem")}  ${paint("dim", o.version)}`;
+      const text = `${paint("bright", "○")}${paint("brand", "╱")}${paint("brandAgent", "●")}  ${paint("bright", "Tandem")}  ${paint("dim", o.version)}`;
       return [{ text, block: visibleWidth(text) }];
     }
   }

@@ -1000,7 +1000,7 @@ test("splash: the large art fits 80x24 and 140x40, the one-line wordmark fits 40
   for (const l of small) assert.ok(visible(l) <= 40, JSON.stringify(l));
   assert.deepEqual(small.filter(Boolean).map((l) => l.trim()), ["○╱●  Tandem  3.2.0", "reading SHOPCODE at 127.0.0.1:7891"]);
   assert.ok(!at(80, 24).join("").includes("\x1b"), "no colour: no escapes, the art all the same");
-  assert.match(at(80, 24, "truecolor").join(""), /\x1b\[1;38;2;13;110;102m[▄▟█]+/, "the mark in the logo's teal, #0D6E66");
+  assert.match(at(80, 24, "truecolor").join(""), /\x1b\[1;38;2;224;122;84m[▄▟█]+/, "the agent's bead in the agent colour");
 });
 
 test("splash: drawn whole on the first frame, and it holds the screen for nothing once the first read is in", () => {
