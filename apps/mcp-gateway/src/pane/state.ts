@@ -319,6 +319,17 @@ export type PaneTicketProgress = { at?: string; by?: string; note: string };
 /** Why a ticket came back: rejected at the gate, or sent back for rework. */
 export type PaneTicketReview = { outcome: string; reason?: string; by?: string; at?: string };
 
+/** A note or roadmap item a ticket links (`linkedIds`), as the ticket read hydrates it. */
+export type PaneLinked = { id: string; /** "note" or "roadmap", as the server says. */ kind: string; title?: string; body: string; status?: string };
+
+/**
+ * One entry of a ticket's server-owned edit history (`payload.audit`): a
+ * content edit (`change` names title and/or body) or a person's state move
+ * (`change` is ["state"]). `reverted`: the edit sent approved work back to
+ * proposed.
+ */
+export type PaneAudit = { at?: string; actor?: string; change: string[]; fromState?: string; toState?: string; reverted: boolean; summary?: string };
+
 /** One ticket read in full (`loadTicket`). */
 export type PaneTicket = {
   ok: true;
@@ -343,6 +354,10 @@ export type PaneTicket = {
   approvedBy?: string;
   /** Its `linkedIds` name at least one note or item: the ticket-quality contract's "context linked" fact. */
   linksContext?: true;
+  /** The notes and roadmap items it links, hydrated by the read; absent when none. */
+  linked?: PaneLinked[];
+  /** Its edit history, newest first; absent when it has none. */
+  audit?: PaneAudit[];
 };
 
 /** A ticket that could not be read: the view shows `error`. */
@@ -785,8 +800,9 @@ type TicketAnswer = {
     proposedBy?: string;
     authoredBy?: string;
     approvedBy?: string;
-    payload?: { progress?: unknown; links?: unknown; linkedIds?: unknown };
+    payload?: { progress?: unknown; links?: unknown; linkedIds?: unknown; audit?: unknown };
   };
+  linked?: unknown;
   epic?: { id?: string; title?: string };
   review?: { outcome?: string; reason?: string; by?: string; at?: string };
 };
@@ -828,6 +844,8 @@ export async function loadTicket(gateway: Gateway, id: string): Promise<PaneTick
   const proposedBy = text(a.authoredBy) ?? text(a.proposedBy);
   const approvedBy = text(a.approvedBy);
   const result = text(a.result);
+  const linked = linkedOf(got.linked);
+  const audit = auditOf(a.payload?.audit);
   return {
     ok: true,
     id: a.id,
@@ -845,7 +863,48 @@ export async function loadTicket(gateway: Gateway, id: string): Promise<PaneTick
     ...(proposedBy ? { proposedBy } : {}),
     ...(approvedBy ? { approvedBy } : {}),
     ...(linksContext(a.payload?.linkedIds) ? { linksContext: true as const } : {}),
+    ...(linked.length ? { linked } : {}),
+    ...(audit.length ? { audit } : {}),
   };
+}
+
+/** The read's `linked` list: each item with an id and a kind, in the order the server gave them. */
+function linkedOf(raw: unknown): PaneLinked[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((l: { id?: unknown; kind?: unknown; title?: unknown; body?: unknown; status?: unknown }) => {
+    const id = text(l?.id);
+    const kind = text(l?.kind);
+    if (!id || !kind) return [];
+    const title = text(l.title);
+    const status = text(l.status);
+    return [{ id, kind, ...(title ? { title } : {}), body: typeof l.body === "string" ? l.body : "", ...(status ? { status } : {}) }];
+  });
+}
+
+/** `payload.audit`, newest first (the server appends). An entry with no change, summary or time is left out. */
+function auditOf(raw: unknown): PaneAudit[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PaneAudit[] = [];
+  for (const e of raw as { at?: unknown; actor?: unknown; change?: unknown; fromState?: unknown; toState?: unknown; reverted?: unknown; summary?: unknown }[]) {
+    if (!e || typeof e !== "object") continue;
+    const change = Array.isArray(e.change) ? e.change.filter((c): c is string => typeof c === "string" && c !== "") : [];
+    const at = text(e.at);
+    const summary = text(e.summary);
+    if (!change.length && !summary && !at) continue;
+    const actor = text(e.actor);
+    const fromState = text(e.fromState);
+    const toState = text(e.toState);
+    out.unshift({
+      ...(at ? { at } : {}),
+      ...(actor ? { actor } : {}),
+      change,
+      ...(fromState ? { fromState } : {}),
+      ...(toState ? { toState } : {}),
+      reverted: e.reverted === true,
+      ...(summary ? { summary } : {}),
+    });
+  }
+  return out;
 }
 
 /** A payload's `linkedIds` names at least one thing. */

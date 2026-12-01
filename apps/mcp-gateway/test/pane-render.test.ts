@@ -672,6 +672,30 @@ test("a done ticket in full shows its plan against the chart its result states: 
   assert.ok(!open.includes("PLAN AGAINST BUILT"), "only once it is done");
 });
 
+test("a ticket in full shows what it links and its edit history after what it asks; a ticket with neither shows neither; every line fits", () => {
+  const now = Date.parse("2026-11-29T12:00:00Z");
+  const ticket: PaneTicket = {
+    ok: true, id: "t-4", ticketId: "TDM-4", title: "Export", state: "approved", body: "Export every list.\nDone when it exports.", progress: [], links: [],
+    linked: [
+      { id: "n-1", kind: "note", body: "# Export format\nCSV with a header row.\nDates in ISO 8601.\nOne file per list." },
+      { id: "r-1", kind: "roadmap", title: "Exports", body: "Every list can be exported.", status: "doing" },
+    ],
+    audit: [
+      { at: "2026-11-29T11:50:00Z", actor: "human", change: ["state"], fromState: "executing", toState: "approved", reverted: false, summary: 'state: "executing" → "approved"' },
+      { at: "2026-11-29T10:00:00Z", actor: "agent:planner", change: ["body"], fromState: "approved", toState: "proposed", reverted: true, summary: 'body: "Export rows" → "Export rows and headers"' },
+    ],
+  };
+  for (const width of [80, 140]) {
+    const lines = renderTicketView(undefined, ticket, { width, color: false, now });
+    for (const l of lines) assert.ok(visible(l) <= width, `over ${width}: ${l}`);
+    const text = lines.map((l) => l.replace(/^ {2}[┌│└] ?/, "")).join("\n");
+    assert.match(text, /WHAT IT ASKS[\s\S]*Done when it exports\.\n\nLINKED {2}2 items\n {2}note\n {4}# Export format\n {4}CSV with a header row\.\n {4}Dates in ISO 8601\.\n {4}…\n {2}roadmap {2}Exports · doing\n {4}Every list can be exported\./);
+    assert.match(text, /CHANGED {2}2 edits, newest first\n {2}human · 10m ago\n {4}state: "executing" → "approved"\n {2}agent:planner · 2h ago {2}reverted\n {4}body: "Export rows" → "Export rows and headers"/);
+  }
+  const bare = renderTicketView(undefined, { ...ticket, linked: undefined, audit: undefined }, { width: 80, color: false, now }).join("\n");
+  assert.doesNotMatch(bare, /LINKED|CHANGED/);
+});
+
 test("a done ticket's row marks a built chart as planned, differing or not stated; no planned chart, no mark", () => {
   const row = (n: number, result: string, body = paneRenderPlan) =>
     paneRenderTicket(n, "done", `Share ${n}`, "e-share", { resultLine: "Built it.", ...(builtOf(body, result) ? { built: builtOf(body, result) } : {}) });

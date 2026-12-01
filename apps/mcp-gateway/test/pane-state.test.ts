@@ -388,3 +388,43 @@ test("loadTicket reads one ticket in full, progress newest first; a failed read 
   const failed = await loadTicket(ticketGateway(new Error("404 task_not_found")), "TDM-4");
   assert.deepEqual(failed, { ok: false, id: "TDM-4", error: "404 task_not_found" });
 });
+
+test("loadTicket keeps the notes and items it links and its edit history, newest first; a ticket with neither has neither", async () => {
+  const got = await loadTicket(
+    ticketGateway({
+      action: {
+        id: "t-4",
+        ticketId: "TDM-4",
+        state: "approved",
+        payload: {
+          title: "Export",
+          body: "Done when it exports.",
+          linkedIds: ["n-1", "r-1"],
+          audit: [
+            { at: "2026-11-29T10:00:00Z", actor: "agent:planner", change: ["body"], fromState: "approved", toState: "proposed", reverted: true, summary: 'body: "Export rows" → "Export rows and headers"' },
+            { at: "2026-11-29T11:00:00Z", actor: "human", change: ["state"], fromState: "executing", toState: "approved", reverted: false, summary: 'state: "executing" → "approved"' },
+          ],
+        },
+      },
+      linked: [
+        { id: "n-1", kind: "note", body: "# Export format\nCSV with a header row." },
+        { id: "r-1", kind: "roadmap", title: "Exports", body: "Every list can be exported.", status: "doing" },
+      ],
+    }),
+    "TDM-4"
+  );
+  assert.ok(got.ok);
+  assert.deepEqual(got.linked, [
+    { id: "n-1", kind: "note", body: "# Export format\nCSV with a header row." },
+    { id: "r-1", kind: "roadmap", title: "Exports", body: "Every list can be exported.", status: "doing" },
+  ]);
+  assert.deepEqual(got.audit, [
+    { at: "2026-11-29T11:00:00Z", actor: "human", change: ["state"], fromState: "executing", toState: "approved", reverted: false, summary: 'state: "executing" → "approved"' },
+    { at: "2026-11-29T10:00:00Z", actor: "agent:planner", change: ["body"], fromState: "approved", toState: "proposed", reverted: true, summary: 'body: "Export rows" → "Export rows and headers"' },
+  ]);
+  assert.equal(got.linksContext, true);
+
+  const bare = await loadTicket(ticketGateway({ action: { id: "t-4", state: "approved", payload: { title: "Export", body: "x" } }, linked: [] }), "TDM-4");
+  assert.ok(bare.ok);
+  assert.equal("linked" in bare || "audit" in bare, false);
+});

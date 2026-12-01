@@ -18,7 +18,7 @@ websocket state instead, the REST read the pane can use is named too.
 | Edit a ticket in place (TaskBoard InlineAmend) | Fixes a proposal before approving | No | PATCH `/api/canvas/actions/{id}` |
 | Delete a ticket (TaskBoard) | Removes junk | No | DELETE `/api/canvas/actions/{id}` |
 | The whole ticket: body, check, result, progress, links, review, holder (TicketView) | Reads what was asked and what was done | Yes: `i` on a ticket on the Board (A ticket in full) | Web: websocket state. Pane: GET `/api/canvas/actions/{id}` |
-| Linked context and edit history (TicketView) | Reads the notes a ticket points at, sees changes after approval | No: the read returns `linked` and `payload.audit`, the pane drops them | GET `/api/canvas/actions/{id}` |
+| Linked context and edit history (TicketView) | Reads the notes a ticket points at, sees changes after approval | Yes: the ticket in full shows LINKED and CHANGED blocks from the same read | GET `/api/canvas/actions/{id}` |
 | New task: title, body, agent or human, epic (TaskComposer) | Adds work without asking an agent to propose it | No | POST `/api/canvas/actions` |
 | A proposed epic read as a plan (ProposedEpicReview) | Reviews a batch at once | Yes: `i` on a proposed epic opens its plan | Derived from websocket state |
 | Plan digest: surfaces touched, quality warnings (ProposedEpicReview) | Spots vague or oversized tickets | Yes: the plan's heading names the packages and counts each warning; each ticket lists 2 surfaces then `+N` and its warnings | Derived (shared `ticketQuality`) |

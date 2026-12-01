@@ -1999,6 +1999,10 @@ const CHECK_NOT_OWN_LINE = "no check: a Check: must start its own line, so the g
 
 /** Progress entries the ticket view lists, newest first; the older ones are counted. */
 export const TICKET_PROGRESS_SHOWN = 12;
+/** Lines of a linked note's or item's body the ticket in full shows; the rest is on the board's documents. */
+const LINKED_BODY_LINES = 3;
+/** Edit history entries the ticket in full shows, newest first (the server keeps 20). */
+const TICKET_AUDIT_SHOWN = 8;
 
 export type TicketViewOptions = {
   width: number;
@@ -2106,6 +2110,40 @@ export function renderTicketView(row: PaneTicketRow | undefined, read: PaneTicke
   // 4c. Done: the plan against the chart the result states, which is the agent's word, not a reading of the code.
   if (full && state === "done" && charts.length) {
     blocks.push([`${label("PLAN AGAINST BUILT")}  ${paint("dim", "as the agent states it")}`, ...builtLines(pairingOf(full, charts), inner, !!opts.color, paint)]);
+  }
+
+  // 4d. What it links: each note or roadmap item, its kind and title, the first lines of its body.
+  if (full?.linked?.length) {
+    const out = [`${label("LINKED")}  ${paint("dim", plural(full.linked.length, "item"))}`];
+    for (const l of full.linked) {
+      const status = clean(l.status);
+      const title = clean(l.title);
+      const kind = clean(l.kind) || "item";
+      const rest = [title ? paint("bold", title) : "", status ? paint("dim", status) : ""].filter(Boolean).join(paint("dim", " · "));
+      // The kind, then the title and status beside it, wrapped under the title.
+      const beside = rest ? wrap(rest, 2, 2, undefined, kind.length + 2) : [""];
+      out.push(`  ${paint("dim", kind)}${rest ? `  ${beside[0].trimStart()}` : ""}`, ...beside.slice(1));
+      const lines = l.body.split("\n").map((x) => clean(x)).filter(Boolean);
+      for (const line of lines.slice(0, LINKED_BODY_LINES)) out.push(...wrap(line, 4, 2));
+      if (lines.length > LINKED_BODY_LINES) out.push(`    ${paint("dim", "…")}`);
+      if (!lines.length) out.push(`    ${paint("dim", "empty")}`);
+    }
+    blocks.push(out);
+  }
+
+  // 4e. Its edit history, newest first: who, when, what changed, and whether it cost the approval.
+  if (full?.audit?.length) {
+    const n = full.audit.length;
+    const out = [`${label("CHANGED")}  ${paint("dim", `${plural(n, "edit")}, newest first`)}`];
+    for (const e of full.audit.slice(0, TICKET_AUDIT_SHOWN)) {
+      const actor = clean(e.actor);
+      const meta = [!actor || actor === "unknown" ? "someone" : actor, when(e.at)].filter(Boolean).join(" · ");
+      out.push(`  ${paint("dim", meta)}${e.reverted ? `  ${paint("yellow", "reverted")}` : ""}`);
+      const summary = clean(e.summary) || [e.change.join(", "), e.fromState && e.toState ? `${clean(e.fromState)} → ${clean(e.toState)}` : ""].filter(Boolean).join(": ");
+      if (summary) out.push(...wrap(summary, 4, 3));
+    }
+    if (n > TICKET_AUDIT_SHOWN) out.push(`  ${paint("dim", `and ${n - TICKET_AUDIT_SHOWN} older`)}`);
+    blocks.push(out);
   }
 
   // 5. The check command the gate runs.
