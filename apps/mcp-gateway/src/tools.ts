@@ -1,4 +1,5 @@
 import type { Gateway } from "./gateway.js";
+import { noteBoardUse } from "./folders.js";
 import {
   alreadyFinishedMessage,
   bumpLoss,
@@ -410,6 +411,9 @@ async function runTool(
         );
       }
       const session = await gateway.connectWithCode(code);
+      // Local note of which folder this board is used from (folders.ts). Not
+      // awaited and never throws, so the answer below is unchanged.
+      noteBoardUse({ code: session.canvasCode, name: session.canvasName });
       // One-call connect + register (TDM-61): when the call carries `role`, this
       // ALSO mints the agent identity, so the `session` handle exported below
       // already carries it and later claims run under the registered name.
@@ -441,6 +445,7 @@ async function runTool(
       const rawName = typeof args.name === "string" ? args.name.trim() : "";
       const name = rawName || "Untitled canvas";
       const session = await gateway.createCanvas(name);
+      noteBoardUse({ code: session.canvasCode, name: session.canvasName });
       // One-call create + register, mirroring canvas_connect (TDM-61). On
       // create, `name` is the CANVAS name, so the agent's own name arrives as
       // `agentName` — remap before handing to the shared registration path.
