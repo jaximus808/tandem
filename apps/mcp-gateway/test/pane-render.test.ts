@@ -1059,8 +1059,8 @@ test("home: the title, what Tandem is, the menu with its keys and the bottom lin
     assert.ok(!text.includes("\x1b"), "no colour: no escapes");
   }
   // 80x24: the small mark beside the wordmark; from 120x40 the large mark over it.
-  assert.ok(!at(80, 24).join("\n").includes("▗▄▟█████████████▖"));
-  assert.ok(at(120, 40).join("\n").includes("▗▄▟█████████████▖"));
+  assert.ok(!at(80, 24).join("\n").includes("▄▄█████████▌▄██████▙"));
+  assert.ok(at(120, 40).join("\n").includes("▄▄█████████▌▄██████▙"));
   // A smaller screen: the three-row wordmark; a short one: one line. Every row of the menu still shows.
   for (const [w, h, title] of [
     [50, 16, /▀▀█▀▀ {2}▄▀▀▀▄ {2}█▄ {2}█/],

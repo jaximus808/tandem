@@ -16,61 +16,72 @@ export const SPLASH_REVEAL_MS = 0;
 /** The large splash needs this many columns and rows; below it, the one-line wordmark. */
 export const SPLASH_LARGE = { width: 80, height: 24 } as const;
 
-// The mark of apps/web/src/components/TandemLogo.tsx: an orbit in two arcs, a
-// bar between the two beads, the agent's bead solid (top right) and the
-// human's hollow (bottom left). Rasterized from the SVG's geometry into
-// quadrant blocks, 2 by 2 pixels a cell, so a cell's 1:2 shape draws it round.
+// The mark of apps/web/src/components/TandemLogo.tsx: an orbit in two arcs that
+// stop short of the beads, a bar between the two beads, the agent's bead solid
+// (top right) and the human's hollow (bottom left). Rasterized from the SVG's
+// geometry into quadrant blocks (2 by 2 pixels a cell, each pixel half as wide
+// as it is tall, for a cell a little over twice as tall as wide), 8 by 8
+// samples a pixel, a pixel on from half covered. Heavier than the SVG so it
+// holds up over the wordmark: the orbit 9.5 units wide (the SVG's is 8), the
+// bar 7 (4.5); the beads sized and placed to whole pixel rows so the disc and
+// the ring come out even. No cell mixes two parts, so each takes one colour.
 const MARK = [
-  "                ▗▄▄▄▄     ",
-  "      ▗▄▟█████████████▖   ",
-  "    ▗▟██▀▀▘    ▜██████▌   ",
-  "   ▟█▛▘         ███████▄  ",
-  "  ██▛          ▟█▘   ▝▜█▙ ",
-  " ▐█▛         ▗█▛      ▝██▖",
-  " ██▌        ▗█▛        ██▌",
-  " ▜█▌       ▄█▘         ██▌",
-  " ▝██▖     ▟█▘         ▗██ ",
-  "  ▜██▄█████▘         ▄██▘ ",
-  "   ▐█▛▀  ▀██▖     ▗▄██▛   ",
-  "   ▜█▌    ▟█▙▄▄▄▟███▀▘    ",
-  "   ▝██▙▄▄▟█▛▀▀▀▀▀▀        ",
-  "     ▝▀▀▀▀▘               ",
+  "            ▄▄▄▄▄▄▖  ▄▄▄▄       ",
+  "       ▄▄█████████▌▄██████▙     ",
+  "    ▗▄█████▛▀▀▀▀▀▀ ████████▌    ",
+  "   ▄████▀▘         ▀██████▛ ▄   ",
+  "  ▟███▛           ▗▄▖▀▀▀▀ ▐██▙  ",
+  " ▟███▘           ▄██▌     ▝███▙ ",
+  "▐███▛           ▟██▛       ▜███▌",
+  "▟███▘         ▗███▘        ▝███▙",
+  "▜███▖        ▗███▘         ▗███▛",
+  "▐███▙       ▟██▛           ▟███▌",
+  " ▜███▖     ▐██▀           ▗███▛ ",
+  "  ▜▛▀▄▟████▙▖            ▟███▛  ",
+  "    ▟█▀   ▝▜█▙        ▗▄████▀   ",
+  "   ▐██      ██ ▄▄▄▄▄▟█████▀▘    ",
+  "    ▜█▄   ▗▟█▛▐████████▀▀       ",
+  "     ▀▜████▛▘ ▝▀▀▀▀▀            ",
 ];
-/** Which part each cell of MARK draws: `a` the agent's bead (the accent), anything else the mark. */
+/** Which part each cell of MARK draws: `a` the agent's bead, `h` the human's, `m` the orbit and the bar, `.` nothing. */
 const MARK_PARTS = [
-  "................aaaaa.....",
-  "......mmmmmmmmmmaaaaaaa...",
-  "....mmmmmmm....aaaaaaaa...",
-  "...mmmm.........aaaaammm..",
-  "..mmm..........mmm...mmmm.",
-  ".mmm.........mmm......mmmm",
-  ".mmm........mmm........mmm",
-  ".mmm.......mmm.........mmm",
-  ".mmmm.....mmm.........mmm.",
-  "..mmmhhhhhmm.........mmmm.",
-  "...hhhh..hhhh.....mmmmm...",
-  "...hhh....hhhmmmmmmmmm....",
-  "...hhhhhhhhhmmmmmm........",
-  ".....hhhhhh...............",
+  "............mmmmmmm..aaaa.......",
+  ".......mmmmmmmmmmmmaaaaaaaa.....",
+  "....mmmmmmmmmmmmmm.aaaaaaaaa....",
+  "...mmmmmmm.........aaaaaaaa.m...",
+  "..mmmmm...........mmmaaaa.mmmm..",
+  ".mmmmm...........mmmm.....mmmmm.",
+  "mmmmm...........mmmm.......mmmmm",
+  "mmmmm.........mmmmm........mmmmm",
+  "mmmmm........mmmmm.........mmmmm",
+  "mmmmm.......mmmm...........mmmmm",
+  ".mmmmm.....mmmm...........mmmmm.",
+  "..mmmhhhhhhhh............mmmmm..",
+  "....hhh...hhhh........mmmmmmm...",
+  "...hhh......hh.mmmmmmmmmmmmm....",
+  "....hhh...hhhhmmmmmmmmmmm.......",
+  ".....hhhhhhhh.mmmmmm............",
 ];
 
-// The same mark six rows tall, to stand beside the wordmark: the same geometry
-// with the beads and strokes a little heavier, so they survive the scale.
+// The same mark six rows tall, to stand beside the wordmark. Too few pixels for
+// the SVG's proportions, so it is built on the pixel grid: each bead four cells
+// by two rows on cell edges (a disc; a ring one pixel thick with an open
+// centre), the orbit two cells thick through their centres, the bar between.
 const MINI_MARK = [
-  "   ▗▄▄▄▄▟██▄  ",
-  " ▟█▀▀  ▜████▖ ",
-  "▟█    ▄█▘  ▐█▖",
-  "▜█▄▄▄▟▀    ▟█▘",
-  " █▛▀▀█▙▄▄▄█▛▘ ",
-  " ▀█▙█▛▀▀▀▘    ",
+  "  ▄▄███▌▟██▙ ",
+  "▗██▀▘   ▜██▛ ",
+  "██▘   ▄█▀ ▝██",
+  "██▖ ▄█▀   ▗██",
+  " ▟▀▀▙   ▗▄██▘",
+  " ▜▄▄▛▐███▀▀  ",
 ];
 const MINI_MARK_PARTS = [
-  "...mmmmaaaaa..",
-  ".mmmm..aaaaam.",
-  "mm....mmm..mmm",
-  "mmhhhmm....mmm",
-  ".hhhhhhmmmmmm.",
-  ".hhhhhhmmm....",
+  "..mmmmmmaaaa.",
+  "mmmmm...aaaa.",
+  "mmm...mmm.mmm",
+  "mmm.mmm...mmm",
+  ".hhhh...mmmmm",
+  ".hhhhmmmmmm..",
 ];
 
 /**
@@ -103,8 +114,8 @@ export type ArtLine = { text: string; block: number };
 
 /**
  * How large the art is drawn, from the largest down:
- * `hero` the large mark over the six-row wordmark (21 rows, 59 columns);
- * `lockup` the six-row mark beside the six-row wordmark (6 rows, 76 columns);
+ * `hero` the large mark over the six-row wordmark (23 rows, 59 columns);
+ * `lockup` the six-row mark beside the six-row wordmark (6 rows, 75 columns);
  * `wordmark` the six-row wordmark alone (6 rows, 59 columns);
  * `small` the three-row wordmark (3 rows, 40 columns);
  * `line` one line, `○╱●  Tandem  3.2.0`.
