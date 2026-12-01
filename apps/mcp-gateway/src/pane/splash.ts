@@ -22,35 +22,31 @@ export const SPLASH_LARGE = { width: 80, height: 24 } as const;
 // beads; the beads sit on its other two corners, four pixels square, the
 // agent's solid (top right) and the human's a ring (bottom left); the bar is
 // an exact diagonal between them. Here each pixel is two whole cells side by
-// side, so the large mark is only `█` and spaces: 24 columns by 12 rows.
+// side, at a 20 pixel grid in half blocks: 20 columns by 10 rows.
 const MARK = [
-  "                ████████",
-  "        ██████  ████████",
-  "      ██        ████████",
-  "    ██          ████████",
-  "  ██          ██        ",
-  "  ██        ██      ██  ",
-  "  ██      ██        ██  ",
-  "        ██          ██  ",
-  "████████          ██    ",
-  "██    ██        ██      ",
-  "██    ██  ██████        ",
-  "████████                ",
+  "              ██████",
+  "     ▄██████  ██████",
+  "   ▄█▀        ██████",
+  "  ██       ▄█▀      ",
+  "  ██     ▄█▀    ██  ",
+  "  ██   ▄█▀      ██  ",
+  "     ▄█▀        ██  ",
+  "██████        ▄█▀   ",
+  "██  ██  ██████▀     ",
+  "██████              ",
 ];
 /** The mark's colour, one letter a cell: `t` the teal, `o` the agent's orange, `w` the ring's white, `.` nothing. One flat colour a part. */
 const MARK_FG = [
-  "................oooooooo",
-  "........tttttt..oooooooo",
-  "......tt........oooooooo",
-  "....tt..........oooooooo",
-  "..tt..........tt........",
-  "..tt........tt......tt..",
-  "..tt......tt........tt..",
-  "........tt..........tt..",
-  "wwwwwwww..........tt....",
-  "ww....ww........tt......",
-  "ww....ww..tttttt........",
-  "wwwwwwww................",
+  "..............oooooo",
+  ".....ttttttt..oooooo",
+  "...ttt........oooooo",
+  "..tt.......ttt......",
+  "..tt.....ttt....tt..",
+  "..tt...ttt......tt..",
+  ".....ttt........tt..",
+  "wwwwww........ttt...",
+  "ww..ww..ttttttt.....",
+  "wwwwww..............",
 ];
 
 // The same 12 by 12 icon at one pixel a half cell (`▀` `▄` `█`), six rows tall,
