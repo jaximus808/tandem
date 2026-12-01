@@ -36,6 +36,7 @@ import {
   type CanvasHandle,
 } from "./init.js";
 import { runCheckCli } from "./check-cli.js";
+import { runChartCli } from "./chart-cli.js";
 import { runDecisionsCli, runRuleCli, runRulesCli } from "./decisions-cli.js";
 import { ListenUsageError, listenHelp, parseListenArgs, runListen } from "./listen/index.js";
 import { runPane } from "./pane/index.js";
@@ -88,7 +89,10 @@ function printHelp() {
       `                             ticket: --staged (default), --worktree, or\n` +
       `                             <base>..<head>. Exit 0 clean, 1 refused, 2 asked.\n` +
       `                             (\`tandem-mcp check --help\` for its options.)\n` +
-      `  tandem-mcp pane            The board and your open decision questions,\n` +
+      `  tandem-mcp chart           Print the board's app chart: regions, then\n` +
+      `                             machines. --code CODE picks the board, --check\n` +
+      `                             exits 1 on a stored machine with an error.\n` +
+      `  tandem-mcp pane          The board and your open decision questions,\n` +
       `                             live in this terminal. --once prints one\n` +
       `                             snapshot, --line one summary line.\n` +
       `                             (\`tandem-mcp pane --help\` for its options.)\n` +
@@ -146,8 +150,9 @@ const RULE_MODE = cliArgs[0] === "rule";
 const RULES_MODE = cliArgs[0] === "rules";
 const PANE_MODE = cliArgs[0] === "pane";
 const CHECK_MODE = cliArgs[0] === "check";
+const CHART_MODE = cliArgs[0] === "chart";
 const LAUNCHER_MODE = UP_MODE || OPEN_MODE || DOWN_MODE;
-const SUBCOMMAND = INIT_MODE || LISTEN_MODE || SETUP_MODE || LAUNCHER_MODE || DECISIONS_MODE || RULE_MODE || RULES_MODE || PANE_MODE || CHECK_MODE;
+const SUBCOMMAND = INIT_MODE || LISTEN_MODE || SETUP_MODE || LAUNCHER_MODE || DECISIONS_MODE || RULE_MODE || RULES_MODE || PANE_MODE || CHECK_MODE || CHART_MODE;
 if (!SUBCOMMAND && (cliArgs.includes("--version") || cliArgs.includes("-v"))) {
   process.stdout.write(`@jaximus/tandem-mcp ${VERSION}\n`);
   process.exit(0);
@@ -285,6 +290,8 @@ async function main() {
   if (PANE_MODE) process.exit(await runPane(cliArgs.slice(1)));
   // The gate over any diff, no ticket: local files and git only, no API.
   if (CHECK_MODE) process.exit(await runCheckCli(cliArgs.slice(1)));
+  // The board's app chart as text: one read of the App chart tab, no writes.
+  if (CHART_MODE) process.exit(await runChartCli(cliArgs.slice(1)));
   const server = createTandemServer(gateway, VERSION, { fullTools: FULL_TOOLS });
   // MCP_TRACE only: prints the session summary when the client goes away
   // (stdin close) or the process is signalled. No-op — and no signal handlers

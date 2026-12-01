@@ -44,6 +44,7 @@
 
 import type { Gateway } from "./gateway.js";
 import { parseStatecharts } from "./statechart.js";
+import { APP_CHART_TAB, appChartOnComplete, gatewayAppChartIO, storedMachinesFor, type AppChartIO } from "./appchart.js";
 import { orderGate, orderWarnings, parseAfter, type BlockedTask, type HeldTask, type OrderTask, type Predecessor } from "./order.js";
 import {
   VCS_COMPLETE_STEP,
@@ -2205,6 +2206,93 @@ function composeMarkdown(title: unknown, body: unknown): string {
   return t ? `## ${t}\n\n${b}` : b;
 }
 
+/** task_get's answer before the app chart is added (the case below adds it). */
+async function taskGet(gateway: Gateway, args: Args): Promise<unknown> {
+  const got = (await handleTool(gateway, "canvas_task_get", args)) as {
+    action?: { state?: string; payload?: unknown };
+    epic?: { id?: string; body?: string; hasLinkedContext?: boolean };
+    review?: ReviewFeedback;
+  };
+  // WHY IT CAME BACK, if it did (TDM-161). The API attaches `review` — a
+  // human's rejection reason or a reviewer's rework instruction, in one
+  // shape — and this turns it into the author's next move. THIS is the read
+  // path that carries it: the handoff already sends every worker through
+  // task_get before it starts, so the reason reaches the ticket's author and
+  // its next worker without queue_next having to become a notifications
+  // feed. `_review` rides on every branch below, epic or not.
+  const review = reviewNote(got?.review);
+  // WHAT THE CONTRACT SEES IN IT (TDM-168). The soft ticket-quality rules,
+  // re-derived here from the row's CURRENT text rather than read back from
+  // whatever epic_propose once computed — so a ticket filed with
+  // task_propose, one proposed before the contract existed, and one a human
+  // amended in place all answer, and an amend that fixes a smell makes it
+  // go away. Same read path as `review` and for the same reason: the handoff
+  // already sends every worker through task_get before it starts, so this
+  // reaches both the ticket's author and its next worker without queue_next
+  // having to grow an opinion about the work it is handing out.
+  const quality = storedTicketWarnings(got?.action, got?.epic?.hasLinkedContext === true);
+  const qualityBlock =
+    quality.length > 0
+      ? {
+          quality,
+          _quality: storedWarningsNote(
+            quality,
+            typeof got?.action?.state === "string" ? got.action.state : ""
+          ),
+        }
+      : {};
+  // The API hydrates {id, title, state} for the task's epic. Deepen it into
+  // the batch's rollup (TDM-93) so the worker learns, BEFORE it starts, how
+  // much of the batch is left and whether finishing this task finishes the
+  // epic — which is the moment to say what the whole batch achieved. Told
+  // only afterwards, the answer arrives when there is no call left to put it
+  // on. One extra read, and only for a task that HAS an epic.
+  const epicId = typeof got?.epic?.id === "string" ? got.epic.id : "";
+  if (!epicId) return { ...got, ...review, ...qualityBlock };
+  // The BATCH's own brief (TDM-6). The API hydrates the epic's `body` on this
+  // read, and it is where the contracts shared by every ticket in the batch
+  // live — the conventions, the interfaces, the "don't touch X" — written
+  // once on the epic rather than copied into each ticket. Re-attached
+  // EXPLICITLY after the rollup snapshot rather than left to the `...got.epic`
+  // spread, because epicSnapshot composes a fresh object from the rollup and
+  // any future field of that name there would silently win. A worker reads
+  // its batch contracts in the one call the handoff already sends it through.
+  const epicBody = typeof got?.epic?.body === "string" ? got.epic.body : "";
+  const bodyBlock = epicBody ? { body: epicBody } : {};
+  const rollup = await fetchEpicRollup(gateway, epicId);
+  if (!rollup) return { ...got, ...review, ...qualityBlock };
+  const open = rollup.tasks.total - terminalCount(rollup);
+  return {
+    ...got,
+    ...review,
+    ...qualityBlock,
+    epic: { ...got.epic, ...epicSnapshot(rollup), ...bodyBlock, openTasks: open },
+    ...(open <= 1
+      ? {
+          _epic:
+            `This is the LAST unfinished task in "${rollup.title}". When you complete it, pass ` +
+            `\`epicSummary\` to task_complete — a short account of what the whole BATCH achieved, ` +
+            `not just this ticket. Nothing else records that, and after this completion there is ` +
+            `no call left to put it on.`,
+        }
+      : {}),
+  };
+}
+
+// ── The app chart (appchart.ts) ──────────────────────────────────────────────
+//
+// Read through the scoped document read doc_read uses; a region's note is
+// created through doc_write itself and updated with the PATCH doc_write makes,
+// as this session (the completing agent's own token).
+
+function appChartIO(gateway: Gateway): AppChartIO {
+  return gatewayAppChartIO(gateway, async (body) => {
+    const out = (await runFacadeTool(gateway, "doc_write", { document: APP_CHART_TAB, body })) as { noteId?: unknown };
+    if (typeof out?.noteId !== "string" || !out.noteId) throw new Error("the note was not created");
+    return { noteId: out.noteId };
+  });
+}
+
 // ── Dispatch ─────────────────────────────────────────────────────────────────
 
 const FACADE_NAMES = new Set([
@@ -2687,75 +2775,13 @@ async function runFacadeTool(
 
     case "task_get": {
       requireTaskId(args);
-      const got = (await handleTool(gateway, "canvas_task_get", args)) as {
-        action?: { state?: string; payload?: unknown };
-        epic?: { id?: string; body?: string; hasLinkedContext?: boolean };
-        review?: ReviewFeedback;
-      };
-      // WHY IT CAME BACK, if it did (TDM-161). The API attaches `review` — a
-      // human's rejection reason or a reviewer's rework instruction, in one
-      // shape — and this turns it into the author's next move. THIS is the read
-      // path that carries it: the handoff already sends every worker through
-      // task_get before it starts, so the reason reaches the ticket's author and
-      // its next worker without queue_next having to become a notifications
-      // feed. `_review` rides on every branch below, epic or not.
-      const review = reviewNote(got?.review);
-      // WHAT THE CONTRACT SEES IN IT (TDM-168). The soft ticket-quality rules,
-      // re-derived here from the row's CURRENT text rather than read back from
-      // whatever epic_propose once computed — so a ticket filed with
-      // task_propose, one proposed before the contract existed, and one a human
-      // amended in place all answer, and an amend that fixes a smell makes it
-      // go away. Same read path as `review` and for the same reason: the handoff
-      // already sends every worker through task_get before it starts, so this
-      // reaches both the ticket's author and its next worker without queue_next
-      // having to grow an opinion about the work it is handing out.
-      const quality = storedTicketWarnings(got?.action, got?.epic?.hasLinkedContext === true);
-      const qualityBlock =
-        quality.length > 0
-          ? {
-              quality,
-              _quality: storedWarningsNote(
-                quality,
-                typeof got?.action?.state === "string" ? got.action.state : ""
-              ),
-            }
-          : {};
-      // The API hydrates {id, title, state} for the task's epic. Deepen it into
-      // the batch's rollup (TDM-93) so the worker learns, BEFORE it starts, how
-      // much of the batch is left and whether finishing this task finishes the
-      // epic — which is the moment to say what the whole batch achieved. Told
-      // only afterwards, the answer arrives when there is no call left to put it
-      // on. One extra read, and only for a task that HAS an epic.
-      const epicId = typeof got?.epic?.id === "string" ? got.epic.id : "";
-      if (!epicId) return { ...got, ...review, ...qualityBlock };
-      // The BATCH's own brief (TDM-6). The API hydrates the epic's `body` on this
-      // read, and it is where the contracts shared by every ticket in the batch
-      // live — the conventions, the interfaces, the "don't touch X" — written
-      // once on the epic rather than copied into each ticket. Re-attached
-      // EXPLICITLY after the rollup snapshot rather than left to the `...got.epic`
-      // spread, because epicSnapshot composes a fresh object from the rollup and
-      // any future field of that name there would silently win. A worker reads
-      // its batch contracts in the one call the handoff already sends it through.
-      const epicBody = typeof got?.epic?.body === "string" ? got.epic.body : "";
-      const bodyBlock = epicBody ? { body: epicBody } : {};
-      const rollup = await fetchEpicRollup(gateway, epicId);
-      if (!rollup) return { ...got, ...review, ...qualityBlock };
-      const open = rollup.tasks.total - terminalCount(rollup);
-      return {
-        ...got,
-        ...review,
-        ...qualityBlock,
-        epic: { ...got.epic, ...epicSnapshot(rollup), ...bodyBlock, openTasks: open },
-        ...(open <= 1
-          ? {
-              _epic:
-                `This is the LAST unfinished task in "${rollup.title}". When you complete it, pass ` +
-                `\`epicSummary\` to task_complete — a short account of what the whole BATCH achieved, ` +
-                `not just this ticket. Nothing else records that, and after this completion there is ` +
-                `no call left to put it on.`,
-            }
-          : {}),
-      };
+      const answer = (await taskGet(gateway, args)) as Record<string, unknown> | undefined;
+      // The machine the ticket's chart would change, as the app chart holds it
+      // now (appchart.ts). Only a body with a chart reads the tab, and a failed
+      // read leaves the answer as it was.
+      const body = (answer?.action as { payload?: { body?: unknown } } | undefined)?.payload?.body;
+      const chart = await storedMachinesFor(appChartIO(gateway), body).catch(() => ({}));
+      return answer ? { ...answer, ...chart } : answer;
     }
 
     case "task_claim": {
@@ -2900,14 +2926,32 @@ async function runFacadeTool(
       // call as the account of the ticket.
       const epicSummary = typeof args.epicSummary === "string" ? args.epicSummary.trim() : "";
       const { epicSummary: _omit, vcsLanded: _landed, ...forward } = args;
-      const done = (await handleTool(gateway, "canvas_task_complete", forward)) as
-        | { completed?: boolean; action?: { payload?: { epicId?: string } } }
+      const finished = (await handleTool(gateway, "canvas_task_complete", forward)) as
+        | {
+            completed?: boolean;
+            action?: { id?: string; ticketId?: string; payload?: { epicId?: string; body?: unknown; result?: unknown } };
+          }
         | undefined;
 
       // A refused completion (tap-out: someone else holds it, our lease was
       // fenced, the work is already over) is not ours to summarize. Return it
       // untouched — the model must route on that shape, not read past it.
-      if (!done || done.completed === false) return done;
+      if (!finished || finished.completed === false) return finished;
+
+      // The app chart (appchart.ts): a built chart in the result updates it,
+      // once, after the board accepted the completion. This inner pass is the
+      // one place both paths reach (TANDEM_VCS wraps it), and it is not behind
+      // the flag. It never fails the completion: it only adds `appChart`, and
+      // nothing at all for a ticket with no chart.
+      const chartUpdate =
+        (args.status ?? "done") === "done"
+          ? await appChartOnComplete(appChartIO(gateway), {
+              ref: finished.action?.ticketId ?? finished.action?.id ?? String(args.id ?? ""),
+              body: finished.action?.payload?.body,
+              result: typeof forward.result === "string" ? forward.result : finished.action?.payload?.result,
+            })
+          : {};
+      const done = { ...finished, ...chartUpdate };
 
       const epicId =
         typeof done.action?.payload?.epicId === "string" ? done.action.payload.epicId : "";

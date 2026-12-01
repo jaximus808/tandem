@@ -250,6 +250,109 @@ just a change.
 Not covered: a rename collides with nothing (two tickets renaming one state
 are applied in order), and a change cannot unmark a final state.
 
+## The app chart
+
+The app chart is what has been built, kept on the board in a document tab named
+`App chart`, so every agent and the pane read the same one. It is ordinary
+text: `doc_read` with `document: "App chart"` shows it, and so does the pane's
+documents view. The code is `apps/mcp-gateway/src/appchart.ts`.
+
+One note per region: a heading, then for each machine a heading, the tickets
+that last changed it (newest first, at most five), and its `Statechart:` block
+in a fence. The `  # ...` after a transition is its provenance: the last three
+tickets that added, changed or renamed it.
+
+~~~markdown
+## checkout
+
+### payment
+
+Last changed by TDM-2, TDM-1.
+
+```text
+Statechart: checkout / payment
+start: idle
+idle -> paying : pay  # TDM-1 added
+paying -> paid : ok  # TDM-1 added
+paying -> idle : declined  # TDM-1 added; TDM-2 changed (was -> failed)
+paid [final]
+```
+~~~
+
+What is written parses back to the same machines and writes back to the same
+text. Removed transitions and the line numbers of each mark are not stored.
+The owner can edit the tab by hand; a line that no longer reads is an error
+that `tandem-mcp chart --check` reports.
+
+### A finished ticket updates it
+
+When `task_complete` is called with a `Statechart:` block in the result (the
+built chart, as in "After the work" below), that chart is applied to the
+stored machine as a change, with `applyChange`, and the region's note is
+written back: updated in place when it exists, created (and the tab with it)
+when it does not. It runs once, after the board accepted the completion, as
+the completing agent, with or without `TANDEM_VCS`. The answer gains
+`appChart`:
+
+| `appChart` | When |
+|---|---|
+| `{ updated: true, machines: [{ machine, summary, created?, problems? }], notes: [{ region, noteId, created? }] }` | The change was applied and written. `problems` are what the change leaves in the machine. |
+| `{ updated: false, reason }` | The ticket plans a chart and the result states none, or every built chart has an error. Nothing is written. |
+| `{ updated: false, error, note }`, or a note with `error` | A read or a write failed. The completion is done all the same. |
+
+A ticket with no chart in its body or result gets no `appChart` field and
+causes no read. A built chart with no name that pairs with the ticket's one
+planned chart changes the planned chart's machine.
+
+### Before the work
+
+`task_get` on a ticket whose body carries a chart adds `appChart.machines`:
+for each machine the chart names, the machine as the app chart holds it now
+(`stored: true`, its block as text, `changedBy`), or `stored: false` when the
+change will create it. One read of the tab, and only for a ticket with a chart.
+
+### Two completions at once
+
+Two tickets completing at the same moment for the same region can overwrite
+each other's update. The update reads the tab, applies the change, reads it
+again just before writing, and starts over from that second read when the tab
+changed in between. What can still be lost: a write that lands between that
+second read and this write (a few milliseconds), and two first notes for a new
+region created at the same moment (the reader then warns of a second note for
+the region, reads both, and writes the first). A lost update shows up as a
+`Last changed by` line missing the ticket; completing it again does not
+re-apply it, so re-state the chart in a `doc_write` or a follow-up ticket.
+
+### From a terminal
+
+`tandem-mcp chart [--code CODE] [--check]` prints the board's app chart:
+`App chart of CODE`, then each region and its machines' blocks with their
+provenance, then the notes' own problems by note line. The board is `--code`,
+else this folder's. `--check` exits 1 when a stored machine has an error-level
+problem (an unreadable line, an empty block, a bad start). One read, no write.
+
+```text
+App chart of ABCD1234
+
+checkout
+
+  Statechart: checkout / payment
+  start: idle
+  idle -> paying : pay  # TDM-1 added
+  paying -> paid : ok  # TDM-1 added
+  paying -> idle : declined  # TDM-1 added; TDM-2 changed (was -> failed)
+  paid [final]
+  Last changed by TDM-2, TDM-1.
+
+auth
+
+  Statechart: auth / session
+  start: out
+  out -> in : sign in  # TDM-4 added
+  in -> out : sign out  # TDM-4 added
+  Last changed by TDM-4.
+```
+
 ## Plan against built
 
 After the work, the agent writes the chart of what it built. That chart is the
@@ -393,6 +496,15 @@ problem, the answer is exactly what it was without this.
 | `applyChange(machine, change, ref)` | One change applied: the new machine, what was `added`, `changed`, `kept`, `removed`, `renamed`, the states added and removed, the `problems` it causes in the machine, and a one-line `summary`. The machine passed in is not touched. |
 | `composeApp(base, changes)` | Changes `{ ref, chart }[]` applied in order on top of `base`: `{ machines, applied, collisions }`. |
 | `MACHINE_LIMITS`, `CHANGE_LIMITS` | `{ states: 40, transitions: 100 }` and `{ lines: 60 }`. |
+
+`appchart.ts`, for the board side:
+
+| Export | What it does |
+|---|---|
+| `parseAppChartNotes(notes)`, `renderRegionNote(region)` | The tab's notes to `{ regions, problems, exists }` and back. |
+| `readAppChart(io)`, `gatewayAppChartIO(gateway)` | One read of the tab through a gateway. |
+| `updateAppChart(io, ref, charts)` | Apply built charts and write the regions they touch. |
+| `appView(stored, tickets)` | Per machine: the built form, the open tickets' planned changes composed on top with their marks, each finished ticket's planned and built charts, and the collisions. What the pane and the export draw. |
 
 A chart's `problems` are on the chart, ordered by line, each
 `{ level, code, line, message }`. Every rendered line fits `width` in visible
