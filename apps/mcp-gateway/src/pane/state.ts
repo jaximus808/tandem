@@ -35,6 +35,7 @@ import { builtVerdict, pairStatecharts, parseStatecharts } from "../statechart.j
 import { checkFromBody, readFires, vcsProposalCheck, type DecisionQuestion, type RuleFire } from "../vcs.js";
 import { matchWords, ruleScope } from "./answer.js";
 import { ownerGet, plain, serverReason } from "./approve.js";
+import { fleetOf, type PaneFleet } from "./fleet.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -396,6 +397,8 @@ export type PaneState = {
   problems: string[];
   /** When this state was read (ISO). */
   readAt: string;
+  /** The agents and their facts, for the live screen's Fleet (fleet.ts). Only when the read was asked for them (`fleet`). */
+  fleet?: PaneFleet;
 };
 
 export type LoadPaneStateOptions = {
@@ -411,6 +414,8 @@ export type LoadPaneStateOptions = {
   codeSource?: PaneCodeSource;
   /** Count each proposed epic's decision hits (`decisionHits`) from the bodies the board read holds. No extra request; it reads the rules file. */
   decisionCounts?: boolean;
+  /** Read the agent roster too (one request) and the facts the task and epic lists hold, for the live screen's Fleet. */
+  fleet?: boolean;
 };
 
 export type FoundCanvasCode = {
@@ -529,6 +534,9 @@ export function mapBoardAnswer(board: unknown): {
  * proposed tickets come from this same answer rather than a second read.
  */
 const AGENT_TASKS_PATH = "/api/canvas/actions?type=task&assignee=agent";
+
+/** The agent roster: who is registered, their role, model and parent, and who holds the queue open. Read only for the Fleet. */
+const ROSTER_PATH = "/api/canvas/agents";
 
 /** The epic list board_status reads beside it: each epic's body, proposer and age come from here, at no request of their own. */
 const EPICS_PATH = "/api/canvas/actions?type=epic";
@@ -967,6 +975,8 @@ export type PaneBoard = {
   /** A `.mcp.json` that is not JSON. */
   problems: string[];
   readAt: string;
+  /** Read when asked (`LoadPaneStateOptions.fleet`). */
+  fleet?: PaneFleet;
 };
 
 /** The local decision files, as the pane shows them. */
@@ -1022,6 +1032,11 @@ export async function loadPaneBoard(opts: LoadPaneStateOptions): Promise<PaneBoa
   out.tickets = ticketsOf(read.tasks, board.epics, board.working, read.epics);
   out.proposedTickets = proposedTicketsOf(read.tasks, board.epics);
   if (opts.decisionCounts) await countDecisions(out.tickets, read, opts.env ?? process.env);
+  if (opts.fleet) {
+    // The one request the Fleet adds. A server without the roster (or a failed read) still gives the facts the lists hold.
+    const roster = await opts.gateway.get(ROSTER_PATH).catch(() => null);
+    out.fleet = fleetOf(roster, read.tasks, read.epics);
+  }
   return out;
 }
 
@@ -1062,6 +1077,7 @@ export function mergePaneState(local: PaneLocal, board: PaneBoard): PaneState {
     rules: local.rules,
     problems: [...local.problems, ...board.problems],
     readAt: local.readAt > board.readAt ? local.readAt : board.readAt,
+    ...(board.fleet ? { fleet: board.fleet } : {}),
   };
 }
 

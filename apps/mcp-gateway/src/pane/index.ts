@@ -115,6 +115,7 @@ import {
 import { fromWords } from "../vcs.js";
 import { changeRule, describeRuleChange, ruleQuestion, ruleQuestionKeys } from "./rules.js";
 import { colorDepth, keyCaps, type Color } from "./theme.js";
+import { createFleetLog, fleetEventOfMessage, FLEET_FRAME_MS, type FleetRenderView } from "./fleet.js";
 import { renderSplash, splashConnecting, splashHoldMs, splashLineCount, splashWanted } from "./splash.js";
 import { runPaneOpen, selfCommand, spawnExec } from "./open.js";
 import {
@@ -564,6 +565,8 @@ export type FrameOptions = {
   layout?: PaneLayout;
   /** What the live screen holds for the plan in `ui.plan`: its read, its decisions, when it approved it here. */
   plan?: PlanData;
+  /** The Fleet's facts as the live screen has seen them (fleet.ts FleetLog), and when each arrived. The selected card comes from `ui`. */
+  fleet?: Omit<FleetRenderView, "selected">;
 };
 
 /** What the live screen holds for an open plan. */
@@ -647,6 +650,7 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
               }
             : {}),
           ...(opts.layout ? { layout: opts.layout } : {}),
+          ...(opts.fleet || ui.fleetKey ? { fleet: { ...opts.fleet, ...(ui.fleetKey ? { selected: ui.fleetKey } : {}) } } : {}),
           ...(opts.feed ? { feed: opts.feed } : {}),
           ...(opts.now !== undefined ? { now: opts.now } : {}),
           ...(opts.frames ? { frames: true } : {}),
@@ -720,6 +724,12 @@ function runLive(opts: LiveOptions): Promise<number> {
   if (start?.kind === "list") ui = startInBoardList(ui, start.read, { folderCodes, scope: start.scope });
   let state: PaneState | null = null;
   let lastFrame = "";
+  /** The rows last written, to write only the rows that changed. */
+  let lastRows: string[] = [];
+  /** The Fleet's facts: from each board read and from the socket, with when each reached the screen. */
+  const fleetLog = createFleetLog();
+  /** The Fleet's next animation frame (a spinner, a line settling); none while nothing moves. */
+  let fleetTimer: ReturnType<typeof setTimeout> | undefined;
   /** The board's feed, for the header. */
   let feedWord: FeedWord = "polling";
   /** What the last answer or undo wrote, until the next key. At start: why this folder's board did not open. */
@@ -800,12 +810,20 @@ function runLive(opts: LiveOptions): Promise<number> {
     }
   };
 
-  /** One frame on the screen, written only when it changed. */
+  /**
+   * One frame on the screen, written only when it changed, and then only the
+   * rows that changed: a Fleet frame (a spinner, a line settling) rewrites the
+   * card rows alone. After a reset (`lastFrame` emptied) every row is written.
+   */
   const writeFrame = (lines: string[]) => {
-    const frame = lines.map((l, i) => `${CSI}${i + 1};1H${l}${CSI}0m${CSI}K`).join("");
+    const rows = lines.map((l, i) => `${CSI}${i + 1};1H${l}${CSI}0m${CSI}K`);
+    const frame = rows.join("");
     if (frame === lastFrame) return;
+    const whole = lastFrame === "" || rows.length !== lastRows.length;
     lastFrame = frame;
-    stdout.write(SYNC_ON + frame + SYNC_OFF);
+    const out = whole ? frame : rows.filter((r, i) => r !== lastRows[i]).join("");
+    lastRows = rows;
+    stdout.write(SYNC_ON + out + SYNC_OFF);
   };
 
   /** The splash's frame, then the next step of its reveal; it ends the moment the first read is in. */
@@ -847,8 +865,16 @@ function runLive(opts: LiveOptions): Promise<number> {
       now: Date.now(),
       ...(opened?.read && opened.id === openTicketId(ui) ? { ticket: opened.read } : {}),
       ...(plan && plan.epicId === ui.plan?.epicId ? { plan } : {}),
+      fleet: { events: fleetLog.events(), arrivals: fleetLog.arrivals() },
       layout,
     });
+    // A spinner on screen or a line settling: one more frame soon, 8 a second at most. Nothing moving: no timer.
+    if (layout.fleetTick && !fleetTimer) {
+      fleetTimer = setTimeout(() => {
+        fleetTimer = undefined;
+        draw();
+      }, FLEET_FRAME_MS);
+    }
     // j past the end of an open ticket drew its last line: keep the scroll there, so k scrolls back at once.
     if (layout.ticketScrollMax !== undefined && ui.boardScroll > layout.ticketScrollMax) ui = { ...ui, boardScroll: layout.ticketScrollMax };
     writeFrame(lines);
@@ -912,6 +938,8 @@ function runLive(opts: LiveOptions): Promise<number> {
       endSplash();
       if (rereadTimer) clearTimeout(rereadTimer);
       if (planTimer) clearTimeout(planTimer);
+      if (fleetTimer) clearTimeout(fleetTimer);
+      fleetTimer = undefined;
       feed.stop();
       listReads++;
       stdin.off("keypress", onKey);
@@ -971,6 +999,8 @@ function runLive(opts: LiveOptions): Promise<number> {
         if (planTimer) clearTimeout(planTimer);
         rereadTimer = planTimer = undefined;
         notice = fromFolder ? `Opened ${board.canvas?.name || name}: a board was just made for this folder.` : `Switched to ${board.canvas?.name || name}, for this run.`;
+        // The new board's first read is history, as at start.
+        fleetLog.reset();
         feed.switchBoard(board);
       });
     };
@@ -1106,6 +1136,8 @@ function runLive(opts: LiveOptions): Promise<number> {
     const applyState = (prev: PaneState | null, next: PaneState) => {
       const alerts = alertsFor(prev, next);
       marks = markAlerts(marks, alerts);
+      // A read of this board: the Fleet's new facts arrive now (the first read is history).
+      if (next.fleet) fleetLog.read(next.fleet.events, Date.now());
       state = next;
       ui = withState(ui, next);
       // The rules changed with a plan open: its decisions again, from the bodies held.
@@ -1160,8 +1192,13 @@ function runLive(opts: LiveOptions): Promise<number> {
     const feed = createPaneFeed({
       readLocal: () => loadPaneLocal(opts.env),
       // The board on screen: --code or the folder's at first, the one switched to after a switch.
-      readBoard: () => loadPaneBoard({ gateway: opts.gateway, env: opts.env, cwd: opts.cwd, code: boardCode, ...(boardSource ? { codeSource: boardSource } : {}) }),
+      readBoard: () => loadPaneBoard({ gateway: opts.gateway, env: opts.env, cwd: opts.cwd, code: boardCode, fleet: true, ...(boardSource ? { codeSource: boardSource } : {}) }),
       onState: (next) => applyState(state, next),
+      // A fact from the socket goes on its card at once; the read it also causes confirms it without a second flash.
+      onActivity: (data) => {
+        const event = fleetEventOfMessage(data);
+        if (event && fleetLog.live(event, Date.now())) draw();
+      },
       onFeed: (word) => {
         feedWord = word;
         draw();

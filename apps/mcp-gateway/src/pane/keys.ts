@@ -76,6 +76,7 @@
 import type { Answer } from "../decisions-cli.js";
 import { answerSentence, verdictOfWords } from "./answer.js";
 import type { ApproveTarget } from "./approve.js";
+import { fleetPicks, type FleetPick } from "./fleet.js";
 import { REJECT_REASON_MAX, type RejectTarget } from "./reject.js";
 import {
   approvalRows,
@@ -190,6 +191,10 @@ export type PaneUi = {
   plan?: PanePlan;
   /** The list of boards on the server, open over the whole screen (`b`); absent: closed. */
   boards?: BoardListView;
+  /** The Fleet's cards in the order j/k move over them, from the newest state (`withState`); empty without the Fleet's read. */
+  fleet: FleetPick[];
+  /** The Fleet's selected card, by agent name: it stays on that agent when the cards change. */
+  fleetKey?: string;
 };
 
 /** Something the screen must do, beyond drawing the new ui. */
@@ -236,6 +241,7 @@ export function initialUi(opts: { answerBlocked?: string } = {}): PaneUi {
     board: EMPTY_BOARD,
     boardFolds: {},
     boardScroll: 0,
+    fleet: [],
     ...(opts.answerBlocked ? { answerBlocked: opts.answerBlocked } : {}),
   };
 }
@@ -246,7 +252,8 @@ export function rowsOf(state: PaneState): PaneRows {
     waiting: waitingRows(state),
     // Unfiltered, with nothing selected or folded by hand: the list as it first shows.
     board: boardRows(boardModel(state)).length,
-    working: state.working.length,
+    // The Fleet's cards when the read has them (the live screen), else Working's rows.
+    working: state.fleet ? fleetPicks(state).length : state.working.length,
     // One row per landing, as Recent groups the fires.
     recent: recentRows(state.fires).length,
     // The active rules, then the retired ones, as the section lists them (unfiltered).
@@ -448,8 +455,28 @@ function keepRule(ui: PaneUi, next: PaneUi): PaneUi {
  */
 export function withState(ui: PaneUi, state: PaneState): PaneUi {
   const cards = questionCards(state.waitingOnYou.questions).map((c) => ({ taskId: c.taskId, ids: c.questions.map((q) => q.id) }));
-  const next = keepRule(ui, { ...withCards(ui, cards), approvals: approvalRows(state), ruleRows: ruleList(state.rules), board: boardModel(state) });
-  return syncBoard(withRows(next, rowsOf(state)), ui.section === "board" ? ui.selected : undefined);
+  const next = keepRule(ui, { ...withCards(ui, cards), approvals: approvalRows(state), ruleRows: ruleList(state.rules), board: boardModel(state), fleet: state.fleet ? fleetPicks(state) : [] });
+  return syncFleet(syncBoard(withRows(next, rowsOf(state)), ui.section === "board" ? ui.selected : undefined));
+}
+
+/** The Fleet's selection made whole: on the card `fleetKey` names while it is there, else on the card now at the selected place. */
+function syncFleet(ui: PaneUi): PaneUi {
+  if (ui.section !== "working" || !ui.fleet.length) return ui;
+  const i = ui.fleetKey ? ui.fleet.findIndex((c) => c.name === ui.fleetKey) : -1;
+  const selected = i >= 0 ? i : Math.max(0, Math.min(ui.fleet.length - 1, ui.selected));
+  return { ...ui, selected, fleetKey: ui.fleet[selected].name };
+}
+
+/**
+ * `i` on a Fleet card: the ticket it holds, opened in full on the Board (the
+ * Board's ticket view, so Esc there goes back to the Board's list). A card that
+ * holds nothing: nothing.
+ */
+function fleetInfo(ui: PaneUi): KeyResult {
+  const taskId = ui.fleet[ui.selected]?.taskId;
+  if (!taskId) return { ui };
+  const onBoard = syncBoard({ ...ui, section: "board", boardKey: boardRowKey({ kind: "ticket", id: taskId }), expanded: false, ...(ui.plan?.open ? { plan: { ...ui.plan, open: undefined } } : {}) });
+  return { ui: { ...onBoard, boardOpen: taskId, boardScroll: 0 }, intent: { type: "ticket", id: taskId } };
 }
 
 /**
@@ -468,6 +495,10 @@ const move = (by: number): Binding => (ui) => {
   const p = planOpen(ui);
   if (p?.open) return { ui: { ...ui, boardScroll: Math.max(0, ui.boardScroll + by) } };
   if (p) return { ui: withPlan(ui, { ...p, selected: Math.max(0, Math.min(planTickets(ui).length - 1, p.selected + by)) }) };
+  if (ui.section === "working" && ui.fleet.length) {
+    const selected = Math.max(0, Math.min(ui.fleet.length - 1, ui.selected + by));
+    return { ui: { ...ui, selected, fleetKey: ui.fleet[selected].name } };
+  }
   if (ui.section !== "board") return { ui: clampSelected({ ...ui, selected: ui.selected + by }) };
   if (ui.boardOpen) return { ui: { ...ui, boardScroll: Math.max(0, ui.boardScroll + by) } };
   const rows = shownBoardRows(ui);
@@ -481,7 +512,7 @@ const switchSection = (by: number): Binding => (ui) => {
   const i = PANE_SECTIONS.indexOf(ui.section);
   const section = PANE_SECTIONS[(i + by + PANE_SECTIONS.length) % PANE_SECTIONS.length];
   const next = { ...ui, section, selected: 0 };
-  return { ui: section === "board" ? syncBoard(next) : next };
+  return { ui: section === "board" ? syncBoard(next) : syncFleet(next) };
 };
 
 const quit: Binding = (ui) => ({ ui, intent: { type: "quit" } });
@@ -518,6 +549,7 @@ const toggleExpanded: Binding = (ui, key) => {
   const p = planOpen(ui);
   if (p) return planInfo(ui, p);
   if (ui.section === "board") return boardInfo(ui, key);
+  if (ui.section === "working" && ui.fleet.length) return fleetInfo(ui);
   const row = ui.section === "waiting" ? ui.approvals[ui.selected] : undefined;
   if (row?.kind === "epic") return openPlan(ui, row.id, "waiting");
   return { ui: { ...ui, expanded: !ui.expanded } };
@@ -843,6 +875,8 @@ export function switchedUi(ui: PaneUi): PaneUi {
     boardOpen: undefined,
     boardScroll: 0,
     plan: undefined,
+    fleet: [],
+    fleetKey: undefined,
     ...(local ? {} : { selected: 0, expanded: false }),
   };
 }

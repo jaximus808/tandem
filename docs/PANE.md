@@ -25,7 +25,7 @@ From the top:
 | Problems | One `!` entry per local file that could not be read (a malformed questions or rules file, a `.mcp.json` that is not JSON), wrapped over up to 4 lines so the bad rule's id is never cut off. |
 | Waiting on you | Your open decision questions as cards (below), then the proposed epics and the proposed tickets outside a proposed epic, one row each (8 tickets at most, then `and N more`). `i` on an epic's row opens its plan (below). |
 | Board | Every epic and its tickets (below). Without the focus: how many epics and tickets are done, one line per unfinished epic with a count per ticket state, and a count of the finished epics. In a `--once` snapshot a proposed epic's line also says how many decisions its plan has (`3 decisions`), counted from the ticket text the board read already holds. A board with no tickets (no canvas, offline, empty) leaves it out. |
-| Working | Every claimed ticket: ref, holder, minutes held, title and the newest progress line. A claim past its lease with no heartbeat is marked `stalled`. |
+| Working | Every claimed ticket: ref, holder, minutes held, title and the newest progress line. A claim past its lease with no heartbeat is marked `stalled`. On the live screen this is the Fleet instead: one card per agent (Fleet, below). |
 | Recent | The landings and checks your rules fired on, from the newest 20 rule fires, newest first: one row per landing or check (below). |
 | Your rules | Every rule the gate reads, deny first, then ask, then allow, then the ones you retired (below). |
 
@@ -47,10 +47,13 @@ The live screen is drawn in frames:
 │   Tab here to approve one, or approve on the board.                        │
 ╰────────────────────────────────────────────────────────────────────────────╯
 ── Board  2 epics · 2/9 tickets done · 1 stalled ─────────────────────────────
-╭─ ▸ Working  1 working · 1 stalled ─────────────────────────────────────────╮
-│ › TDM-13  worker-receipts  12m  Receipts by email after payment · wired t… │
-│   TDM-14  worker-refunds   47m  stalled  Refunds from the admin page · no… │
-╰────────────────────────────────────────────────────────────────────────────╯
+╭─ Fleet  3 agents · 1 working · 1 stalled ──────────────────────────────────╮
+│ ╭─ ■ orchestrator · opus 5.5 ─────────────────────────────────── planner ─╮ │
+│ │ ● worker-receipts joined                                                │ │
+│ │ ⠋ queue_wait epic                                                       │ │
+│ │   └ waiting 2m                                                          │ │
+│ ╰─────────────────────────────────────────────────────────────────────────╯ │
+╰─ and 2 more ───────────────────────────────────────────────────────────────╯
 ```
 
 - The header is one bar. On the left: `Tandem`, the board's name and code, and
@@ -97,7 +100,7 @@ accent amber. The pane never paints the screen's background; the only
 background it draws is behind the keys in the footer.
 
 When the screen is too short for everything and a question card is on it, the
-card comes first: Board, Working, Recent and Your rules shrink to their heading line
+card comes first: Board, Working (the Fleet), Recent and Your rules shrink to their heading line
 with counts (while Waiting on you has the focus; Your rules goes first when even
 that is a line too many), then the card leaves out blocks, in this
 order: your rules near this, what the repo already has, the reason down to its
@@ -105,11 +108,14 @@ first sentence, the reason, the blank lines between blocks, the navigation
 line. The heading, what is new and the choices always stay.
 
 Without a card on screen, Your rules gives way to its heading line before
-Recent loses rows, and then the Board gives way to its heading line.
+Recent loses rows, then the Board gives way to its heading line, then the
+Fleet's cards lose lines and then cards, and then the Fleet is its heading
+line too. Rows Recent has nothing for go to the Fleet's cards.
 
 The board is read through the same computation as the `board_status` tool.
 One board read is three requests: the agent task list, the epic rollup and the
-epic list. Every ticket on the board, grouped under its epic, and the proposed
+epic list. The live screen adds a fourth for the Fleet, the agent roster
+(`GET /api/canvas/agents`); `--once` and `--line` do not read it. Every ticket on the board, grouped under its epic, and the proposed
 tickets you can approve both come from that same task list, so a board with
 many tickets costs no more to read than a small one. A single ticket's body,
 progress and review are read only when one is opened on the Board, one request
@@ -129,7 +135,7 @@ The pane changes the moment something happens. There is no reload key.
 |---|---|
 | The local files (rules, questions, rule fires) | The folder that holds them is watched (`fs.watch`), since they are replaced by rename. A change is read 100 ms after the first event, so a landing that writes the questions file and the fires file a few milliseconds apart is one read and rings once. A safety read runs every 15 seconds. If the folder does not exist yet (it appears with the first rule or question) or watching fails, they are read every `--interval` seconds, and each time the pane tries to watch again. |
 | A board made for this folder (`folders.json`) | The gateway rewrites the file on every connect and create, in the same data folder, so the same watch sees it (and the 15-second safety read, when `TANDEM_DECISIONS` puts the decision files elsewhere). A rewrite is read 100 ms after its event, and only when the file changed on disk; a rewrite that adds no board for this folder reads nothing else and redraws nothing. A new board for this folder (below) switches a pane with no board to it, or adds a footer note on a pane that has one. |
-| The board, socket up (`live`) | The pane opens the server's websocket the way the web board does, `ws://<server>/ws?code=<CODE>`, and only listens: it sends nothing. A `state` push (every change to the canvas sends one) or a lifecycle `activity` fact (claimed, completed, approved and so on) reads the board 100 ms later. The bare `activity` read pulse is ignored, since the pane's own reads cause it. A safety read runs every 15 seconds. |
+| The board, socket up (`live`) | The pane opens the server's websocket the way the web board does, `ws://<server>/ws?code=<CODE>`, and only listens: it sends nothing. A `state` push (every change to the canvas sends one) or a lifecycle `activity` fact (claimed, completed, approved and so on) reads the board 100 ms later. A lifecycle fact also goes on its agent's Fleet card at once, before that read; the read then finds it and does not add it twice. The bare `activity` read pulse is ignored, since the pane's own reads cause it. A safety read runs every 15 seconds. |
 | The board, socket down (`polling`) | Read every 2 seconds, and the socket is retried after 1 second, then 2, 4 and so on up to 30, with some jitter. It is retried at once when the server comes back from offline. On open the board is read once, through the gateway, which renews its canvas token when it must. |
 | The board, no `WebSocket` in the runtime (Node before 22) | Read every `--interval` seconds (`polling`). |
 
@@ -216,8 +222,8 @@ Browse:
 
 | Key | What it does |
 |---|---|
-| `j` / `k`, down / up | Move over the rows of the focused section. In Waiting on you these are the epic and ticket rows under the card. On the Board, the epic headings and ticket rows; with a ticket open, they scroll it a line. In a plan, its tickets. |
-| tab / shift-tab | Next / previous section: Waiting on you, Board, Working, Recent, Your rules, and round again. The Board keeps its selected row (and an open ticket) while you are elsewhere. |
+| `j` / `k`, down / up | Move over the rows of the focused section. In Waiting on you these are the epic and ticket rows under the card. On the Board, the epic headings and ticket rows; with a ticket open, they scroll it a line. In a plan, its tickets. In the Fleet, its cards: the planner's, then the others as the grid reads. |
+| tab / shift-tab | Next / previous section: Waiting on you, Board, Working (the Fleet on the live screen), Recent, Your rules, and round again. The Board keeps its selected row (and an open ticket) while you are elsewhere, and the Fleet its selected card. |
 | left / right, `h` / `l` | Previous / next question card (wraps around). |
 | `y` | Allow everything on the card, or the one picked line. |
 | `n` | Deny everything on the card, or the one picked line. |
@@ -229,7 +235,7 @@ Browse:
 | `x` | In Your rules: retire the selected rule, or bring back the selected retired one, after asking (rule mode). Elsewhere it does nothing. |
 | `/` | In Your rules or on the Board: filter the list (prompt mode). On the Board an open ticket closes first. Elsewhere it does nothing. |
 | `b` | List the boards on this server, over the whole screen, from any section (Switching boards, below). |
-| `i` | Show the selected row (or the card) in full. Again to hide it. In Your rules, the selected rule is already in full under the list; `i` gives it its roomiest layout, the list shrinking to a few rows around it. On the Board: on a ticket, open it in full in place of the list; on a proposed epic's heading, open its plan; on any other epic heading, fold or unfold it; with a ticket open, back to the list. Under Waiting on you, on a proposed epic's row: open its plan. In a plan: open the selected ticket in full; again, back to the plan. |
+| `i` | Show the selected row (or the card) in full. Again to hide it. In Your rules, the selected rule is already in full under the list; `i` gives it its roomiest layout, the list shrinking to a few rows around it. On the Board: on a ticket, open it in full in place of the list; on a proposed epic's heading, open its plan; on any other epic heading, fold or unfold it; with a ticket open, back to the list. Under Waiting on you, on a proposed epic's row: open its plan. In a plan: open the selected ticket in full; again, back to the plan. In the Fleet: open the ticket the selected card holds, in full on the Board (Esc there goes back to the Board's list); on a card that holds nothing, nothing. |
 | Esc | Un-pick the picked line and hide the details. When neither is showing, in Your rules: clear the filter. So with `i` on and a filter kept, the first Esc closes `i` and the second brings every rule back. On the Board: close the open ticket, back on the same row; with none open, clear the filter. In a plan: close the ticket opened from it, back on the same ticket; then close the plan, back on the row it was opened from. |
 | `q` | Quit. |
 
@@ -541,6 +547,65 @@ open. Once the board has been read again, a rejected epic reads `PLAN  Billing
 · rejected`, and `If you approve` becomes `REJECTED  what the server says now`,
 naming the tickets still proposed: rejecting an epic does not touch them. A
 rejected ticket shows `rejected` on its line in the list.
+
+## Fleet
+
+On the live screen the Fleet takes Working's place: one card per agent, with
+what it did on the board, one line per fact, newest at the bottom.
+
+```text
+╭─ ■ orchestrator · opus 5.5 ─ planner ─╮ ╭─ ● worker-receipts ─ TDM-13 ─╮
+│ ● epic_propose "Billing"              │ │ ● task_claim TDM-13          │
+│   └ 6 tickets                         │ │   └ claimed                  │
+│ ● worker-receipts joined              │ │ ● task_progress "mailer wir… │
+│ ⠋ queue_wait epic                     │ │ ⠋ task_progress "wired the … │
+│   └ waiting 2m                        │ ╰──────────────────────────────╯
+```
+
+- **Who gets a card.** An agent holding a claim, holding the queue open
+  (`queue_wait`), or with a fact or roster activity in the last 30 minutes.
+  Registrations older than that, with nothing since, get none. When not all
+  fit, live claims stay first, then stalled ones, then waits, then the most
+  recent; the bottom border says `and N more`.
+- **Layout.** From 100 columns: the planner's card on the left, 45% wide (the
+  planner most agents registered under), the other cards two per row beside
+  it, each row's cards the same height, the planner's as tall as the grid.
+  With no planner, two per row, three from 140 columns. Under 100 columns,
+  one card per row, 3 lines each. Focused, the Fleet takes the screen and its
+  cards grow.
+- **A card.** The top border has a dot in the agent's colour (a square for the
+  planner), its name and model, and on the right what it holds: a ticket ref,
+  `stalled`, `planner`, `queue` (waiting on the queue) or `idle`. Each fact is
+  the call that made it, with its result indented under it: `task_claim
+  TDM-33` `└ claimed`, `task_progress "note"`, `task_complete TDM-29` `└
+  b19f04e` (a commit hash in the result, else its first line), `task_claim`
+  `└ claimed: false · held by …` (refused), `task_review` `└ pass` or `└
+  changes requested`, `epic_propose "title"` `└ 6 tickets`, `task_propose
+  TDM-9`, `canvas_connect executor` `└ under orchestrator`, `lease lapsed
+  TDM-14`, `queue_wait` `└ waiting 4m`. On the planner's card each agent that
+  registered under it is a line in that agent's colour: `worker-pdf joined`.
+- **Motion.** A new fact enters at the bottom in bright text and settles after
+  1.5 seconds; the newest line is normal text and the older ones dim. When the
+  card is full the oldest lines scroll off the top. A live agent (holding a
+  claim still reporting, or waiting on the queue) has a spinner on its newest
+  line. A stalled agent's card is dim, with no spinner. The screen draws again
+  every 125 ms only while a spinner is on screen or a line is settling, and
+  writes only the rows that changed; with no live agent and nothing settling
+  there is no timer.
+- **Keys.** `j` and `k` move between cards; the selected card's border is the
+  accent, with `▸` before its name. `i` opens the ticket it holds.
+
+What a card can show is what the server records. Per agent, the roster: name,
+role, model, the agent it registered under, when it registered, its newest
+activity, and an open `queue_wait`. Per fact, the task and epic rows the board
+read already holds: proposed, approved (while still approved), rejected,
+claimed (the claim's start), completed with its result or error, and every
+progress note with who wrote it. From the websocket: the same facts as they
+happen, plus the ones no row keeps (a refused claim, a lapsed lease, work sent
+back, a release). Calls that change nothing on the board leave no fact with a
+name on it, so no card shows `queue_next`, `board_status`, `context_get`,
+`task_get` or `task_find`, and nothing the agent says. A wait that starts or
+ends shows on the next board read.
 
 ## Recent
 
@@ -1050,6 +1115,9 @@ reads the board (a few local HTTP calls).
   agent read the canvas on every `board_status`, the pane's reads included.
   With the socket up that is once every 15 seconds and after each change; while
   polling, every 2 seconds.
+- **The Fleet shows board facts, not every call.** See Fleet, above, for the
+  calls no card can show. A fact the socket sent while it was down is shown
+  only if a row still holds it.
 - **Working minutes come from the board.** A claim's minutes held move on the
   next board read (a change, or the 15-second safety read), not with the clock.
   The same goes for the holder and age on the Board.
@@ -1063,6 +1131,6 @@ reads the board (a few local HTTP calls).
   bell, the notification, both `--open` paths (tmux and Ghostty), the
   session-start hook in Claude Code and Codex, approving and rejecting against a real
   server, the Board and its ticket view against a real board, the plan view
-  against a real board, the board list and switching against a real server, and the live updates (the folder watch and the websocket against a
+  against a real board, the board list and switching against a real server, the Fleet against a real fleet, and the live updates (the folder watch and the websocket against a
   real server) have been tested only by scripts and unit tests with fakes.
   Nobody has run them at a real terminal yet.

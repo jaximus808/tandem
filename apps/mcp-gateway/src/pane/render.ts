@@ -16,6 +16,7 @@ import { strongestVerdict, type Rule, type Verdict } from "../decisions.js";
 import { pairStatecharts, parseStatecharts, renderStatechart, renderStatechartDiff, type Statechart, type StatechartPairing } from "../statechart.js";
 import { checkSubject, fromWords, gateSubject, type DecisionQuestion, type GateFrom, type RuleFire } from "../vcs.js";
 import type { PaneMarks } from "./alert.js";
+import { renderFleet, type FleetRenderView } from "./fleet.js";
 import { matchWords, previewAnswer, ruleScope, rulesNear, type AnswerPreview } from "./answer.js";
 import { filterRules, ruleConsequence, ruleList, type RuleRow } from "./rules.js";
 import { BOX_INSET, ELLIPSIS, FRAME_CHARS, STATE_TONE, box, dot, dropColumns, fit, painter, rule, spread, visibleWidth, type Color, type Paint, type Tone } from "./theme.js";
@@ -97,12 +98,16 @@ export type RenderOptions = {
   frames?: boolean;
   /** Set by renderPane when it draws the sections inside frames: the columns the frame takes, so a section still knows the screen's width. */
   inset?: number;
+  /** The live screen's Fleet: the facts it has seen, when each arrived, the selected card. Absent: the state's facts, all history. */
+  fleet?: FleetRenderView;
 };
 
 /** What renderPane reports back about the frame it drew. */
 export type PaneLayout = {
   /** With a ticket open on the Board (or from a plan): the largest scroll that still shows its last line. */
   ticketScrollMax?: number;
+  /** The Fleet drawn needs another frame soon (fleet.ts fleetNeedsTick): a spinner, or a line settling. */
+  fleetTick?: boolean;
 };
 
 // ── width and color ─────────────────────────────────────────────────────────
@@ -744,6 +749,36 @@ function workingSection(state: PaneState, opts: RenderOptions, paint: Paint): st
 }
 
 const workingRef = (r: PaneWorkingRow) => r.ticketId ?? r.taskId.slice(0, 8);
+
+/** The Fleet as a section, drawn: its heading, the cards, what was left out, and whether it animates. */
+type FleetSection = { lines: string[]; footer?: string; cards: number; animating: boolean };
+
+/**
+ * The live screen's Fleet (fleet.ts), where Working is on a snapshot: its
+ * heading with the counts, then one card per agent. `maxRows`: the rows its box
+ * may take, borders included; when not even one card line fits, the heading
+ * alone. `fill`: the Fleet takes the screen and its cards grow.
+ */
+function fleetSection(state: PaneState, opts: RenderOptions, paint: Paint, maxRows?: number, fill = false): FleetSection {
+  const focused = opts.section === "working";
+  const at = toMs(opts.now ?? state.readAt);
+  const draw = renderFleet(state, {
+    width: opts.width,
+    ...(maxRows !== undefined ? { maxRows: maxRows - 2 } : {}),
+    now: Number.isFinite(at) ? at : Date.parse(state.readAt),
+    paint,
+    fill,
+    // The selected card's border takes the accent only while the Fleet has the focus.
+    view: { ...opts.fleet, selected: focused ? opts.fleet?.selected : undefined },
+  });
+  const head = fit(heading("Fleet", draw.detail, focused, paint), opts.width);
+  if (!draw.cards) {
+    const why = state.reading ? "Reading the board…" : state.offline ? "Unknown: the board is offline." : "No agent has worked on this board in the last 30 minutes.";
+    return { lines: [head, fit(`  ${paint("dim", why)}`, opts.width)], cards: 0, animating: false };
+  }
+  if (!draw.lines.length) return { lines: [head], cards: draw.cards, animating: false };
+  return { lines: [head, ...draw.lines], ...(draw.more ? { footer: paint("dim", `and ${draw.more} more`) } : {}), cards: draw.cards, animating: draw.animating };
+}
 const minutes = (r: PaneWorkingRow) => (typeof r.minutesHeld === "number" ? `${r.minutesHeld}m` : "");
 
 // ── Recent ──────────────────────────────────────────────────────────────────
@@ -2599,14 +2634,14 @@ type Piece =
   | { kind: "gap" }
   | { kind: "line"; line: string }
   | { kind: "head"; line: string }
-  /** `fill`: framed, the box is drawn this many rows tall (a section that takes the screen reaches down to the ones shrunk under it). */
-  | { kind: "section"; lines: string[]; focused: boolean; fill?: number };
+  /** `fill`: framed, the box is drawn this many rows tall (a section that takes the screen reaches down to the ones shrunk under it). `footer`: set into its bottom border. */
+  | { kind: "section"; lines: string[]; focused: boolean; fill?: number; footer?: string };
 
 const GAP: Piece = { kind: "gap" };
 const asLine = (line: string): Piece => ({ kind: "line", line });
 const asHead = (line: string): Piece => ({ kind: "head", line });
-const asSection = (lines: string[], focused = false, fill?: number): Piece[] =>
-  lines.length ? [{ kind: "section", lines, focused, ...(fill !== undefined && Number.isFinite(fill) ? { fill } : {}) }] : [];
+const asSection = (lines: string[], focused = false, fill?: number, footer?: string): Piece[] =>
+  lines.length ? [{ kind: "section", lines, focused, ...(fill !== undefined && Number.isFinite(fill) ? { fill } : {}), ...(footer ? { footer } : {}) }] : [];
 
 /** How to draw the pieces framed: the screen's width and the paint; absent, flat. */
 type Framing = { width: number; paint: Paint } | undefined;
@@ -2625,7 +2660,7 @@ function layPieces(pieces: Piece[], framing: Framing): string[] {
     if (p.kind === "head") return [rule(frameTitle(p.line, false, paint), { width, paint })];
     const title = frameTitle(p.lines[0] ?? "", p.focused, paint);
     if (p.lines.length <= 1) return [rule(title, { width, paint, focused: p.focused })];
-    return box(p.lines.slice(1), { width, title, focused: p.focused, paint, ...(p.fill !== undefined && p.fill > p.lines.length + 1 ? { height: p.fill } : {}) });
+    return box(p.lines.slice(1), { width, title, focused: p.focused, paint, ...(p.footer ? { footer: p.footer } : {}), ...(p.fill !== undefined && p.fill > p.lines.length + 1 ? { height: p.fill } : {}) });
   });
 }
 
@@ -2712,7 +2747,9 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
     wrapWords(`The most recently used of ${state.codeSource.of} boards for this folder. ${other}`, Math.max(1, width), 2).forEach((l) => say(fit(paint("dim", l), width)));
   }
 
-  if (isEmpty(state)) {
+  // The live screen draws the Fleet (fleet.ts) where Working is; a snapshot and a flat screen keep Working.
+  const fleetFull = framed ? fleetSection(state, o, paint) : undefined;
+  if (isEmpty(state) && !fleetFull?.cards) {
     say("");
     say(fit("Nothing waiting on you, nothing in flight.", width));
     if (state.canvas) {
@@ -2722,29 +2759,45 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
   }
 
   const working = workingSection(state, o, paint);
+  const workHead = fleetFull ? fleetFull.lines[0] : working[0];
+  const workPieces = (f: FleetSection | undefined, focused: boolean, fill?: number): Piece[] => (f ? asSection(f.lines, focused, fill, f.footer) : asSection(working, focused, fill));
+  /** The Fleet drawn animates: the screen draws again soon. */
+  const report = (f: FleetSection | undefined) => {
+    if (f?.animating && opts.layout) opts.layout.fleetTick = true;
+  };
   const h = opts.height === undefined ? undefined : Math.floor(opts.height);
   const waitingHeading = fit(heading("Waiting on you", waitingParts(state).join(" · "), false, paint), o.width);
   const room = (above: Piece[], below: Piece[] = []) => (h === undefined ? Infinity : h - cost(above) - cost(below) - boxRow);
 
   if (opts.section === "rules") {
     const board = boardSummary(state, o, paint).slice(0, 1);
-    const top = [...pre, GAP, asHead(waitingHeading), ...board.map(asHead), asHead(working[0]), asHead(recentHeading(state, o, paint)), GAP];
+    const top = [...pre, GAP, asHead(waitingHeading), ...board.map(asHead), asHead(workHead), asHead(recentHeading(state, o, paint)), GAP];
     return cut(lay([...top, ...asSection(rulesSection(state, o, paint, room(top)), true, room(top) + boxRow)]), h, width, paint);
   }
 
   if (opts.plan && (opts.section === "board" || (opts.section ?? "waiting") === "waiting")) {
     // A plan takes the focused section's height; the other sections shrink to their heading lines.
     const onBoard = opts.section === "board";
-    const below = [GAP, ...(onBoard ? [] : boardSummary(state, o, paint).slice(0, 1).map(asHead)), asHead(working[0]), asHead(recentHeading(state, o, paint)), asHead(rulesHeading(state, false, paint, o.width))];
+    const below = [GAP, ...(onBoard ? [] : boardSummary(state, o, paint).slice(0, 1).map(asHead)), asHead(workHead), asHead(recentHeading(state, o, paint)), asHead(rulesHeading(state, false, paint, o.width))];
     const top = [...pre, GAP, ...(onBoard ? [asHead(waitingHeading), GAP] : [])];
     return cut(lay([...top, ...asSection(planSection(state, o, paint, room(top, below)), true, room(top, below) + boxRow), ...below]), h, width, paint);
   }
 
   if (opts.section === "board") {
     // The Board takes the screen; the sections after it shrink to their heading lines below it.
-    const below = [GAP, asHead(working[0]), asHead(recentHeading(state, o, paint)), asHead(rulesHeading(state, false, paint, o.width))];
+    const below = [GAP, asHead(workHead), asHead(recentHeading(state, o, paint)), asHead(rulesHeading(state, false, paint, o.width))];
     const top = [...pre, GAP, asHead(waitingHeading), GAP];
     return cut(lay([...top, ...asSection(boardSection(state, o, paint, room(top, below)), true, room(top, below) + boxRow), ...below]), h, width, paint);
+  }
+
+  if (fleetFull && opts.section === "working") {
+    // The Fleet takes the screen, its cards grown; the other sections shrink to their heading lines around it.
+    const top = [...pre, GAP, asHead(waitingHeading), ...boardSummary(state, o, paint).slice(0, 1).map(asHead), GAP];
+    const below = [GAP, asHead(recentHeading(state, o, paint)), asHead(rulesHeading(state, false, paint, o.width))];
+    const rows = h === undefined ? undefined : h - cost(top) - cost(below);
+    const f = rows === undefined ? fleetFull : fleetSection(state, o, paint, rows, true);
+    report(f);
+    return cut(lay([...top, ...workPieces(f, true, rows), ...below]), h, width, paint);
   }
 
   const focus = opts.section ?? "waiting";
@@ -2754,48 +2807,69 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
   const boardLines = boardSummary(state, o, paint);
   const boardFull = boardLines.length ? [GAP, ...asSection(boardLines)] : [];
   const boardShort = boardLines.length ? [GAP, asHead(boardLines[0])] : [];
-  const screen = (waiting: string[], board: Piece[], recent: string[], rules: Piece[]) => [
+  const workFull = workPieces(fleetFull, focus === "working");
+  const workShort = [asHead(workHead)];
+  const screen = (waiting: string[], board: Piece[], recent: string[], rules: Piece[], work: Piece[] = workFull) => [
     ...pre,
     GAP,
     ...asSection(waiting, focus === "waiting"),
     ...board,
     GAP,
-    ...asSection(working, focus === "working"),
+    ...work,
     GAP,
     ...asSection(recent, focus === "recent"),
     GAP,
     ...rules,
   ];
-  if (h === undefined) return lay(screen(waitingSection(state, o, paint), boardFull, recentSection(state, o, paint, Infinity), rulesFull));
-  // A short screen: the card first. Board, Working, Recent and Your rules
-  // shrink to their heading line (while Waiting on you has the focus), then
-  // the card leaves blocks out.
-  const compact = [...boardShort.slice(1), asHead(working[0]), asHead(recentHeading(state, o, paint)), ...rulesShort];
+  if (h === undefined) {
+    report(fleetFull);
+    return lay(screen(waitingSection(state, o, paint), boardFull, recentSection(state, o, paint, Infinity), rulesFull));
+  }
+  // A short screen: the card first. Board, Working (the Fleet), Recent and Your
+  // rules shrink to their heading line (while Waiting on you has the focus),
+  // then the card leaves blocks out.
+  const compact = [...boardShort.slice(1), asHead(workHead), asHead(recentHeading(state, o, paint)), ...rulesShort];
   const shrink = focus === "waiting" && state.waitingOnYou.questions.length > 0;
   // The lines one Recent row takes, when there is one.
   const need = state.fires.length ? (width < RECENT_ONE_LINE ? 2 : 1) : 0;
-  // Before Recent loses rows: Your rules gives way to its heading, then the Board to its.
-  const fallbacks: [Piece[], Piece[]][] = [
-    [boardFull, rulesFull],
-    [boardFull, rulesShort],
-    [boardShort, rulesShort],
+  // Before Recent loses rows: Your rules gives way to its heading, then the Board to its,
+  // then the Fleet loses lines and cards, then it too is its heading.
+  const fallbacks: [Piece[], Piece[], Piece[], FleetSection | undefined][] = [
+    [boardFull, rulesFull, workFull, fleetFull],
+    [boardFull, rulesShort, workFull, fleetFull],
+    [boardShort, rulesShort, workFull, fleetFull],
   ];
   const recentHead = [recentHeading(state, o, paint)];
   for (let level = 0; level < CARD_LEVELS; level++) {
     const waiting = waitingSection(state, o, paint, level);
-    // Rows left for Recent's rows, with the board and rules below the card as they fit.
-    let [board, rules] = fallbacks[fallbacks.length - 1];
-    let left = room(screen(waiting, board, recentHead, rules));
-    for (const [b, r] of fallbacks) {
-      const rows = room(screen(waiting, b, recentHead, r));
+    const tries = [...fallbacks];
+    if (fleetFull) {
+      // The rows the Fleet can take and still leave Recent its rows.
+      const spare = room(screen(waiting, boardShort, recentHead, rulesShort, workShort)) - need + 1;
+      const sized = fleetSection(state, o, paint, spare);
+      tries.push([boardShort, rulesShort, workPieces(sized, false), sized], [boardShort, rulesShort, workShort, undefined]);
+    }
+    // Rows left for Recent's rows, with the board, rules and Fleet below the card as they fit.
+    let [board, rules, work, fleet] = tries[tries.length - 1];
+    let left = room(screen(waiting, board, recentHead, rules, work));
+    for (const [b, r, w, f] of tries) {
+      const rows = room(screen(waiting, b, recentHead, r, w));
       if (rows >= need) {
-        [board, rules, left] = [b, r, rows];
+        [board, rules, work, fleet, left] = [b, r, w, f, rows];
         break;
       }
     }
     const last = level === CARD_LEVELS - 1;
     if ((left >= need && (level === 0 || !shrink)) || (!shrink && last)) {
-      return cut(lay(screen(waiting, board, recentSection(state, o, paint, Math.max(1, left)), rules)), h, width, paint);
+      // Rows Recent has nothing for: the Fleet's cards grow into them.
+      const spare = left - (recentSection(state, o, paint, Infinity).length - 1);
+      if (fleet && fleet === fleetFull && spare > 0) {
+        const grown = fleetSection(state, o, paint, cost(work) + spare, true);
+        const more = workPieces(grown, false);
+        if (cost(more) > cost(work)) [work, fleet, left] = [more, grown, left - (cost(more) - cost(work))];
+      }
+      report(fleet);
+      return cut(lay(screen(waiting, board, recentSection(state, o, paint, Math.max(1, left)), rules, work)), h, width, paint);
     }
     const tight = [...pre, GAP, ...asSection(waiting, true), GAP, ...compact];
     if (shrink && (cost(tight) <= h || last)) {

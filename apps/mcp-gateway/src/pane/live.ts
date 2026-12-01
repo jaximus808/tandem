@@ -89,6 +89,12 @@ export type PaneFeedOptions = {
   onFeed?: (word: FeedWord) => void;
   /** The slow clock, for relative times ("2m ago") to advance with no event. */
   onTick?: () => void;
+  /**
+   * Each lifecycle `activity` message as the socket sends it (claimed,
+   * completed, contended and so on), before the read it also asks for: the
+   * Fleet draws it at once (fleet.ts fleetEventOfMessage).
+   */
+  onActivity?: (data: string) => void;
   /** The folder the local files live in, and their names: events for other names are ignored. */
   watchDir: string;
   watchFiles: string[];
@@ -424,7 +430,11 @@ export function createPaneFeed(o: PaneFeedOptions): PaneFeed {
       reloadBoard();
     };
     s.onmessage = (ev) => {
-      if (socket === s && boardChanged(ev?.data)) reloadBoard();
+      if (socket !== s || !boardChanged(ev?.data)) return;
+      const data = ev.data as string;
+      // A lifecycle fact (not a state push): handed over as it came, then the board is read as before.
+      if (o.onActivity && !/^\s*\{\s*"type"\s*:\s*"state"/.test(data.slice(0, 40))) o.onActivity(data);
+      reloadBoard();
     };
     s.onerror = () => {
       if (socket === s) down(s);

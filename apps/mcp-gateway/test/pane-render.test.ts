@@ -11,6 +11,7 @@ import { initialUi, reduceKey, withState } from "../src/pane/keys.js";
 import { firstSentence, questionCards, renderLine, renderPane, renderRuleView, renderTicketView } from "../src/pane/render.js";
 import { builtOf, paneRulesOf, type PaneState, type PaneTicket, type PaneTicketRow, type PaneWorkingRow } from "../src/pane/state.js";
 import { box, colorDepth, joinColumns, keyCaps, painter, rule, toneCode } from "../src/pane/theme.js";
+import { createFleetLog, fleetEventOfMessage, fleetNeedsTick, fleetOf, FLEET_SETTLE_MS } from "../src/pane/fleet.js";
 import { renderSplash, SPLASH_REVEAL_MS, splashConnecting, splashHoldMs, splashLineCount, splashRevealed, splashSize, splashWanted } from "../src/pane/splash.js";
 import type { DecisionQuestion, RuleFire } from "../src/vcs.js";
 
@@ -766,12 +767,13 @@ for (const [width, height] of [
     // With no colour the focus is still read: the mark in the border.
     const plain = renderFrame(state, { ...withState(initialUi(), state), section: "working" }, { width, height, color: false, frames: true, feed: "polling", now: Date.parse(NOW) });
     assert.ok(!plain.join("\n").includes("\x1b"));
-    assert.ok(plain.some((l) => l.startsWith("╭─ ▸ Working  1 working · 1 stalled ─")));
+    // The live screen draws the Fleet where Working is: one card per agent holding a claim.
+    assert.ok(plain.some((l) => l.startsWith("╭─ ▸ Fleet  2 agents · 1 working · 1 stalled ─")));
     assert.match(plain[0], /● polling/);
     // The board takes the screen: its box reaches down to the sections shrunk under it.
     const board = renderFrame(state, { ...withState(initialUi(), state), section: "board" }, { width, height, color: false, frames: true, now: Date.parse(NOW) });
     const bottom = board.findIndex((l) => l.startsWith("╰"));
-    assert.deepEqual(board.slice(bottom + 1, bottom + 4).map((l) => l.slice(0, 12)), ["── Working  ", "── Recent  3", "── Your rule"]);
+    assert.deepEqual(board.slice(bottom + 1, bottom + 4).map((l) => l.slice(0, 12)), ["── Fleet  2 ", "── Recent  3", "── Your rule"]);
     assert.equal(bottom, height - 5, "the footer line is all that follows them");
   });
 }
@@ -783,7 +785,7 @@ test("framed, a short screen keeps the card first: the other sections shrink to 
   assert.match(lines[1], /^╭─ ▸ Waiting on you {2}3 questions ─/);
   assert.ok(lines.some((l) => l.includes("DECISION 1 of 2")));
   const rules = lines.filter((l) => l.startsWith("── "));
-  assert.deepEqual(rules.map((l) => l.replace(/ ─+$/, "")), ["── Working  1 working · 1 stalled", "── Recent  3 landings", "── Your rules"]);
+  assert.deepEqual(rules.map((l) => l.replace(/ ─+$/, "")), ["── Fleet  2 agents · 1 working · 1 stalled", "── Recent  3 landings", "── Your rules"]);
   // Too short even for the tightest card: the cut closes the box, the count in its bottom border.
   const cut = renderPane(state, { width: 80, height: 16, color: false, frames: true, now: NOW });
   assert.equal(cut.length, 16);
@@ -876,4 +878,144 @@ test("splash: only on a terminal, never for --once or --line, off with --no-spla
   assert.equal(parsePaneArgs([]).noSplash, undefined);
   assert.equal(splashConnecting("http://127.0.0.1:7891/", { kind: "board", code: "SHOPCODE" }), "reading SHOPCODE at 127.0.0.1:7891");
   assert.equal(splashConnecting("http://127.0.0.1:7891", { kind: "list" }), "listing the boards at 127.0.0.1:7891");
+});
+
+// ── the Fleet ───────────────────────────────────────────────────────────────
+
+const PANE_FLEET_NOW = Date.parse(NOW);
+const paneFleetAgo = (min: number) => new Date(PANE_FLEET_NOW - min * 60_000).toISOString();
+const PANE_FLEET_SPIN = /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/;
+const paneFleetStrip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
+
+/** A planner (holding the queue open unless `waiting` is false) and three executors each holding a claim; `stalled` names the ones past their lease. */
+function paneFleetState(o: { stalled?: string[]; waiting?: boolean } = {}): PaneState {
+  const stalled = new Set(o.stalled ?? []);
+  const roster = {
+    agents: [
+      { id: "p", name: "fleet-planner", role: "planner", model: "claude-opus-5-5", registeredAt: paneFleetAgo(30), lastActivityAt: paneFleetAgo(1), ...(o.waiting === false ? {} : { waiting: { since: paneFleetAgo(1), scope: "epic" } }) },
+      { id: "a", name: "fleet-alpha", role: "executor", model: "claude-sonnet-5-5", parentAgentId: "p", registeredAt: paneFleetAgo(20) },
+      { id: "b", name: "fleet-bravo", role: "executor", model: "claude-sonnet-5-5", parentAgentId: "p", registeredAt: paneFleetAgo(19) },
+      { id: "c", name: "fleet-charlie", role: "executor", model: "claude-haiku-5-5", parentAgentId: "p", registeredAt: paneFleetAgo(18) },
+      // Registered long ago and silent since: no card.
+      { id: "g", name: "fleet-ghost", role: "executor", registeredAt: paneFleetAgo(5000), lastActivityAt: paneFleetAgo(5000) },
+    ],
+  };
+  const holders = ["fleet-alpha", "fleet-bravo", "fleet-charlie"];
+  const tasks = holders.map((holder, i) => ({
+    id: `ft-${i + 1}`,
+    ticketId: `TDM-${i + 1}`,
+    state: "executing",
+    createdAt: paneFleetAgo(25),
+    updatedAt: paneFleetAgo(1),
+    proposedBy: "p",
+    claimedBy: holder,
+    payload: { title: `Fleet ticket ${i + 1}`, claim: { at: paneFleetAgo(10), generation: 1 }, progress: [{ at: paneFleetAgo(5), agent: holder, note: `step for ${i + 1}` }] },
+  }));
+  return paneRenderState({
+    waitingOnYou: { questions: [], proposedEpics: 0, proposedTasks: 0 },
+    working: holders.map((holder, i) => ({ taskId: `ft-${i + 1}`, ticketId: `TDM-${i + 1}`, title: `Fleet ticket ${i + 1}`, holder, minutesHeld: 10, stalled: stalled.has(holder) })),
+    fleet: fleetOf(roster, tasks, []),
+  });
+}
+
+/** The rows and columns of the card whose top border names `name`, in stripped lines. */
+function paneFleetCard(lines: string[], name: string): { top: number; bottom: number; left: number; right: number } {
+  const top = lines.findIndex((l) => l.includes(name) && l.includes("╭"));
+  const at = lines[top].indexOf(name);
+  const left = lines[top].lastIndexOf("╭", at);
+  const right = lines[top].indexOf("╮", at);
+  let bottom = top + 1;
+  while (lines[bottom][left] !== "╰") bottom++;
+  return { top, bottom, left, right };
+}
+
+test("Fleet: a planner and three executors are one wide card beside a grid at 140 columns and stacked at 80; no line wider than the screen", () => {
+  const state = paneFleetState();
+  const ui = { ...withState(initialUi(), state), section: "working" as const };
+  const wide = renderFrame(state, ui, { width: 140, height: 40, color: "truecolor", frames: true, now: PANE_FLEET_NOW });
+  const narrow = renderFrame(state, ui, { width: 80, height: 40, color: "truecolor", frames: true, now: PANE_FLEET_NOW });
+  for (const [w, lines] of [[140, wide], [80, narrow]] as const) for (const l of lines) assert.ok(visible(l) <= w, `${w}: too wide (${visible(l)}): ${JSON.stringify(l)}`);
+
+  const w = wide.map(paneFleetStrip);
+  const planner = paneFleetCard(w, "fleet-planner");
+  const alpha = paneFleetCard(w, "fleet-alpha");
+  const bravo = paneFleetCard(w, "fleet-bravo");
+  const charlie = paneFleetCard(w, "fleet-charlie");
+  assert.equal(planner.left, 2, "the planner's card is on the left, inside the Fleet's frame");
+  assert.ok(planner.right - planner.left > 0.4 * 136, "and wide");
+  assert.equal(alpha.top, planner.top, "the grid starts beside it");
+  assert.equal(bravo.top, alpha.top, "two cards a row");
+  assert.ok(alpha.left > planner.right && bravo.left > alpha.right);
+  assert.equal(charlie.left, alpha.left, "the third under the first");
+  assert.equal(charlie.top, alpha.bottom + 1);
+  assert.equal(planner.bottom, charlie.bottom, "the planner's card as tall as the grid");
+  assert.ok(!w.join("\n").includes("fleet-ghost"), "an agent silent for days gets no card");
+
+  const n = narrow.map(paneFleetStrip);
+  const cards = ["fleet-planner", "fleet-alpha", "fleet-bravo", "fleet-charlie"].map((name) => paneFleetCard(n, name));
+  for (const c of cards) assert.equal(c.left, 2, "one card per row, the full width");
+  assert.deepEqual(
+    cards.map((c) => c.bottom - c.top - 1),
+    [3, 3, 3, 3],
+    "3 lines each"
+  );
+  assert.ok(cards.every((c, i) => i === 0 || c.top > cards[i - 1].bottom), "stacked, the planner first");
+});
+
+test("Fleet: a fact from the socket lands on its agent's card and on no other", () => {
+  const state = paneFleetState();
+  const log = createFleetLog();
+  log.read(state.fleet!.events, PANE_FLEET_NOW - 60_000);
+  const draw = () =>
+    renderPane(state, { width: 140, height: 40, color: false, frames: true, now: PANE_FLEET_NOW, fleet: { events: log.events(), arrivals: log.arrivals() } });
+  const before = draw();
+  const fact = fleetEventOfMessage(
+    JSON.stringify({ type: "activity", action: "contended", actor: "fleet-bravo", at: new Date(PANE_FLEET_NOW - 500).toISOString(), actionId: "ft-1", actionType: "task", ticketId: "TDM-1" })
+  );
+  assert.ok(fact && log.live(fact, PANE_FLEET_NOW - 500));
+  assert.equal(log.live(fact, PANE_FLEET_NOW), false, "the same fact twice is one line");
+  const after = draw();
+  const card = paneFleetCard(after, "fleet-bravo");
+  assert.ok(after.slice(card.top, card.bottom).some((l) => l.slice(card.left, card.right).includes("claimed: false")), "on bravo's card, newest at the bottom");
+  let changed = 0;
+  for (let i = 0; i < after.length; i++) {
+    // The Fleet's heading counts the refusal: that row is not a card.
+    if (/^╭─ (▸ )?Fleet /.test(after[i])) continue;
+    for (let j = 0; j < Math.max(after[i].length, before[i].length); j++) {
+      if (after[i][j] === before[i][j]) continue;
+      changed++;
+      assert.ok(i > card.top && i < card.bottom && j > card.left && j < card.right, `row ${i} col ${j} changed outside bravo's card: ${after[i]}`);
+    }
+  }
+  assert.ok(changed > 0);
+});
+
+test("Fleet: a stalled agent's card is dimmed and says stalled; a live one has a spinner", () => {
+  const card = (state: PaneState) => {
+    const raw = renderPane(state, { width: 140, height: 40, color: "16", frames: true, now: PANE_FLEET_NOW });
+    const c = paneFleetCard(raw.map(paneFleetStrip), "fleet-bravo");
+    return { top: raw[c.top], body: raw.slice(c.top + 1, c.bottom).map(paneFleetStrip).map((l) => l.slice(c.left, c.right)).join("\n") };
+  };
+  const live = card(paneFleetState());
+  const stalled = card(paneFleetState({ stalled: ["fleet-bravo"] }));
+  assert.match(live.body, PANE_FLEET_SPIN);
+  assert.doesNotMatch(stalled.body, PANE_FLEET_SPIN);
+  assert.ok(paneFleetStrip(stalled.top).includes("stalled") && !paneFleetStrip(live.top).includes("stalled"));
+  assert.ok(stalled.top.includes("\x1b[2m●"), "the stalled card's dot is dim");
+  assert.ok(!live.top.includes("\x1b[2m●"));
+});
+
+test("Fleet: no animation timer when no agent is live and nothing is settling", () => {
+  const now = PANE_FLEET_NOW;
+  assert.equal(fleetNeedsTick({ spinners: 0, arrivals: [], now }), false);
+  assert.equal(fleetNeedsTick({ spinners: 0, arrivals: [0, now - FLEET_SETTLE_MS], now }), false, "history and settled lines do not tick");
+  assert.equal(fleetNeedsTick({ spinners: 0, arrivals: [now - 400], now }), true, "a line still settling does");
+  assert.equal(fleetNeedsTick({ spinners: 1, arrivals: [], now }), true, "a spinner on screen does");
+  const layoutOf = (state: PaneState) => {
+    const layout = {};
+    renderPane(state, { width: 140, height: 40, color: false, frames: true, now, layout });
+    return layout;
+  };
+  assert.deepEqual(layoutOf(paneFleetState({ stalled: ["fleet-alpha", "fleet-bravo", "fleet-charlie"], waiting: false })), {}, "every claim stalled, nobody waiting: no timer");
+  assert.deepEqual(layoutOf(paneFleetState()), { fleetTick: true });
 });

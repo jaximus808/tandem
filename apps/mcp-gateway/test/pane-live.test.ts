@@ -224,6 +224,27 @@ test("a websocket message reloads the board once; the read pulse does not; the p
   feed.stop();
 });
 
+test("a lifecycle fact is handed to the Fleet as it comes, before the read it causes; a state push and the read pulse are not", async () => {
+  const sockets = liveSockets();
+  const facts: string[] = [];
+  const { clock, counts, feed } = liveFeed({ socket: sockets.factory, watch: null, onActivity: (d) => facts.push(d) });
+  feed.start();
+  await clock.settle();
+  const s = sockets.made[0];
+  s.open();
+  await clock.advance(100);
+  const reads = counts.board;
+  const claimed = '{"type":"activity","action":"claimed","actor":"w-1","actionId":"a-1","at":"2026-11-29T12:00:00Z"}';
+  s.say('{"type":"activity","action":"read","actor":"agent"}');
+  s.say('{"type":"state","canvas":{"id":"c"},"state":{"version":9}}');
+  s.say(claimed);
+  assert.deepEqual(facts, [claimed], "at once, with no timer");
+  assert.equal(counts.board, reads, "the read comes after it");
+  await clock.advance(100);
+  assert.equal(counts.board, reads + 1);
+  feed.stop();
+});
+
 test("with no WebSocket in the runtime it polls the board on --interval and says polling", async () => {
   assert.equal(runtimeSocket({}), null, "no WebSocket: no socket");
   assert.equal(typeof runtimeSocket({ WebSocket: class {} }), "function");
