@@ -81,6 +81,8 @@ import { Gateway } from "../gateway.js";
 import { DEFAULT_API_URL, VERSION } from "../server.js";
 import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, type PaneMarks } from "./alert.js";
 import { answerHeld, applyAnswer, describeHeld, describeOutcome, describeUndo, heldRules, matchWords, ruleScope, undoAnswer, type AnswerOutcome } from "./answer.js";
+import { acceptSuggestion, describeSuggestion, dismissSuggestion, suggestionMatches, suggestRules, type Suggestion } from "../suggest.js";
+import { SUGGESTIONS_SHOWN } from "./rules.js";
 import { approveBatchFromPane, approveFromPane, approveQuestion, describeApproval, describeBatch, refsInWords, type BatchTicket } from "./approve.js";
 import { describeRejection, reasonPromptLine, rejectBatchFromPane, rejectConsequence, rejectFromPane, rejectQuestion } from "./reject.js";
 import {
@@ -115,6 +117,7 @@ import {
   rejectTarget,
   ruleFilterOf,
   selectedBoardRow,
+  selectedRuleRow,
   shownRuleRows,
   startAtHome,
   switchedUi,
@@ -420,6 +423,10 @@ export function paneHelp(): string {
     `X rejects them all with one reason, in one request, after a y that follows\n` +
     `a list of every one. Esc there drops every pick.\n` +
     `\n` +
+    `In Your rules, rules suggested from what this repo already has are listed\n` +
+    `under Suggested: a saves the selected one and x dismisses it for good, each\n` +
+    `after a y. tandem-mcp rules suggest prints the same list.\n` +
+    `\n` +
     `R (capital), right after a rejection or a send-back with a reason, while\n` +
     `the footer offers it: turn the reason into a rule. Edit its sentence, pick\n` +
     `what it matches (a name or path the ticket names, a file its landing\n` +
@@ -606,6 +613,8 @@ const WATCH_HINT = "k/j scroll · G latest · esc back · q quit";
 /** The browse hint in Your rules: what `x` does is in the rule's last block. */
 const RULES_HINT = "↑↓ move · / filter · x retire/restore · tab section · q quit";
 const RULES_FILTERED_HINT = "↑↓ move · / edit filter · esc all rules · x retire/restore";
+/** On a suggested rule: take it or dismiss it. */
+const SUGGESTED_HINT = "↑↓ move · a take it · x dismiss it · / filter · tab section · q quit";
 
 /**
  * The browse hint on the Board: what `i` does to the selected row, the filter,
@@ -943,6 +952,26 @@ function batchLines(ui: PaneUi, width: number, height: number, bold: (s: string)
 }
 
 /** The retire / bring back footer: the question, one sentence with the rule's own in quotes, then what `y` does. */
+/**
+ * The suggest footer: the question, the rule in full (where, what it matches,
+ * its example), then `y`. The question keeps 3 lines, the rest 2 each.
+ */
+function suggestLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
+  const t = ui.suggesting;
+  if (!t) return [fit("any other key cancels", width)];
+  const r = t.suggestion.rule;
+  const cap = (lines: string[], n: number) => (lines.length > n ? [...lines.slice(0, n - 1), fit(`${lines[n - 1]} …`, width)] : lines);
+  if (t.action === "dismiss") {
+    return [...cap(wrap(`Dismiss "${oneLine(r.say)}" for good in this repo? It is not suggested again; nothing else changes.`, width), 4), fit(`${bold("y dismisses it")}  · any other key cancels`, width)];
+  }
+  return [
+    ...cap(wrap(`Save "${oneLine(r.say)}" as an ask rule?`, width), 3),
+    ...cap(wrap(`${ruleScope(r) ? `In ${ruleScope(r)} only` : "In every repo"}: a landing that adds ${suggestionMatches(t.suggestion, 3)} stops and asks you.`, width), 2),
+    ...cap(wrap(`Example: ${r.example.file ? `${r.example.file}: ` : ""}+ ${oneLine(r.example.text)}`, width), 2),
+    fit(`${bold("y saves it")}  · any other key cancels`, width),
+  ];
+}
+
 function ruleChangeLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
   const t = ui.ruleChange;
   const asked = t ? wrap(oneLine(ruleQuestion(t)), width).slice(0, 4) : [];
@@ -968,6 +997,8 @@ export type FrameOptions = {
   frames?: boolean;
   /** Above the hint: what the last answer (or undo) wrote, or why not. One line per rule, split on "\n". */
   notice?: string;
+  /** How many rules are suggested for the repo the pane runs in: a line on home. */
+  suggested?: number;
   /** What is marked "new". */
   fresh?: PaneMarks;
   /** The header's word for the board's feed. */
@@ -1054,6 +1085,8 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     footer = boardChangeLines(ui, width, bold);
   } else if (ui.mode === "ruleForm") {
     footer = ruleFormLines(ui, width, bold);
+  } else if (ui.mode === "suggest") {
+    footer = suggestLines(ui, width, bold);
   } else if (ui.mode === "move") {
     // A refused move offers the moves again: its refusal stays above the list.
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), ...moveLines(ui, width, bold)];
@@ -1069,7 +1102,7 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     const hint = boardListHint(ui.boards, width);
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(hint, width, color) : fit(dim(hint), width)];
   } else {
-    const hint = planOpen(ui) ? planHint(ui, width) : ui.section === "board" ? boardHint(ui, width) : ui.section !== "rules" ? keyHint(width, ui) : ui.ruleFilter ? RULES_FILTERED_HINT : RULES_HINT;
+    const hint = planOpen(ui) ? planHint(ui, width) : ui.section === "board" ? boardHint(ui, width) : ui.section !== "rules" ? keyHint(width, ui) : selectedRuleRow(ui)?.kind === "suggested" && !ui.answerBlocked ? SUGGESTED_HINT : ui.ruleFilter ? RULES_FILTERED_HINT : RULES_HINT;
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(hint, width, color) : fit(dim(hint), width)];
   }
   // The footer never takes more than half the screen; its last line (the question it asks) is kept.
@@ -1134,6 +1167,7 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
       info: opts.home?.info ?? { version: VERSION, host: "", server: "offline" as const, folder: "" },
       ...(state?.canvas?.code || state?.code ? { current: (state.canvas?.code || state.code)! } : {}),
       questions: state?.waitingOnYou.questions.length ?? 0,
+      ...(opts.suggested ? { suggested: Math.min(opts.suggested, SUGGESTIONS_SHOWN) } : {}),
       ...(opts.home?.revealMs !== undefined ? { revealMs: opts.home.revealMs } : {}),
     };
     if (ui.mode === "browse") return renderHome({ ...home, height, ...(opts.notice ? { notice: noticeLines(opts.notice, width).map(bold) } : {}) });
@@ -1328,6 +1362,19 @@ function runLive(opts: LiveOptions): Promise<number> {
   let notice: string | undefined = start && start.kind !== "board" ? start.why : undefined;
   /** The footer that offers `R` (a rule from a correction): the offer goes when the footer changes. */
   let offerNotice: string | undefined;
+  /** Rules suggested from what the repo the pane runs in already has (suggest.ts): worked out on each read of the local files. */
+  let suggestions: Suggestion[] = [];
+  const refreshSuggestions = (rules: PaneState["rules"] | undefined) => {
+    if (!repoRoot || rules?.error) {
+      suggestions = [];
+      return;
+    }
+    suggestions = suggestRules(repoRoot, { env: opts.env, ...(rules ? { rules: rules.rules } : {}) });
+  };
+  const withSuggestions = (s: PaneState): PaneState => {
+    refreshSuggestions(s.rules);
+    return { ...s, suggestions };
+  };
   /** The newest answer of this run that wrote a rule: what `u` undoes. */
   let lastAnswer: AnswerOutcome | undefined;
   /** What is marked "new" on screen, until the owner has seen it. */
@@ -1498,6 +1545,7 @@ function runLive(opts: LiveOptions): Promise<number> {
       color,
       frames: true,
       notice,
+      suggested: suggestions.length,
       fresh: marks,
       feed: feedWord,
       // Relative times advance with the clock, not only with a new state.
@@ -2207,6 +2255,18 @@ function runLive(opts: LiveOptions): Promise<number> {
           });
           return;
         }
+        case "suggestion": {
+          const out = intent.action === "accept" ? acceptSuggestion(intent.suggestion, { env: opts.env }) : repoRoot ? dismissSuggestion(intent.suggestion, repoRoot, { env: opts.env }) : undefined;
+          notice = out ? describeSuggestion(out) : "Not dismissed: the pane is not running inside a repo.";
+          // The rules file (and so the list) as it is now; the suggestions worked out again with it.
+          refreshSuggestions(state?.rules);
+          if (state) {
+            state = withSuggestions(state);
+            ui = withState(ui, state);
+          }
+          feed.reloadLocal();
+          return;
+        }
         case "ruleSave": {
           const rule = intent.form.review?.rule;
           notice = rule ? describeCorrection(saveCorrection(rule, { env: opts.env })) : `Not saved: ${intent.form.review?.error ?? "the rule was not built"}.`;
@@ -2346,7 +2406,7 @@ function runLive(opts: LiveOptions): Promise<number> {
      */
     const applyState = (prev: PaneState | null, fresh: PaneState) => {
       // Why each held-back ticket was held back, worked out on this read (cached per ticket text and rules).
-      const next = withHeldReasons(fresh, repoRoot, heldCache);
+      const next = withSuggestions(withHeldReasons(fresh, repoRoot, heldCache));
       const alerts = alertsFor(prev, next);
       marks = markAlerts(marks, alerts);
       // A read of this board: the Fleet's new facts arrive now (the first read is history).
@@ -2525,8 +2585,12 @@ function runLive(opts: LiveOptions): Promise<number> {
       .then((repo) => {
         if (ended || !repo?.mainRoot) return;
         repoRoot = repo.mainRoot;
-        if (!state) return;
-        state = withHeldReasons(state, repoRoot, heldCache);
+        refreshSuggestions(state?.rules);
+        if (!state) {
+          draw();
+          return;
+        }
+        state = withSuggestions(withHeldReasons(state, repoRoot, heldCache));
         ui = withState(ui, state);
         draw();
       })

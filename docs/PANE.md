@@ -281,10 +281,11 @@ Browse:
 | `1` to `9` | On a card with several lines: pick that line, so `y`, `n` and Enter act on it alone. The same number again un-picks it. |
 | Enter | Answer in your own words (prompt mode). |
 | `u` | Undo the last answer. |
-| `A` (capital) | Approve the selected epic or ticket under Waiting on you, or the epic of the open plan, after asking (approve mode). With tickets picked (space) under Waiting on you: all of them, after asking (batch mode). Lowercase `a` does nothing. |
+| `A` (capital) | Approve the selected epic or ticket under Waiting on you, or the epic of the open plan, after asking (approve mode). With tickets picked (space) under Waiting on you: all of them, after asking (batch mode). |
+| `a` | In Your rules, on a suggested rule: save it, after you read it in full and press `y` (suggest mode). Elsewhere it does nothing. |
 | space | Under Waiting on you: pick the selected proposed ticket row, or un-pick it, so `A` and `X` act on every picked one. An epic row cannot be picked. Elsewhere it does nothing. |
 | `X` (capital) | Reject a proposed epic or ticket, with your reason: the selected row under Waiting on you, the selected epic heading or ticket row on the Board (or the ticket open there in full), and in a plan its epic, or the plan's ticket open in full. It opens the prompt for the reason (prompt mode), then asks (reject mode). With tickets picked under Waiting on you: all of them, with one reason (batch mode). On anything not proposed it does nothing. In Your rules it does what `x` does. |
-| `x` | In Your rules: retire the selected rule, or bring back the selected retired one, after asking (rule mode). Under Waiting on you with the offer of approve by exception on screen: hide the offer for this board for good. Elsewhere it does nothing. |
+| `x` | In Your rules: retire the selected rule, or bring back the selected retired one, after asking (rule mode); on a suggested rule, dismiss it for good, after a `y` (suggest mode). Under Waiting on you with the offer of approve by exception on screen: hide the offer for this board for good. Elsewhere it does nothing. |
 | `P` (capital) | Under Waiting on you with the offer of approve by exception on screen: change this board's policy to `auto`, after you type `auto` and Enter (prompt mode). In the settings: change the policy (below). Elsewhere it does nothing. |
 | `M` (capital) | Move a ticket or an epic: the selected ticket row or epic heading on the Board (or the ticket open there in full), an open plan's epic or its ticket open in full, the selected Working row, or the ticket the selected Fleet card holds. It lists the moves the server allows from its state (move mode, below). Under Waiting on you, in Recent and in Your rules it does nothing. Lowercase `m` does nothing. |
 | `/` | In Your rules or on the Board: filter the list (prompt mode). On the Board an open ticket closes first. Elsewhere it does nothing. |
@@ -440,6 +441,13 @@ Rule form (after `R` and the sentence; each step names its keys in the footer):
 | `y` | At the review: saves it. One that does not catch its example is not saved, and the footer says why. |
 | Esc, any other key | Closes the form. Nothing is written. |
 
+Suggest (after `a` or `x` on a suggested rule):
+
+| Key | What it does |
+|---|---|
+| `y` | Saves the rule (`a`), or dismisses it for good in this repo (`x`). |
+| Any other key | Cancels. Nothing is written. |
+
 Rule (after `x` in Your rules):
 
 | Key | What it does |
@@ -491,6 +499,8 @@ and Esc (or `H`) goes back to everything as it was. On a terminal of 80 by 24:
   so they are not here.
 - When open decision questions wait, a line in the accent says how many, and
   `w` closes home onto Waiting on you.
+- When the repo the pane runs in has rules suggested for it (Suggested rules,
+  below), one dim line says how many: `3 suggested rules for this repo · r`.
 - The bottom line: the version, the server, whether it answered (`live`,
   `offline`, or `not local` when it answered but is not in local mode) and the
   folder. With a board on screen it is that board's read; with none, the last
@@ -1513,6 +1523,29 @@ heading shows the filter and what it leaves: `Your rules  filter: resend · 2 of
 7`. Enter keeps the filter, Esc in the prompt clears it, and Esc while browsing
 (after `i` is closed) clears a kept one. The selection stays on the same rule
 when it is still listed.
+
+### Suggested rules
+
+When the pane runs inside a git repo, Your rules also lists, under a dim
+`Suggested` heading after the active rules, at most 5 rules worked out from
+what the repo already has (DECISIONS.md, Suggested rules): one ask rule per
+kind of thing it has exactly one of, such as `"This repo uses better-sqlite3
+for storage. Ask before adding another datastore."` They are not saved and the
+gate does not read them. The heading counts them (`2 suggested`).
+
+Selected, one shows in full: its sentence, `SUGGESTED ASK`, why (what the repo
+has, and in which manifest), what it would match, its example, and the keys.
+`a` asks `Save "..." as an ask rule?` with where it applies, what a landing
+would have to add, and the example; `y` saves it through the same check as
+`tandem-mcp rule` (the terminal check, then its example must be caught). `x`
+asks to dismiss it for good in this repo; `y` records that in
+`suggestions.json` in the data dir, and it is not suggested again. Any other
+key cancels. Once saved, the rule is an active rule like any other, and the
+kind is not suggested again while a rule names it.
+
+They are worked out from the repo at HEAD (one `git ls-tree` and one `git
+cat-file`, kept for 30 seconds) each time the local files are read, and add no
+request to a board read.
 
 ### Retiring and bringing back
 

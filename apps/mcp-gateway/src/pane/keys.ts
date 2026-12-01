@@ -156,6 +156,7 @@ import {
 import { filterRules, ruleList, ruleTarget, type RuleRow, type RuleTarget } from "./rules.js";
 import { CANDIDATES_SHOWN, literalOf, type CandidateRead, type CorrectionSource, type RuleFormMatch } from "./correction.js";
 import type { Rule } from "../decisions.js";
+import type { Suggestion } from "../suggest.js";
 import type { PaneBoardList, PaneState, PaneTicketRow } from "./state.js";
 
 /**
@@ -165,7 +166,7 @@ import type { PaneBoardList, PaneState, PaneTicketRow } from "./state.js";
  * whether to reject it with the reason just typed (`reject`), or asking
  * whether to retire or bring back the selected rule (`rule`).
  */
-export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "reject" | "rule" | "move" | "batch" | "compose" | "edit" | "policy" | "board" | "ruleForm";
+export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "reject" | "rule" | "move" | "batch" | "compose" | "edit" | "policy" | "board" | "ruleForm" | "suggest";
 
 /**
  * What a submitted prompt becomes. A new use of the prompt is a new kind here and a case in `submitPrompt`.
@@ -363,6 +364,8 @@ export type PaneUi = {
   ruleOffer?: { source: CorrectionSource; repoName?: string };
   /** The rule being made from a correction: kept across its steps (prompt and `ruleForm` mode). */
   ruleForm?: PaneRuleForm;
+  /** What `suggest` mode asks: take a suggested rule (`a`), or dismiss it for good (`x`). */
+  suggesting?: { action: "accept" | "dismiss"; suggestion: Suggestion };
 };
 
 /** A change to a board from the board list that a `y` sends. */
@@ -430,7 +433,9 @@ export type PaneIntent =
   /** Build the form's rule, check it against its example and replay it: the form reached its review. */
   | { type: "ruleReview"; form: PaneRuleForm }
   /** Save the form's rule (the owner pressed y at its review). */
-  | { type: "ruleSave"; form: PaneRuleForm };
+  | { type: "ruleSave"; form: PaneRuleForm }
+  /** Take a suggested rule, or dismiss it for good (a or x in Your rules, then y). */
+  | { type: "suggestion"; action: "accept" | "dismiss"; suggestion: Suggestion };
 
 /** A key as `node:readline`'s keypress event reports it. */
 export type PaneKey = { name?: string; sequence?: string; ctrl?: boolean; meta?: boolean; shift?: boolean };
@@ -472,7 +477,7 @@ export function rowsOf(state: PaneState): PaneRows {
     // One row per landing, as Recent groups the fires.
     recent: recentRows(state.fires).length,
     // The active rules, then the retired ones, as the section lists them (unfiltered).
-    rules: ruleList(state.rules).length,
+    rules: ruleList(state.rules, state.suggestions).length,
   };
 }
 
@@ -693,7 +698,7 @@ export function withState(ui: PaneUi, state: PaneState): PaneUi {
   const next = keepRule(ui, {
     ...withCards(ui, cards),
     approvals: approvalRows(state),
-    ruleRows: ruleList(state.rules),
+    ruleRows: ruleList(state.rules, state.suggestions),
     board: boardModel(state),
     fleet: state.fleet ? fleetPicks(state) : [],
     working: state.working.map((w) => w.taskId),
@@ -1210,9 +1215,26 @@ const cancelCompose: Binding = (ui) => ({ ui: endCompose(ui) });
 const askRuleChange: Binding = (ui) => {
   if (ui.answerBlocked) return { ui };
   const row = selectedRuleRow(ui);
+  if (row?.kind === "suggested") return { ui: { ...ui, mode: "suggest", suggesting: { action: "dismiss", suggestion: row.suggestion } } };
   const target = row ? ruleTarget(row) : undefined;
   return target ? { ui: { ...ui, mode: "rule", ruleChange: target } } : { ui };
 };
+
+/** `a` in Your rules on a suggested rule: asks, showing the rule in full; `y` saves it. Nothing on any other row. */
+const askAcceptSuggestion: Binding = (ui) => {
+  const row = selectedRuleRow(ui);
+  if (ui.answerBlocked || row?.kind !== "suggested") return { ui };
+  return { ui: { ...ui, mode: "suggest", suggesting: { action: "accept", suggestion: row.suggestion } } };
+};
+
+const endSuggest = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", suggesting: undefined });
+
+/** `y` in `suggest` mode: take the suggestion, or dismiss it for good. */
+const confirmSuggest: Binding = (ui) =>
+  ui.suggesting ? { ui: endSuggest(ui), intent: { type: "suggestion", ...ui.suggesting } } : { ui: endSuggest(ui) };
+
+/** Any other key in `suggest` mode: nothing is written. */
+const cancelSuggest: Binding = (ui) => ({ ui: endSuggest(ui) });
 
 const endRuleChange = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", ruleChange: undefined });
 
@@ -2020,6 +2042,7 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     Y: heldOr(approveHeld(true), answerCard({ verdict: "allow" })),
     H: openHome,
     R: openRuleForm,
+    a: askAcceptSuggestion,
     ...NUMBER_KEYS,
   },
   prompt: {
@@ -2056,6 +2079,9 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     y: confirmBoardChange,
     e: createOnEpic,
   },
+  suggest: {
+    y: confirmSuggest,
+  },
   ruleForm: {
     l: ruleFormPattern,
     d: ruleFormVerdict("deny"),
@@ -2089,6 +2115,7 @@ const FALLBACK: Partial<Record<PaneMode, Binding>> = {
   policy: cancelPolicy,
   board: cancelBoardChange,
   ruleForm: cancelRuleForm,
+  suggest: cancelSuggest,
 };
 
 /** "A" for a shifted letter key: looked up before the lowercase name, so `A` and `a` can differ. */

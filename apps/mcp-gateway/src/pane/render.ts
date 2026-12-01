@@ -22,7 +22,8 @@ import { FLEET_SETTLE_MS, renderFleet, type FleetEvent, type FleetRenderView } f
 import type { BoardFlash } from "./live.js";
 import { watchDetail, watchLines, type WatchData } from "./watch.js";
 import { heldRules, matchWords, previewAnswer, ruleScope, rulesNear, type AnswerPreview, type HeldTicket } from "./answer.js";
-import { filterRules, ruleConsequence, ruleList, type RuleRow } from "./rules.js";
+import { filterRules, ruleConsequence, ruleList, SUGGESTIONS_SHOWN, type RuleRow } from "./rules.js";
+import { suggestionMatches, type Suggestion } from "../suggest.js";
 import { BOX_INSET, ELLIPSIS, FRAME_CHARS, STATE_TONE, box, dot, dropColumns, fit, joinColumns, painter, rule, spread, stateChip, visibleWidth, type Color, type Paint, type Tone } from "./theme.js";
 import {
   checkNotOnOwnLine,
@@ -1233,7 +1234,7 @@ function rulesHeading(state: PaneState, focused: boolean, paint: Paint, width: n
   if (book.error) return fit(`${title}  ${paint("yellow", "cannot be read")}`, width);
   const f = clean(filter);
   if (focused && f) {
-    const all = ruleList(book);
+    const all = ruleList(book, state.suggestions);
     const left = filterRules(all, f).length;
     return fit(`${title}  ${paint("cyan", `filter: ${f}`)}${paint("dim", ` · ${left} of ${all.length}`)}`, width);
   }
@@ -1241,15 +1242,18 @@ function rulesHeading(state: PaneState, focused: boolean, paint: Paint, width: n
   const parts = (["deny", "ask", "allow"] as const)
     .filter((v) => count(v))
     .map((v) => paint(v === "deny" ? "red" : v === "ask" ? "yellow" : "green", `${count(v)} ${v}`));
+  const suggested = Math.min(state.suggestions?.length ?? 0, SUGGESTIONS_SHOWN);
+  if (suggested) parts.push(paint("dim", `${suggested} suggested`));
   if (book.retired.length) parts.push(paint("dim", `${book.retired.length} retired`));
   return fit(`${title}${parts.length ? `  ${parts.join(paint("dim", " · "))}` : ""}`, width);
 }
 
-/** What one row of the list shows, active or retired. */
-type ListRow = { verdict?: Verdict; say: string; scope?: string; hits?: number; retired: boolean };
+/** What one row of the list shows, active, suggested or retired. */
+type ListRow = { verdict?: Verdict; say: string; scope?: string; hits?: number; retired: boolean; suggested?: true };
 
 const listRowOf = (row: RuleRow): ListRow => {
   if (row.kind === "active") return { verdict: row.rule.verdict, say: row.rule.say, scope: row.rule.scope, hits: row.rule.hits, retired: false };
+  if (row.kind === "suggested") return { verdict: "ask", say: row.suggestion.rule.say, scope: ruleScope(row.suggestion.rule), retired: false, suggested: true };
   const r = row.retired;
   return { verdict: r.rule?.verdict ?? r.verdict, say: r.rule?.say ?? r.say ?? r.id, scope: r.rule?.scope ?? r.scope, retired: true };
 };
@@ -1262,7 +1266,7 @@ const listRowOf = (row: RuleRow): ListRow => {
 function ruleRows(rows: ListRow[], all: ListRow[], selected: ListRow | undefined, width: number, paint: Paint): string[] {
   const where = (r: ListRow) => clean(r.scope ?? "every repo");
   const scopeWidth = Math.min(16, Math.max(...all.map((r) => visibleWidth(where(r)))));
-  const hitsWidth = Math.max(0, ...all.filter((r) => !r.retired).map((r) => hitsWord(r.hits ?? 0).length));
+  const hitsWidth = Math.max(0, ...all.filter((r) => !r.retired && !r.suggested).map((r) => hitsWord(r.hits ?? 0).length));
   // As wide as the longest sentence needs, and no wider: the columns after it stay close.
   const longest = Math.max(...all.map((r) => visibleWidth(clean(r.say)) + 2));
   const sayWidth = Math.min(longest, Math.max(8, width - 2 - 5 - 2 - 2 - scopeWidth - 2 - hitsWidth));
@@ -1273,6 +1277,8 @@ function ruleRows(rows: ListRow[], all: ListRow[], selected: ListRow | undefined
     const verdict = pad(r.verdict ?? "?", 5);
     const line = r.retired
       ? paint("dim", `${verdict}  ${pad(quoted, sayWidth)}  ${scope}`)
+      : r.suggested
+        ? `${paint("dim", verdict)}  ${pad(quoted, sayWidth)}  ${paint("dim", scope)}`
       : `${paint(VERDICT_STYLE[r.verdict!], verdict)}  ` +
         `${pad(quoted, sayWidth)}  ` +
         `${r.scope ? paint("repo", scope) : paint("dim", scope)}  ` +
@@ -1419,6 +1425,37 @@ export function renderRuleView(rule: PaneRule, opts: RuleViewOptions): string[] 
 }
 
 /**
+ * A suggested rule in full: its sentence, that it is an ask rule not saved yet,
+ * why it is suggested (what the repo has), what it matches, its example, and
+ * what `a` and `x` do.
+ */
+function suggestionView(s: Suggestion, opts: Omit<RuleViewOptions, "retired">): string[] {
+  const paint = painter(opts.color);
+  const level = clamp(opts.level ?? 0, 0, RULE_VIEW_LEVELS - 1);
+  const inner = Math.max(1, opts.width - 4);
+  const wrap = (text: string, indent: number, max = 4, style?: Style) =>
+    wrapWords(text, Math.max(1, inner - indent), max).map((l) => `${" ".repeat(indent)}${style ? paint(style, l) : l}`);
+  const label = (text: string) => paint("dim", text);
+  const r = s.rule;
+  const blocks: string[][] = [
+    [...wrap(`"${clean(r.say)}"`, 0, 6, "bold"), ...wrap(`${paint("ask", "SUGGESTED ASK")}  ${paint("dim", "not saved: it would park a landing that adds what it matches until you answer")}`, 0, 3)],
+    [label("WHY"), ...wrap(`${s.where ? clean(s.where) : "This repo"} has exactly one of this kind: ${paint("name", clean(s.found))}, in ${clean(s.foundIn)}.`, 2, 3)],
+    [label("MATCHES"), ...wrap(`${r.match.paths ? "adding any of" : "adding to a manifest any of"} ${clean(suggestionMatches(s, 8))}`, 2, 3)],
+    [label("EXAMPLE"), ...(r.example.file ? wrap(clean(r.example.file), 2, 2, "dim") : []), ...wrap(`+ ${clean(r.example.text.trim())}`, 2, 2, "green")],
+    [
+      label("TO TAKE IT"),
+      ...(opts.keys === false
+        ? wrap("Take it or dismiss it in the live pane's Your rules.", 2, 2)
+        : opts.blocked
+          ? wrap(`a and x are off here: ${clean(opts.blocked)}.`, 2, 3, "yellow")
+          : wrap("a saves it, after a y. x dismisses it for good in this repo.", 2, 2)),
+    ],
+  ];
+  const body = blocks.flatMap((b, i) => (i > 0 && level < 1 ? ["", ...b] : b));
+  return body.map((l, i) => fit(`  ${paint("dim", i === 0 ? "┌ " : i === body.length - 1 ? "└ " : "│ ")}${l}`.trimEnd(), opts.width));
+}
+
+/**
  * A retired entry that no longer parses as a rule (edited by hand): what it
  * said, as far as it goes, and that it cannot come back from the pane.
  */
@@ -1438,6 +1475,7 @@ function retiredEntryView(r: PaneRetiredRule, opts: RuleViewOptions): string[] {
 /** One row of "Your rules" in full: the rule view, for an active rule or a retired one. */
 export function renderRuleRowView(row: RuleRow, opts: Omit<RuleViewOptions, "retired">): string[] {
   if (row.kind === "active") return renderRuleView(row.rule, opts);
+  if (row.kind === "suggested") return suggestionView(row.suggestion, opts);
   const r = row.retired;
   if (!r.rule) return retiredEntryView(r, opts);
   return renderRuleView(r.rule, { ...opts, retired: { ...(r.retiredAt ? { retiredAt: r.retiredAt } : {}), clash: row.clash } });
@@ -1461,20 +1499,24 @@ function rulesSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
     return lines;
   }
   const active = book?.active ?? [];
-  const everyRow = ruleList(book);
+  const everyRow = ruleList(book, state.suggestions);
+  const suggested = everyRow.filter((r) => r.kind === "suggested").length;
   if (!everyRow.length) {
     lines.push(fit(`  ${paint("dim", "No rules yet. Each question you answer writes one.")}`, width));
     return lines;
   }
   if (!focused) {
     if (!active.length) {
-      lines.push(fit(`  ${paint("dim", `No active rules. ${plural(everyRow.length, "retired rule")}${opts.keys === false ? "" : " · tab here to see them"}`)}`, width));
+      const retired = everyRow.length - suggested;
+      const what = [suggested ? plural(suggested, "suggested rule") : "", retired ? plural(retired, "retired rule") : ""].filter(Boolean).join(", ");
+      lines.push(fit(`  ${paint("dim", `No active rules. ${what}${opts.keys === false ? "" : " · tab here to see them"}`)}`, width));
       return lines;
     }
     const all = active.map((r) => listRowOf({ kind: "active", id: r.id, rule: r }));
     lines.push(...ruleRows(all.slice(0, RULES_SUMMARY_ROWS), all, undefined, width, paint));
     const more = active.length - RULES_SUMMARY_ROWS;
     if (more > 0) lines.push(fit(`  ${paint("dim", `and ${more} more${opts.keys === false ? "" : " · tab here to see them all"}`)}`, width));
+    if (suggested) lines.push(fit(`  ${paint("dim", `${plural(suggested, "suggested rule")} from what this repo has${opts.keys === false ? "" : " · tab here"}`)}`, width));
     return lines;
   }
 
@@ -1490,9 +1532,17 @@ function rulesSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
   // The list's lines, each with the row it shows (-1: a heading or a note).
   const display: { line: string; row: number }[] = [];
   const firstRetired = shown.findIndex((r) => r.kind === "retired");
-  const activeCount = firstRetired < 0 ? shown.length : firstRetired;
+  const firstSuggested = shown.findIndex((r) => r.kind === "suggested");
+  const endActive = firstSuggested >= 0 ? firstSuggested : firstRetired;
+  const activeCount = endActive < 0 ? shown.length : endActive;
   if (!activeCount && !filter) display.push({ line: fit(`  ${paint("dim", "No active rules.")}`, width), row: -1 });
   ruleRows(list.slice(0, activeCount), allRows, list[selected], width, paint).forEach((line, i) => display.push({ line, row: i }));
+  if (firstSuggested >= 0) {
+    const end = firstRetired < 0 ? shown.length : firstRetired;
+    const how = opts.keys === false || opts.answerBlocked ? "" : " · a takes one, x dismisses it";
+    display.push({ line: fit(`  ${paint("dim", `Suggested  ${end - firstSuggested} · from what this repo already has${how}`)}`, width), row: -1 });
+    ruleRows(list.slice(firstSuggested, end), allRows, list[selected], width, paint).forEach((line, i) => display.push({ line, row: firstSuggested + i }));
+  }
   if (firstRetired >= 0) {
     const n = shown.length - firstRetired;
     display.push({ line: fit(`  ${paint("dim", `Retired  ${n} · not enforced`)}`, width), row: -1 });

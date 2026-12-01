@@ -1360,6 +1360,21 @@ function readInventory(root: string): RepoInventory | undefined {
   return { root, deps, depNames, local, kinds, secrets, words: new Map() };
 }
 
+/**
+ * The repo's tracked files at HEAD and each manifest's dependencies (not the
+ * repo's own packages, not lockfiles), read the way the proposal check reads
+ * them: one `git ls-tree`, one `git cat-file --batch`. Undefined outside a git
+ * repo or with no commit.
+ */
+export function manifestsAtHead(root: string): { files: string[]; manifests: { file: string; deps: string[] }[] } | undefined {
+  const listed = gitSync(root, ["ls-tree", "-r", "--name-only", "-z", "HEAD"]);
+  if (listed === undefined) return undefined;
+  const files = listed.split("\0").filter(Boolean);
+  const texts = showAll(root, files.filter((f) => isManifest(f) && !LOCKFILE.test(f)));
+  const manifests = [...texts].map(([file, text]) => ({ file, deps: [...new Set(parseManifest(file, text).deps.filter((d) => !d.local).map((d) => d.name))] }));
+  return { files, manifests };
+}
+
 /** The repo's inventory at HEAD, cached per root for INVENTORY_TTL_MS. Undefined outside a git repo. */
 function inventoryOf(root: string, now: number): RepoInventory | undefined {
   const hit = inventories.get(root);

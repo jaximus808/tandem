@@ -16,6 +16,7 @@
  *                   --env X --path G --line RE --example "<a line it must catch>"
  *   tandem-mcp rules                 list the rules, with hit count and last fired
  *   tandem-mcp rules drop <id>       retire one
+ *   tandem-mcp rules suggest         rules suggested from what the repo has (read only)
  *   tandem-mcp rules restore <id>    bring a retired one back
  *
  * The patterns are the flags, as typed; nothing guesses them. A rule is saved
@@ -916,6 +917,7 @@ export function ruleHelp(): string {
     `\n` +
     `  tandem-mcp rules              List the rules with hit count and last fired.\n` +
     `  tandem-mcp rules drop <id>    Retire a rule.\n` +
+    `  tandem-mcp rules suggest [-C dir]  Rules suggested from what the repo already has. Saves nothing.\n` +
     `  tandem-mcp rules restore <id> Bring a retired rule back.\n` +
     `\n` +
     `A rule is saved to ${decisionsPath()} only when its patterns catch the example,\n` +
@@ -995,6 +997,16 @@ export async function runRulesCli(args: string[], env: Env = process.env): Promi
     }
     if (sub === "help" || sub === "--help" || sub === "-h") {
       process.stdout.write(ruleHelp());
+      return 0;
+    }
+    if (sub === "suggest") {
+      // Reads only: needs no terminal and writes nothing. -C picks the repo.
+      const at = rest[0] === "-C" ? rest[1] : rest.length ? undefined : ".";
+      if (!at || rest.length > 2) throw new DecisionsUsageError(`suggest takes no arguments but -C <dir>`);
+      const root = await mainRoot(path.resolve(at));
+      if (!root) throw new Error(`${path.resolve(at)} is not in a git repo, so there is nothing to suggest from`);
+      const { suggestText } = await import("./suggest.js");
+      process.stdout.write(suggestText(root, env));
       return 0;
     }
     if (sub !== "drop" && sub !== "restore") throw new DecisionsUsageError(`unknown subcommand "${sub}"`);

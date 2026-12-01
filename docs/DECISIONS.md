@@ -80,6 +80,53 @@ included. Replaying the hackathon rule with `--env ANTHROPIC_API_KEY` added over
 this repo's 350 commits hit 6: one docs line naming that variable, and five of
 this branch's own test fixtures. `--repo` limits a rule to one repo.
 
+## Suggested rules
+
+Tandem has no opinion about how an app should be built. It can say what a repo
+already chose and offer to hold that line. For a few kinds of thing where a
+second one is almost always a mistake, a repo (or a package) that has exactly
+one gets an ask rule suggested, in the pane's Your rules and from `tandem-mcp
+rules suggest`:
+
+```text
+keep-one-datastore  ask  "This repo uses modernc.org/sqlite for storage. Ask before adding another datastore."
+    found modernc.org/sqlite in apps/api/go.mod; asks on pg, postgres, @neondatabase/serverless, ... and 26 more
+    example apps/api/go.mod: github.com/jackc/pgx/v5 v5.0.0
+```
+
+| Kind | Counted | Things (by package name, npm, Go, Python, Rust; or by file) |
+|---|---|---|
+| datastore | per repo | PostgreSQL, SQLite, MySQL, MongoDB, Redis, Supabase, Firebase |
+| HTTP client | per package | axios, got, ky, node-fetch, superagent, resty, requests, httpx, aiohttp, reqwest, ureq |
+| test runner | per package | Vitest, Jest, Mocha, AVA, Jasmine, pytest, nose2, Ginkgo |
+| UI framework | per package | React, Vue, Svelte, Solid, Preact, Angular |
+| styling | per package | Tailwind, styled-components, Emotion, Sass, vanilla-extract, UnoCSS |
+| auth | per repo | Auth.js, Clerk, Auth0, Lucia, Passport, Better Auth, django-allauth, goth |
+| deploy target | per repo | Vercel, Netlify, Fly.io, Render, Cloudflare, Railway, Heroku (by their config files) |
+
+The whole list is the `KINDS` table at the top of
+`apps/mcp-gateway/src/suggest.ts`; a kind is one row.
+
+- A suggestion is always an `ask` rule, never `deny`: it matches the other
+  things of that kind (their package names, or for a deploy target their
+  files), is scoped to this repo, and for a per-package kind to that package's
+  folder (`apps/web/**`). Its example is another thing of the kind added to the
+  same manifest, and it must be caught, as for any rule.
+- Per repo or per package: what a repo talks to and ships on (its datastore,
+  its sign-in, its deploy target) is one choice for the whole repo; what each
+  package is built and tested with (UI, styling, HTTP client, test runner) is
+  each package's, since a Go API and a TypeScript web app rightly differ. A
+  manifest at the repo's root counts as a package, and its suggestion (which
+  would cover the whole repo) is left out when another package has a different
+  thing of that kind.
+- No suggestion for a kind the repo (or the package) has two or more of: it
+  chose to. None for a kind an active rule already names, so a saved
+  suggestion is not suggested again. None from manifests under a dot-folder,
+  `vendor`, `third_party`, `fixtures` or `testdata`.
+- Nothing is saved without you. Taking one saves it through `saveRule` after
+  the terminal check; dismissing one records it in `suggestions.json` in the
+  data dir, for that repo, for good.
+
 ## Built-in asks and notes
 
 Three things ask even when no rule names them. "New" means absent at the
@@ -141,6 +188,7 @@ for every flag.
 | `tandem-mcp rule "<sentence>" --deny\|--ask\|--allow <patterns> --example "<line>"` | Writes a rule. Patterns: `--dep`, `--import`, `--host`, `--env`, `--path`, `--line`. Also `--example-file`, `--repo`, `--id`, `--limit`, `-C`, `--dry-run`. |
 | `tandem-mcp rules` | Lists the rules, with hit count and when each last fired, then (only when there are some) the retired ones under a `Retired` line, with the day each was retired. |
 | `tandem-mcp rules drop <id>` | Retires a rule. It moves to a `retired` list in the same file, whole, with the day it was retired. |
+| `tandem-mcp rules suggest [-C dir]` | Prints the rules suggested for the repo from what it already has (Suggested rules, below). Reads only: saves nothing and needs no terminal. |
 | `tandem-mcp rules restore <id>` | Brings a retired rule back. Its newest `retired` entry moves to the end of `rules`, without the day, and the gate reads it again from the next landing. Refuses when an active rule already has that id. |
 | `tandem-mcp decisions` | Lists open questions, one line each, with the repo, what it already has, and what the agent said. A question from `tandem-mcp check` opens with its repo and branch and what was checked where a ticket's names the ticket. |
 | `tandem-mcp decisions answer <id> allow` | Lets that one thing in, in that repo. |

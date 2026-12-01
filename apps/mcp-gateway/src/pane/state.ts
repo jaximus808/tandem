@@ -32,6 +32,7 @@ import { boardsForFolder, type FolderBoard } from "../folders.js";
 import type { Gateway } from "../gateway.js";
 import { MCP_SERVER_KEY, mcpConfigPath, parseMcpConfig, readExistingCode } from "../init.js";
 import { parseAfter } from "../order.js";
+import type { Suggestion } from "../suggest.js";
 import { builtVerdict, pairStatecharts, parseStatecharts } from "../statechart.js";
 import { checkFromBody, readFires, vcsProposalCheck, type DecisionQuestion, type RuleFire } from "../vcs.js";
 import { matchWords, ruleScope } from "./answer.js";
@@ -430,6 +431,8 @@ export type PaneState = {
   fires: RuleFire[];
   /** The owner's rules and the ones he retired. A rules file that cannot be read is `rules.error`, and in `problems`. */
   rules: PaneRules;
+  /** Rules suggested from what the repo the pane runs in already has (suggest.ts), set by the live screen. Absent: none, or not worked out. */
+  suggestions?: Suggestion[];
   /** Local files that could not be read (a malformed questions or rules file, a bad .mcp.json). */
   problems: string[];
   /** When this state was read (ISO). */

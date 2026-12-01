@@ -61,6 +61,8 @@ export type HomeOptions = {
   info: HomeInfo;
   /** Open decision questions: a line in the accent says they wait, and how to see them. */
   questions?: number;
+  /** Rules suggested from what this repo already has (suggest.ts): one dim line, and `r` to see them. */
+  suggested?: number;
   /** Lines over the bottom line: what the last key or the server said (already wrapped). */
   notice?: string[];
   /** Since home first showed (ms): how much of it is revealed. Absent: all of it. */
@@ -162,6 +164,7 @@ export function renderHome(o: HomeOptions): string[] {
   const asks = o.questions
     ? [text(paint("accent", `${o.questions === 1 ? "1 question waits" : `${o.questions} questions wait`} on you`) + paint("dim", "  ·  w shows them"))]
     : [];
+  if (o.suggested) asks.push(text(paint("dim", `${o.suggested === 1 ? "1 suggested rule" : `${o.suggested} suggested rules`} for this repo  ·  r`)));
   const tagline = width >= 30 ? wrapWords(HOME_TAGLINE, width - 2).slice(0, 2).map((l) => text(paint("dim", l))) : [];
   // What goes under the art, and the art that leaves room for it with a row above and below.
   const under = (withTagline: boolean): ArtLine[] => [text(""), ...(withTagline ? tagline : []), ...asks, text(""), ...menu];
