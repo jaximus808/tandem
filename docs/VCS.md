@@ -13,7 +13,8 @@ so this build works against the Tandem you already run. See
 
 | Call | With `TANDEM_VCS=1` |
 |---|---|
-| `queue_next` | The handoff tells the worker to use its worktree. The shared-checkout paragraph is dropped. |
+| `queue_next` | The handoff tells the worker to use its worktree. The shared-checkout paragraph is dropped. A ticket whose `After:` line names a ticket that is not done is left out (see "Order"). |
+| `queue_wait` | The same order applies. It does not answer `ready` with an empty list. |
 | `task_claim` | After a won claim, creates the worktree and returns `workspace: { path, branch, integrationBranch }`. |
 | `task_complete` | Commits anything left in the worktree, squashes the ticket into one commit on top of the integration branch, runs the check, moves the branch, then completes the ticket on the board. |
 
@@ -68,6 +69,45 @@ trusted here in the same way the worker already trusts the ticket text.
 The worktree starts without installed dependencies. A check that needs them has
 to install them, or the worker does as part of the ticket.
 
+## Order
+
+A ticket names what it waits on with one line, like `Check:`:
+
+```text
+After: TDM-41, TDM-42
+```
+
+`queue_next` and `queue_wait` then leave a ready ticket out of `tasks` until
+every ticket it names is `done`, so an orchestrator that dispatches one worker
+per row dispatches a wave at a time. The answer says what was left out:
+
+| Field | Holds |
+|---|---|
+| `held` | Tickets waiting on one that can still finish (proposed, approved, executing), each with `waitsOn: [{ ref, state, title }]`. |
+| `blocked` | Tickets waiting on one that failed, was rejected, names nothing on the board, or sits in a cycle (`cycle: true`), each with `blockedBy`. Waiting will not change these. |
+| `_order` | One sentence naming each, for the agent to relay. |
+
+`queue_wait` answers:
+
+| Situation | Answer |
+|---|---|
+| Something can start | `ready`, with `held` and `blocked` alongside. |
+| Everything approved is held on a ticket still in flight | It keeps waiting. The server answers at once while any ticket is approved, so the gateway re-reads the queue every 2 seconds (`TANDEM_ORDER_POLL_MS`) until one can start or the timeout runs out, then answers `timeout` with `held`. |
+| Everything approved is blocked | `blocked` at once, telling the agent to tell the human instead of waiting. |
+
+`task_propose` and `epic_propose` answer with `orderWarnings` when an `After:`
+ref names nothing on the board or the lines form a cycle.
+
+A ref may point into another epic. Positions (`After: 1, 2`, meaning tickets of
+the same propose call) are parsed but not kept, and the propose answer warns.
+The board stores the body as written, and the gateway cannot rewrite it to refs
+afterwards: under `auto` the tickets are born approved, and an agent's edit to
+an approved ticket's text sends it back to `proposed`. Propose the earlier
+tickets first and name them by ref.
+
+This is the gateway's view. A session on a gateway without `TANDEM_VCS=1`, or
+the web board, sees every approved ticket as ready.
+
 ## Settings
 
 | Variable | Default | Purpose |
@@ -78,6 +118,7 @@ to install them, or the worker does as part of the ticket.
 | `TANDEM_VCS_CHECK` | none | Check for tickets with no `Check:` line. |
 | `TANDEM_VCS_CHECK_TIMEOUT_MS` | `300000` | Check time limit. |
 | `TANDEM_VCS_KEEP` | off | `1` keeps the worktree and branch after landing. |
+| `TANDEM_ORDER_POLL_MS` | `2000` | How often `queue_wait` re-reads the queue while everything approved is held. |
 
 ## Try it
 

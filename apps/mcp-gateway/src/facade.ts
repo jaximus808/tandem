@@ -44,6 +44,7 @@
 
 import type { Gateway } from "./gateway.js";
 import { parseStatecharts } from "./statechart.js";
+import { orderGate, orderWarnings, parseAfter, type BlockedTask, type HeldTask, type OrderTask, type Predecessor } from "./order.js";
 import {
   VCS_COMPLETE_STEP,
   VCS_HANDOFF_STEP,
@@ -1956,6 +1957,142 @@ function bornApprovedNext(born: BornSplit): string {
   );
 }
 
+// ── Ticket order: `After:` lines (TANDEM_VCS only, order.ts) ────────────────
+//
+// A ready ticket whose After: line names a ticket that is not done is HELD:
+// left out of `tasks`, so an orchestrator that fans out one worker per row
+// dispatches a wave at a time. One that waits on a failed, rejected or missing
+// ticket, or sits in a cycle, is BLOCKED: waiting will not change it, so the
+// answer says so. With the flag off none of this runs.
+
+/** How often queue_wait re-reads the queue while everything approved is held. */
+const orderPollMs = () => {
+  const n = Number(process.env.TANDEM_ORDER_POLL_MS);
+  return Number.isFinite(n) && n > 0 ? n : 2000;
+};
+
+/** The ready queue as the server lists it, bodies included: what queue_next reads. */
+const APPROVED_AGENT_TASKS = "/api/canvas/actions?type=task&assignee=agent&state=approved";
+
+type BodyAction = RawTaskAction & { payload?: RawTaskAction["payload"] & { body?: unknown } };
+
+/** Every task on the board (any state, any assignee), for looking predecessors up. */
+async function boardTasks(gateway: Gateway): Promise<OrderTask[]> {
+  const res = (await gateway.get("/api/canvas/actions?type=task")) as { actions?: BodyAction[] };
+  return (res.actions ?? []).map(orderTaskOf);
+}
+
+const orderTaskOf = (a: BodyAction): OrderTask => ({
+  id: a.id,
+  ...(a.ticketId ? { ticketId: a.ticketId } : {}),
+  state: a.state,
+  ...(a.payload?.title ? { title: a.payload.title } : {}),
+  body: a.payload?.body,
+});
+
+type OrderedQueue = {
+  ready: RawTaskAction[];
+  held: Array<Record<string, unknown>>;
+  blocked: Array<Record<string, unknown>>;
+};
+
+const predRow = (p: Predecessor) => ({ ref: p.ref, state: p.state, ...(p.title ? { title: p.title } : {}) });
+
+/**
+ * Split approved tasks by their After: lines. Reads the board only when one of
+ * them has such a line, so a queue with no order costs nothing extra.
+ */
+async function orderQueue(gateway: Gateway, approved: RawTaskAction[], epicId?: string): Promise<OrderedQueue> {
+  if (!approved.some((a) => parseAfter((a as BodyAction).payload?.body)?.refs.length)) {
+    return { ready: approved, held: [], blocked: [] };
+  }
+  const gate = orderGate(
+    approved.map((a) => ({ ...orderTaskOf(a), raw: a })),
+    await boardTasks(gateway)
+  );
+  const inEpic = (t: { raw: RawTaskAction }) => !epicId || t.raw.payload?.epicId === epicId;
+  const head = (t: OrderTask) => ({ id: t.id, ...(t.ticketId ? { ticketId: t.ticketId } : {}), title: t.title ?? "" });
+  return {
+    ready: gate.ready.map((t) => t.raw),
+    held: gate.held
+      .filter((h: HeldTask<OrderTask & { raw: RawTaskAction }>) => inEpic(h.task))
+      .map((h) => ({ ...head(h.task), waitsOn: h.waitsOn.map(predRow) })),
+    blocked: gate.blocked
+      .filter((b: BlockedTask<OrderTask & { raw: RawTaskAction }>) => inEpic(b.task))
+      .map((b) => ({ ...head(b.task), blockedBy: b.blockedBy.map(predRow), ...(b.cycle ? { cycle: true } : {}) })),
+  };
+}
+
+const ORDER_LISTED = 8;
+
+/** "TDM-5 waits on TDM-3 (executing)", at most ORDER_LISTED, then a count. */
+function orderLines(rows: Array<Record<string, unknown>>, key: "waitsOn" | "blockedBy"): string {
+  const lines = rows.slice(0, ORDER_LISTED).map((r) => {
+    const preds = (r[key] as Array<{ ref: string; state: string }>).map((p) =>
+      p.state === "missing" ? `${p.ref} (names nothing)` : `${p.ref} (${p.state})`
+    );
+    return `${(r.ticketId as string | undefined) ?? `"${r.title}"`} waits on ${preds.join(", ")}${r.cycle ? " in a cycle" : ""}`;
+  });
+  return lines.join("; ") + (rows.length > ORDER_LISTED ? `; and ${rows.length - ORDER_LISTED} more` : "");
+}
+
+/** The held and blocked blocks of a queue answer, and the sentence that explains them. Empty when neither. */
+function orderAnswer(q: OrderedQueue): Record<string, unknown> {
+  if (!q.held.length && !q.blocked.length) return {};
+  const parts: string[] = [];
+  if (q.held.length) {
+    parts.push(
+      `${q.held.length} approved ticket(s) are held back by their After: line, because what they wait on is not done: ` +
+        `${orderLines(q.held, "waitsOn")}. They are NOT in \`tasks\`: do not claim or dispatch them; the queue ` +
+        "hands each one back once everything it waits on is done."
+    );
+  }
+  if (q.blocked.length) {
+    parts.push(
+      `${q.blocked.length} approved ticket(s) are BLOCKED: ${orderLines(q.blocked, "blockedBy")}. Waiting will not ` +
+        "change that. Tell the human which tickets are stuck and on what; fixing it is theirs (retry or reopen " +
+        "the predecessor, or edit the After: line)."
+    );
+  }
+  return {
+    ...(q.held.length ? { held: q.held } : {}),
+    ...(q.blocked.length ? { blocked: q.blocked } : {}),
+    _order: parts.join(" "),
+  };
+}
+
+/** Warnings for After: lines in freshly proposed tickets (TANDEM_VCS only). Empty when there are none. */
+async function proposalOrderAnswer(
+  gateway: Gateway,
+  proposed: Array<{ id?: unknown; ticketId?: unknown; title?: unknown; body?: unknown }>
+): Promise<Record<string, unknown>> {
+  if (!vcsEnabled() || !proposed.some((p) => parseAfter(p.body))) return {};
+  let board: OrderTask[] = [];
+  try {
+    board = await boardTasks(gateway);
+  } catch {
+    // The tickets are already written; a failed read only costs the warnings.
+    return {};
+  }
+  const warnings = orderWarnings(
+    proposed.map((p) => ({
+      ...(typeof p.id === "string" ? { id: p.id } : {}),
+      ...(typeof p.ticketId === "string" ? { ticketId: p.ticketId } : {}),
+      title: typeof p.title === "string" ? p.title : "",
+      body: p.body,
+    })),
+    board
+  );
+  return warnings.length
+    ? {
+        orderWarnings: warnings,
+        _orderWarnings:
+          "These After: lines will hold or block their tickets in the queue. Fix them with task_amend while " +
+          "the ticket is still proposed, or tell the human.",
+      }
+    : {};
+}
+
 // ── Statechart problems in proposed text (TANDEM_VCS only) ───────────────────
 //
 // Each proposed body is parsed (statechart.ts); a chart's structural problems
@@ -2179,12 +2316,22 @@ async function runFacadeTool(
       // the per-task dispatch handoff (TDM-62) — the reason an orchestrator
       // never has to improvise a subagent brief, or reach for its session handle.
       const limit = Number.isFinite(Number(args.limit)) ? Number(args.limit) : 10;
-      const listed = (await handleTool(gateway, "canvas_task_list", {
-        state: "approved",
-        assignee: "agent",
-        ...(args.epicId ? { epicId: args.epicId } : {}),
-      })) as { tasks?: unknown[]; hint?: string };
-      const tasks = listed.tasks ?? [];
+      // With TANDEM_VCS the same list is read with bodies, so After: lines can
+      // hold a ticket back (order.ts); the rows that remain get the same projection.
+      let order: OrderedQueue | undefined;
+      let tasks: unknown[];
+      if (vcsEnabled()) {
+        const res = (await gateway.get(APPROVED_AGENT_TASKS)) as { actions?: RawTaskAction[] };
+        order = await orderQueue(gateway, res.actions ?? [], typeof args.epicId === "string" ? args.epicId : undefined);
+        tasks = await projectTaskRows(gateway, order.ready, args.epicId);
+      } else {
+        const listed = (await handleTool(gateway, "canvas_task_list", {
+          state: "approved",
+          assignee: "agent",
+          ...(args.epicId ? { epicId: args.epicId } : {}),
+        })) as { tasks?: unknown[]; hint?: string };
+        tasks = listed.tasks ?? [];
+      }
 
       // Is this session's agentId a real agent here (TDM-201)? Asked once, for
       // the whole batch, and ONLY when there is something to compose handoffs
@@ -2201,9 +2348,16 @@ async function runFacadeTool(
       // telling a reviewer "wait for a human" would park work it was spawned to
       // release. Only asked when the queue came back empty — the branch this
       // sentence is in — so the ready path never pays for it.
+      const ordered = order ? orderAnswer(order) : {};
       const emptyQueueNext =
         shown.length > 0
           ? ""
+          : order?.held.length
+            ? "Nothing is ready to start: every approved ticket waits on another through its After: line " +
+              "(see `held`). Do not claim those. queue_wait returns the moment one of them can start."
+            : order?.blocked.length
+              ? "Nothing is ready to start, and the approved tickets here are BLOCKED on a ticket that " +
+                "failed, was rejected or names nothing (see `blocked`). Waiting will not change that: tell the human."
           : (await canvasAllowsPeerApproval(gateway))
             ? "Nothing approved. Tasks you propose land as 'proposed' and need approving on the " +
               "board before anyone can claim them. This canvas is on the 'peer' approval policy, " +
@@ -2222,6 +2376,7 @@ async function runFacadeTool(
         ...(tasks.length > limit ? { truncated: tasks.length - limit } : {}),
         ...(lostByYou.length > 0 ? { lostByYou, _lostByYou: lostByYouNote(lostByYou.length) } : {}),
         ...(parent.warning ? { _warning: parent.warning } : {}),
+        ...ordered,
         ...(shown.length > 0
           ? { _dispatch: dispatchNote(parent.parentAgentId) }
           : { _next: emptyQueueNext }),
@@ -2392,7 +2547,45 @@ async function runFacadeTool(
       // READY — project the actions with the SAME projection queue_next uses, then
       // attach the SAME handoffs, so the next step is dispatch with nothing to
       // compose.
-      const rows = await projectTaskRows(gateway, body.actions, epicId || undefined);
+      // With TANDEM_VCS, After: lines can hold every approved ticket back. The
+      // server answers 'ready' at once while any approved ticket exists, so a
+      // held-only queue would wake every caller immediately: the gateway waits
+      // out the rest of the timeout itself, re-reading the queue, and answers
+      // 'ready' when a held ticket can start. Blocked-only answers at once.
+      let order: OrderedQueue | undefined;
+      let readyActions = body.actions;
+      if (vcsEnabled()) {
+        const began = Date.now() - (waitedMs ?? 0);
+        const deadline = began + effectiveTimeout * 1000;
+        const startable = (q: OrderedQueue) => q.ready.filter((a) => !epicId || a.payload?.epicId === epicId);
+        order = await orderQueue(gateway, body.actions ?? [], epicId || undefined);
+        while (!startable(order).length && order.held.length && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, Math.max(0, Math.min(orderPollMs(), deadline - Date.now()))));
+          const res = (await gateway.get(APPROVED_AGENT_TASKS)) as { actions?: RawTaskAction[] };
+          order = await orderQueue(gateway, res.actions ?? [], epicId || undefined);
+        }
+        readyActions = order.ready;
+        if (!startable(order).length) {
+          const held = order.held.length > 0;
+          return {
+            status: held ? "timeout" : "blocked",
+            tasks: [],
+            count: 0,
+            waited: true,
+            waitedMs: Date.now() - began,
+            timeoutSeconds: effectiveTimeout,
+            ...orderAnswer(order),
+            _next: held
+              ? "Nothing could start yet: every approved ticket here waits on another through its After: " +
+                "line, and none of those finished in this wait (see `held`). This is NOT an error. Do not " +
+                "claim the held tickets. Call queue_wait again; it answers 'ready' when one can start."
+              : "Every approved ticket here is BLOCKED (see `blocked`): it waits on a ticket that failed, " +
+                "was rejected, names nothing, or sits in a cycle, so it will never become ready by waiting. " +
+                "Do not call queue_wait in a loop on this. Tell the human which tickets are stuck and on what.",
+          };
+        }
+      }
+      const rows = await projectTaskRows(gateway, readyActions, epicId || undefined);
       // Same one-per-call parent check queue_next does (TDM-201) — a waited-for
       // handoff must be the same object as a read-for one, ghost parent included.
       const parent: ParentCheck = rows.length > 0 ? await verifyParentAgentId(gateway) : {};
@@ -2410,6 +2603,7 @@ async function runFacadeTool(
         ...(rows.length > limit ? { truncated: rows.length - limit } : {}),
         ...(lostByYou.length > 0 ? { lostByYou, _lostByYou: lostByYouNote(lostByYou.length) } : {}),
         ...(parent.warning ? { _warning: parent.warning } : {}),
+        ...(order ? orderAnswer(order) : {}),
         ...(claimable.length > 0 ? { _dispatch: dispatchNote(parent.parentAgentId) } : {}),
         _next:
           claimable.length > 0
@@ -2810,6 +3004,10 @@ async function runFacadeTool(
           ...ask,
           ...decisionAnswer(check, batch.actions ?? [], ask.tellHuman),
           ...statechartAnswer((many as Args[]).map((t, i) => ({ who: chartWho(batch.actions?.[i], t.title), body: t.body }))),
+          ...(await proposalOrderAnswer(
+            gateway,
+            (many as Args[]).map((t, i) => ({ ...(batch.actions?.[i] as Record<string, unknown> | undefined), title: t.title, body: t.body }))
+          )),
         };
       }
       if (typeof args.title !== "string" || !args.title.trim()) {
@@ -2826,6 +3024,7 @@ async function runFacadeTool(
         ...ask,
         ...decisionAnswer(check, [task], ask.tellHuman),
         ...statechartAnswer([{ who: chartWho(task, args.title), body: args.body }]),
+        ...(await proposalOrderAnswer(gateway, [{ ...(task as Record<string, unknown>), title: args.title, body: args.body }])),
       };
     }
 
@@ -3343,6 +3542,7 @@ async function runFacadeTool(
         url,
         ...(tellHuman ? { tellHuman } : {}),
         ...decisionAnswer(check, tasks, tellHuman),
+        ...(await proposalOrderAnswer(gateway, many.map((t, i) => ({ ...tasks[i], title: t.title, body: t.body })))),
         _next: born?.ready.length
           ? bornApprovedNext(born)
           : // ASK FIRST, then wait: parking on queue_wait without ever telling the

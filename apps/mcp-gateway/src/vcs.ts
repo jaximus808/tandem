@@ -67,6 +67,9 @@ function run(
           child.kill("SIGKILL");
         }, opts.timeoutMs)
       : undefined;
+    // A child that exits before reading stdin (git outside a repo) makes the write
+    // below fail with EPIPE; the exit code already says what happened.
+    child.stdin.on("error", () => {});
     child.stdout.on("data", (d) => (stdout += d));
     child.stderr.on("data", (d) => (stderr += d));
     child.on("error", (err) => {
