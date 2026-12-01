@@ -131,6 +131,7 @@ import {
   withBoardStats,
   withViewRows,
   askSaveNote,
+  askSeed,
   withDocList,
   withDocTab,
   withPlanBlock,
@@ -167,9 +168,11 @@ import { HOME_REVEAL_STEPS, renderHome, type HomeBoard, type HomeInfo } from "./
 import { runPaneOpen, selfCommand, spawnExec } from "./open.js";
 import { startWatch, type WatchData, type Watcher } from "./watch.js";
 import { spawn } from "node:child_process";
-import { appChartHint, focusedEntry, loadAppChart, renderAppChart } from "./appview.js";
-import type { StoredAppChart } from "../appchart.js";
-import { describeNoteEdit, describeSavedNote, docsHint, editNote, keptSentence, loadDocList, loadDocTab, renderDocs, saveNoteFromPane, saveNoteQuestion, shellEditor, type NoteToEdit } from "./docs.js";
+import { everyBoardTicket, boardModel } from "./render.js";
+import { appChartHint, chartTickets, describeSeeded, focusedEntry, loadAppChart, regionsOfText, regionsText, renderAppChart, repoRegions, seedAppChart, seedQuestion } from "./appview.js";
+import { appView, type StoredAppChart } from "../appchart.js";
+import { openChartFile, writeChartHtml } from "../charthtml.js";
+import { describeNoteEdit, describeSavedNote, docsHint, editNote, keptSentence, loadDocList, loadDocTab, removeEditFile, renderDocs, saveNoteFromPane, saveNoteQuestion, shellEditor, type NoteToEdit } from "./docs.js";
 import { composePromptLine, composeQuestion, createTaskFromPane, describeCreated } from "./compose.js";
 import {
   CREATE_POLICIES,
@@ -415,6 +418,9 @@ export function paneHelp(): string {
     `diagram (j/k scroll it), enter opens a ticket in full, esc or c closes it.\n` +
     `A finished ticket that built differently from its plan says so; f flips it\n` +
     `between what it planned and what it built. M offers a legend ticket's moves.\n` +
+    `o writes the chart to one HTML file and opens it. On a board with no app\n` +
+    `chart yet, S lists the repo's top-level units in your editor as regions;\n` +
+    `after a y it adds one task per region asking an agent for its built charts.\n` +
     `It reads the App chart tab when opened and after a board read, nothing else.\n` +
     `s shows the board's settings: its approval policy, the gate record (with\n` +
     `the server's caveat) and how many webhooks it has. Read once when opened;\n` +
@@ -1021,6 +1027,16 @@ function batchLines(ui: PaneUi, width: number, height: number, bold: (s: string)
  * The suggest footer: the question, the rule in full (where, what it matches,
  * its example), then `y`. The question keeps 3 lines, the rest 2 each.
  */
+/** `seed` mode: the tasks `y` will add, one per region. */
+function seedLines(ui: PaneUi, width: number, height: number, bold: (s: string) => string): string[] {
+  const regions = ui.seeding?.regions ?? [];
+  const [ask, ...rest] = seedQuestion(regions);
+  const last = rest.pop() ?? "";
+  const room = Math.max(1, Math.floor(height / 2) - 4);
+  const listed = rest.length > room ? [...rest.slice(0, room - 1), `  … ${rest.length - room + 1} more`] : rest;
+  return [...wrap(ask, width).slice(0, 2), ...listed.map((l) => fit(l, width)), ...wrap(last, width).slice(0, 2).map(bold)];
+}
+
 function suggestLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
   const t = ui.suggesting;
   if (!t) return [fit("any other key cancels", width)];
@@ -1156,6 +1172,8 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     footer = ruleFormLines(ui, width, bold);
   } else if (ui.mode === "suggest") {
     footer = suggestLines(ui, width, bold);
+  } else if (ui.mode === "seed") {
+    footer = seedLines(ui, width, height, bold);
   } else if (ui.mode === "move") {
     // A refused move offers the moves again: its refusal stays above the list.
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), ...moveLines(ui, width, bold)];
@@ -2109,6 +2127,79 @@ function runLive(opts: LiveOptions): Promise<number> {
         }
         case "appChart": {
           readAppChartTab();
+          return;
+        }
+        case "seedRegions": {
+          // The regions in the owner's editor, pre-filled from the repo; then the tasks, asked before anything is sent.
+          const why = answerRefusals();
+          if (why.length) {
+            notice = `Not started: ${why.join(", and ")}. Add the tasks on the web page.`;
+            return;
+          }
+          if (ownerCall) {
+            notice = busyNotice(ownerCall);
+            return;
+          }
+          const body = regionsText(repoRegions(folderRootSync(opts.cwd)));
+          const note: NoteToEdit = { docId: "", docName: "app chart regions", noteId: "", index: 0, count: 1, body };
+          void editNote(note, { env: opts.env, run: shellEditor(spawn), suspend: suspendScreen, resume: resumeScreen }).then((out) => {
+            if (ended) return;
+            if (out.kind === "failed") notice = `Not started: ${out.why}.`;
+            else {
+              const text = out.kind === "changed" ? out.draft.after : out.note.body;
+              if (out.kind === "changed") removeEditFile(out.draft.file);
+              const regions = regionsOfText(text);
+              if (regions.length && ui.appChart) ui = askSeed(ui, regions);
+              else notice = "No region listed: nothing added.";
+            }
+            draw();
+          });
+          return;
+        }
+        case "seed": {
+          const code = state?.canvas?.code || state?.code;
+          if (switching) {
+            notice = "Not added: the pane is switching boards.";
+            return;
+          }
+          if (ownerCall || !code) {
+            notice = ownerCall ? busyNotice(ownerCall) : "Not added: no canvas is open here.";
+            return;
+          }
+          ownerCall = "create";
+          notice = "Adding…";
+          const regions = intent.regions;
+          void seedAppChart(regions, ownerOptions(code))
+            .then((outs) => {
+              notice = describeSeeded(regions, outs);
+            })
+            .catch(() => {
+              notice = "Not added: add the tasks on the web page.";
+            })
+            .finally(() => {
+              ownerCall = undefined;
+              draw();
+              feed.reloadBoard();
+            });
+          return;
+        }
+        case "chartHtml": {
+          const read = ui.appChart?.read;
+          if (!read?.ok || !state) return;
+          let file: string;
+          try {
+            const tickets = chartTickets(everyBoardTicket(boardModel(state)), ui.appChart?.at).tickets;
+            file = writeChartHtml(appView(read.chart, tickets), { board: state.canvas?.name || state.code || "", code: state.canvas?.code || state.code || "", writtenAt: new Date().toISOString().replace("T", " ").slice(0, 16) });
+          } catch (err) {
+            notice = `Not written: ${err instanceof Error ? err.message : String(err)}.`;
+            return;
+          }
+          notice = `Wrote ${file}. Opening it…`;
+          void openChartFile(file).then((why) => {
+            if (ended) return;
+            notice = why ? `Wrote ${file}, but ${why}.` : `Wrote ${file} and opened it.`;
+            draw();
+          });
           return;
         }
         case "createBoard": {

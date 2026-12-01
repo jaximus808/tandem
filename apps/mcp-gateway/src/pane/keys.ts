@@ -125,7 +125,7 @@ import { answerSentence, verdictOfWords } from "./answer.js";
 import type { ApproveTarget, BatchTicket } from "./approve.js";
 import { TASK_BODY_MAX, TASK_TITLE_MAX, type TaskAssignee, type TaskDraft } from "./compose.js";
 import { docRows, type DocList, type DocTab, type DocsView, type NoteDraft } from "./docs.js";
-import { appModelOf, selectedEntry, selectedMachine, type AppChartFocus, type AppChartRead, type AppChartView } from "./appview.js";
+import { appModelOf, selectedEntry, selectedMachine, type AppChartFocus, type AppChartRead, type AppChartView, type SeedRegion } from "./appview.js";
 import { fleetPicks, type FleetPick } from "./fleet.js";
 import type { WatchAgent } from "./watch.js";
 import { MOVE_NOTE_MAX, movesFor, type MoveOption, type MoveTarget } from "./move.js";
@@ -179,7 +179,7 @@ import type { PaneBoardList, PaneState, PaneTicketRow } from "./state.js";
  * whether to reject it with the reason just typed (`reject`), or asking
  * whether to retire or bring back the selected rule (`rule`).
  */
-export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "reject" | "rule" | "move" | "batch" | "compose" | "edit" | "policy" | "board" | "ruleForm" | "suggest";
+export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "reject" | "rule" | "move" | "batch" | "compose" | "edit" | "policy" | "board" | "ruleForm" | "suggest" | "seed";
 
 /**
  * What a submitted prompt becomes. A new use of the prompt is a new kind here and a case in `submitPrompt`.
@@ -369,6 +369,8 @@ export type PaneUi = {
   settings?: SettingsView;
   /** The app chart, open over the whole screen (`c`); absent: closed. */
   appChart?: AppChartView;
+  /** What `seed` mode asks to add: one task per region, to chart what is already built (`S` on an empty app chart). */
+  seeding?: { regions: SeedRegion[] };
   /** What `policy` mode lists (no `to` yet: the four policies) or asks about (`to`: a `y` sends it). */
   policyChange?: { from: ApprovalPolicy; to?: ApprovalPolicy };
   /** What `board` mode asks a `y` for, in the board list. */
@@ -436,6 +438,12 @@ export type PaneIntent =
   | { type: "docs" }
   /** Read the app chart tab: it was just opened (`c`). */
   | { type: "appChart" }
+  /** Ask for the regions to chart, in the owner's editor, pre-filled from the repo (`S` on an empty app chart). */
+  | { type: "seedRegions" }
+  /** Add one task per region, each asking for its built charts (the owner pressed y). */
+  | { type: "seed"; regions: SeedRegion[] }
+  /** Write the app chart to one HTML file and open it (`o` on the app chart). */
+  | { type: "chartHtml" }
   /** Read this document tab's notes: it was just opened from the list. */
   | { type: "doc"; id: string }
   /** Open the selected note of the open tab in the owner's editor (`e`). */
@@ -1977,6 +1985,29 @@ export function appChartTicket(ui: PaneUi): { id: string; ref: string; verdict?:
   return e?.id ? { id: e.id, ref: e.ref, ...(e.verdict ? { verdict: e.verdict } : {}) } : undefined;
 }
 
+/** `S` on an app chart with no tab yet: ask the screen for the regions, then the tasks to add. Elsewhere nothing. */
+const seedKey: Binding = (ui) => {
+  const v = ui.appChart;
+  if (!v?.read?.ok || v.read.chart.exists || ui.answerBlocked) return { ui };
+  return { ui, intent: { type: "seedRegions" } };
+};
+
+/** The ui asking whether to add one task per region (`seed` mode). No region: nothing to ask. */
+export function askSeed(ui: PaneUi, regions: SeedRegion[]): PaneUi {
+  return regions.length ? { ...ui, mode: "seed", seeding: { regions } } : ui;
+}
+
+const endSeed = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", seeding: undefined });
+
+/** `y` in `seed` mode: add them. */
+const confirmSeed: Binding = (ui) => (ui.seeding ? { ui: endSeed(ui), intent: { type: "seed", regions: ui.seeding.regions } } : { ui: endSeed(ui) });
+
+/** Any other key in `seed` mode: nothing is added. */
+const cancelSeed: Binding = (ui) => ({ ui: endSeed(ui) });
+
+/** `o` on the app chart once it is read: write it to one HTML file and open it. */
+const chartHtmlKey: Binding = (ui) => (ui.appChart?.read?.ok ? { ui, intent: { type: "chartHtml" } } : { ui });
+
 /** `f` on a legend ticket that built differently: draw what it planned, or (again) what it built. */
 const flipAppTicket: Binding = (ui) => (appChartTicket(ui)?.verdict === "differs" && !ui.appChart?.open ? { ui: withAppView(ui, { flip: !ui.appChart?.flip }) } : { ui });
 
@@ -2010,6 +2041,8 @@ export const APP_CHART_KEYS: Record<string, Binding> = {
   enter: appChartEnter,
   f: flipAppTicket,
   M: askMove,
+  S: seedKey,
+  o: chartHtmlKey,
   escape: closeAppChart,
   c: closeAppChart,
   q: quit,
@@ -2082,6 +2115,7 @@ export function switchedUi(ui: PaneUi): PaneUi {
     ui.mode === "edit" ||
     ui.mode === "policy" ||
     ui.mode === "board" ||
+    ui.mode === "seed" ||
     (ui.mode === "prompt" && (p === "reason" || p === "note" || p === "batchReason" || p === "title" || p === "body" || p === "policyName" || p === "boardName" || p === "boardRename" || p === "deleteCode" || (p === "filter" && (ui.section === "board" || !!ui.boards || !!ui.docs))));
   // The rows of Waiting on you below the card, the Board and Working are the old board's: back to the top there.
   const local = ui.section === "rules" || ui.section === "recent";
@@ -2092,6 +2126,7 @@ export function switchedUi(ui: PaneUi): PaneUi {
     docs: undefined,
     settings: undefined,
     appChart: undefined,
+    seeding: undefined,
     approving: undefined,
     rejecting: undefined,
     moving: undefined,
@@ -2518,6 +2553,9 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     y: confirmMove,
     ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [String(n), pickMove(n)])),
   },
+  seed: {
+    y: confirmSeed,
+  },
 };
 
 /** For the keys a mode's table does not name. A mode without one ignores them. */
@@ -2534,6 +2572,7 @@ const FALLBACK: Partial<Record<PaneMode, Binding>> = {
   board: cancelBoardChange,
   ruleForm: cancelRuleForm,
   suggest: cancelSuggest,
+  seed: cancelSeed,
 };
 
 /** "A" for a shifted letter key: looked up before the lowercase name, so `A` and `a` can differ. */

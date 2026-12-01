@@ -747,3 +747,59 @@ above:
 ticket that built something else can be sent back with a reason from the chart.
 The verdict is the agent's own account against its own plan; nothing reads the
 code.
+
+### Starting the app chart of an app that exists
+
+A chart made only from new tickets starts empty. `S` in the pane's app chart,
+on a board with no `App chart` tab, adds one task per region of the repo
+(PANE.md "Starting the app chart of an app that exists"). Each task asks an
+agent to chart what is already built there, and its result does the rest: the
+completion path stores the result's built charts as that region of the app
+chart (`appChartOnComplete`), with the task as the provenance.
+
+The brief is one constant, `APP_CHART_SEED_BRIEF` in
+`apps/mcp-gateway/src/pane/appview.ts`, with `{region}` and `{path}` filled in
+per task. Its example is quoted behind `> `, so the task carries no chart of
+its own (a quoted line is not read as a chart), and a test parses that example
+with `parseStatecharts`, so the brief cannot drift from the parser. A region's
+name has no slash, since a machine's address splits at the first one: a folder
+`apps/api` is the region `api`. The brief as it stands:
+
+````text
+Chart what is already built in the region "{region}" ({path}), so the board's app chart starts from the app as it is. Add no code and change no file.
+
+Read the code for this region. Find each flow a user or another system drives: signing in, a checkout, an upload, a job that retries. Write one state machine per flow, of what the code does now.
+
+Put the charts in your task_complete result, not in this ticket. They are BUILT charts: the result is what stores them in the app chart, as the region "{region}", with this ticket named as where they came from. Name each one "{region} / <flow>".
+
+The format (docs/STATECHART.md), one line each:
+- `Statechart: {region} / <flow>` starts a chart. Its lines go under it, indented two spaces, or the whole chart goes in a ``` fence.
+- `start: <state>` names the state it starts in.
+- `<from> -> <to> : <event>` is a transition.
+- `<from> -> <to> : <event> [<guard>]` is a transition taken only when the guard holds; it tells apart two transitions for one event.
+- `<state> [final]` on its own line marks a state with no way out.
+- `# <text>` is a comment, skipped.
+
+Rules:
+- Name a state by what is true in it (signed out, waiting for payment), an event by what happens (submit, payment declined).
+- One machine per flow. A machine holds at most 40 states and 100 transitions; over 12 states or 30 transitions it is hard to read, so split it.
+- One chart is applied only if it has at most 60 lines (transitions, removes and renames together); a longer one is skipped whole.
+- Names hold no "->", ":" or square brackets.
+- Every state is reached from the start state; a state with no way out is marked [final].
+- What you could not determine from the code, write as a comment ("# not determined: what happens when the link expires") instead of guessing a transition.
+
+An example, for a region "web":
+
+> Statechart: web / sign in
+>   start: signed out
+>   signed out -> checking : submit [email and password filled]
+>   checking -> signed in : accepted
+>   checking -> signed out : rejected
+>   signed in -> signed out : sign out
+>   # not determined: whether a locked account has a state of its own
+
+Write yours like that, without the "> " at the start of each line.
+
+Done when the result states one built chart per flow this region drives, each named "{region} / <flow>", and none of them has a problem.
+Check: `tandem-mcp chart --check`
+````

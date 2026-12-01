@@ -49,9 +49,18 @@ const ON_THE_WEB = "add it on the web page";
 /** Typed text as the pane sends it: control characters become a space, then trimmed. */
 export const draftText = (s: string): string => s.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").trim();
 
+/** A body the pane wrote itself (a brief of many lines): control characters but the newline become a space, then trimmed. */
+export const draftLines = (s: string): string => s.replace(/\r\n?/g, "\n").replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]+/g, " ").trim();
+
+/**
+ * Limits for a body the pane wrote itself rather than one typed on one line:
+ * a longer one, its lines kept (appview.ts `seedDraft`).
+ */
+export type BodyLimits = { bodyMax?: number; keepLines?: boolean };
+
 /** The request body, exactly as the web's composer sends it. */
-export function newTaskBody(draft: TaskDraft, assignee: TaskAssignee): { type: "task"; state: "approved"; proposedBy: "human"; payload: Record<string, string> } {
-  const body = draftText(draft.body);
+export function newTaskBody(draft: TaskDraft, assignee: TaskAssignee, limits: BodyLimits = {}): { type: "task"; state: "approved"; proposedBy: "human"; payload: Record<string, string> } {
+  const body = limits.keepLines ? draftLines(draft.body) : draftText(draft.body);
   return {
     type: "task",
     state: "approved",
@@ -61,13 +70,14 @@ export function newTaskBody(draft: TaskDraft, assignee: TaskAssignee): { type: "
 }
 
 /** Add the task. Never throws: every way it is not created comes back as `refused`, and a step that refuses makes no later request. */
-export async function createTaskFromPane(draft: TaskDraft, assignee: TaskAssignee, opts: ApproveOptions): Promise<ComposeOutcome> {
+export async function createTaskFromPane(draft: TaskDraft, assignee: TaskAssignee, opts: ApproveOptions, limits: BodyLimits = {}): Promise<ComposeOutcome> {
   const refuse = (refused: string): ComposeOutcome => ({ draft, assignee, created: false, refused });
   const title = draftText(draft.title);
+  const bodyMax = limits.bodyMax ?? TASK_BODY_MAX;
   if (!title) return refuse("a title is required");
   if (title.length > TASK_TITLE_MAX) return refuse(`the title is over ${TASK_TITLE_MAX} characters`);
-  if (draftText(draft.body).length > TASK_BODY_MAX) return refuse(`the body is over ${TASK_BODY_MAX} characters`);
-  const call = await ownerPost("/api/canvas/actions", newTaskBody(draft, assignee), { ...opts, onTheWeb: ON_THE_WEB });
+  if ((limits.keepLines ? draftLines(draft.body) : draftText(draft.body)).length > bodyMax) return refuse(`the body is over ${bodyMax} characters`);
+  const call = await ownerPost("/api/canvas/actions", newTaskBody(draft, assignee, limits), { ...opts, onTheWeb: ON_THE_WEB });
   if (!call.ok) return refuse(call.refused);
   if (!call.res.ok) return refuse(`the server said: ${await serverReason(call.res)}`);
   let action: { state?: unknown; ticketId?: unknown } = {};

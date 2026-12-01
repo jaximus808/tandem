@@ -1095,15 +1095,44 @@ Keys while it is open (no other key acts):
 | Enter | On the machines: to the tickets. On a ticket: open it in full (j/k scroll, Esc comes back to the same ticket). |
 | `f` | On a ticket that built differently: draw what it planned, or again what it built. |
 | `M` (capital) | On a ticket in the legend, or open from it: its moves, as on the Board (Moving a ticket, below), so a ticket that built something else can be sent back with a reason without leaving the chart. |
+| `o` | Write the whole app chart to one HTML file (`tandem-mcp chart --html`'s page) in the system temp dir and open it. The footer names the file. |
+| `S` (capital) | On a board with no `App chart` tab: start one from the code that exists (below). |
 | Esc, `c` | Close the chart: everything under it is as it was. |
 | `q` | Quit. |
 
-A board with no `App chart` tab says `No app chart yet. A ticket finished with
-a built chart starts one.`, and still draws any machine an open ticket plans.
+A board with no `App chart` tab says `No app chart yet. S files tasks that
+chart what is already built.`, and still draws any machine an open ticket
+plans.
 What the tab's own notes get wrong is counted under the heading in yellow, with
 the first two lines; `tandem-mcp chart --check` lists them all. A read that
 fails says why and Esc still closes the view; a later read that fails keeps the
 last good one on screen.
+
+### Starting the app chart of an app that exists
+
+A chart made only from new tickets starts empty. `S` on a board with no `App
+chart` tab asks an agent to chart what is already built, one task per region:
+
+1. Your editor ($VISUAL, $EDITOR, else vi) opens a list of regions, one per
+   line, `name: folder`. In a repo it is filled in from the top-level units:
+   each folder under `apps/` and `packages/` (a name two of them share gets
+   its parent in front, `packages-shared`), else the top-level folders that are
+   not docs, tests, build output or dependencies. Outside a repo it is empty.
+   Lines starting with `#` are left out. Save and quit to go on; an empty list
+   adds nothing.
+2. The footer lists the tasks, `Chart what is built: <region>  (<folder>)`, and
+   asks. `y` adds them; any other key adds nothing.
+3. Each is added through the add-a-task path (Adding a task, below) as a task
+   for agents, born approved: one request per region, one after the other,
+   stopping at the first refusal. The footer names the refs.
+
+Every task's body is the same brief (`APP_CHART_SEED_BRIEF` in appview.ts,
+quoted in STATECHART.md), with the region and folder filled in: read the code,
+write one machine per flow as built charts in the result, named
+`<region> / <flow>`, in the chart format, within the limits, marking what could
+not be determined. Its check is `tandem-mcp chart --check`. When such a task is
+completed, the completion stores its charts as that region of the app chart,
+with the task as where they came from.
 
 ## Settings
 

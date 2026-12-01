@@ -166,7 +166,7 @@ test("c opens the view and asks for the read; tab to the legend, enter opens the
 
 test("a board with no app chart says so in one line; a failed read says why and the view stays usable", () => {
   const none = renderAppChart(boardState([TASKS[4]]), { read: { ok: true, chart: { regions: [], problems: [], exists: false } }, focus: "machines", scroll: 0 }, { width: 80, height: 23 });
-  assert.deepEqual(none.slice(2), ["▸ App chart", "  No app chart yet. A ticket finished with a built chart starts one."]);
+  assert.deepEqual(none.slice(2), ["▸ App chart", "  No app chart yet. S files tasks that chart what is already built."]);
   const failed = renderAppChart(boardState(), { read: { ok: false, why: "HTTP 500" }, focus: "machines", scroll: 0 }, { width: 80, height: 23 }).join("\n");
   assert.match(failed, /Could not read the app chart: HTTP 500\. Esc closes this view\./);
 });
@@ -221,4 +221,142 @@ test("a finished ticket that built what it did not plan says built differently, 
   assert.equal(moving.mode, "move");
   assert.deepEqual([moving.moving?.target.id, moving.moving?.target.ref], ["t-6", "TDM-6"]);
   assert.equal(press(ui, { name: "m", sequence: "M", shift: true }).ui.mode, "browse", "with the machines focused there is no ticket to move");
+});
+
+// ── starting an app chart for an app that already exists ──
+
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { appChartOnComplete, type StoredNote } from "../src/appchart.js";
+import { APP_CHART_SEED_BRIEF, regionsOfText, regionsText, repoRegions, seedAppChart, seedDraft } from "../src/pane/appview.js";
+import { askSeed } from "../src/pane/keys.js";
+import { machineAddress, parseStatecharts } from "../src/statechart.js";
+
+const NO_TAB = { regions: [], problems: [], exists: false };
+
+test("the brief's example parses as a built chart, and the brief itself carries none", () => {
+  const example = APP_CHART_SEED_BRIEF.split("\n").filter((l) => l.startsWith("> ")).map((l) => l.slice(2)).join("\n");
+  const charts = parseStatecharts(example);
+  assert.equal(charts.length, 1);
+  assert.deepEqual([charts[0].name, charts[0].problems, charts[0].transitions.length, machineAddress(charts[0].name).region], ["web / sign in", [], 4, "web"]);
+  assert.equal(parseStatecharts(seedDraft({ name: "api", path: "apps/api" }).body).length, 0, "the ticket plans no chart of its own");
+  assert.ok(APP_CHART_SEED_BRIEF.split("\n").length <= 60);
+  assert.match(APP_CHART_SEED_BRIEF, /^Check: `tandem-mcp chart --check`$/m);
+});
+
+test("S on an empty app chart proposes the repo's top-level units; editing the list changes the tasks shown; y adds them, any other key adds nothing", () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "seed-repo-"));
+  for (const d of [".git", "apps/api", "apps/web", "packages/shared", "packages/api", "docs"]) fs.mkdirSync(path.join(repo, d), { recursive: true });
+  assert.deepEqual(repoRegions(repo), [
+    { name: "apps-api", path: "apps/api" },
+    { name: "web", path: "apps/web" },
+    { name: "packages-api", path: "packages/api" },
+    { name: "shared", path: "packages/shared" },
+  ]);
+  const plain = fs.mkdtempSync(path.join(os.tmpdir(), "seed-src-"));
+  for (const d of [".git", "server", "client", "docs", "node_modules", "test"]) fs.mkdirSync(path.join(plain, d), { recursive: true });
+  assert.deepEqual(repoRegions(plain).map((r) => r.name), ["client", "server"], "else the top-level source folders");
+
+  const state = boardState([TASKS[4]]);
+  const empty = withAppChart(press(withState(initialUi(), state), "c").ui, { ok: true, chart: NO_TAB }, at);
+  const S: PaneKey = { name: "s", sequence: "S", shift: true };
+  assert.deepEqual(press(empty, S).intent, { type: "seedRegions" });
+  assert.deepEqual(press(empty, "o").intent, { type: "chartHtml" }, "o writes the HTML page and opens it");
+  assert.equal(press(withAppChart(press(withState(initialUi(), state), "c").ui, { ok: true, chart: STORED }, at), S).intent, undefined, "not on a chart that exists");
+
+  const footer = (ui: PaneUi) => renderFrame(state, ui, { width: 100, height: 30, color: false }).join("\n");
+  const text = regionsText(repoRegions(repo));
+  const asked = askSeed(empty, regionsOfText(text));
+  assert.equal(asked.mode, "seed");
+  assert.match(footer(asked), /Add 4 tasks for agents, one per region/);
+  assert.match(footer(asked), /Chart what is built: web {2}\(apps\/web\)/);
+  const edited = askSeed(empty, regionsOfText(text.replace("web: apps/web\n", "").replace("shared: packages/shared", "billing: apps/api/billing")));
+  assert.match(footer(edited), /Add 3 tasks/);
+  assert.doesNotMatch(footer(edited), /Chart what is built: web/);
+  assert.match(footer(edited), /Chart what is built: billing {2}\(apps\/api\/billing\)/);
+
+  assert.deepEqual(press(edited, "y").intent, { type: "seed", regions: regionsOfText(text.replace("web: apps/web\n", "").replace("shared: packages/shared", "billing: apps/api/billing")) });
+  for (const k of ["n", "escape", "return", "x"]) {
+    const r = press(edited, k);
+    assert.deepEqual([r.intent, r.ui.mode, r.ui.seeding], [undefined, "browse", undefined], k);
+  }
+});
+
+test("y sends one add-a-task request per region, with the brief and the check, as the owner", async () => {
+  const posts: { body: string; cookie?: string }[] = [];
+  let n = 80;
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      const json = (status: number, v: unknown, headers: Record<string, string> = {}) => {
+        res.writeHead(status, { "content-type": "application/json", ...headers });
+        res.end(JSON.stringify(v));
+      };
+      if (req.method === "GET" && req.url === "/api/config") return json(200, { auth: "none", local: true });
+      if (req.method === "GET" && req.url === "/c/SEEDCODE") {
+        res.writeHead(200, { "content-type": "text/html", "set-cookie": "tandem_session=s1; Path=/" });
+        return res.end("<!doctype html>");
+      }
+      if (req.method === "POST" && req.url === "/api/canvas/actions") {
+        posts.push({ body, cookie: req.headers.cookie });
+        return json(201, { state: "approved", ticketId: `TDM-${++n}` });
+      }
+      json(404, { error: "not found" });
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  assert.notEqual(port, 7891);
+  try {
+    const regions = [{ name: "api", path: "apps/api" }, { name: "web", path: "apps/web" }];
+    const outs = await seedAppChart(regions, { check: () => [], apiUrl: `http://127.0.0.1:${port}`, code: "SEEDCODE", canvasToken: async () => "jwt" });
+    assert.deepEqual(outs.map((o) => [o.created, o.ref]), [[true, "TDM-81"], [true, "TDM-82"]]);
+    assert.equal(posts.length, 2);
+    const payload = JSON.parse(posts[0].body).payload;
+    assert.equal(payload.title, "Chart what is built: api");
+    assert.equal(payload.assignee, "agent");
+    assert.equal(payload.body, seedDraft(regions[0]).body, "the brief, its lines kept");
+    assert.match(payload.body, /^Check: `tandem-mcp chart --check`$/m);
+    assert.equal(posts[0].cookie, "tandem_session=s1");
+    // The terminal check refuses: nothing is sent.
+    posts.length = 0;
+    const refused = await seedAppChart(regions, { check: () => ["no terminal"], apiUrl: `http://127.0.0.1:${port}`, code: "SEEDCODE", canvasToken: async () => "jwt" });
+    assert.deepEqual([refused.length, refused[0].created, posts.length], [1, false, 0]);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("a seeding ticket's completion with two machines in its result creates that region's note with both", async () => {
+  const created: string[] = [];
+  const io = {
+    read: async (): Promise<StoredNote[] | undefined> => undefined,
+    update: async () => assert.fail("no note to update"),
+    create: async (body: string) => {
+      created.push(body);
+      return { noteId: "n-new" };
+    },
+  };
+  const result = [
+    "Charted apps/api.",
+    "",
+    "Statechart: api / session",
+    "  start: signed out",
+    "  signed out -> signed in : sign in [password ok]",
+    "  signed in -> signed out : sign out",
+    "",
+    "Statechart: api / upload",
+    "  start: picked",
+    "  picked -> uploading : start",
+    "  uploading -> stored [final] : bytes received",
+    "  # not determined: what a failed upload does",
+  ].join("\n");
+  const out = await appChartOnComplete(io, { ref: "TDM-81", body: seedDraft({ name: "api", path: "apps/api" }).body, result });
+  assert.equal(out.appChart?.updated, true);
+  assert.equal(created.length, 1, "one note for the region");
+  assert.match(created[0], /^## api\n/);
+  assert.match(created[0], /### session\n\nLast changed by TDM-81\./);
+  assert.match(created[0], /### upload\n\nLast changed by TDM-81\./);
+  assert.match(created[0], /Statechart: api \/ upload\nstart: picked\npicked -> uploading : start {2}# TDM-81 added/);
 });

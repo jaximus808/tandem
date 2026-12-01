@@ -24,6 +24,9 @@
  *
  * Pure but for `loadAppChart`: the read in, lines out.
  */
+import fs from "node:fs";
+import path from "node:path";
+
 import {
   appChartProblemLines,
   appView,
@@ -39,6 +42,8 @@ import {
 } from "../appchart.js";
 import { builtVerdict, pairStatecharts, type AppTransition, type ChartCollision, type Statechart, type StatechartDiff, type StatechartTransition } from "../statechart.js";
 import { drawStatechart, type ChartDrawing, type ChartMark, type ChartStyle } from "./chartdraw.js";
+import type { ApproveOptions } from "./approve.js";
+import { createTaskFromPane, type ComposeOutcome } from "./compose.js";
 import { docLine, wrapText } from "./docs.js";
 import { boardModel, everyBoardTicket, heading, plural, renderTicketView, screenHead, ticketRefOf, type BoardModel } from "./render.js";
 import type { PaneState, PaneTicket, PaneTicketError, PaneTicketRow } from "./state.js";
@@ -459,8 +464,10 @@ export function appChartHint(view: AppChartView, width = Infinity, entry?: Legen
     ? ["j/k scroll", "M move", "esc chart", "q quit"]
     : !view.read?.ok
       ? ["esc close", "q quit"]
+      : !view.read.chart.exists
+        ? ["S start it", "esc close", "q quit"]
       : view.focus === "machines"
-        ? ["j/k machine", "tab tickets", "esc close", "q quit"]
+        ? ["j/k machine", "tab tickets", "o html", "esc close", "q quit"]
         : view.focus === "legend"
           ? ["j/k ticket", ...flip, "enter open", "M move", "h/l machine", "tab diagram", "esc close", "q quit"]
           : ["j/k scroll", "h/l machine", "tab machines", "esc close", "q quit"];
@@ -469,7 +476,7 @@ export function appChartHint(view: AppChartView, width = Infinity, entry?: Legen
 }
 
 /** What the view says on a board with no App chart tab. */
-export const NO_CHART_LINE = "No app chart yet. A ticket finished with a built chart starts one.";
+export const NO_CHART_LINE = "No app chart yet. S files tasks that chart what is already built.";
 
 /** The one line saying how each style reads, colour or not. */
 export const STYLE_LINE = "solid built · ┄ dashed planned · × removed · (n) ticket";
@@ -800,4 +807,156 @@ export function planChartLines(stored: StoredAppChart | undefined, tickets: Plan
   if (!out.length) return undefined;
   out.push(fit(paint("dim", STYLE_LINE.replace(" · (n) ticket", " · (n) the plan's ticket")), width));
   return { lines: out, machines };
+}
+
+// ── starting an app chart for an app that already exists (`S`) ──────────────
+
+/**
+ * The brief each seeding ticket carries: what an agent with no other context
+ * reads to chart one region of an app that already exists. `{region}` and
+ * `{path}` are filled in per ticket. Its example is quoted behind `> ` so the
+ * ticket itself carries no chart (the parser does not read a quoted line), and
+ * test/pane-appview.test.ts parses that example with the real parser.
+ */
+export const APP_CHART_SEED_BRIEF = `Chart what is already built in the region "{region}" ({path}), so the board's app chart starts from the app as it is. Add no code and change no file.
+
+Read the code for this region. Find each flow a user or another system drives: signing in, a checkout, an upload, a job that retries. Write one state machine per flow, of what the code does now.
+
+Put the charts in your task_complete result, not in this ticket. They are BUILT charts: the result is what stores them in the app chart, as the region "{region}", with this ticket named as where they came from. Name each one "{region} / <flow>".
+
+The format (docs/STATECHART.md), one line each:
+- \`Statechart: {region} / <flow>\` starts a chart. Its lines go under it, indented two spaces, or the whole chart goes in a \`\`\` fence.
+- \`start: <state>\` names the state it starts in.
+- \`<from> -> <to> : <event>\` is a transition.
+- \`<from> -> <to> : <event> [<guard>]\` is a transition taken only when the guard holds; it tells apart two transitions for one event.
+- \`<state> [final]\` on its own line marks a state with no way out.
+- \`# <text>\` is a comment, skipped.
+
+Rules:
+- Name a state by what is true in it (signed out, waiting for payment), an event by what happens (submit, payment declined).
+- One machine per flow. A machine holds at most 40 states and 100 transitions; over 12 states or 30 transitions it is hard to read, so split it.
+- One chart is applied only if it has at most 60 lines (transitions, removes and renames together); a longer one is skipped whole.
+- Names hold no "->", ":" or square brackets.
+- Every state is reached from the start state; a state with no way out is marked [final].
+- What you could not determine from the code, write as a comment ("# not determined: what happens when the link expires") instead of guessing a transition.
+
+An example, for a region "web":
+
+> Statechart: web / sign in
+>   start: signed out
+>   signed out -> checking : submit [email and password filled]
+>   checking -> signed in : accepted
+>   checking -> signed out : rejected
+>   signed in -> signed out : sign out
+>   # not determined: whether a locked account has a state of its own
+
+Write yours like that, without the "> " at the start of each line.
+
+Done when the result states one built chart per flow this region drives, each named "{region} / <flow>", and none of them has a problem.
+Check: \`tandem-mcp chart --check\``;
+
+/** One region to chart: its name in the app chart (no slash), and the folder it covers. */
+export type SeedRegion = { name: string; path: string };
+
+/** The longest body a seeding ticket may have: the brief, filled in. */
+export const SEED_BODY_MAX = 6000;
+
+const SKIP = new Set(["node_modules", "dist", "build", "out", "coverage", "docs", "doc", "test", "tests", "scripts", "vendor", "tmp", "bin", "target", "assets", "public", "static", "examples", "fixtures"]);
+
+/** A region's name from a folder's: no slash (the app chart splits a machine's address at the first one). */
+const regionName = (s: string) => docLine(s).replace(/\//g, "-").replace(/[:[\]]/g, " ").replace(/\s+/g, " ").trim();
+
+const dirsIn = (dir: string): string[] => {
+  try {
+    return fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && !d.name.startsWith("."))
+      .map((d) => d.name)
+      .sort();
+  } catch {
+    return [];
+  }
+};
+
+/** Whether `dir` is in a git checkout: a `.git` in it or above it. */
+export function inRepo(dir: string): boolean {
+  for (let d = path.resolve(dir); ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, ".git"))) return true;
+    if (path.dirname(d) === d) return false;
+  }
+}
+
+/**
+ * The regions a repo suggests: its top-level units, each directory under
+ * `apps/` and `packages/`; else its top-level source folders (not docs, tests,
+ * build output or dependencies). A name two units share gets its parent's in
+ * front (`packages-shared`). Outside a repo: none.
+ */
+export function repoRegions(dir: string): SeedRegion[] {
+  if (!inRepo(dir)) return [];
+  const units = ["apps", "packages"].flatMap((top) => dirsIn(path.join(dir, top)).map((d) => ({ parent: top, dir: d, path: `${top}/${d}` })));
+  const picked = units.length ? units : dirsIn(dir).filter((d) => !SKIP.has(d)).map((d) => ({ parent: "", dir: d, path: d }));
+  const count = new Map<string, number>();
+  for (const u of picked) count.set(u.dir, (count.get(u.dir) ?? 0) + 1);
+  return picked.map((u) => ({ name: regionName((count.get(u.dir) ?? 0) > 1 && u.parent ? `${u.parent}-${u.dir}` : u.dir), path: u.path }));
+}
+
+/** The regions as the owner edits them: one per line, `name: folder`, after a few comment lines. */
+export function regionsText(regions: SeedRegion[]): string {
+  return [
+    "# The regions of the app chart to start, one per line: a name, a colon, the folder it covers.",
+    "# Each becomes one task for agents. Lines starting with # are left out; an empty list adds nothing.",
+    ...regions.map((r) => `${r.name}: ${r.path}`),
+    "",
+  ].join("\n");
+}
+
+/** The regions from the owner's text: one per line, `name: folder` or a name alone (its folder is its name). Each name once. */
+export function regionsOfText(text: string): SeedRegion[] {
+  const out: SeedRegion[] = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const at = line.indexOf(":");
+    const name = regionName(at < 0 ? line : line.slice(0, at));
+    const where = docLine(at < 0 ? "" : line.slice(at + 1)) || name;
+    if (name && !out.some((r) => r.name.toLowerCase() === name.toLowerCase())) out.push({ name, path: where });
+  }
+  return out;
+}
+
+/** The task one region becomes. */
+export function seedDraft(r: SeedRegion): { title: string; body: string } {
+  return { title: `Chart what is built: ${r.name}`, body: APP_CHART_SEED_BRIEF.replaceAll("{region}", r.name).replaceAll("{path}", r.path) };
+}
+
+/** What `y` will add, said before it is pressed. */
+export function seedQuestion(regions: SeedRegion[]): string[] {
+  return [
+    `Add ${plural(regions.length, "task")} for agents, one per region, each asking for that region's built charts (no code):`,
+    ...regions.map((r) => `  ${seedDraft(r).title}  (${r.path})`),
+    "They are born approved, in the ready queue now. y adds them; any other key adds nothing.",
+  ];
+}
+
+/** Add one task per region through the pane's add-a-task path (compose.ts), one after the other. Never throws. */
+export async function seedAppChart(regions: SeedRegion[], opts: ApproveOptions, create: typeof createTaskFromPane = createTaskFromPane): Promise<ComposeOutcome[]> {
+  const out: ComposeOutcome[] = [];
+  for (const r of regions) {
+    const o = await create(seedDraft(r), "agent", opts, { bodyMax: SEED_BODY_MAX, keepLines: true });
+    out.push(o);
+    // The first refusal (the terminal check, the server) would refuse the rest the same way.
+    if (!o.created) break;
+  }
+  return out;
+}
+
+/** The footer after `y`. */
+export function describeSeeded(regions: SeedRegion[], outs: ComposeOutcome[]): string {
+  const made = outs.filter((o) => o.created);
+  const refused = outs.find((o) => !o.created);
+  const refs = made.map((o) => o.ref ?? `"${o.draft.title}"`).join(", ");
+  const added = made.length ? `Added ${refs} for agents, one per region: each asks for that region's built charts.` : "";
+  const why = refused ? `${made.length ? " Then stopped" : "Not added"}: ${refused.refused ?? "the server did not say why"}.${regions.length - made.length - 1 > 0 ? ` ${plural(regions.length - made.length - 1, "region")} not tried.` : ""}` : "";
+  return `${added}${why}`.trim();
 }
