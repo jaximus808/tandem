@@ -77,7 +77,8 @@ test("flag off: no such field, and the answer is the flag-on answer without it; 
   const on = await propose(true, "epic_propose", epic([UNREACHABLE, PLAIN]));
   const off = await propose(false, "epic_propose", epic([UNREACHABLE, PLAIN]));
   assert.equal("statechartWarnings" in off.res, false);
-  const { statechartWarnings: _, ...rest } = on.res;
+  // `appChart` (the app chart's account of each charted ticket, TDM-75) is the other flag-on field.
+  const { statechartWarnings: _, appChart: _a, _appChart: _n, ...rest } = on.res;
   assert.deepEqual(off.res, rest);
   for (const [tool, args] of [
     ["epic_propose", epic([CLEAN, PLAIN], CLEAN.body)],
@@ -87,7 +88,8 @@ test("flag off: no such field, and the answer is the flag-on answer without it; 
   ] as const) {
     const a = await propose(true, tool, args);
     const b = await propose(false, tool, args);
-    assert.deepEqual(a.res, b.res, `${tool} ${JSON.stringify(args).slice(0, 40)}`);
+    const { appChart: _c, _appChart: _m, ...same } = a.res;
+    assert.deepEqual(same, b.res, `${tool} ${JSON.stringify(args).slice(0, 40)}`);
     assert.equal("statechartWarnings" in a.res, false);
   }
 });

@@ -478,6 +478,45 @@ The proposal is written all the same: a problem is never a refusal. No rules
 file is needed. With the flag off, with no chart, or with charts that have no
 problem, the answer is exactly what it was without this.
 
+### Against the app chart
+
+Also with `TANDEM_VCS=1`, each ticket in the call that carries a chart is
+composed on top of the app chart, together with the other tickets of the same
+call and the tickets already open on the board (proposed, approved,
+executing) that change the same machine: board tickets first, then the call,
+in order. The answer gains `appChart`:
+
+```json
+{
+  "tickets": [
+    { "ticket": "TDM-20", "machine": "checkout / payment",
+      "summary": "changes paying -> idle : declined in checkout / payment; removes failed -> idle : retry" },
+    { "ticket": "TDM-21", "machine": "checkout / payment",
+      "summary": "adds 2 states and 2 transitions to checkout / payment; changes paying -> review : declined",
+      "problems": ["line 6 of the body (warning): in \"checkout / payment\", \"held\" has no way out and is not marked [final]"] }
+  ],
+  "collisions": [
+    { "machine": "checkout / payment", "from": "paying", "event": "declined", "a": "TDM-20", "b": "TDM-21",
+      "message": "in checkout / payment, TDM-20 sends \"declined\" from \"paying\" to \"idle\" and TDM-21 sends it to \"review\"" }
+  ]
+}
+```
+
+| Field | What |
+|---|---|
+| `tickets` | Per ticket and machine: the one-line account, and the problems the change leaves in the composed machine at lines of the ticket's body. A machine the ticket creates has no problems here: `statechartWarnings` already says them. |
+| `collisions` | Each with at least one side in the call: the machine, the from and event, both refs, one sentence. |
+| `prose` | A ticket with no chart whose title or body names a machine or region of the app chart (whole word, case ignored; not the region `app`, not names under 3 letters): one line suggesting it say what it changes. At most one line per ticket. |
+
+A collision between two tickets of the same call also adds one sentence to
+`tellHuman`, since the owner decides which is right. None of this refuses a
+proposal or sets `requiresApproval`. With the flag off the answer is what it
+was. A read that fails costs only these warnings.
+
+What it costs: a call with no chart reads the app chart tab once with the
+scoped read and stops there when the board has none. A call with a chart reads
+the tab once and the board's tasks once. Nothing else.
+
 ## For callers
 
 | Export | What it does |

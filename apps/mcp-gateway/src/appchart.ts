@@ -228,8 +228,12 @@ export function parseAppChartNotes(notes: StoredNote[] | undefined): StoredAppCh
 
 /** The board, as the app chart needs it. */
 export interface AppChartIO {
-  /** The tab's notes in board order, or undefined when there is no such tab. */
-  read(): Promise<StoredNote[] | undefined>;
+  /**
+   * The tab's notes in board order, or undefined when there is no such tab.
+   * `cheap`: one scoped read only; an API without the scoped endpoint then
+   * reads as having no tab.
+   */
+  read(opts?: { cheap?: boolean }): Promise<StoredNote[] | undefined>;
   /** Replace a note's body. */
   update(noteId: string, body: string): Promise<void>;
   /** Add a note to the tab, creating the tab when it does not exist. */
@@ -254,9 +258,10 @@ type NotesResponse = { document?: { id: string; name: string }; notes?: Array<{ 
  */
 export function gatewayAppChartIO(gateway: AppChartGateway, create?: (body: string) => Promise<{ noteId: string }>): AppChartIO {
   return {
-    async read() {
+    async read(opts) {
       const served = await gateway.getIfAvailable<NotesResponse>(`/api/canvas/documents/${encodeURIComponent(APP_CHART_TAB)}/notes`);
       if (served?.document) return (served.notes ?? []).map((n) => ({ noteId: String(n.id ?? ""), body: n.body ?? "" }));
+      if (opts?.cheap) return undefined;
       const { documents = [] } = (await gateway.get("/api/canvas/documents")) as { documents?: Array<{ id: string; name: string }> };
       const hit = documents.find((d) => fold(d.name) === fold(APP_CHART_TAB));
       if (!hit) return undefined;
@@ -278,8 +283,8 @@ export function gatewayAppChartIO(gateway: AppChartGateway, create?: (body: stri
   };
 }
 
-export async function readAppChart(io: AppChartIO): Promise<StoredAppChart> {
-  return parseAppChartNotes(await io.read());
+export async function readAppChart(io: AppChartIO, opts?: { cheap?: boolean }): Promise<StoredAppChart> {
+  return parseAppChartNotes(await io.read(opts));
 }
 
 // ── a finished ticket updates it ────────────────────────────────────────────
@@ -563,6 +568,97 @@ export function appView(stored: StoredAppChart, tickets: BoardTicket[], opts: { 
   }
   return { regions, collisions: composition.collisions };
 }
+
+// ── a proposal: how it changes the app ───────────────────────────────────────
+
+/** What a propose answer says about one ticket of the call and one machine. */
+export interface ProposalTicketChart {
+  ticket: string;
+  machine: string;
+  /** `adds 2 states and 3 transitions to checkout / payment; changes ...` */
+  summary: string;
+  /** What the change leaves in the composed machine, at lines of the ticket's body. */
+  problems?: string[];
+}
+
+export interface ProposalAppChart {
+  tickets: ProposalTicketChart[];
+  /** Collisions with at least one side in the call. */
+  collisions: Array<{ machine: string; from: string; event: string; a: string; b: string; message: string }>;
+  /** Tickets with no chart whose prose names a machine or region the app chart has: one line each at most. */
+  prose: string[];
+  /** The collisions between two tickets of the call, as one sentence for the owner; absent when none. */
+  sentence?: string;
+}
+
+const NAME_MIN = 3;
+
+/**
+ * The app chart's view of a proposal. Each call ticket's charts are composed
+ * on top of the stored chart together with the open board tickets that change
+ * the same machines (board first, then the call, in order). Pure: the caller
+ * reads the tab and the board once. Tickets are named by `ref`.
+ */
+export function proposalAppChart(stored: StoredAppChart, board: BoardTicket[], call: BoardTicket[]): ProposalAppChart {
+  const callRefs = new Set(call.map((t) => t.ref));
+  const callKeys = new Set(call.flatMap((t) => ticketCharts(t.body, undefined).planned.map((c) => machineAddress(c.name).key)));
+  const relevant = board.filter(
+    (t) => isOpenTicket(t.state) && !callRefs.has(t.ref) && ticketCharts(t.body, undefined).planned.some((c) => callKeys.has(machineAddress(c.name).key))
+  );
+  const view = appView(stored, [...relevant, ...call.map((t) => ({ ...t, state: "proposed" }))]);
+
+  const tickets: ProposalTicketChart[] = [];
+  for (const t of call) {
+    for (const region of view.regions) {
+      for (const m of region.machines) {
+        const on = m.tickets.find((x) => x.ref === t.ref && x.open);
+        if (!on?.planned) continue;
+        if (!on.change) {
+          const bad = on.planned.problems.find((p) => p.level === "error");
+          tickets.push({ ticket: t.ref, machine: m.label, summary: `not composed: line ${bad?.line ?? on.planned.line} of the body has an error` });
+          continue;
+        }
+        // A machine the ticket creates has only its own chart's problems, which statechartWarnings already says.
+        const problems = on.change.created && on.change.problems.every((p) => p.code !== "too_large")
+          ? []
+          : on.change.problems.map((p) => `line ${p.line} of the body (${p.level}): ${p.message}`);
+        tickets.push({ ticket: t.ref, machine: m.label, summary: on.change.summary, ...(problems.length ? { problems } : {}) });
+      }
+    }
+  }
+
+  const collisions = view.collisions
+    .filter((c) => callRefs.has(c.a.ref) || callRefs.has(c.b.ref))
+    .map((c) => ({ machine: c.machine, from: c.from, event: c.event, a: c.a.ref, b: c.b.ref, message: c.message }));
+  const inCall = collisions.filter((c) => callRefs.has(c.a) && callRefs.has(c.b));
+  const sentence = inCall.length
+    ? `Two tickets in this plan disagree about the app chart: ${inCall[0].message}` +
+      `${inCall.length > 1 ? ` (and ${inCall.length - 1} more)` : ""}; you decide which is right.`
+    : undefined;
+
+  // Prose that names a machine or a region the app chart has, in a ticket with no chart.
+  const names: Array<{ word: string; label: string }> = [];
+  for (const r of stored.regions) {
+    if (fold(r.region) !== DEFAULT_REGION_KEY && r.region.length >= NAME_MIN) names.push({ word: r.region, label: r.region });
+    for (const { machine } of r.machines) if (machine.machine.length >= NAME_MIN) names.push({ word: machine.machine, label: machine.name });
+  }
+  const prose: string[] = [];
+  for (const t of call) {
+    if (ticketCharts(t.body, undefined).planned.length) continue;
+    const text = `${t.title ?? ""}\n${t.body ?? ""}`;
+    const hit = names.find((n) => new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRe(n.word)}($|[^\\p{L}\\p{N}])`, "iu").test(text));
+    if (hit) {
+      prose.push(
+        `${t.ref} names "${hit.word}" (${hit.label} in the app chart) and carries no chart; a Statechart: block ` +
+          `saying what it changes there lets the owner see it`
+      );
+    }
+  }
+  return { tickets, collisions, prose, ...(sentence ? { sentence } : {}) };
+}
+
+const DEFAULT_REGION_KEY = "app";
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // ── as text, for `tandem-mcp chart` ─────────────────────────────────────────
 

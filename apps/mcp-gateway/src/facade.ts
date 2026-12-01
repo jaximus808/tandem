@@ -44,7 +44,15 @@
 
 import type { Gateway } from "./gateway.js";
 import { parseStatecharts } from "./statechart.js";
-import { APP_CHART_TAB, appChartOnComplete, gatewayAppChartIO, storedMachinesFor, type AppChartIO } from "./appchart.js";
+import {
+  APP_CHART_TAB,
+  appChartOnComplete,
+  gatewayAppChartIO,
+  proposalAppChart,
+  readAppChart,
+  storedMachinesFor,
+  type AppChartIO,
+} from "./appchart.js";
 import { orderGate, orderWarnings, parseAfter, type BlockedTask, type HeldTask, type OrderTask, type Predecessor } from "./order.js";
 import {
   VCS_COMPLETE_STEP,
@@ -2120,6 +2128,54 @@ function statechartAnswer(items: Array<{ who: string; body?: unknown }>): Record
   return { statechartWarnings: more > 0 ? [...lines.slice(0, STATECHART_WARNINGS_SHOWN), `+${more} more`] : lines };
 }
 
+// ── The app chart on a proposal (TANDEM_VCS only) ────────────────────────────
+//
+// What only the whole picture shows: each charted ticket composed on the
+// stored app chart with the other tickets of the call and the open board
+// tickets that change the same machines (appchart.ts `proposalAppChart`).
+// Cost: a call with no chart reads the tab once with the scoped read and stops
+// there when the board has none; a call with a chart reads the tab and the
+// board's tasks once each. Warnings only; a failed read costs only these.
+
+async function proposalAppChartAnswer(
+  gateway: Gateway,
+  proposed: Array<{ id?: unknown; ticketId?: unknown; title?: unknown; body?: unknown }>,
+  tellHuman: string | undefined
+): Promise<Record<string, unknown>> {
+  if (!vcsEnabled()) return {};
+  const text = (v: unknown) => (typeof v === "string" ? v : undefined);
+  const call = proposed.map((p) => ({ ref: chartWho(p, p.title), state: "proposed", title: text(p.title), body: text(p.body) }));
+  const charted = call.some((t) => /state[\s-]?chart/i.test(t.body ?? ""));
+  try {
+    const stored = await readAppChart(appChartIO(gateway), { cheap: !charted });
+    if (!charted && !stored.exists) return {};
+    const own = new Set(proposed.map((p) => p.id).filter((id): id is string => typeof id === "string"));
+    const board = charted
+      ? (await boardTasks(gateway))
+          .filter((t) => !own.has(t.id))
+          .map((t) => ({ ref: t.ticketId ?? t.id, state: t.state, title: t.title, body: text(t.body) }))
+      : [];
+    const r = proposalAppChart(stored, board, call);
+    if (!r.tickets.length && !r.collisions.length && !r.prose.length) return {};
+    return {
+      appChart: {
+        tickets: r.tickets,
+        ...(r.collisions.length ? { collisions: r.collisions } : {}),
+        ...(r.prose.length ? { prose: r.prose } : {}),
+      },
+      _appChart:
+        "How each chart changes the app chart (what is built), composed with the open tickets that change the " +
+        "same machines. A collision means two tickets send the same from and event different ways: tell the " +
+        "human, who decides which is right, and task_amend the one that changes. Problems are at lines of the " +
+        "ticket's body. All of this is a warning; nothing was refused.",
+      ...(r.sentence && tellHuman ? { tellHuman: `${tellHuman} ${r.sentence}` } : {}),
+    };
+  } catch {
+    // The tickets are already written; a failed read only costs these warnings.
+    return {};
+  }
+}
+
 /** How a statechart warning names a ticket: its ref once written, else its title. */
 const chartWho = (row: { ticketId?: unknown } | undefined, title: unknown) =>
   typeof row?.ticketId === "string" ? row.ticketId : `"${typeof title === "string" ? title.trim() : ""}"`;
@@ -3043,15 +3099,15 @@ async function runFacadeTool(
         })) as { actions?: ProposedRow[] };
         // The ids stay exactly as they were; what's added is the ask (TDM-186).
         const ask = taskProposalAsk(gateway, batch.actions ?? []);
+        const decided = decisionAnswer(check, batch.actions ?? [], ask.tellHuman);
+        const proposed = (many as Args[]).map((t, i) => ({ ...(batch.actions?.[i] as Record<string, unknown> | undefined), title: t.title, body: t.body }));
         return {
           ...batch,
           ...ask,
-          ...decisionAnswer(check, batch.actions ?? [], ask.tellHuman),
+          ...decided,
           ...statechartAnswer((many as Args[]).map((t, i) => ({ who: chartWho(batch.actions?.[i], t.title), body: t.body }))),
-          ...(await proposalOrderAnswer(
-            gateway,
-            (many as Args[]).map((t, i) => ({ ...(batch.actions?.[i] as Record<string, unknown> | undefined), title: t.title, body: t.body }))
-          )),
+          ...(await proposalOrderAnswer(gateway, proposed)),
+          ...(await proposalAppChartAnswer(gateway, proposed, (decided.tellHuman as string | undefined) ?? ask.tellHuman)),
         };
       }
       if (typeof args.title !== "string" || !args.title.trim()) {
@@ -3063,12 +3119,15 @@ async function runFacadeTool(
         ...gateDenied(check, 0),
       })) as ProposedRow;
       const ask = taskProposalAsk(gateway, [task]);
+      const decided = decisionAnswer(check, [task], ask.tellHuman);
+      const proposed = [{ ...(task as Record<string, unknown>), title: args.title, body: args.body }];
       return {
         ...task,
         ...ask,
-        ...decisionAnswer(check, [task], ask.tellHuman),
+        ...decided,
         ...statechartAnswer([{ who: chartWho(task, args.title), body: args.body }]),
-        ...(await proposalOrderAnswer(gateway, [{ ...(task as Record<string, unknown>), title: args.title, body: args.body }])),
+        ...(await proposalOrderAnswer(gateway, proposed)),
+        ...(await proposalAppChartAnswer(gateway, proposed, (decided.tellHuman as string | undefined) ?? ask.tellHuman)),
       };
     }
 
@@ -3570,6 +3629,8 @@ async function runFacadeTool(
               url,
             })
           : undefined;
+      const decided = decisionAnswer(check, tasks, tellHuman);
+      const proposed = many.map((t, i) => ({ ...tasks[i], title: t.title, body: t.body }));
 
       return {
         created: true,
@@ -3585,8 +3646,9 @@ async function runFacadeTool(
         ]),
         url,
         ...(tellHuman ? { tellHuman } : {}),
-        ...decisionAnswer(check, tasks, tellHuman),
-        ...(await proposalOrderAnswer(gateway, many.map((t, i) => ({ ...tasks[i], title: t.title, body: t.body })))),
+        ...decided,
+        ...(await proposalOrderAnswer(gateway, proposed)),
+        ...(await proposalAppChartAnswer(gateway, proposed, (decided.tellHuman as string | undefined) ?? tellHuman)),
         _next: born?.ready.length
           ? bornApprovedNext(born)
           : // ASK FIRST, then wait: parking on queue_wait without ever telling the
