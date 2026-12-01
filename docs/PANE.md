@@ -20,7 +20,7 @@ From the top:
 
 | Part | What is in it |
 |---|---|
-| Header | `Tandem`, the canvas name and code, then where the board came from when it was not passed (`this folder` or `picked`, below), then one dim word for the board's feed: `live` or `polling` (below), or `reading…` just after a switch to another board, until its first read is in. Or `no canvas for this folder`, with a line under it: `b` lists the boards, or start with `--code CODE`. |
+| Header | `Tandem`, the canvas name and code, then where the board came from when it was not passed (`this folder` or `picked`, below), then one dim word for the board's feed: `live` or `polling` (below), or `reading…` just after a switch to another board, until its first read is in. Or `no canvas for this folder`, with a line under it: `b` lists the boards, or start with `--code CODE`. On the live screen it is one bar with counts (How it looks, below). |
 | `OFFLINE` banner | Only when a canvas code was found but the board could not be read. It says why, then `Showing local questions and rule fires only.` The pane keeps polling until the server is back. |
 | Problems | One `!` entry per local file that could not be read (a malformed questions or rules file, a `.mcp.json` that is not JSON), wrapped over up to 4 lines so the bad rule's id is never cut off. |
 | Waiting on you | Your open decision questions as cards (below), then the proposed epics and the proposed tickets outside a proposed epic, one row each (8 tickets at most, then `and N more`). `i` on an epic's row opens its plan (below). |
@@ -31,6 +31,59 @@ From the top:
 
 When there is nothing at all it says `Nothing waiting on you, nothing in
 flight.` and what it is watching.
+
+## How it looks
+
+The live screen is drawn in frames:
+
+```text
+ Tandem  Shop · SHOPCODE            ● live  2 waiting · 1 working · 1 stalled
+╭─ Waiting on you  1 question · 1 epic to approve ───────────────────────────╮
+│   ┌ DECISION 1 of 1  TDM-13 Receipts by email after payment                │
+│   │ in shop · asked 4m ago                                                 │
+│   ...                                                                      │
+│   └ Tab here to answer it.                                                 │
+│   epic  Product search  3 tasks                                            │
+│   Tab here to approve one, or approve on the board.                        │
+╰────────────────────────────────────────────────────────────────────────────╯
+── Board  2 epics · 2/9 tickets done · 1 stalled ─────────────────────────────
+╭─ ▸ Working  1 working · 1 stalled ─────────────────────────────────────────╮
+│ › TDM-13  worker-receipts  12m  Receipts by email after payment · wired t… │
+│   TDM-14  worker-refunds   47m  stalled  Refunds from the admin page · no… │
+╰────────────────────────────────────────────────────────────────────────────╯
+```
+
+- The header is one bar. On the left: `Tandem`, the board's name and code, and
+  where it came from. On the right: a dot for the feed (green `live`, amber
+  `polling`, red `offline`) and the counts: waiting on you, working, stalled,
+  and tickets done out of all of them. On a narrow screen these go first, in
+  this order: where the board came from, the done count, the working count,
+  the stalled count, the feed's word.
+- Each section is a box with rounded corners, its heading and counts set into
+  the top border. The focused section's border is the accent colour and its
+  title starts with `▸`; the other borders are grey.
+- A section shrunk to its heading is one rule line, so it still costs one row.
+  Boxes need no blank line between them, so a framed screen holds at least as
+  much as a flat one, and the same rules decide what gives way.
+- A section that takes the screen (the Board, a plan, Your rules) reaches down
+  to the headings under it.
+- When the screen is cut inside a box, its bottom border says how many lines
+  were cut: `╰─ … 6 more lines ───╯`.
+- The key hint at the bottom is a bar of keys: each key on a small grey cap
+  from 256 colours up, in bold at 16 colours, as plain text with no colour.
+- Under 30 columns the screen is drawn flat, without frames.
+
+`--once`, `--line` and a run without a terminal print flat text with no colour,
+the same as before frames.
+
+Colour depth comes from the environment: truecolor when `COLORTERM` is
+`truecolor` or `24bit`, 256 colours when `TERM` contains `256color`, else the 16
+basic colours. `NO_COLOR` (or `TERM=dumb`) turns colour off; the frames stay,
+and the focus is the `▸`. The palette is the landing page's: a grey ramp for
+frames and quiet text, one amber accent for the focus and for what waits on
+you, and one colour per ticket state. At every depth a frame stays grey and the
+accent amber. The pane never paints the screen's background; the only
+background it draws is behind the keys in the footer.
 
 When the screen is too short for everything and a question card is on it, the
 card comes first: Board, Working, Recent and Your rules shrink to their heading line
@@ -227,7 +280,7 @@ in that list, so none are shown, and the pane makes no request per board to
 find them. The last line says a switch saves nothing.
 
 ```text
-Tandem  Garden planner · GARD1234  live
+ Tandem  Garden planner · GARD1234  this folder                ● live
 
 ▸ Boards  4 boards on this server
 › Garden planner                                      GARD1234
@@ -338,9 +391,10 @@ Recent and Your rules to theirs below it.
   the ones to open are found without opening each. A ticket with no planned
   chart shows nothing about it. When the title would have fewer than 16
   columns beside the ref and state, it goes on the lines under them.
-- Each state has one colour everywhere in the pane: proposed yellow, approved
-  blue, executing bold cyan, done green, rejected magenta, failed bold red. A
-  state word the pane does not know is printed as the server sent it, plain.
+- Each state has one colour everywhere in the pane: proposed amber, approved
+  blue, executing bold teal, done green, rejected rose, failed bold red (at 16
+  colours: yellow, blue, bold cyan, green, magenta, bold red). A state word the
+  pane does not know is printed as the server sent it, plain.
 - `j` and `k` move over headings and tickets as one list; folded tickets are
   skipped. The selection is held by the epic or ticket it is on, so it stays
   there when the board changes; when that row is gone it moves to the row now
@@ -969,7 +1023,9 @@ reads the board (a few local HTTP calls).
 - **The tmux duplicate check only sees panes that `--open` started**, in the
   agent's window. A pane you started by hand is not counted.
 - **Wide characters** (emoji, CJK) count as one column, so a line holding them
-  can overflow.
+  can overflow. The frame characters and the `●` dot are one column in most
+  terminals; a terminal set to draw East Asian ambiguous-width characters wide
+  will push the right border out.
 - **A pasted newline submits a typed answer early**: the pane reads it as Enter.
 - **Status line and hook paths go stale.** They name the program path at the
   time of `init --pane`. Run it again after moving Node or the package.

@@ -114,6 +114,7 @@ import {
 } from "./render.js";
 import { fromWords } from "../vcs.js";
 import { changeRule, describeRuleChange, ruleQuestion, ruleQuestionKeys } from "./rules.js";
+import { colorDepth, keyCaps, type Color } from "./theme.js";
 import { runPaneOpen, selfCommand, spawnExec } from "./open.js";
 import {
   createPaneFeed,
@@ -541,7 +542,10 @@ function noticeLines(notice: string, width: number): string[] {
 export type FrameOptions = {
   width: number;
   height: number;
-  color: boolean;
+  /** false: no escapes; true: the 16 basic colours; or the depth the terminal takes (theme.ts colorDepth). */
+  color: Color;
+  /** The live screen's look (renderPane `frames`): the header bar, a box per section, the key hint as key caps. */
+  frames?: boolean;
   /** Above the hint: what the last answer (or undo) wrote, or why not. One line per rule, split on "\n". */
   notice?: string;
   /** What is marked "new". */
@@ -592,10 +596,11 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
   } else if (ui.mode === "rule") {
     footer = ruleChangeLines(ui, width, bold);
   } else if (ui.boards) {
-    footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), fit(dim(boardListHint(ui.boards, width)), width)];
+    const hint = boardListHint(ui.boards, width);
+    footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(hint, width, color) : fit(dim(hint), width)];
   } else {
     const hint = planOpen(ui) ? planHint(ui, width) : ui.section === "board" ? boardHint(ui, width) : ui.section !== "rules" ? keyHint(width) : ui.ruleFilter ? RULES_FILTERED_HINT : RULES_HINT;
-    footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), fit(dim(hint), width)];
+    footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(hint, width, color) : fit(dim(hint), width)];
   }
   // The footer never takes more than half the screen; its last line (the question it asks) is kept.
   if (footer.length > Math.max(1, Math.floor(height / 2))) footer = [...footer.slice(0, Math.max(0, Math.floor(height / 2) - 1)), footer[footer.length - 1]];
@@ -640,14 +645,16 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
           ...(opts.layout ? { layout: opts.layout } : {}),
           ...(opts.feed ? { feed: opts.feed } : {}),
           ...(opts.now !== undefined ? { now: opts.now } : {}),
+          ...(opts.frames ? { frames: true } : {}),
         })
       : [fit(dim("Tandem  reading the board…"), width)];
   // The board list takes the whole screen above the footer.
   const list = boardListViewOf(ui);
   if (list) {
-    if (height < 3) return ui.mode === "browse" ? renderBoardList(state, list, { width, height, color }).slice(0, height) : footer.slice(-height);
+    const framed = opts.frames ? { frames: true } : {};
+    if (height < 3) return ui.mode === "browse" ? renderBoardList(state, list, { width, height, color, ...framed }).slice(0, height) : footer.slice(-height);
     const h = height - footer.length;
-    const body = renderBoardList(state, list, { width, height: h, color, ...(opts.feed ? { feed: opts.feed } : {}), ...(opts.now !== undefined ? { now: opts.now } : {}) });
+    const body = renderBoardList(state, list, { width, height: h, color, ...framed, ...(opts.feed ? { feed: opts.feed } : {}), ...(opts.now !== undefined ? { now: opts.now } : {}) });
     while (body.length < h) body.push("");
     return [...body.slice(0, h), ...footer];
   }
@@ -693,7 +700,8 @@ const TICKET_REREAD_MS = 300;
 function runLive(opts: LiveOptions): Promise<number> {
   const stdin = process.stdin;
   const stdout = process.stdout;
-  const color = !opts.env.NO_COLOR;
+  // The depth the terminal takes: truecolor, 256 or the 16 basic colours, none for NO_COLOR.
+  const color: Color = colorDepth(opts.env, true);
 
   // The terminal check `decisions answer` makes, asked once for the footer and
   // again by applyAnswer before every write.
@@ -783,6 +791,7 @@ function runLive(opts: LiveOptions): Promise<number> {
       width: stdout.columns || 80,
       height: stdout.rows || 24,
       color,
+      frames: true,
       notice,
       fresh: marks,
       feed: feedWord,

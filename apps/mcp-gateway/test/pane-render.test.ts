@@ -10,6 +10,7 @@ import { renderFrame } from "../src/pane/index.js";
 import { initialUi, reduceKey, withState } from "../src/pane/keys.js";
 import { firstSentence, questionCards, renderLine, renderPane, renderRuleView, renderTicketView } from "../src/pane/render.js";
 import { builtOf, paneRulesOf, type PaneState, type PaneTicket, type PaneTicketRow, type PaneWorkingRow } from "../src/pane/state.js";
+import { box, colorDepth, joinColumns, keyCaps, painter, rule, toneCode } from "../src/pane/theme.js";
 import type { DecisionQuestion, RuleFire } from "../src/vcs.js";
 
 const NOW = "2026-11-29T12:00:00Z";
@@ -686,4 +687,134 @@ test("a done ticket's row marks a built chart as planned, differing or not state
   assert.match(colored, /\x1b\[33mchart differs/);
   assert.match(colored, /\x1b\[33mchart not stated/);
   assert.match(colored, /\x1b\[2mchart as planned/);
+});
+
+// ── the live screen's look: theme, frames, header bar ──
+
+test("theme: a box, a rule and columns side by side are exactly their width at 80 and 140, the title set into the top border", () => {
+  for (const width of [80, 140]) {
+    const framed = box(["short", "x".repeat(width * 2)], { width, title: "Working  2 working", right: "12m" });
+    assert.equal(framed.length, 4);
+    for (const l of framed) assert.equal(visible(l), width, JSON.stringify(l));
+    assert.match(framed[0], /^╭─ Working {2}2 working ─+ 12m ─╮$/);
+    assert.match(framed[1], /^│ short +│$/);
+    assert.match(framed[2], /^│ x+… │$/, "content too long is cut inside the border");
+    assert.match(framed[3], /^╰─+╯$/);
+    const tall = box(["a"], { width, height: 5 });
+    assert.equal(tall.length, 5, "padded to the height asked");
+    assert.equal(box(["a", "b", "c", "d"], { width, height: 4 }).length, 4, "cut to it");
+    const line = rule("Recent  3 landings", { width });
+    assert.equal(visible(line), width);
+    assert.match(line, /^── Recent {2}3 landings ─+$/);
+    const cols = joinColumns([{ lines: ["left", "two"], width: 30 }, { lines: ["right"], width: width - 32 }], 2);
+    assert.equal(cols.length, 2);
+    for (const l of cols) assert.equal(visible(l), width);
+    assert.equal(cols[0].indexOf("right"), 32);
+  }
+  assert.ok(visible(box(["a"], { width: 20, title: "a title far too long for twenty" })[0]) === 20, "a long title is cut, the corner kept");
+});
+
+test("theme: the depth comes from COLORTERM and TERM, none for NO_COLOR or a non-terminal, and each role keeps its tone at every depth", () => {
+  assert.equal(colorDepth({ COLORTERM: "truecolor", TERM: "xterm-256color" }, true), "truecolor");
+  assert.equal(colorDepth({ COLORTERM: "24bit" }, true), "truecolor");
+  assert.equal(colorDepth({ TERM: "xterm-256color" }, true), "256");
+  assert.equal(colorDepth({ TERM: "xterm" }, true), "16");
+  assert.equal(colorDepth({ TERM: "xterm-256color", NO_COLOR: "1" }, true), false);
+  assert.equal(colorDepth({ COLORTERM: "truecolor" }, false), false);
+  // The frame stays grey and the accent amber at every depth.
+  assert.deepEqual(["16", "256", "truecolor"].map((d) => toneCode("frame", d as "16")), ["90", "38;5;238", "38;2;62;62;70"]);
+  assert.deepEqual(["16", "256", "truecolor"].map((d) => toneCode("accent", d as "16")), ["33", "38;5;179", "38;2;210;165;83"]);
+  // At 16 colours the names the pane always painted with print the bytes they always did.
+  assert.equal(painter(true)("deny", "refused"), "\x1b[1;31mrefused\x1b[0m");
+  assert.equal(painter(false)("deny", "refused"), "refused");
+  // A hint with no colour is the same words; with colour, each key on a cap, within the width.
+  const hint = "j/k move · tab section · q quit";
+  assert.equal(keyCaps(hint, 80, false), hint);
+  const caps = keyCaps(hint, 80, "truecolor");
+  assert.ok(caps.includes("\x1b[38;2;231;231;234;48;2;40;40;46m j/k \x1b[0m"), caps);
+  assert.equal(caps.replace(/\x1b\[[0-9;]*m/g, ""), " j/k  move   tab  section   q  quit");
+  assert.ok(visible(keyCaps(hint, 20, "truecolor")) <= 20);
+});
+
+const PANE_FRAMES_ACCENT = { "16": "\x1b[33m", truecolor: "\x1b[38;2;210;165;83m" } as const;
+const PANE_FRAMES_GREY = { "16": "\x1b[90m", truecolor: "\x1b[38;2;62;62;70m" } as const;
+
+for (const [width, height] of [
+  [80, 24],
+  [140, 40],
+] as const) {
+  test(`framed at ${width}x${height}: every line fits, the focused section's border is the accent, the others grey, and the header is one bar`, () => {
+    const state = paneRenderBoard({ fires: paneRenderState().fires });
+    for (const section of ["waiting", "board", "working", "recent", "rules"] as const) {
+      for (const depth of ["16", "truecolor"] as const) {
+        const ui = { ...withState(initialUi(), state), section };
+        const lines = renderFrame(state, ui, { width, height, color: depth, frames: true, feed: "live", now: Date.parse(NOW) });
+        assert.equal(lines.length, height);
+        for (const l of lines) assert.ok(visible(l) <= width, `${section} ${depth}: too wide (${visible(l)}): ${JSON.stringify(l)}`);
+        const strip = lines.map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
+        const tops = lines.filter((_, i) => strip[i].startsWith("╭─"));
+        const focused = tops.filter((l) => l.replace(/\x1b\[[0-9;]*m/g, "").startsWith("╭─ ▸ "));
+        assert.equal(focused.length, 1, `${section}: one focused box`);
+        assert.ok(focused[0].startsWith(PANE_FRAMES_ACCENT[depth]), `${section} ${depth}: the focused border is the accent: ${JSON.stringify(focused[0])}`);
+        for (const top of tops.filter((t) => t !== focused[0])) assert.ok(top.startsWith(PANE_FRAMES_GREY[depth]), `${section}: another box is grey: ${JSON.stringify(top)}`);
+        // A section shrunk to its heading is one rule line, in grey.
+        for (const [i, l] of strip.entries()) if (l.startsWith("── ")) assert.ok(lines[i].startsWith(PANE_FRAMES_GREY[depth]));
+        assert.match(strip[0], /^ Tandem {2}Shop · SHOPCODE .*● live {2}2 waiting · 1 working · 1 stalled/, "the bar: the board, the feed's dot, the counts");
+      }
+    }
+    // With no colour the focus is still read: the mark in the border.
+    const plain = renderFrame(state, { ...withState(initialUi(), state), section: "working" }, { width, height, color: false, frames: true, feed: "polling", now: Date.parse(NOW) });
+    assert.ok(!plain.join("\n").includes("\x1b"));
+    assert.ok(plain.some((l) => l.startsWith("╭─ ▸ Working  1 working · 1 stalled ─")));
+    assert.match(plain[0], /● polling/);
+    // The board takes the screen: its box reaches down to the sections shrunk under it.
+    const board = renderFrame(state, { ...withState(initialUi(), state), section: "board" }, { width, height, color: false, frames: true, now: Date.parse(NOW) });
+    const bottom = board.findIndex((l) => l.startsWith("╰"));
+    assert.deepEqual(board.slice(bottom + 1, bottom + 4).map((l) => l.slice(0, 12)), ["── Working  ", "── Recent  3", "── Your rule"]);
+    assert.equal(bottom, height - 5, "the footer line is all that follows them");
+  });
+}
+
+test("framed, a short screen keeps the card first: the other sections shrink to one rule line each", () => {
+  const state = paneRenderState();
+  const lines = renderPane(state, { width: 80, height: 40, color: false, frames: true, now: NOW });
+  assert.ok(lines.length <= 40);
+  assert.match(lines[1], /^╭─ ▸ Waiting on you {2}3 questions ─/);
+  assert.ok(lines.some((l) => l.includes("DECISION 1 of 2")));
+  const rules = lines.filter((l) => l.startsWith("── "));
+  assert.deepEqual(rules.map((l) => l.replace(/ ─+$/, "")), ["── Working  1 working · 1 stalled", "── Recent  3 landings", "── Your rules"]);
+  // Too short even for the tightest card: the cut closes the box, the count in its bottom border.
+  const cut = renderPane(state, { width: 80, height: 16, color: false, frames: true, now: NOW });
+  assert.equal(cut.length, 16);
+  assert.match(cut[15], /^╰─ … \d+ more lines ─+╯$/);
+});
+
+test("--once is as before: no escape codes, the same words, no frame", () => {
+  const once80 = renderPane(paneRenderBoard(), { width: 80, color: false, keys: false, now: NOW });
+  assert.deepEqual(once80, [
+    "Tandem  Shop · SHOPCODE",
+    "",
+    "▸ Waiting on you  1 epic to approve · 1 task to approve",
+    "› epic  Board export  3 tasks",
+    "  task  1 task outside an epic",
+    "  Approve on the board.",
+    "",
+    "  Board  3 epics · 4/11 tickets done · 1 stalled",
+    "    The board in the pane  1 proposed · 1 approved · 2 executing · 1 done",
+    "    Board export  3 proposed",
+    "    1 finished epic",
+    "",
+    "  Working  1 working · 1 stalled",
+    "  TDM-11  worker-checkout  12m  Work for TDM-11 · wired the webhook handler, wr…",
+    "  TDM-12  worker-search    41m  stalled  Work for TDM-12 · no report",
+    "",
+    "  Recent",
+    "  No rule has fired.",
+    "",
+    "  Your rules",
+    "  No rules yet. Each question you answer writes one.",
+  ]);
+  const once140 = renderPane(paneRenderBoard(), { width: 140, color: false, keys: false, now: NOW });
+  assert.deepEqual(once140, once80.map((l) => (l.startsWith("  TDM-11") ? "  TDM-11  worker-checkout  12m  Work for TDM-11 · wired the webhook handler, writing tests" : l)));
+  assert.ok(!once140.join("\n").includes("\x1b"));
 });

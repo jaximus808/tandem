@@ -18,6 +18,7 @@ import { checkSubject, fromWords, gateSubject, type DecisionQuestion, type GateF
 import type { PaneMarks } from "./alert.js";
 import { matchWords, previewAnswer, ruleScope, rulesNear, type AnswerPreview } from "./answer.js";
 import { filterRules, ruleConsequence, ruleList, type RuleRow } from "./rules.js";
+import { BOX_INSET, ELLIPSIS, FRAME_CHARS, STATE_TONE, box, dot, dropColumns, fit, painter, rule, spread, visibleWidth, type Color, type Paint, type Tone } from "./theme.js";
 import {
   checkNotOnOwnLine,
   doneWhenOf,
@@ -61,7 +62,7 @@ export type RenderOptions = {
   /** Why the answer keys do nothing here; the card's key line says it instead of the keys. */
   answerBlocked?: string;
   /** ANSI colors. Default false. */
-  color?: boolean;
+  color?: Color;
   /** What is marked "new" (alert.ts): cards, working rows, rule fires. */
   fresh?: PaneMarks;
   /** What relative times are measured from. Default: the state's `readAt`. */
@@ -88,6 +89,14 @@ export type RenderOptions = {
   layout?: PaneLayout;
   /** A proposed epic's plan, shown in place of the focused section ("waiting" or "board"). Absent: none open. */
   plan?: PlanRenderView;
+  /**
+   * The live screen's look: the header as one bar, each section in a rounded
+   * box, a section shrunk to its heading as one rule line. Default false: the
+   * flat lines a snapshot (`--once`) prints.
+   */
+  frames?: boolean;
+  /** Set by renderPane when it draws the sections inside frames: the columns the frame takes, so a section still knows the screen's width. */
+  inset?: number;
 };
 
 /** What renderPane reports back about the frame it drew. */
@@ -98,71 +107,10 @@ export type PaneLayout = {
 
 // ── width and color ─────────────────────────────────────────────────────────
 
-const ESC = "\x1b";
-const SGR = /\x1b\[[0-9;]*m/g;
-const SGR_AT = /\x1b\[[0-9;]*m/y;
-const RESET = `${ESC}[0m`;
-const ELLIPSIS = "…";
-
-const STYLE = {
-  bold: "1",
-  dim: "2",
-  red: "31",
-  green: "32",
-  yellow: "33",
-  magenta: "35",
-  cyan: "36",
-  /** The name of each new thing on a card: the one bold, bright colour there. */
-  name: "1;93",
-  /** A repo, everywhere a card names one. */
-  repo: "94",
-  allow: "1;32",
-  deny: "1;31",
-  /** An ask verdict where it is the thing to read: bold yellow. */
-  ask: "1;33",
-  blue: "34",
-  /** An executing ticket's state word: bold cyan. */
-  executing: "1;36",
-} as const;
-type Style = keyof typeof STYLE;
-
-type Paint = (style: Style, text: string) => string;
-const painter = (color: boolean): Paint =>
-  color ? (style, text) => (text ? `${ESC}[${STYLE[style]}m${text}${RESET}` : text) : (_style, text) => text;
-
-/**
- * Columns a line takes, escape sequences not counted. One column per code
- * point: wide characters (CJK, most emoji) are undercounted.
- */
-export function visibleWidth(s: string): number {
-  return [...s.replace(SGR, "")].length;
-}
-
-/** The line cut to `width` visible columns, ending in an ellipsis when cut. */
-export function fit(s: string, width: number): string {
-  if (width <= 0) return "";
-  if (visibleWidth(s) <= width) return s;
-  let out = "";
-  let used = 0;
-  let styled = false;
-  for (let i = 0; i < s.length && used < width - 1; ) {
-    if (s[i] === ESC) {
-      SGR_AT.lastIndex = i;
-      const m = SGR_AT.exec(s);
-      if (m) {
-        out += m[0];
-        styled = true;
-        i += m[0].length;
-        continue;
-      }
-    }
-    const ch = String.fromCodePoint(s.codePointAt(i)!);
-    out += ch;
-    used += 1;
-    i += ch.length;
-  }
-  return `${out}${ELLIPSIS}${styled ? RESET : ""}`;
-}
+// The palette, the colour depth and the width helpers live in theme.ts; these
+// names are what every call site here has always painted with.
+type Style = Tone;
+export { fit, visibleWidth };
 
 /**
  * Text from a file or an agent, made safe for one line: control characters
@@ -392,7 +340,7 @@ export type CardOptions = {
   picked?: number;
   /** Why the answer keys do nothing in this process; the choices say it instead. */
   answerBlocked?: string;
-  color?: boolean;
+  color?: Color;
   /** Tickets whose card holds a question the owner has not had on screen yet. */
   fresh?: string[];
   /**
@@ -529,7 +477,7 @@ function choiceBlock(
 export function renderCard(cards: QuestionCard[], opts: CardOptions): string[] {
   const { width } = opts;
   if (!cards.length) return [];
-  const paint = painter(opts.color === true);
+  const paint = painter(opts.color);
   const keys = opts.keys !== false && !opts.elsewhere;
   const level = clamp(opts.level ?? 0, 0, CARD_LEVELS - 1);
   const at = clamp(opts.card ?? 0, 0, cards.length - 1);
@@ -936,7 +884,8 @@ function recentSection(state: PaneState, opts: RenderOptions, paint: Paint, maxL
   const focused = opts.section === "recent";
   const now = toMs(opts.now ?? state.readAt);
   const all = recentRows(state.fires);
-  const twoLines = width < RECENT_ONE_LINE;
+  // The screen's width decides it, not the frame's inside.
+  const twoLines = width + (opts.inset ?? 0) < RECENT_ONE_LINE;
   // Newest first, and only as many as there is room for.
   const rows = all.slice(0, Math.max(1, Math.floor(maxLines / (twoLines ? 2 : 1))));
   const hidden = all.length - rows.length;
@@ -1072,7 +1021,7 @@ const FIRE_DONE: Record<Verdict, string> = { deny: "stopped", ask: "asked about"
 
 export type RuleViewOptions = {
   width: number;
-  color?: boolean;
+  color?: Color;
   now?: number;
   level?: number;
   /** The rule is retired: when (the day), and whether an active rule holds its id. Absent: it is active. */
@@ -1131,7 +1080,7 @@ function changeBlock(rule: PaneRule, opts: RuleViewOptions, wrap: (text: string,
  * Every line fits `width`.
  */
 export function renderRuleView(rule: PaneRule, opts: RuleViewOptions): string[] {
-  const paint = painter(opts.color === true);
+  const paint = painter(opts.color);
   const level = clamp(opts.level ?? 0, 0, RULE_VIEW_LEVELS - 1);
   const inner = Math.max(1, opts.width - 4);
   const wrap = (text: string, indent: number, max = 6, style?: Style) =>
@@ -1200,7 +1149,7 @@ export function renderRuleView(rule: PaneRule, opts: RuleViewOptions): string[] 
  * said, as far as it goes, and that it cannot come back from the pane.
  */
 function retiredEntryView(r: PaneRetiredRule, opts: RuleViewOptions): string[] {
-  const paint = painter(opts.color === true);
+  const paint = painter(opts.color);
   const inner = Math.max(1, opts.width - 4);
   const wrap = (text: string, style?: Style) => wrapWords(text, inner, 4).map((l) => (style ? paint(style, l) : l));
   const when = r.retiredAt ? ` on ${clean(day(r.retiredAt))}` : "";
@@ -1331,15 +1280,8 @@ function rulesSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
 /** The ticket states the pane knows, in the order a count lists them. Any other word the server sends follows them, as sent. */
 export const TICKET_STATES = ["proposed", "approved", "executing", "done", "rejected", "failed"] as const;
 
-/** One fixed colour per state, everywhere in the pane. A state word not listed is printed plain. */
-const STATE_STYLE: Record<string, Style> = {
-  proposed: "yellow",
-  approved: "blue",
-  executing: "executing",
-  done: "green",
-  rejected: "magenta",
-  failed: "deny",
-};
+/** One fixed colour per state, everywhere in the pane (theme.ts STATE_TONE). A state word not listed is printed plain. */
+const STATE_STYLE: Record<string, Style> = STATE_TONE;
 
 /** States no one works again: an epic whose tickets are all in one of them is finished. */
 const FINISHED = new Set(["done", "rejected", "failed"]);
@@ -1883,7 +1825,7 @@ export const TICKET_PROGRESS_SHOWN = 12;
 
 export type TicketViewOptions = {
   width: number;
-  color?: boolean;
+  color?: Color;
   /** What "12m ago" is measured from (ms). Absent: no ages. */
   now?: number;
   /** The title of the epic the ticket is under, when the full read has not said it yet. */
@@ -1902,7 +1844,7 @@ export type TicketViewOptions = {
  * ticket…"; a read that failed says why in one sentence. Every line fits `width`.
  */
 export function renderTicketView(row: PaneTicketRow | undefined, read: PaneTicket | PaneTicketError | undefined, opts: TicketViewOptions): string[] {
-  const paint = painter(opts.color === true);
+  const paint = painter(opts.color);
   const inner = Math.max(1, opts.width - 4);
   /** Text wrapped at `indent`; the lines after the first indented `hang` more (a list item's text). */
   const wrap = (text: string, indent: number, max = 400, style?: Style, hang = 0) =>
@@ -1978,7 +1920,7 @@ export function renderTicketView(row: PaneTicketRow | undefined, read: PaneTicke
     const errors = chartErrors(charts);
     blocks.push([
       `${label("STATECHART")}${charts.length > 1 ? `  ${paint("dim", `${charts.length} charts`)}` : ""}${errors ? `  ${paint("yellow", chartErrorWord(errors))}` : ""}`,
-      ...chartLines(charts, 2, inner, opts.color === true),
+      ...chartLines(charts, 2, inner, !!opts.color),
     ]);
   } else if (!read && row?.charts) {
     blocks.push([label("STATECHART"), `  ${paint("dim", "…")}`]);
@@ -1986,7 +1928,7 @@ export function renderTicketView(row: PaneTicketRow | undefined, read: PaneTicke
 
   // 4c. Done: the plan against the chart the result states, which is the agent's word, not a reading of the code.
   if (full && state === "done" && charts.length) {
-    blocks.push([`${label("PLAN AGAINST BUILT")}  ${paint("dim", "as the agent states it")}`, ...builtLines(pairingOf(full, charts), inner, opts.color === true, paint)]);
+    blocks.push([`${label("PLAN AGAINST BUILT")}  ${paint("dim", "as the agent states it")}`, ...builtLines(pairingOf(full, charts), inner, !!opts.color, paint)]);
   }
 
   // 5. The check command the gate runs.
@@ -2277,7 +2219,7 @@ export function renderPlanView(
   view: PlanRenderView,
   opts: RenderOptions
 ): { body: string[]; action: string[]; selected?: [number, number] } {
-  const paint = painter(opts.color === true);
+  const paint = painter(opts.color);
   const inner = Math.max(1, opts.width - 4);
   const wrap: PlanTicketCtx["wrap"] = (text, indent, max = 400, style, hang = 0) =>
     wrapWords(text, Math.max(1, inner - indent - hang), max).map((l, i) => `${" ".repeat(indent + (i ? hang : 0))}${style ? paint(style, l) : l}`);
@@ -2301,7 +2243,7 @@ export function renderPlanView(
   const who = [proposedBy ? `proposed by ${proposedBy}` : "", age !== "?" ? age : ""].filter(Boolean).join(" · ");
   const own = tickets.filter((t) => t.requiresApproval && !FINISHED.has(t.state)).length;
   // Charts: from the bodies once read, from the board rows' counts before; problems only once read.
-  const color = opts.color === true;
+  const color = !!opts.color;
   const epicCharts = chartsOf(epicRead);
   const ticketCharts = tickets.map((t) => {
     const r = read?.tickets[t.id];
@@ -2513,9 +2455,11 @@ export type BoardListOptions = {
   width: number;
   /** Rows for the whole screen above the footer. Absent: as many as it needs. */
   height?: number;
-  color?: boolean;
+  color?: Color;
   now?: Date | number | string;
   feed?: "live" | "polling";
+  /** The live screen's header bar (renderPane `frames`). */
+  frames?: boolean;
 };
 
 /**
@@ -2529,8 +2473,12 @@ export type BoardListOptions = {
 export function renderBoardList(state: PaneState | null, view: BoardListView, opts: BoardListOptions): string[] {
   const width = Math.floor(opts.width);
   if (width <= 0) return [];
-  const paint = painter(opts.color === true);
-  const head = state ? fit(header(state, paint, opts.feed), width) : fit(`${paint("bold", "Tandem")}  ${paint("dim", "reading the board…")}`, width);
+  const paint = painter(opts.color);
+  const head = state && opts.frames && width >= FRAMES_MIN_WIDTH
+    ? headerBar(state, { width, color: opts.color, ...(opts.feed ? { feed: opts.feed } : {}) })
+    : state
+      ? fit(header(state, paint, opts.feed), width)
+      : fit(`${paint("bold", "Tandem")}  ${paint("dim", "reading the board…")}`, width);
   // Said only where there is something to switch to.
   const note = view.read && !view.read.ok ? [] : wrapWords(BOARD_LIST_NOTE, Math.max(1, width - 2), 2).map((l) => fit(`  ${paint("dim", l)}`, width));
   const filter = clean(view.filter);
@@ -2573,6 +2521,125 @@ export function renderBoardList(state: PaneState | null, view: BoardListView, op
   return [...lines, ...note].slice(0, h ?? Infinity);
 }
 
+// ── the framed screen ───────────────────────────────────────────────────────
+
+/** Narrower than this, the live screen is drawn flat even with `frames` on: a frame would leave too little inside. */
+export const FRAMES_MIN_WIDTH = 30;
+
+/**
+ * The header as one bar, `width` columns: `Tandem`, the board's name and code
+ * and where it came from on the left; on the right a dot for the feed (green
+ * live, amber polling, red offline) and the counts: what waits on the owner,
+ * the claims working and stalled, the tickets done out of all of them. On a
+ * narrow screen the parts least needed go first: where the board came from,
+ * the done count, the working count, the stalled count, the feed's word.
+ */
+export function headerBar(state: PaneState, opts: { width: number; feed?: "live" | "polling"; color?: Color }): string {
+  const width = Math.floor(opts.width);
+  if (width <= 0) return "";
+  const paint = painter(opts.color);
+  const named = state.canvas ? clean(state.canvas.name) || "canvas" : "";
+  const code = clean(state.canvas?.code ?? state.code ?? "");
+  const board = named ? `${paint("mid", named)}${code ? paint("dim", ` · ${code}`) : ""}` : code ? paint("mid", code) : paint("dim", "no canvas for this folder");
+  const from = state.codeSource.kind === "folder" ? "this folder" : state.codeSource.kind === "picked" ? "picked" : "";
+  const [tone, word]: [Tone, string] | [undefined, ""] = !code
+    ? [undefined, ""]
+    : state.offline
+      ? ["failed", "offline"]
+      : state.reading
+        ? ["dim", "reading…"]
+        : opts.feed === "live"
+          ? ["done", "live"]
+          : opts.feed === "polling"
+            ? ["accent", "polling"]
+            : [undefined, ""];
+  const tickets = allTickets(boardModel(state));
+  const done = tickets.filter((t) => t.state === "done").length;
+  const waiting = waitingCount(state);
+  const stalled = state.working.filter((r) => r.stalled).length;
+  const live = state.working.length - stalled;
+  const parts = {
+    from: !!from,
+    word: !!word,
+    waiting: waiting > 0,
+    stalled: stalled > 0,
+    working: live > 0,
+    done: tickets.length > 0,
+  };
+  const draw = () => {
+    const left = ` ${paint("bold", "Tandem")}  ${board}${parts.from ? paint("dim", `  ${from}`) : ""}`;
+    const counts = [
+      parts.waiting ? paint("accent", `${waiting} waiting`) : "",
+      parts.working ? paint("mid", `${live} working`) : "",
+      parts.stalled ? paint("accent", `${stalled} stalled`) : "",
+      parts.done ? paint("dim", `${done} of ${tickets.length} done`) : "",
+    ].filter(Boolean);
+    const status = tone ? `${dot(tone, paint)}${parts.word ? ` ${paint("dim", word)}` : ""}` : "";
+    const right = [status, counts.join(paint("dim", " · "))].filter(Boolean).join("  ");
+    return { left, right: right ? `${right} ` : "" };
+  };
+  for (const drop of ["from", "done", "working", "stalled", "word"] as const) {
+    const { left, right } = draw();
+    // The board's name keeps at least 12 columns before anything on the right is given up.
+    if (visibleWidth(left) + 2 + visibleWidth(right) <= width) break;
+    parts[drop] = false;
+  }
+  const { left, right } = draw();
+  return spread(left, right, width);
+}
+
+/**
+ * One part of the screen, stacked top to bottom. Drawn flat (`--once`, the
+ * screen before frames): a section is its lines, its heading first, and a gap
+ * a blank line. Framed: a section is a box with its heading set into the top
+ * border, a section that is only its heading is one rule line, and a gap is
+ * nothing, since the borders already part the sections.
+ */
+type Piece =
+  | { kind: "gap" }
+  | { kind: "line"; line: string }
+  | { kind: "head"; line: string }
+  /** `fill`: framed, the box is drawn this many rows tall (a section that takes the screen reaches down to the ones shrunk under it). */
+  | { kind: "section"; lines: string[]; focused: boolean; fill?: number };
+
+const GAP: Piece = { kind: "gap" };
+const asLine = (line: string): Piece => ({ kind: "line", line });
+const asHead = (line: string): Piece => ({ kind: "head", line });
+const asSection = (lines: string[], focused = false, fill?: number): Piece[] =>
+  lines.length ? [{ kind: "section", lines, focused, ...(fill !== undefined && Number.isFinite(fill) ? { fill } : {}) }] : [];
+
+/** How to draw the pieces framed: the screen's width and the paint; absent, flat. */
+type Framing = { width: number; paint: Paint } | undefined;
+
+/** A heading line as a frame's title: its two-column mark taken off, the focus mark put back in the accent. */
+function frameTitle(heading: string, focused: boolean, paint: Paint): string {
+  return `${focused ? paint("accent", "▸ ") : ""}${dropColumns(heading, 2).trimEnd()}`;
+}
+
+function layPieces(pieces: Piece[], framing: Framing): string[] {
+  if (!framing) return pieces.flatMap((p) => (p.kind === "gap" ? [""] : p.kind === "section" ? p.lines : [p.line]));
+  const { width, paint } = framing;
+  return pieces.flatMap((p): string[] => {
+    if (p.kind === "gap") return [];
+    if (p.kind === "line") return [p.line];
+    if (p.kind === "head") return [rule(frameTitle(p.line, false, paint), { width, paint })];
+    const title = frameTitle(p.lines[0] ?? "", p.focused, paint);
+    if (p.lines.length <= 1) return [rule(title, { width, paint, focused: p.focused })];
+    return box(p.lines.slice(1), { width, title, focused: p.focused, paint, ...(p.fill !== undefined && p.fill > p.lines.length + 1 ? { height: p.fill } : {}) });
+  });
+}
+
+/** The rows the pieces take, drawn flat or framed: what layPieces returns, counted without drawing it. */
+function piecesCost(pieces: Piece[], framed: boolean): number {
+  return pieces.reduce((n, p) => {
+    if (p.kind === "gap") return n + (framed ? 0 : 1);
+    if (p.kind === "section") return n + (framed ? (p.lines.length <= 1 ? 1 : Math.max(p.lines.length + 1, p.fill ?? 0)) : p.lines.length);
+    return n + 1;
+  }, 0);
+}
+
+// ── the screen ──────────────────────────────────────────────────────────────
+
 function header(state: PaneState, paint: Paint, feed?: "live" | "polling"): string {
   // With no canvas there is no board feed to name; a board just switched to is being read.
   const word = state.reading ? paint("dim", "  reading…") : feed ? paint("dim", `  ${feed}`) : "";
@@ -2599,8 +2666,6 @@ function isEmpty(state: PaneState): boolean {
   return !state.offline && !state.reading && !waitingCount(state) && !state.working.length && !state.fires.length && !state.problems.length && !hasRules && !hasBoard;
 }
 
-// ── the screen ──────────────────────────────────────────────────────────────
-
 /**
  * The pane's lines, top to bottom: a header, an offline banner and any file
  * problems, then "Waiting on you", "Board" (when the board has tickets),
@@ -2608,128 +2673,159 @@ function isEmpty(state: PaneState): boolean {
  * their heading first, then the Board, then the oldest rule fires, then the
  * screen is cut with a count. With "board" or "rules" focused, that section
  * takes the screen and the others shrink to their heading lines.
+ *
+ * With `frames` (the live screen): the header is one bar, each section a box
+ * with its heading in the top border (the focused one's border in the
+ * accent), and a section shrunk to its heading one rule line. The sections are
+ * the same lines drawn 4 columns narrower, and the same rules decide what gives
+ * way on a short screen.
  */
 export function renderPane(state: PaneState, opts: RenderOptions): string[] {
   const width = Math.floor(opts.width);
   if (width <= 0) return [];
-  const paint = painter(opts.color === true);
-  const lines: string[] = [fit(header(state, paint, opts.feed), width)];
+  const paint = painter(opts.color);
+  const framed = opts.frames === true && width >= FRAMES_MIN_WIDTH;
+  // The sections are drawn inside the frame: narrower by its border and padding.
+  const o: RenderOptions = framed ? { ...opts, width: width - BOX_INSET, inset: BOX_INSET } : opts;
+  const lay = (pieces: Piece[]) => layPieces(pieces, framed ? { width, paint } : undefined);
+  const cost = (pieces: Piece[]) => piecesCost(pieces, framed);
+  // A box costs a row more than its lines: the bottom border (the top one is the heading's row).
+  const boxRow = framed ? 1 : 0;
+  const pre: Piece[] = [asLine(framed ? headerBar(state, { width, color: opts.color, ...(opts.feed ? { feed: opts.feed } : {}) }) : fit(header(state, paint, opts.feed), width))];
+  const say = (l: string) => pre.push(asLine(l));
 
   if (state.offline) {
     const why = clean(state.boardError) || "the board could not be read";
     // Why it is offline is the fix ("Start it: ..."), so it is read in full.
-    wrapWords(why, Math.max(1, width - 9), 3).forEach((l, j) => lines.push(fit(`${j === 0 ? paint("red", "OFFLINE") : " ".repeat(7)}  ${l}`, width)));
-    lines.push(fit(paint("dim", "Showing local questions and rule fires only."), width));
+    wrapWords(why, Math.max(1, width - 9), 3).forEach((l, j) => say(fit(`${j === 0 ? paint("red", "OFFLINE") : " ".repeat(7)}  ${l}`, width)));
+    say(fit(paint("dim", "Showing local questions and rule fires only."), width));
   }
   // A problem names the file and what in it is wrong (a bad rule by its id): wrapped, not cut.
   for (const p of state.problems) {
-    wrapWords(clean(p), Math.max(1, width - 2), 4).forEach((l, j) => lines.push(fit(`${j === 0 ? paint("yellow", "!") : " "} ${l}`, width)));
+    wrapWords(clean(p), Math.max(1, width - 2), 4).forEach((l, j) => say(fit(`${j === 0 ? paint("yellow", "!") : " "} ${l}`, width)));
   }
   // No board: how to open one, under the header whatever else is on screen.
-  if (!state.code && !state.canvas) wrapWords(noBoardHint(opts.keys !== false), Math.max(1, width), 2).forEach((l) => lines.push(fit(paint("dim", l), width)));
+  if (!state.code && !state.canvas) wrapWords(noBoardHint(opts.keys !== false), Math.max(1, width), 2).forEach((l) => say(fit(paint("dim", l), width)));
   // Several boards are used from this folder and the pane opened the newest by itself: say so.
   if (state.codeSource.kind === "folder" && state.codeSource.of > 1) {
     const other = opts.keys === false ? "--code CODE opens another." : "b lists them.";
-    wrapWords(`The most recently used of ${state.codeSource.of} boards for this folder. ${other}`, Math.max(1, width), 2).forEach((l) => lines.push(fit(paint("dim", l), width)));
+    wrapWords(`The most recently used of ${state.codeSource.of} boards for this folder. ${other}`, Math.max(1, width), 2).forEach((l) => say(fit(paint("dim", l), width)));
   }
 
   if (isEmpty(state)) {
-    lines.push("");
-    lines.push(fit("Nothing waiting on you, nothing in flight.", width));
+    say("");
+    say(fit("Nothing waiting on you, nothing in flight.", width));
     if (state.canvas) {
-      lines.push(fit(paint("dim", `Watching ${clean(state.canvas.name) || "the board"}${state.canvas.code ? ` (${clean(state.canvas.code)})` : ""} and your decision questions.`), width));
-    } else lines.push(fit(paint("dim", "Watching your decision questions and rule fires."), width));
-    return cut(lines, opts.height, width, paint);
+      say(fit(paint("dim", `Watching ${clean(state.canvas.name) || "the board"}${state.canvas.code ? ` (${clean(state.canvas.code)})` : ""} and your decision questions.`), width));
+    } else say(fit(paint("dim", "Watching your decision questions and rule fires."), width));
+    return cut(lay(pre), opts.height, width, paint);
   }
 
-  const working = workingSection(state, opts, paint);
+  const working = workingSection(state, o, paint);
   const h = opts.height === undefined ? undefined : Math.floor(opts.height);
-  const waitingHeading = fit(heading("Waiting on you", waitingParts(state).join(" · "), false, paint), width);
+  const waitingHeading = fit(heading("Waiting on you", waitingParts(state).join(" · "), false, paint), o.width);
+  const room = (above: Piece[], below: Piece[] = []) => (h === undefined ? Infinity : h - cost(above) - cost(below) - boxRow);
 
   if (opts.section === "rules") {
-    const board = boardSummary(state, opts, paint).slice(0, 1);
-    lines.push("", waitingHeading, ...board, working[0], recentHeading(state, opts, paint), "");
-    lines.push(...rulesSection(state, opts, paint, h === undefined ? Infinity : h - lines.length));
-    return cut(lines, h, width, paint);
+    const board = boardSummary(state, o, paint).slice(0, 1);
+    const top = [...pre, GAP, asHead(waitingHeading), ...board.map(asHead), asHead(working[0]), asHead(recentHeading(state, o, paint)), GAP];
+    return cut(lay([...top, ...asSection(rulesSection(state, o, paint, room(top)), true, room(top) + boxRow)]), h, width, paint);
   }
 
   if (opts.plan && (opts.section === "board" || (opts.section ?? "waiting") === "waiting")) {
     // A plan takes the focused section's height; the other sections shrink to their heading lines.
     const onBoard = opts.section === "board";
-    const below = ["", ...(onBoard ? [] : boardSummary(state, opts, paint).slice(0, 1)), working[0], recentHeading(state, opts, paint), rulesHeading(state, false, paint, width)];
-    lines.push("");
-    if (onBoard) lines.push(waitingHeading, "");
-    lines.push(...planSection(state, opts, paint, h === undefined ? Infinity : h - lines.length - below.length), ...below);
-    return cut(lines, h, width, paint);
+    const below = [GAP, ...(onBoard ? [] : boardSummary(state, o, paint).slice(0, 1).map(asHead)), asHead(working[0]), asHead(recentHeading(state, o, paint)), asHead(rulesHeading(state, false, paint, o.width))];
+    const top = [...pre, GAP, ...(onBoard ? [asHead(waitingHeading), GAP] : [])];
+    return cut(lay([...top, ...asSection(planSection(state, o, paint, room(top, below)), true, room(top, below) + boxRow), ...below]), h, width, paint);
   }
 
   if (opts.section === "board") {
     // The Board takes the screen; the sections after it shrink to their heading lines below it.
-    const below = ["", working[0], recentHeading(state, opts, paint), rulesHeading(state, false, paint, width)];
-    lines.push("", waitingHeading, "");
-    lines.push(...boardSection(state, opts, paint, h === undefined ? Infinity : h - lines.length - below.length), ...below);
-    return cut(lines, h, width, paint);
+    const below = [GAP, asHead(working[0]), asHead(recentHeading(state, o, paint)), asHead(rulesHeading(state, false, paint, o.width))];
+    const top = [...pre, GAP, asHead(waitingHeading), GAP];
+    return cut(lay([...top, ...asSection(boardSection(state, o, paint, room(top, below)), true, room(top, below) + boxRow), ...below]), h, width, paint);
   }
 
-  const rulesFull = rulesSection(state, opts, paint);
-  const rulesShort = [rulesHeading(state, false, paint, width)];
+  const focus = opts.section ?? "waiting";
+  const rulesFull = asSection(rulesSection(state, o, paint));
+  const rulesShort = [asHead(rulesHeading(state, false, paint, o.width))];
   // The Board without the focus, with the blank line above it; nothing for a board with no tickets.
-  const boardFull = boardSummary(state, opts, paint);
-  const gap = (b: string[]) => (b.length ? ["", ...b] : []);
-  const boardShort = boardFull.slice(0, 1);
-  if (h === undefined) {
-    lines.push("", ...waitingSection(state, opts, paint), ...gap(boardFull), "", ...working, "", ...recentSection(state, opts, paint, Infinity), "", ...rulesFull);
-    return lines;
-  }
+  const boardLines = boardSummary(state, o, paint);
+  const boardFull = boardLines.length ? [GAP, ...asSection(boardLines)] : [];
+  const boardShort = boardLines.length ? [GAP, asHead(boardLines[0])] : [];
+  const screen = (waiting: string[], board: Piece[], recent: string[], rules: Piece[]) => [
+    ...pre,
+    GAP,
+    ...asSection(waiting, focus === "waiting"),
+    ...board,
+    GAP,
+    ...asSection(working, focus === "working"),
+    GAP,
+    ...asSection(recent, focus === "recent"),
+    GAP,
+    ...rules,
+  ];
+  if (h === undefined) return lay(screen(waitingSection(state, o, paint), boardFull, recentSection(state, o, paint, Infinity), rulesFull));
   // A short screen: the card first. Board, Working, Recent and Your rules
   // shrink to their heading line (while Waiting on you has the focus), then
   // the card leaves blocks out.
-  const compact = ["", ...boardShort, working[0], recentHeading(state, opts, paint), rulesShort[0]];
-  const shrink = (opts.section ?? "waiting") === "waiting" && state.waitingOnYou.questions.length > 0;
+  const compact = [...boardShort.slice(1), asHead(working[0]), asHead(recentHeading(state, o, paint)), ...rulesShort];
+  const shrink = focus === "waiting" && state.waitingOnYou.questions.length > 0;
   // The lines one Recent row takes, when there is one.
   const need = state.fires.length ? (width < RECENT_ONE_LINE ? 2 : 1) : 0;
   // Before Recent loses rows: Your rules gives way to its heading, then the Board to its.
-  const fallbacks: [string[], string[]][] = [
+  const fallbacks: [Piece[], Piece[]][] = [
     [boardFull, rulesFull],
     [boardFull, rulesShort],
     [boardShort, rulesShort],
   ];
+  const recentHead = [recentHeading(state, o, paint)];
   for (let level = 0; level < CARD_LEVELS; level++) {
-    const waiting = waitingSection(state, opts, paint, level);
-    // Lines left for Recent's rows, with the board and rules below the card as they fit.
-    const base = h - lines.length - 1 - waiting.length - 1 - working.length - 2 - 1;
+    const waiting = waitingSection(state, o, paint, level);
+    // Rows left for Recent's rows, with the board and rules below the card as they fit.
     let [board, rules] = fallbacks[fallbacks.length - 1];
-    let room = base - gap(board).length - rules.length;
+    let left = room(screen(waiting, board, recentHead, rules));
     for (const [b, r] of fallbacks) {
-      const left = base - gap(b).length - r.length;
-      if (left >= need) {
-        [board, rules, room] = [b, r, left];
+      const rows = room(screen(waiting, b, recentHead, r));
+      if (rows >= need) {
+        [board, rules, left] = [b, r, rows];
         break;
       }
     }
     const last = level === CARD_LEVELS - 1;
-    if ((room >= need && (level === 0 || !shrink)) || (!shrink && last)) {
-      lines.push("", ...waiting, ...gap(board), "", ...working, "", ...recentSection(state, opts, paint, Math.max(1, room)), "", ...rules);
-      return cut(lines, h, width, paint);
+    if ((left >= need && (level === 0 || !shrink)) || (!shrink && last)) {
+      return cut(lay(screen(waiting, board, recentSection(state, o, paint, Math.max(1, left)), rules)), h, width, paint);
     }
-    if (shrink && (lines.length + 1 + waiting.length + compact.length <= h || last)) {
+    const tight = [...pre, GAP, ...asSection(waiting, true), GAP, ...compact];
+    if (shrink && (cost(tight) <= h || last)) {
       // Still a line short at the tightest card: the rules heading goes before the card is cut.
-      const tail = lines.length + 1 + waiting.length + compact.length > h ? compact.slice(0, -1) : compact;
-      lines.push("", ...waiting, ...tail);
-      return cut(lines, h, width, paint);
+      return cut(lay(cost(tight) > h ? tight.slice(0, -1) : tight), h, width, paint);
     }
   }
-  return cut(lines, h, width, paint);
+  return cut(lay(pre), h, width, paint);
 }
 
-/** At most `height` lines; the last one says how many were cut. */
+/**
+ * At most `height` lines; the last one says how many were cut. Framed, when
+ * the cut falls inside a box, that line is the box's bottom border with the
+ * count set into it, so the frame is still closed.
+ */
 function cut(lines: string[], height: number | undefined, width: number, paint: Paint): string[] {
   if (height === undefined) return lines;
   const h = Math.floor(height);
   if (h <= 0) return [];
   if (lines.length <= h) return lines;
   const kept = lines.slice(0, h - 1);
-  return [...kept, fit(paint("dim", `… ${lines.length - kept.length} more lines`), width)];
+  const more = `… ${lines.length - kept.length} more lines`;
+  const plain = kept.map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
+  let top = plain.length - 1;
+  while (top >= 0 && !plain[top].startsWith(FRAME_CHARS.tl)) top--;
+  if (top >= 0 && !plain.slice(top + 1).some((l) => l.startsWith(FRAME_CHARS.bl)) && plain[kept.length - 1]?.startsWith(FRAME_CHARS.v)) {
+    const focused = plain[top].startsWith(`${FRAME_CHARS.tl}${FRAME_CHARS.h} ▸ `);
+    return [...kept, box([], { width, footer: paint("dim", more), focused, paint }).at(-1)!];
+  }
+  return [...kept, fit(paint("dim", more), width)];
 }
 
 /**
