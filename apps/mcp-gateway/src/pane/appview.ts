@@ -30,13 +30,14 @@ import {
   gatewayAppChartIO,
   isOpenTicket,
   readAppChart,
+  ticketCharts,
   type AppChartGateway,
   type BoardTicket,
   type MachineView,
   type StoredAppChart,
   type TicketOnMachine,
 } from "../appchart.js";
-import type { AppTransition, ChartCollision, Statechart } from "../statechart.js";
+import { builtVerdict, pairStatecharts, type AppTransition, type ChartCollision, type Statechart, type StatechartDiff, type StatechartTransition } from "../statechart.js";
 import { drawStatechart, type ChartDrawing, type ChartMark, type ChartStyle } from "./chartdraw.js";
 import { docLine, wrapText } from "./docs.js";
 import { boardModel, everyBoardTicket, heading, plural, renderTicketView, screenHead, ticketRefOf, type BoardModel } from "./render.js";
@@ -107,10 +108,25 @@ export type LegendEntry = {
   /** Indexes into the drawn chart's transitions it touches, and the states. */
   transitions: number[];
   states: string[];
+  /**
+   * A finished ticket's plan against what it says it built, for this machine
+   * (statechart.ts `builtVerdict`): `differs`, or `not_stated` when the result
+   * states no chart for it (its plan is then drawn as not built). Absent: it
+   * planned nothing here, or built it as planned.
+   */
+  verdict?: "differs" | "not_stated";
+  /** With `differs`: the planned chart against the built one. */
+  diff?: StatechartDiff;
 };
 
 /** What one drawn state or transition carries: the tickets that touch it, by ref in number order, and how it is drawn. */
-export type Touch = { refs: string[]; style: ChartStyle; collision?: [string, string] };
+export type Touch = {
+  refs: string[];
+  style: ChartStyle;
+  collision?: [string, string];
+  /** In only one of the selected ticket's plan and build (the flip): drawn in the accent. */
+  accent?: boolean;
+};
 
 export type MachineModel = {
   view: MachineView;
@@ -192,24 +208,32 @@ function machineModel(mv: MachineView, numbers: Map<string, number>, rowOf: Map<
       const row = rowOf.get(t.ref);
       const touched = transitions.flatMap((x, i) => (x.refs.includes(t.ref) ? [i] : []));
       const touchedStates = Object.entries(states).flatMap(([s, x]) => (x.refs.includes(t.ref) ? [s] : []));
+      // A finished ticket composed as not built (its result states no chart) is open only to the composition.
+      const state = row?.state ?? t.state;
+      const finished = !isOpenTicket(state);
+      const pairing = finished && t.planned ? pairStatecharts([t.planned], t.built ? [t.built] : []) : undefined;
+      const verdict = pairing ? builtVerdict(pairing) : undefined;
       return {
         num: numbers.get(t.ref)!,
         ref: t.ref,
         ...(row ? { id: row.id } : {}),
-        state: t.state,
+        state,
         title: docLine(t.title ?? row?.title) || "(no title)",
-        open: t.open,
+        open: !finished,
         on: t,
-        summary: summaryOf(t, touched.length),
+        summary: summaryOf(t, touched.length, verdict),
         transitions: touched,
         states: touchedStates,
+        ...(verdict === "differs" || verdict === "not_stated" ? { verdict } : {}),
+        ...(verdict === "differs" && pairing?.pairs[0].diff ? { diff: pairing.pairs[0].diff } : {}),
       };
     })
     .sort((a, b) => a.num - b.num);
   return { view: mv, chart, transitions, states, legend, collisions: mine };
 }
 
-function summaryOf(t: TicketOnMachine, touched: number): string {
+function summaryOf(t: TicketOnMachine, touched: number, verdict?: string): string {
+  if (verdict === "not_stated") return "its plan is drawn as not built: the app chart was not updated for it";
   if (t.open) {
     if (t.change) return docLine(t.change.summary);
     const bad = t.planned?.problems.find((p) => p.level === "error");
@@ -221,7 +245,13 @@ function summaryOf(t: TicketOnMachine, touched: number): string {
 /** The app chart with the board's tickets on it, numbered. `at`: what "recently finished" is measured from (ms). */
 export function appModel(stored: StoredAppChart, rows: PaneTicketRow[], at?: number): AppModel {
   const { tickets, rowOf } = chartTickets(rows, at);
-  const view = appView(stored, tickets, { recent: 20 });
+  // A done ticket that planned charts and whose result states none never updated the app chart: its plan is composed as not built.
+  const unbuilt = (t: BoardTicket) => {
+    if (isOpenTicket(t.state)) return false;
+    const c = ticketCharts(t.body, t.result);
+    return c.planned.length > 0 && c.built.length === 0;
+  };
+  const view = appView(stored, tickets.map((t) => (unbuilt(t) ? { ...t, state: "proposed" } : t)), { recent: 20 });
   const shown = new Set(view.regions.flatMap((r) => r.machines.flatMap((m) => m.tickets.map((t) => t.ref))));
   const numbers = new Map(tickets.filter((t) => shown.has(t.ref)).map((t, i) => [t.ref, i + 1] as const));
   const regions = view.regions.map((r) => ({ region: r.region, key: r.key, machines: r.machines.map((m) => machineModel(m, numbers, rowOf, view.collisions)) }));
@@ -235,6 +265,14 @@ export function appModel(stored: StoredAppChart, rows: PaneTicketRow[], at?: num
     problems: appChartProblemLines(stored),
     open: tickets.filter((t) => isOpenTicket(t.state) && shown.has(t.ref)).length,
   };
+}
+
+/** Finished tickets on the chart that built something other than their plan, and that stated no built chart. Each ticket once. */
+export function verdictCounts(model: AppModel): { differs: number; notStated: number } {
+  const seen = new Map<string, string>();
+  for (const m of model.machines) for (const e of m.legend) if (e.verdict && seen.get(e.ref) !== "differs") seen.set(e.ref, e.verdict);
+  const all = [...seen.values()];
+  return { differs: all.filter((v) => v === "differs").length, notStated: all.filter((v) => v === "not_stated").length };
 }
 
 let lastModel: { stored: StoredAppChart; rows: PaneTicketRow[]; at?: number; model: AppModel } | undefined;
@@ -260,6 +298,7 @@ export function markerText(refs: string[], numbers: Map<string, number>, selecte
 }
 
 function markOf(x: Touch, numbers: Map<string, number>, stateOf: (ref: string) => string, selected?: string): ChartMark | undefined {
+  if (x.accent) return { marker: markerText(x.refs, numbers, selected) ?? "", tone: "accent", style: x.style };
   if (x.collision) {
     const [a, b] = x.collision.map((r) => numbers.get(r) ?? 0);
     const both = `${a}·${b}`;
@@ -313,13 +352,51 @@ export function markedList(chart: Statechart, marks: { states: Record<string, Ch
 }
 
 /** One machine drawn at `width`: the diagram with its marks, or the marked list under chartdraw's one-line reason. */
-export function drawMachine(m: MachineModel, numbers: Map<string, number>, o: { width: number; color?: Color; selected?: string }): ChartDrawing {
-  const marks = machineMarks(m, numbers, o.selected);
-  const d = drawStatechart(m.chart, { width: o.width, ...(o.color ? { color: o.color } : {}), ...marks });
+export function drawMachine(m: MachineModel, numbers: Map<string, number>, o: { width: number; color?: Color; selected?: string; side?: "planned" | "built" }): ChartDrawing {
+  const e = o.selected ? m.legend.find((x) => x.ref === o.selected) : undefined;
+  const shown = e?.verdict === "differs" && e.diff ? compared(m, e, o.side ?? "built") : m;
+  const marks = machineMarks(shown, numbers, o.selected);
+  const d = drawStatechart(shown.chart, { width: o.width, ...(o.color ? { color: o.color } : {}), ...marks });
   if (d.form === "diagram") return d;
   const paint = painter(o.color);
-  const lines = [fit(paint("dim", d.reason ?? "Drawn as a list."), o.width), ...markedList(m.chart, marks, o.width, paint)];
+  const lines = [fit(paint("dim", d.reason ?? "Drawn as a list."), o.width), ...markedList(shown.chart, marks, o.width, paint)];
   return { ...d, lines, height: lines.length };
+}
+
+const tkey = (t: Pick<StatechartTransition, "from" | "to" | "event" | "guard">) => JSON.stringify([fold(t.from), fold(t.event), fold(t.guard), fold(t.to)]);
+
+/**
+ * A machine with a finished ticket that built something other than its plan,
+ * as built (`built`: the machine as the app chart holds it, the transitions
+ * only the build has in the accent) or as planned (`planned`: the transitions
+ * only the build added taken out, the ones only the plan has put in, dashed,
+ * in the accent). Transitions the build changed rather than added stay.
+ */
+export function compared(m: MachineModel, e: LegendEntry, side: "planned" | "built"): MachineModel {
+  const diff = e.diff!;
+  const onlyBuilt = new Set(diff.onlyBuilt.map(tkey));
+  if (side === "built") {
+    const builtOnly = new Set(diff.statesOnlyBuilt.map(fold));
+    const states = Object.fromEntries(Object.entries(m.states).map(([s, x]) => [s, builtOnly.has(fold(s)) ? { ...x, refs: x.refs.includes(e.ref) ? x.refs : [e.ref, ...x.refs], accent: true } : x]));
+    return { ...m, states, transitions: m.transitions.map((x, i) => (onlyBuilt.has(tkey(m.chart.transitions[i])) ? { ...x, refs: x.refs.includes(e.ref) ? x.refs : [e.ref, ...x.refs], accent: true } : x)) };
+  }
+  const keep = m.chart.transitions.map((t, i) => {
+    const mine = (t as AppTransition).marks?.filter((x) => x.ref === e.ref).pop();
+    return !(onlyBuilt.has(tkey(t)) && mine?.kind === "added") ? i : -1;
+  }).filter((i) => i >= 0);
+  const have = new Set(keep.map((i) => tkey(m.chart.transitions[i])));
+  const extra = diff.onlyPlanned.filter((t) => !have.has(tkey(t)));
+  const transitions: StatechartTransition[] = [...keep.map((i) => m.chart.transitions[i]), ...extra.map((t) => ({ ...t, marks: [] }))];
+  const touched = new Set(transitions.flatMap((t) => [fold(t.from), fold(t.to)]));
+  const names = [...new Set([...m.chart.states, ...extra.flatMap((t) => [t.from, t.to])])].filter((s) => touched.has(fold(s)) || fold(s) === fold(m.chart.start));
+  const states: Record<string, Touch> = {};
+  for (const s of names) states[s] = m.states[s] ?? { refs: [e.ref], style: "planned", accent: true };
+  return {
+    ...m,
+    chart: { ...m.chart, states: names, transitions, final: m.chart.final.filter((s) => touched.has(fold(s))) },
+    transitions: [...keep.map((i) => m.transitions[i]), ...extra.map((): Touch => ({ refs: [e.ref], style: "planned", accent: true }))],
+    states,
+  };
 }
 
 // ── the view ────────────────────────────────────────────────────────────────
@@ -342,6 +419,8 @@ export type AppChartView = {
   scroll: number;
   /** A legend ticket open in full (Enter), by id, and its scroll. */
   open?: { id: string; scroll: number };
+  /** `f` on a ticket that built differently: the diagram shows what it planned instead of what it built. */
+  flip?: boolean;
 };
 
 /** The selected machine: the one `view.machine` names, else the first. */
@@ -374,15 +453,16 @@ export type AppChartOptions = {
 export const APP_SIDE_MIN = 110;
 
 /** The key hint under the view. */
-export function appChartHint(view: AppChartView, width = Infinity): string {
+export function appChartHint(view: AppChartView, width = Infinity, entry?: LegendEntry): string {
+  const flip = entry?.verdict === "differs" ? [view.flip ? "f as built" : "f as planned"] : [];
   const parts = view.open
-    ? ["j/k scroll", "esc chart", "q quit"]
+    ? ["j/k scroll", "M move", "esc chart", "q quit"]
     : !view.read?.ok
       ? ["esc close", "q quit"]
       : view.focus === "machines"
         ? ["j/k machine", "tab tickets", "esc close", "q quit"]
         : view.focus === "legend"
-          ? ["j/k ticket", "enter open", "h/l machine", "tab diagram", "esc close", "q quit"]
+          ? ["j/k ticket", ...flip, "enter open", "M move", "h/l machine", "tab diagram", "esc close", "q quit"]
           : ["j/k scroll", "h/l machine", "tab machines", "esc close", "q quit"];
   const hint = parts.join(" · ");
   return visibleWidth(hint) > width ? parts.filter((p) => p !== "q quit").join(" · ") : hint;
@@ -410,6 +490,12 @@ function boardOf(state: PaneState): BoardModel {
 /** The model for what is on screen: the tab read and the board's tickets. */
 export const appModelFor = (state: PaneState | null, view: AppChartView): AppModel | undefined => (state ? appModelOf(view.read, boardOf(state), view.at) : undefined);
 
+/** The legend ticket the keys act on: the selected one while the legend has the focus. */
+export function focusedEntry(state: PaneState | null, view: AppChartView): LegendEntry | undefined {
+  if (view.focus !== "legend") return undefined;
+  return selectedEntry(selectedMachine(appModelFor(state, view), view), view);
+}
+
 /** The view over the whole screen above the footer. */
 export function renderAppChart(state: PaneState | null, view: AppChartView, opts: AppChartOptions): string[] {
   const width = Math.floor(opts.width);
@@ -421,11 +507,14 @@ export function renderAppChart(state: PaneState | null, view: AppChartView, opts
   if (opts.layout) opts.layout.appScrollMax = 0;
   if (view.open && model) return renderOpenTicket(head, model, view, opts).slice(0, h ?? Infinity);
 
+  const verdicts = model ? verdictCounts(model) : { differs: 0, notStated: 0 };
   const facts = model
     ? [
         model.machines.length ? plural(model.machines.length, "machine") : "",
         model.open ? plural(model.open, "open ticket") : "",
         model.collisions.length ? paint("failed", plural(model.collisions.length, "collision")) : "",
+        verdicts.differs ? paint("accent", `${verdicts.differs} built differently`) : "",
+        verdicts.notStated ? paint("accent", `${verdicts.notStated} not stated`) : "",
       ]
         .filter(Boolean)
         .join(paint("dim", " · "))
@@ -442,7 +531,8 @@ export function renderAppChart(state: PaneState | null, view: AppChartView, opts
   const inner = h === undefined ? undefined : Math.max(1, h - top.length - problems.length);
   const m = selectedMachine(model, view)!;
   const entry = view.focus === "legend" ? selectedEntry(m, view) : undefined;
-  const draw = (w: number) => drawMachine(m, model.numbers, { width: w, ...(opts.color ? { color: opts.color } : {}), ...(entry ? { selected: entry.ref } : {}) });
+  const draw = (w: number) =>
+    drawMachine(m, model.numbers, { width: w, ...(opts.color ? { color: opts.color } : {}), ...(entry ? { selected: entry.ref } : {}), side: view.flip ? "planned" : "built" });
   const listW = Math.max(20, Math.min(30, Math.max(0, ...model.machines.map((x) => visibleWidth(docLine(x.view.composed.machine) || "(unnamed)") + 10))));
   const gap = 3;
   const rightW = width - listW - gap;
@@ -523,7 +613,7 @@ function machinePane(
   titled: boolean
 ): string[] {
   const title = titled ? [fit(heading(docLine(m.view.label), builtFacts(m, drawing).join(" · "), view.focus === "diagram", paint), width)] : [];
-  const legend = legendLines(model, m, entry, width, paint);
+  const legend = legendLines(model, m, entry, width, paint, !!view.flip);
   const style = fit(`  ${paint("dim", STYLE_LINE)}`, width);
   if (room === undefined) return [...title, ...drawing.lines.map((l) => fit(l, width)), "", ...legend, style];
 
@@ -567,7 +657,7 @@ const DETAIL_LINES = 6;
  * line when it does not fit the first), and under the selected one exactly
  * what it adds, changes and removes.
  */
-function legendLines(model: AppModel, m: MachineModel, entry: LegendEntry | undefined, width: number, paint: Paint): string[] {
+function legendLines(model: AppModel, m: MachineModel, entry: LegendEntry | undefined, width: number, paint: Paint, flip = false): string[] {
   const focused = !!entry;
   const out: string[] = [fit(heading("Tickets", "", focused, paint), width)];
   if (!m.legend.length) return [...out, fit(`  ${paint("dim", "no open ticket changes this machine")}`, width)];
@@ -582,9 +672,9 @@ function legendLines(model: AppModel, m: MachineModel, entry: LegendEntry | unde
     const sel = e === entry;
     const tone: Tone = focused && !sel ? "dim" : (STATE_TONE[e.state] ?? "mid");
     const lead = `${sel ? paint("cyan", "› ") : "  "}${paint(tone, padTo(`(${e.num})`, numW))} ${paint(sel ? "bold" : "mid", padTo(e.ref, refW))}  ${stateChip(e.state, paint)}  `;
-    const title = sel ? paint("bold", e.title) : e.title;
+    const title = `${sel ? paint("bold", e.title) : e.title}${e.verdict ? `  ${paint("accent", e.verdict === "differs" ? "built differently" : "built chart not stated")}` : ""}`;
     // The selected one says it item by item instead.
-    const detail = sel ? detailLines(m, e, width, paint) : [];
+    const detail = sel ? detailLines(m, e, width, paint, flip) : [];
     const one = `${lead}${title}  ${paint("dim", e.summary)}`;
     const hang = 2 + numW + 1;
     if (detail.length) out.push(fit(`${lead}${title}`, width), ...detail);
@@ -600,6 +690,13 @@ const arrowText = (t: { from: string; to: string; event: string; guard?: string 
 /** What a legend ticket does to its machine, item by item, every label in full (a label the diagram cut reads whole here). */
 export function detailItems(m: MachineModel, e: LegendEntry): { verb: string; text: string }[] {
   const items: { verb: string; text: string }[] = [];
+  if (e.verdict === "differs" && e.diff) {
+    for (const t of e.diff.onlyBuilt) items.push({ verb: "built, not planned", text: arrowText(t) });
+    for (const t of e.diff.onlyPlanned) items.push({ verb: "planned, not built", text: arrowText(t) });
+    for (const s of e.diff.statesOnlyBuilt) items.push({ verb: "state built only", text: docLine(s) });
+    for (const s of e.diff.statesOnlyPlanned) items.push({ verb: "state planned only", text: docLine(s) });
+    return items;
+  }
   const c = e.on.change;
   if (c) {
     for (const s of c.addedStates) items.push({ verb: "adds state", text: docLine(s) });
@@ -623,16 +720,20 @@ export function detailItems(m: MachineModel, e: LegendEntry): { verb: string; te
   return items;
 }
 
-function detailLines(m: MachineModel, e: LegendEntry, width: number, paint: Paint): string[] {
+function detailLines(m: MachineModel, e: LegendEntry, width: number, paint: Paint, flip = false): string[] {
   const items = detailItems(m, e);
   const indent = 6;
   const verbW = Math.max(0, ...items.map((x) => x.verb.length)) + 2;
+  const said =
+    e.verdict === "differs"
+      ? [fit(`${" ".repeat(indent)}${paint("accent", flip ? "drawn as planned · f draws it as built" : "drawn as built · f draws it as planned")}`, width)]
+      : [];
   const out = items.slice(0, DETAIL_LINES).map((x) => {
-    const tone: Tone = x.verb === "error" ? "failed" : x.verb === "warning" ? "yellow" : "dim";
+    const tone: Tone = x.verb === "error" ? "failed" : x.verb === "warning" ? "yellow" : x.verb.includes(" only") || x.verb.includes(", not ") ? "accent" : "dim";
     return fit(`${" ".repeat(indent)}${paint(tone, padTo(x.verb, verbW))}${x.text}`, width);
   });
   if (items.length > DETAIL_LINES) out.push(fit(`${" ".repeat(indent)}${paint("dim", `… ${items.length - DETAIL_LINES} more; enter opens the ticket`)}`, width));
-  return out;
+  return [...said, ...out];
 }
 
 /** A legend ticket open in full: the ticket view, scrolled, under the header. */

@@ -31,6 +31,8 @@ const STORED: StoredAppChart = parseAppChartNotes([
       "pending -> paid : captured",
       "pending -> failed : timeout",
       "paid -> refunded : refund  # TDM-1 added",
+      "paid -> archived : archive  # TDM-6 added",
+      "archived -> paid : restore  # TDM-6 added",
     ])}\n`,
   },
   { noteId: "n-2", body: `## auth\n\n### session\n\n${fence(["Statechart: auth / session", "start: out", "out -> in : sign in", "in -> out : sign out"])}\n` },
@@ -45,6 +47,10 @@ const TASKS = [
   { n: 3, state: "approved", title: "Timeout goes back to idle", body: "Statechart: checkout / payment\n  pending -> idle : timeout" },
   { n: 4, state: "proposed", title: "Timeout retries", body: "Statechart: checkout / payment\n  pending -> retrying : timeout\n  retrying -> paid : captured" },
   { n: 5, state: "approved", title: "No chart here", body: "Done when it works." },
+  // Built a `restore` it did not plan.
+  { n: 6, state: "done", title: "Archive a payment", body: "Statechart: checkout / payment\n  paid -> archived : archive", result: "Statechart: checkout / payment\n  paid -> archived : archive\n  archived -> paid : restore" },
+  // Planned a reset and stated no built chart: the app chart was never updated for it.
+  { n: 7, state: "done", title: "Reset a failed payment", body: "Statechart: checkout / payment\n  failed -> idle : reset", result: "Reset works." },
 ];
 
 function boardState(tasks = TASKS): PaneState {
@@ -100,7 +106,7 @@ test("machines list by region with their open tickets; a ticket that adds a stat
     ["checkout", [["checkout / payment", 2]]],
     ["auth", [["auth / session", 1]]],
   ]);
-  assert.deepEqual([...model.numbers], [["TDM-1", 1], ["TDM-2", 2], ["TDM-3", 3], ["TDM-4", 4]]);
+  assert.deepEqual([...model.numbers], [["TDM-1", 1], ["TDM-2", 2], ["TDM-3", 3], ["TDM-4", 4], ["TDM-6", 5], ["TDM-7", 6]]);
 
   const [payment, session] = model.machines;
   const s = machineMarks(session, model.numbers);
@@ -168,7 +174,8 @@ test("a board with no app chart says so in one line; a failed read says why and 
 test("every line fits at 80x24 and 140x40, with colour and without, in every focus and with a ticket open", () => {
   const state = boardState();
   const base = withAppChart(press(withState(initialUi(), state), "c").ui, { ok: true, chart: STORED }, at);
-  const uis = [base, press(base, "tab").ui, press(base, "tab", "tab").ui, press(base, "l", "tab").ui, press(base, "tab", "return").ui];
+  const M: PaneKey = { name: "m", sequence: "M", shift: true };
+  const uis = [base, press(base, "tab").ui, press(base, "tab", "tab").ui, press(base, "l", "tab").ui, press(base, "tab", "return").ui, press(base, "tab", "j", "j", "j", "f").ui, press(base, "tab", M).ui];
   for (const [width, height] of [[80, 24], [140, 40]]) {
     for (const color of [false, "256"] as const) {
       for (const ui of uis) {
@@ -178,4 +185,40 @@ test("every line fits at 80x24 and 140x40, with colour and without, in every foc
       }
     }
   }
+});
+
+test("a finished ticket that built what it did not plan says built differently, and f shows that transition only as built; one with no built chart says not stated and its plan draws as not built; the header counts both", () => {
+  const model = appModel(STORED, rowsOf(boardState()), at);
+  const payment = model.machines[0];
+  const legend = Object.fromEntries(payment.legend.map((e) => [e.ref, e.verdict]));
+  assert.deepEqual([legend["TDM-1"], legend["TDM-6"], legend["TDM-7"]], [undefined, "differs", "not_stated"]);
+
+  // TDM-7's reset was never built: drawn dashed, in its number.
+  const p = machineMarks(payment, model.numbers);
+  const reset = payment.chart.transitions.findIndex((t) => t.event === "reset");
+  assert.deepEqual(p.transitions[reset], { marker: "6", tone: "done", style: "planned" });
+
+  const base: AppChartView = { read: { ok: true, chart: STORED }, at, focus: "legend", scroll: 0, ticket: "TDM-6" };
+  const asBuilt = renderAppChart(boardState(), base, { width: 140, height: 60 }).join("\n");
+  const asPlanned = renderAppChart(boardState(), { ...base, flip: true }, { width: 140, height: 60 }).join("\n");
+  const diagram = (text: string) => text.slice(0, text.indexOf("Tickets"));
+  assert.match(diagram(asBuilt), /restore/);
+  assert.doesNotMatch(diagram(asPlanned), /restore/);
+  assert.match(asBuilt, /\(5\) TDM-6 +● done +Archive a payment {2}built differently/);
+  assert.match(asBuilt, /drawn as built · f draws it as planned/);
+  assert.match(asBuilt, /built, not planned {2}archived -> paid : restore/);
+  assert.match(asPlanned, /drawn as planned · f draws it as built/);
+  assert.match(asBuilt, /\(6\) TDM-7 +● done +Reset a failed payment {2}built chart not stated/);
+  assert.match(asBuilt, /App chart .*1 built differently · 1 not stated/);
+
+  // f and M through the keys: f flips only on a ticket that built differently; M lists the moves for the legend's ticket.
+  const ui = withAppChart(press(withState(initialUi(), boardState()), "c").ui, { ok: true, chart: STORED }, at);
+  const on6 = { ...ui, appChart: { ...ui.appChart!, focus: "legend" as const, ticket: "TDM-6" } };
+  assert.equal(press(on6, "f").ui.appChart?.flip, true);
+  assert.equal(press(on6, "f", "f").ui.appChart?.flip, false);
+  assert.equal(press(on6, "k").ui.appChart?.flip, false, "another ticket shows as built again");
+  const moving = press(on6, { name: "m", sequence: "M", shift: true }).ui;
+  assert.equal(moving.mode, "move");
+  assert.deepEqual([moving.moving?.target.id, moving.moving?.target.ref], ["t-6", "TDM-6"]);
+  assert.equal(press(ui, { name: "m", sequence: "M", shift: true }).ui.mode, "browse", "with the machines focused there is no ticket to move");
 });

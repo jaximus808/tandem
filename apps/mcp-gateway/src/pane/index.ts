@@ -167,7 +167,7 @@ import { HOME_REVEAL_STEPS, renderHome, type HomeBoard, type HomeInfo } from "./
 import { runPaneOpen, selfCommand, spawnExec } from "./open.js";
 import { startWatch, type WatchData, type Watcher } from "./watch.js";
 import { spawn } from "node:child_process";
-import { appChartHint, loadAppChart, renderAppChart } from "./appview.js";
+import { appChartHint, focusedEntry, loadAppChart, renderAppChart } from "./appview.js";
 import type { StoredAppChart } from "../appchart.js";
 import { describeNoteEdit, describeSavedNote, docsHint, editNote, keptSentence, loadDocList, loadDocTab, renderDocs, saveNoteFromPane, saveNoteQuestion, shellEditor, type NoteToEdit } from "./docs.js";
 import { composePromptLine, composeQuestion, createTaskFromPane, describeCreated } from "./compose.js";
@@ -413,6 +413,8 @@ export function paneHelp(): string {
     `change it numbered on it and listed under it. j/k move over the machines,\n` +
     `h/l switch machine, tab moves between the machines, the tickets and the\n` +
     `diagram (j/k scroll it), enter opens a ticket in full, esc or c closes it.\n` +
+    `A finished ticket that built differently from its plan says so; f flips it\n` +
+    `between what it planned and what it built. M offers a legend ticket's moves.\n` +
     `It reads the App chart tab when opened and after a board read, nothing else.\n` +
     `s shows the board's settings: its approval policy, the gate record (with\n` +
     `the server's caveat) and how many webhooks it has. Read once when opened;\n` +
@@ -1158,7 +1160,7 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     // A refused move offers the moves again: its refusal stays above the list.
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), ...moveLines(ui, width, bold)];
   } else if (ui.appChart && !ui.boards) {
-    const hint = appChartHint(ui.appChart, width);
+    const hint = appChartHint(ui.appChart, width, focusedEntry(state, ui.appChart));
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(hint, width, color) : fit(dim(hint), width)];
   } else if (ui.docs && !ui.boards) {
     const hint = docsHint(docsViewOf(ui)!, width);

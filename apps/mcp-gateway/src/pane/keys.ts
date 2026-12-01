@@ -1261,7 +1261,11 @@ const boardTicket = (ui: PaneUi, id: string | undefined): PaneTicketRow | undefi
 export function moveTarget(ui: PaneUi): MoveTarget | undefined {
   if (ui.answerBlocked || ui.boards) return undefined;
   let id: string | undefined;
-  if (planOpen(ui) || ui.section === "board") {
+  if (ui.appChart) {
+    // On the app chart: the legend's ticket (or the one open from it), nothing else.
+    id = appChartTicket(ui)?.id;
+    if (!id) return undefined;
+  } else if (planOpen(ui) || ui.section === "board") {
     const t = planOpen(ui) ? planTarget(ui) : boardTarget(ui);
     if (t?.kind === "epic") {
       const e = ui.board.epics.find((x) => x.id === t.id);
@@ -1924,7 +1928,7 @@ const moveMachine = (by: number): Binding => (ui) => {
   const m = selectedMachine(model, ui.appChart ?? {});
   if (!model || !m) return { ui };
   const to = model.machines[Math.max(0, Math.min(model.machines.length - 1, model.machines.indexOf(m) + by))];
-  return to === m ? { ui } : { ui: withAppView(ui, { machine: to.view.key, ticket: undefined, scroll: 0 }) };
+  return to === m ? { ui } : { ui: withAppView(ui, { machine: to.view.key, ticket: undefined, scroll: 0, flip: false }) };
 };
 
 /** j/k with the legend focused: the next ticket of the machine's legend, stopping at both ends. */
@@ -1933,7 +1937,7 @@ const moveAppTicket = (by: number): Binding => (ui) => {
   const e = selectedEntry(m, ui.appChart ?? {});
   if (!m || !e) return { ui };
   const to = m.legend[Math.max(0, Math.min(m.legend.length - 1, m.legend.indexOf(e) + by))];
-  return { ui: withAppView(ui, { ticket: to.ref }) };
+  return to === e ? { ui } : { ui: withAppView(ui, { ticket: to.ref, flip: false }) };
 };
 
 /** j/k with the diagram focused: its scroll (the screen keeps it within the diagram, layout.appScrollMax). */
@@ -1964,6 +1968,18 @@ const appChartEnter: Binding = (ui) => {
   return { ui: withAppView(ui, { ticket: e.ref, open: { id: e.id, scroll: 0 } }), intent: { type: "ticket", id: e.id } };
 };
 
+/** The legend ticket the keys act on: the one open in full, else the selected one while the legend has the focus. */
+export function appChartTicket(ui: PaneUi): { id: string; ref: string; verdict?: string } | undefined {
+  const v = ui.appChart;
+  if (!v || (!v.open && v.focus !== "legend")) return undefined;
+  const e = selectedEntry(selectedMachine(appModelOfUi(ui), v), v);
+  if (v.open) return { id: v.open.id, ref: e?.id === v.open.id ? e.ref : "" };
+  return e?.id ? { id: e.id, ref: e.ref, ...(e.verdict ? { verdict: e.verdict } : {}) } : undefined;
+}
+
+/** `f` on a legend ticket that built differently: draw what it planned, or (again) what it built. */
+const flipAppTicket: Binding = (ui) => (appChartTicket(ui)?.verdict === "differs" && !ui.appChart?.open ? { ui: withAppView(ui, { flip: !ui.appChart?.flip }) } : { ui });
+
 /** Esc in a ticket opened from the legend: back to the chart, on the same ticket. */
 const closeAppTicket: Binding = (ui) => {
   if (!ui.appChart?.open) return { ui };
@@ -1992,6 +2008,8 @@ export const APP_CHART_KEYS: Record<string, Binding> = {
   "shift-tab": cycleAppFocus(-1),
   return: appChartEnter,
   enter: appChartEnter,
+  f: flipAppTicket,
+  M: askMove,
   escape: closeAppChart,
   c: closeAppChart,
   q: quit,
@@ -2004,6 +2022,7 @@ export const APP_TICKET_KEYS: Record<string, Binding> = {
   down: scrollAppTicket(1),
   k: scrollAppTicket(-1),
   up: scrollAppTicket(-1),
+  M: askMove,
   escape: closeAppTicket,
   c: closeAppChart,
   q: quit,

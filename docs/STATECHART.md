@@ -713,3 +713,37 @@ openChartFile(file: string): Promise<string | undefined>     // a reason when it
 `renderChartHtml` is pure: the same view and meta give the same bytes, and
 `writtenAt` is printed as given. `writeChartHtml` writes to `file`, or to a new
 owner-only file in the system temp dir.
+
+## The app chart in the pane
+
+`c` in the pane (PANE.md "The app chart") shows the app chart: the machines by
+region, the selected one drawn as boxes and arrows (above), and on it every
+open ticket and every ticket finished in the last day that changes it, by
+number. What a number marks, how a state touched by several tickets shows one
+number, and the keys are in PANE.md. It reads the `App chart` tab (one request)
+when it opens and after a board read while it is open; the tickets' charts come
+from the task list the board read already holds.
+
+A plan's `HOW IT WILL BEHAVE` block now draws the machines its tickets change
+the same way, scoped to the plan: the built machine with the plan's tickets
+composed on top in plan order, marked by their plan numbers. The epic's own
+chart follows it, drawn as a diagram. This replaces the indented list the
+table under "Where a chart shows up" names for that block.
+
+### Planned against built, on the app chart
+
+For each finished ticket on a machine, the chart its body plans for that
+machine is paired with the chart its result states for it (`pairStatecharts`)
+and judged by `builtVerdict`, the same comparison as "Plan against built"
+above:
+
+| Verdict | What the chart shows |
+|---|---|
+| `same` | Nothing more: its number on what it built. |
+| `differs` | `built differently` on its legend line, counted in the heading. Selected, the transitions only the build has and only the plan has, each in full. `f` flips the diagram: as built (the app chart as it is, what only the build has in the accent) or as planned (what only the build added taken out, what only the plan has drawn dashed in the accent). A transition the build changed rather than added stays in both. |
+| `not_stated` | `built chart not stated` on its legend line, counted in the heading as `not stated`. Its result states no chart, so the completion never updated the app chart: its plan is composed on top like an open ticket's and drawn dashed, as not built. |
+
+`M` on the selected legend ticket offers its moves, as on the Board, so a
+ticket that built something else can be sent back with a reason from the chart.
+The verdict is the agent's own account against its own plan; nothing reads the
+code.

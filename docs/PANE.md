@@ -1080,6 +1080,8 @@ What is on it:
 | Several tickets | One number: the selected ticket's when it is one of them, else the lowest, with `+` (`2+`). The legend lists every ticket in full. |
 | A collision | Both numbers, `6·7`, in red, on the transition two open tickets disagree about, and a line at the top of the legend saying how. |
 | A finished ticket | Shown for a day after it is done, its number on what it built, solid. The tab keeps who changed each transition, not each state: a state counts as the ticket's when every line in and out of it is one it added. |
+| Built differently | A finished ticket whose result states a chart for this machine that is not its plan (statechart.ts `builtVerdict`): `built differently` in amber on its legend line, and the heading counts them. Selected, it lists what was built and not planned and what was planned and not built, and `f` flips the diagram between what it built (the default; what only the build has in amber) and what it planned (what only the build added taken out, what only the plan has drawn dashed in amber). |
+| Built chart not stated | A finished ticket that planned a chart and whose result states none: `built chart not stated` in amber, counted in the heading as `not stated`. The app chart was never updated for it, so its plan is drawn dashed, as not built. |
 | The legend | One entry per numbered ticket: its number, ref, state, title and what it does to this machine. The selected one lists it item by item instead, each transition in full (a label the diagram cut reads whole here). `no open ticket changes this machine` when none does. |
 | A list | A machine the diagram cannot draw (over 16 states or 32 transitions, or too wide even at the full width) is drawn as an indented list that keeps the marks: `┄` before what is planned, `×` before what is removed, the number after. |
 
@@ -1091,6 +1093,8 @@ Keys while it is open (no other key acts):
 | `j` / `k`, down / up | On the machines: the next or previous machine. On the tickets: the next or previous ticket; its marks keep their colour and the other tickets' go dim. On the diagram: scroll it, when it is taller than the room it has. The movement keys (`gg`, `G`, Ctrl-d and the rest) do the same. |
 | `h` / `l`, left / right | The previous or next machine, whatever has the focus. |
 | Enter | On the machines: to the tickets. On a ticket: open it in full (j/k scroll, Esc comes back to the same ticket). |
+| `f` | On a ticket that built differently: draw what it planned, or again what it built. |
+| `M` (capital) | On a ticket in the legend, or open from it: its moves, as on the Board (Moving a ticket, below), so a ticket that built something else can be sent back with a reason without leaving the chart. |
 | Esc, `c` | Close the chart: everything under it is as it was. |
 | `q` | Quit. |
 
