@@ -58,6 +58,11 @@ const RED: Rgb = [226, 109, 100];
 const BLUE: Rgb = [109, 141, 248];
 const VIOLET: Rgb = [169, 139, 245];
 const CLAY: Rgb = [224, 149, 111];
+// The logo's teal green (#0D6E66 on the web) is too dark on a dark screen: the same hue, lighter.
+const BRAND: Rgb = [20, 184, 166];
+const BRAND_BRIGHT: Rgb = [94, 234, 212];
+/** The wordmark's ramp at 256 colours, top row to bottom. */
+const BRAND_RAMP_256 = [122, 79, 79, 43, 37, 36];
 
 /**
  * Every tone by name. The first group are the pane's roles; the second keep the
@@ -72,6 +77,10 @@ export const TONES = {
   mid: { c16: "", c256: 248, rgb: MID },
   /** The thing happening now. */
   bright: { c16: "1", c256: 254, rgb: BRIGHT, bold: true },
+  /** The Tandem mark and wordmark: the logo's green, lightened for a dark screen. */
+  brand: { c16: "36", c256: 37, rgb: BRAND },
+  /** The solid bead of the mark, and the small wordmark: the same green, brighter. */
+  brandBright: { c16: "1;36", c256: 79, rgb: BRAND_BRIGHT, bold: true },
   /** What waits on the owner, and the focus: one accent. */
   accent: { c16: "33", c256: 179, rgb: AMBER },
   /** A key on the footer's bar. The only background the pane paints, behind the key's own letters. */
@@ -162,11 +171,19 @@ export function painter(color: Color | undefined): Paint {
  * at 16 colours the bright tone for every `t` (no ramp there); with no colour
  * the text alone.
  */
-export function shade(t: number, color: Color | undefined): (text: string) => string {
+export function shade(t: number, color: Color | undefined, ramp: "grey" | "brand" = "grey"): (text: string) => string {
   const depth = depthOf(color);
   if (!depth) return (text) => text;
-  if (depth === "16") return (text) => painter(depth)("bright", text);
+  if (depth === "16") return (text) => painter(depth)(ramp === "brand" ? "brandBright" : "bright", text);
   const k = Math.max(0, Math.min(1, t));
+  if (ramp === "brand") {
+    // The logo's green, from its bright tone at the top row down to the brand tone.
+    const brand =
+      depth === "256"
+        ? `1;38;5;${BRAND_RAMP_256[Math.round(k * (BRAND_RAMP_256.length - 1))]}`
+        : `1;38;2;${[0, 1, 2].map((i) => Math.round(BRAND_BRIGHT[i] - k * (BRAND_BRIGHT[i] - BRAND[i]))).join(";")}`;
+    return (text) => (text ? `${ESC}[${brand}m${text}${RESET}` : text);
+  }
   // 256 colours: the grey ramp from 255 (#eeeeee) down to 248 (#a8a8a8).
   const code =
     depth === "256"

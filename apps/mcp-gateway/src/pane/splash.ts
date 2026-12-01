@@ -10,8 +10,8 @@
  */
 import { fit, painter, shade, visibleWidth, type Color, type Tone } from "./theme.js";
 
-/** The whole reveal takes at most this long. */
-export const SPLASH_REVEAL_MS = 600;
+/** The whole reveal takes at most this long. 0: the art is drawn whole on the first frame, with no reveal. */
+export const SPLASH_REVEAL_MS = 0;
 
 /** The large splash needs this many columns and rows; below it, the one-line wordmark. */
 export const SPLASH_LARGE = { width: 80, height: 24 } as const;
@@ -134,7 +134,7 @@ export function artTier(width: number, rows: number): ArtTier {
   return TIERS.find((t) => t === "line" || (ART_SIZE[t].width <= width && ART_SIZE[t].rows <= rows)) ?? "line";
 }
 
-/** A row of a mark in its colours: the agent's bead in the accent, the rest of the mark mid grey. */
+/** A row of a mark in the logo's green: the agent's solid bead in its bright tone, the rest in the brand tone. */
 function markRow(row: string, parts: string, paint: (tone: Tone, text: string) => string): string {
   const cells = [...row];
   const kinds = [...parts];
@@ -146,7 +146,7 @@ function markRow(row: string, parts: string, paint: (tone: Tone, text: string) =
     run = "";
   };
   cells.forEach((ch, j) => {
-    const t: Tone | undefined = ch === " " ? undefined : kinds[j] === "a" ? "accent" : "mid";
+    const t: Tone | undefined = ch === " " ? undefined : kinds[j] === "a" ? "brandBright" : "brand";
     if (t !== tone) {
       flush();
       tone = t;
@@ -164,7 +164,7 @@ function markRow(row: string, parts: string, paint: (tone: Tone, text: string) =
  */
 function wordRow(i: number, color: Color | undefined): string {
   const paint = painter(color);
-  const block = shade(i / (WORDMARK_LARGE.length - 1), color);
+  const block = shade(i / (WORDMARK_LARGE.length - 1), color, "brand");
   let out = "";
   let run = "";
   let kind: "block" | "shadow" | "space" | undefined;
@@ -207,9 +207,9 @@ export function titleArt(tier: ArtTier, o: { color?: Color; version: string }): 
     case "wordmark":
       return WORDMARK_LARGE.map((_, i) => ({ text: words(i), block: LARGE_WIDTH }));
     case "small":
-      return WORDMARK.map((l) => ({ text: paint("bright", l), block: SMALL_WIDTH }));
+      return WORDMARK.map((l) => ({ text: paint("brandBright", l), block: SMALL_WIDTH }));
     case "line": {
-      const text = `${paint("accent", SMALL_MARK)}  ${paint("bright", "Tandem")}  ${paint("dim", o.version)}`;
+      const text = `${paint("brandBright", SMALL_MARK)}  ${paint("bright", "Tandem")}  ${paint("dim", o.version)}`;
       return [{ text, block: visibleWidth(text) }];
     }
   }

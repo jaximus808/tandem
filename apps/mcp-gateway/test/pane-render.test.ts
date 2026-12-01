@@ -1000,25 +1000,23 @@ test("splash: the large art fits 80x24 and 140x40, the one-line wordmark fits 40
   for (const l of small) assert.ok(visible(l) <= 40, JSON.stringify(l));
   assert.deepEqual(small.filter(Boolean).map((l) => l.trim()), ["○╱●  Tandem  3.2.0", "reading SHOPCODE at 127.0.0.1:7891"]);
   assert.ok(!at(80, 24).join("").includes("\x1b"), "no colour: no escapes, the art all the same");
-  assert.match(at(80, 24, "truecolor").join(""), /\x1b\[38;2;210;165;83m[▄▟█]+/, "the agent's bead in the accent");
+  assert.match(at(80, 24, "truecolor").join(""), /\x1b\[1;38;2;94;234;212m[▄▟█]+/, "the agent's bead in the logo's bright green");
 });
 
-test("splash: revealed line by line within 600 ms, and it holds the screen for nothing once the first read is in", () => {
+test("splash: drawn whole on the first frame, and it holds the screen for nothing once the first read is in", () => {
   const lines = 21;
-  assert.equal(splashRevealed(lines, 0), 1);
-  assert.equal(splashRevealed(lines, 300), 11);
-  assert.equal(splashRevealed(lines, SPLASH_REVEAL_MS), lines);
+  // No reveal: every line shows at once, so nothing paints in slowly.
+  assert.equal(SPLASH_REVEAL_MS, 0);
+  for (const elapsedMs of [0, 1, 300]) assert.equal(splashRevealed(lines, elapsedMs), lines);
   const opts = { width: 80, height: 24, version: "3.2.0", connecting: "x" };
-  assert.equal(renderSplash({ ...opts, elapsedMs: 0 }).filter(Boolean).length, 1, "a line not revealed is blank");
+  assert.deepEqual(renderSplash({ ...opts, elapsedMs: 0 }), renderSplash(opts), "the first frame is the whole splash");
   assert.equal(splashLineCount(opts), renderSplash(opts).filter(Boolean).length + 1, "every line counted, the blank one too");
   const tall = { ...opts, width: 140, height: 40 };
   assert.equal(splashLineCount(tall), renderSplash(tall).filter(Boolean).length + 2, "the large mark over the wordmark: two blank lines");
-  // The first read ends it at once, mid-reveal or not; so does a key.
+  // The first read ends it at once; so does a key. Until then there is no timer.
   for (const elapsedMs of [0, 200, 900]) assert.equal(splashHoldMs({ elapsedMs, firstRead: true, lines }), 0);
   assert.equal(splashHoldMs({ elapsedMs: 100, firstRead: false, skipped: true, lines }), 0);
-  const step = splashHoldMs({ elapsedMs: 100, firstRead: false, lines });
-  assert.ok(step > 0 && step <= SPLASH_REVEAL_MS / lines + 1, `the next line's step: ${step}`);
-  assert.equal(splashHoldMs({ elapsedMs: SPLASH_REVEAL_MS, firstRead: false, lines }), Infinity, "all revealed: no timer, the read ends it");
+  assert.equal(splashHoldMs({ elapsedMs: 0, firstRead: false, lines }), Infinity, "no reveal step: the read ends it");
 });
 
 test("splash: only on a terminal, never for --once or --line, off with --no-splash or TANDEM_PANE_SPLASH=0", () => {

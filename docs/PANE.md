@@ -115,10 +115,9 @@ When the live screen starts on a board it shows a splash until its first read
 is in: the Tandem art, the version (`tandem-mcp 3.2.0`) and one dim line saying
 what it reads (`reading SHOPCODE at 127.0.0.1:7891`). The art is the one home
 shows (Home, below): from 140 by 40 or so the large mark over the six-row
-TANDEM wordmark, at 80 by 24 a small mark beside the wordmark. The lines come
-in one by one over at most 600 ms. The first read ends it at once, even
-mid-way, so it never holds the board back; once it is all shown it waits for
-that read with no timer running. Any key skips it and does nothing else;
+TANDEM wordmark, at 80 by 24 a small mark beside the wordmark, in the logo's
+green. It is drawn whole on the first frame. The first read ends it at once, so
+it never holds the board back, and it waits for that read with no timer running. Any key skips it and does nothing else;
 Ctrl-C still quits. On a screen smaller than 80 by 24 it is one line,
 `○╱●  Tandem  3.2.0`, over the reading line. It is never shown for `--once`,
 `--line` or without a terminal, and `--no-splash` or `TANDEM_PANE_SPLASH=0`
@@ -262,7 +261,7 @@ command it runs has a short timeout (1 second in all for tmux, 1.5 for Ghostty).
 | `--once` | Print one plain snapshot and exit. Works without a terminal. It has every block of the card but no key hints, since no key works there. |
 | `--line` | Print one summary line and exit, for a status bar. |
 | `--quiet` | No bell and no desktop notification. New things are still marked. |
-| `--no-splash` | No splash before the board, and no reveal of home (How it looks, below). Home still shows when there is no single board to open: it is a screen, not an animation. `TANDEM_PANE_SPLASH=0` does the same. |
+| `--no-splash` | No splash before the board (How it looks, below). Home still shows when there is no single board to open: it is a screen, not an animation. `TANDEM_PANE_SPLASH=0` does the same. |
 | `--open` | Open the pane beside this terminal, then exit. `--code`, `--quiet` and `--interval` carry over. Not with `--once` or `--line`. |
 
 `--line` prints something like `2 waiting on you · 3 working · 1 stalled`, or
@@ -509,10 +508,8 @@ and Esc (or `H`) goes back to everything as it was. On a terminal of 80 by 24:
   `offline`, or `not local` when it answered but is not in local mode) and the
   folder. With a board on screen it is that board's read; with none, the last
   read of the board list (at start, or `b`).
-- At start, unless `--no-splash` or `TANDEM_PANE_SPLASH=0`, home comes in line
-  by line over at most 600 ms; a key shows it whole and does what it does.
-  With either, it shows at once. It is never shown for `--once`, `--line` or
-  without a terminal.
+- Home is drawn whole on its first frame. It is never shown for `--once`,
+  `--line` or without a terminal.
 - It costs nothing idle: it redraws on a key, a resize, a change to this
   folder's boards, and a board read, and adds no timer of its own once it is
   shown. The Fleet's and the activity strip's frame timers do not run while
