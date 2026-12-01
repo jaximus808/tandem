@@ -73,11 +73,12 @@
  * approve or reject key can act on what is not on screen. After a switch the
  * screen calls `switchedUi`, which drops everything tied to the old board.
  *
- * Moving a ticket is `M` (capital) on a ticket: its row on the Board (or the
- * ticket open there in full, or a plan's ticket open in full), a row of
- * Working, or a Fleet card that holds one. It lists the moves the server
- * allows from the ticket's state, numbered (`move` mode); a ticket with none
- * (proposed) says why, and any key closes that. A number picks a move and
+ * Moving is `M` (capital) on a ticket or an epic: a ticket's row on the Board
+ * (or the ticket open there in full, or a plan's ticket open in full), a row
+ * of Working, a Fleet card that holds one, an epic's heading on the Board, or
+ * an open plan's epic. It lists the moves the server allows from the state,
+ * numbered (`move` mode); one with none (proposed) says why, and any key
+ * closes that. A number picks a move and
  * opens the prompt for an optional note (purpose `note`); Enter, even with no
  * note, then asks, stating what the move does and, for an executing ticket,
  * who holds it and for how long: `y` sends the `move` intent, which the screen
@@ -87,7 +88,7 @@ import type { Answer } from "../decisions-cli.js";
 import { answerSentence, verdictOfWords } from "./answer.js";
 import type { ApproveTarget } from "./approve.js";
 import { fleetPicks, type FleetPick } from "./fleet.js";
-import { MOVE_NOTE_MAX, ticketMovesFor, type MoveOption, type MoveTarget } from "./move.js";
+import { MOVE_NOTE_MAX, movesFor, type MoveOption, type MoveTarget } from "./move.js";
 import { REJECT_REASON_MAX, type RejectTarget } from "./reject.js";
 import {
   approvalRows,
@@ -739,10 +740,11 @@ const boardTicket = (ui: PaneUi, id: string | undefined): PaneTicketRow | undefi
   id ? [...ui.board.epics.flatMap((e) => e.tickets), ...ui.board.loose].find((t) => t.id === id) : undefined;
 
 /**
- * What `M` would move: in an open plan, its ticket open in full; on the Board,
- * the open ticket or the selected ticket row (not an epic heading); in Working,
- * the selected row, or the ticket the selected Fleet card holds. As the last
- * board read has it, with its holder while executing. None when answering is
+ * What `M` would move: in an open plan, its ticket open in full, else its
+ * epic; on the Board, the open ticket, the selected ticket row or the selected
+ * epic heading; in Working, the selected row, or the ticket the selected Fleet
+ * card holds. As the last board read has it, with its holder while executing,
+ * and for an epic how many of its tickets are approved. None when answering is
  * off here, and none in any other section.
  */
 export function moveTarget(ui: PaneUi): MoveTarget | undefined {
@@ -750,6 +752,10 @@ export function moveTarget(ui: PaneUi): MoveTarget | undefined {
   let id: string | undefined;
   if (planOpen(ui) || ui.section === "board") {
     const t = planOpen(ui) ? planTarget(ui) : boardTarget(ui);
+    if (t?.kind === "epic") {
+      const e = ui.board.epics.find((x) => x.id === t.id);
+      return { kind: "epic", id: t.id, title: oneLine(t.title), state: t.state, approved: (e?.tickets ?? []).filter((x) => x.state === "approved").length };
+    }
     id = t?.kind === "ticket" ? t.id : undefined;
   } else if (ui.section === "working") {
     id = ui.fleet.length ? ui.fleet[ui.selected]?.taskId : ui.working[ui.selected];
@@ -764,14 +770,28 @@ export function moveTarget(ui: PaneUi): MoveTarget | undefined {
     state: t.state,
     ...(t.state === "executing" && t.holder ? { holder: oneLine(t.holder) } : {}),
     ...(t.state === "executing" && typeof t.minutesHeld === "number" ? { minutesHeld: t.minutesHeld } : {}),
-    ...(t.state === "executing" && t.stalled ? { stalled: true } : {}),
+    ...(t.state === "executing" && t.holder ? { lease: t.stalled ? ("stalled" as const) : ("live" as const) } : {}),
   };
+}
+
+/**
+ * The move list offered again for `target`, now in `now.state` (a move was
+ * refused because it had moved): only from browse mode, and only when that
+ * state has moves. The holder the server named replaces the one the board had;
+ * how long and whether live is not known then, so it is not said.
+ */
+export function reofferMoves(ui: PaneUi, target: MoveTarget, now: { state: string; holder?: string }): PaneUi {
+  if (ui.mode !== "browse" || ui.boards) return ui;
+  const { holder: _h, minutesHeld: _m, lease: _l, ...rest } = target;
+  const next: MoveTarget = { ...rest, state: now.state, ...(now.state === "executing" && now.holder ? { holder: oneLine(now.holder) } : {}) };
+  const moves = movesFor(next);
+  return moves.length ? { ...ui, mode: "move", moving: { target: next, moves } } : ui;
 }
 
 /** `M`: list the moves the server allows from the ticket's state (or say why there are none). Nothing where there is no ticket. */
 const askMove: Binding = (ui) => {
   const target = moveTarget(ui);
-  return target ? { ui: { ...ui, mode: "move", moving: { target, moves: ticketMovesFor(target.state) } } } : { ui };
+  return target ? { ui: { ...ui, mode: "move", moving: { target, moves: movesFor(target) } } } : { ui };
 };
 
 const endMove = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", moving: undefined });
@@ -1013,7 +1033,7 @@ function submitPrompt(ui: PaneUi): KeyResult {
   // A move's note is optional: Enter with none goes on. Nothing is sent yet: the footer states what the move does and waits for y.
   if (p?.purpose.kind === "note") {
     const { target, move } = p.purpose;
-    return { ui: { ...toBrowse(ui), mode: "move", moving: { target, moves: ticketMovesFor(target.state), chosen: move, note: text } } };
+    return { ui: { ...toBrowse(ui), mode: "move", moving: { target, moves: movesFor(target), chosen: move, note: text } } };
   }
   if (!p || !text) return { ui };
   switch (p.purpose.kind) {

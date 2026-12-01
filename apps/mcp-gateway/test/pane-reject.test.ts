@@ -211,6 +211,6 @@ test("X works only on proposed work, only where it is shown; in Your rules it is
   for (const l of askedEpic) assert.ok([...l].length <= 62, l);
   const text = askedEpic.join("\n");
   assert.match(text, /Reject epic "Search"\?\nReason: "Too big\."\nOnly the epic is rejected: none of its tickets is touched/);
-  assert.match(text, /The pane cannot undo it/);
+  assert.match(text, /M on it later can re-propose it\./);
   assert.match(text, /y rejects {2}· any other key cancels$/);
 });

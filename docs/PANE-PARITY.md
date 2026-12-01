@@ -14,6 +14,7 @@ websocket state instead, the REST read the pane can use is named too.
 | Approve or reject one epic or ticket (TaskBoard) | The gate | Yes: `A` and `X` under Waiting on you, `X` on the Board, both in a plan | POST `/api/canvas/actions/{id}/approve`, POST `/api/canvas/actions/{id}/reject` |
 | Approve or reject a selection at once (TaskBoard) | Clears a pile of loose proposed tickets | No: one at a time | POST `/api/canvas/actions/approve-batch`, POST `/api/canvas/actions/reject-batch` |
 | Move a ticket: start, mark done or failed, release a claim, re-queue, reopen, re-propose (TaskBoard, TicketView) | Frees a stalled claim, re-runs a failure | Yes: `M` on a ticket on the Board, in Working or the Fleet, or open in full | POST `/api/canvas/actions/{id}/move` |
+| Take back an approval, reopen to the gate, retire or revive an epic (OwnerMoveControls) | Undoes an approval or a rejection | Yes: `M` on a ticket or an epic heading lists these with the moves above | POST `/api/canvas/tasks/{id}/move`, POST `/api/canvas/epics/{id}/move` |
 | Your own todos, assignee human (TaskBoard) | Keeps his own tasks beside the agents' | No: the pane reads `assignee=agent` only | Web: websocket state. REST: GET `/api/canvas/actions?type=task&assignee=human` |
 | Edit a ticket in place (TaskBoard InlineAmend) | Fixes a proposal before approving | No | PATCH `/api/canvas/actions/{id}` |
 | Delete a ticket (TaskBoard) | Removes junk | No | DELETE `/api/canvas/actions/{id}` |
@@ -43,7 +44,7 @@ websocket state instead, the REST read the pane can use is named too.
 | Bell, log of agent changes, mute (NotificationBell) | Hears that something happened | Partly: bell and OSC 9 for a new question, a deny, a stalled claim, a new plan, a new proposed ticket outside a plan, a failed ticket; `--quiet` mutes. Activity strip in the header. No log of past alerts | Websocket `activity` |
 | Live GitHub status per link (TaskLinks) | Sees merged, open, checks failing | Partly: ticket in full lists the links, no status | GET `/api/canvas/github/status?url=` |
 
-Of 33 rows, 9 are in the pane, 5 partly, 1 is being built (TDM-44), and 18
+Of 34 rows, 10 are in the pane, 5 partly, 1 is being built (TDM-44), and 18
 have no pane equivalent today.
 
 Left out as browser only: landing and marketing pages, sign-in, account and

@@ -76,10 +76,11 @@ import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, type PaneMarks 
 import { applyAnswer, describeOutcome, describeUndo, undoAnswer, type AnswerOutcome } from "./answer.js";
 import { approveFromPane, approveQuestion, describeApproval } from "./approve.js";
 import { describeRejection, reasonPromptLine, rejectConsequence, rejectFromPane, rejectQuestion } from "./reject.js";
-import { describeMove, holderSentence, moveConsequence, moveFromPane, movePickLine, moveQuestion, noMoveSentence, notePromptLine, ticketMovesFor } from "./move.js";
+import { describeMove, holderSentence, moveConsequence, moveFromPane, movePickLine, moveQuestion, noMoveSentence, notePromptLine, movesFor } from "./move.js";
 import {
   approveTarget,
   moveTarget,
+  reofferMoves,
   boardFilterOf,
   boardListViewOf,
   boardViewOf,
@@ -299,16 +300,19 @@ export function paneHelp(): string {
     `you or on the Board, or the plan (or its ticket open in full). It asks for\n` +
     `your reason first (the agent reads it, word for word; empty does nothing),\n` +
     `then says what rejecting does: y rejects, any other key cancels. Rejecting\n` +
-    `an epic leaves its tickets as they are. The pane cannot undo it. The same\n` +
-    `local-mode and terminal checks as A.\n` +
+    `an epic leaves its tickets as they are. M on it later re-proposes it. The\n` +
+    `same local-mode and terminal checks as A.\n` +
     `\n` +
     `M (capital) moves the selected ticket (on the Board, in Working or the\n` +
-    `Fleet, or open in full): it lists the moves the server allows from its\n` +
-    `state (start; mark done, mark failed, release; re-queue; reopen;\n` +
-    `re-propose), numbered. A number picks one, then a note is asked for\n` +
-    `(optional: enter with none goes on), then the pane says what the move does\n` +
-    `and who holds the ticket: y moves it, any other key cancels. A proposed\n` +
-    `ticket has no move: approve or reject it. The same checks as A.\n` +
+    `Fleet, or open in full) or epic (its Board heading, or an open plan): it\n` +
+    `lists the moves the server allows from its state, numbered. A ticket:\n` +
+    `start or send back to proposed; mark done, mark failed or release;\n` +
+    `re-queue; reopen to the queue or to proposed; re-propose. An epic: send\n` +
+    `back to proposed; reopen or retire; re-propose. A number picks one, then a\n` +
+    `note or reason is asked for (optional: enter with none goes on), then the\n` +
+    `pane says what the move does and who holds the ticket: y moves it, any\n` +
+    `other key cancels. Proposed work has no move: approve or reject it. The\n` +
+    `same checks as A.\n` +
     `\n` +
     `A new question, a landing or a check one of your rules refused, or a claim\n` +
     `gone stalled rings the bell and sends a desktop notification (OSC 9), and is\n` +
@@ -457,7 +461,7 @@ const keyHint = (width: number, ui?: PaneUi) => {
 /** `M` has a move to offer here: a ticket is selected and its state has one. */
 const movable = (ui: PaneUi) => {
   const t = moveTarget(ui);
-  return !!t && ticketMovesFor(t.state).length > 0;
+  return !!t && movesFor(t).length > 0;
 };
 /** The browse hint in Your rules: what `x` does is in the rule's last block. */
 const RULES_HINT = "j/k move · / filter · x retire/restore · tab section · q quit";
@@ -577,13 +581,13 @@ function moveLines(ui: PaneUi, width: number, bold: (s: string) => string): stri
   }
   return [
     ...cap(wrap(oneLine(moveQuestion(m.target, m.chosen)), width), 2),
-    ...(m.note ? cap(wrap(`Note: "${oneLine(m.note)}"`, width), 3) : []),
+    ...(m.note ? cap(wrap(`${m.chosen.door === "board" ? "Note" : "Reason"}: "${oneLine(m.note)}"`, width), 3) : []),
     ...cap(wrap(oneLine(moveConsequence(m.target, m.chosen)), width), 3),
     // Who it is taken from: in bold while the claim is live, since an agent may be working on it now.
     ...(holderSentence(m.target) && m.chosen.label !== "start"
-      ? cap(wrap(oneLine(holderSentence(m.target)), width), 3).map((l) => (m.target.stalled ? l : bold(l)))
+      ? cap(wrap(oneLine(holderSentence(m.target)), width), 3).map((l) => (m.target.lease === "live" ? bold(l) : l))
       : []),
-    fit(`${bold(`y ${m.chosen.label === "start" ? "starts it" : "moves it"}`)}  · any other key cancels`, width),
+    fit(`${bold(`y ${m.chosen.label === "start" ? "starts it" : m.chosen.label === "retire" ? "retires it" : "moves it"}`)}  · any other key cancels`, width),
   ];
 }
 
@@ -669,7 +673,8 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
   } else if (ui.mode === "rule") {
     footer = ruleChangeLines(ui, width, bold);
   } else if (ui.mode === "move") {
-    footer = moveLines(ui, width, bold);
+    // A refused move offers the moves again: its refusal stays above the list.
+    footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), ...moveLines(ui, width, bold)];
   } else if (ui.boards) {
     const hint = boardListHint(ui.boards, width);
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(hint, width, color) : fit(dim(hint), width)];
@@ -1224,6 +1229,8 @@ function runLive(opts: LiveOptions): Promise<number> {
           void moveFromPane(intent.target, intent.move, intent.note, ownerOptions(code))
             .then((out) => {
               notice = describeMove(out);
+              // It had moved: its moves now are offered again, the refusal above them.
+              if (out.now) ui = reofferMoves(ui, intent.target, out.now);
             })
             .catch(() => {
               notice = "Not moved: move it on the web page.";

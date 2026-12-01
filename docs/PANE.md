@@ -260,7 +260,7 @@ Browse:
 | `A` (capital) | Approve the selected epic or ticket under Waiting on you, or the epic of the open plan, after asking (approve mode). Lowercase `a` does nothing. |
 | `X` (capital) | Reject a proposed epic or ticket, with your reason: the selected row under Waiting on you, the selected epic heading or ticket row on the Board (or the ticket open there in full), and in a plan its epic, or the plan's ticket open in full. It opens the prompt for the reason (prompt mode), then asks (reject mode). On anything not proposed it does nothing. In Your rules it does what `x` does. |
 | `x` | In Your rules: retire the selected rule, or bring back the selected retired one, after asking (rule mode). Elsewhere it does nothing. |
-| `M` (capital) | Move a ticket: the selected ticket row on the Board (or the ticket open there in full, or a plan's ticket open in full), the selected Working row, or the ticket the selected Fleet card holds. It lists the moves the server allows from its state (move mode, below). On an epic heading, under Waiting on you, in Recent and in Your rules it does nothing. Lowercase `m` does nothing. |
+| `M` (capital) | Move a ticket or an epic: the selected ticket row or epic heading on the Board (or the ticket open there in full), an open plan's epic or its ticket open in full, the selected Working row, or the ticket the selected Fleet card holds. It lists the moves the server allows from its state (move mode, below). Under Waiting on you, in Recent and in Your rules it does nothing. Lowercase `m` does nothing. |
 | `/` | In Your rules or on the Board: filter the list (prompt mode). On the Board an open ticket closes first. Elsewhere it does nothing. |
 | `b` | List the boards on this server, over the whole screen, from any section (Switching boards, below). |
 | `i` | Show the selected row (or the card) in full. Again to hide it. In Your rules, the selected rule is already in full under the list; `i` gives it its roomiest layout, the list shrinking to a few rows around it. On the Board: on a ticket, open it in full in place of the list; on a proposed epic's heading, open its plan; on any other epic heading, fold or unfold it; with a ticket open, back to the list. Under Waiting on you, on a proposed epic's row: open its plan. In a plan: open the selected ticket in full; again, back to the plan. In the Fleet: open the ticket the selected card holds, in full on the Board (Esc there goes back to the Board's list); on a card that holds nothing, nothing. |
@@ -273,7 +273,7 @@ section they do nothing, nor while a plan is open in Waiting on you (it takes
 the card's place), and a card drawn elsewhere shows no key letters and says to
 tab here to answer it; `u` works in every section.
 
-Prompt (typing an answer, the filter for Your rules or the Board, the reason to reject, or a move's note):
+Prompt (typing an answer, the filter for Your rules or the Board, the reason to reject, or a move's note or reason):
 
 | Key | What it does |
 |---|---|
@@ -309,7 +309,7 @@ Move (after `M`):
 
 | Key | What it does |
 |---|---|
-| `1` to `9` | On the list: pick that move, then the prompt for its note. |
+| `1` to `9` | On the list: pick that move, then the prompt for its note or reason. |
 | `y` | Once a move is picked and its note given: moves the ticket. On the list it cancels. |
 | Any other key | Cancels. Nothing is moved. |
 
@@ -1033,8 +1033,8 @@ quotes, and what rejecting does:
 Reject TDM-9 "Send receipts"?
 Reason: "Receipts belong in the billing epic, not here."
 The agent that proposed it gets it back with your reason, and
-can change it and send it again. The pane cannot undo it; the
-web board can move it back to proposed.
+can change it and send it again. M on it later can re-propose
+it.
 y rejects  · any other key cancels
 ```
 
@@ -1059,23 +1059,35 @@ request, and the cookie is held only for that one call.
 
 The pane stays where it was, and the board is read again. The footer names what
 was rejected and repeats your reason, or gives the server's refusal in its own
-words. Only proposed work is offered: there is no bulk reject, no reject of
-approved or claimed work, and no way back from the pane.
+words. Only proposed work is offered: there is no bulk reject and no reject of
+approved or claimed work. `M` on a rejected ticket or epic re-proposes it
+(Moving, above).
 
-## Moving a ticket from the pane
+## Moving a ticket or an epic from the pane
 
 `M` on a ticket (its row on the Board, the ticket open there in full or from a
-plan, a Working row, or a Fleet card that holds it) lists the moves the server
-allows from the state the ticket is in, numbered, in the server's order:
+plan, a Working row, or a Fleet card that holds it) or on an epic (its heading
+on the Board, or an open plan) lists the moves the server allows from the
+state it is in, numbered, in the server's order:
 
-| State | Moves |
+| Ticket state | Moves |
 |---|---|
-| approved | start |
+| approved | start, send back to proposed |
 | executing | mark done, mark failed, release |
 | failed | re-queue |
-| done | reopen |
+| done | reopen to the queue, reopen to proposed |
 | rejected | re-propose |
 | proposed | none: a proposed ticket leaves only by approval (`A`) or rejection (`X`), and `M` says so |
+
+| Epic state | Moves |
+|---|---|
+| approved | send back to proposed |
+| done | reopen, retire |
+| rejected | re-propose |
+| proposed | none, as for a ticket |
+
+An executing ticket has no move back to proposed: release it first. A failed
+one is re-queued, or rejected if it should not run again.
 
 ```text
 Move TDM-14 "Refunds from the admin page", now executing:
@@ -1083,11 +1095,13 @@ Move TDM-14 "Refunds from the admin page", now executing:
 1-3 pick one  · any other key cancels
 ```
 
-A number picks one and opens the prompt for a note. The note is optional:
-Enter with none goes on. On mark done it becomes the ticket's result, on mark
-failed the reason it failed; on the others it is kept on the ticket's history
-only. The footer then says what the move does and, for an executing ticket,
-who holds it, for how long, and whether its claim is still live:
+A number picks one and opens the prompt for a note (a reason, for the moves
+back to proposed, retire and an epic's moves). It is optional: Enter with none
+goes on. On mark done it becomes the ticket's result, on mark failed the
+reason it failed; on the others it is kept word for word on the ticket's or
+epic's history, where the next worker reads it. The footer then says what the
+move does and, for an executing ticket, who holds it, for how long, and whether
+its claim is still live:
 
 ```text
 Release TDM-13 "Receipts by email after payment"?
@@ -1104,24 +1118,56 @@ A stalled claim says `is stalled: no heartbeat within its lease.` instead.
 What each move does, from the server's code: start claims the ticket as
 `human`, the same atomic claim an agent makes (if an agent took it first, the
 footer names it); mark done and mark failed finish it the way an agent's
-completion does, ending the claim; release, re-queue and reopen put it back in
-the ready queue, clearing the claim, the error or the result; re-propose sends
-a rejected ticket back to proposed, or to approved when it was rejected after
-its approval (the server puts it back where it was).
+completion does, ending the claim; release, re-queue and reopen to the queue
+put it back in the ready queue, clearing the claim, the error or the result;
+re-propose sends a rejected ticket back to proposed, or to approved when it
+was rejected after its approval (the server puts it back where it was). Send
+back to proposed takes an approved ticket out of the ready queue, and reopen to
+proposed clears a done ticket's result and claim and puts it back at the gate:
+either waits on you again.
+
+An epic's move moves the epic, and also sends back to proposed every ticket of
+it that is approved because the epic was, and that nobody has started; a ticket
+you approved on its own, and executing and finished ones, are not touched. The
+question counts the epic's approved tickets before the `y`:
+
+```text
+Send epic "Billing" back to proposed?
+Reason: "refunds first"
+The epic goes back to proposed, to be approved again. Its 2 approved tickets
+nobody has started go back to proposed with it, except one you approved on its
+own. Executing and finished tickets are not touched.
+y moves it  · any other key cancels
+```
+
+and the footer after it names the tickets the server sent back:
+`Sent epic "Billing" back to proposed. 2 tickets left the ready queue: TDM-15
+and TDM-16.` Retire archives a drained epic as rejected; re-propose brings it
+back later.
 
 `y` moves it; any other key cancels and nothing is sent. It takes the same
 steps as rejecting, in this order: the terminal check; a fresh `/api/config`
 that must say `local: true`; the canvas token; one read of `GET
 /api/canvas/actions/<id>`, which refuses unless the ticket is still in the
 state you saw and, while executing, still held by the same holder; the board
-page for the owner cookie; then `POST /api/canvas/actions/<id>/move` with
-`{"to": "...", "note": "..."}` (no `note` when there is none), the canvas
-token and the cookie, without the agent marker. A step that refuses makes no
-later request.
+page for the owner cookie; then the POST, with the canvas token and the
+cookie, without the agent marker:
+
+| Moves | Request |
+|---|---|
+| A ticket's start, mark done, mark failed, release, re-queue, reopen to the queue, re-propose | `POST /api/canvas/actions/<id>/move` with `{"to": "...", "note": "..."}` |
+| A ticket's send back to proposed, reopen to proposed | `POST /api/canvas/tasks/<id>/move` with `{"to": "proposed", "reason": "..."}` |
+| An epic's moves | `POST /api/canvas/epics/<id>/move` with `{"to": "...", "reason": "..."}` |
+
+There is no `note` or `reason` field when there is none. A step that refuses
+makes no later request.
 
 The pane stays where it was, and the board is read again. The footer names what
 was moved (`Released TDM-14 "Refunds from the admin page": back in the ready
 queue.`) and repeats your note, or gives the server's refusal in its own words.
+When the fresh read or the refusal says the ticket or epic is in another state
+now, the footer says `Its moves now are below.` and the list opens again for
+that state, the refusal above it.
 The server's own fact over the websocket marks the row on the Board, as for a
 move made anywhere else.
 

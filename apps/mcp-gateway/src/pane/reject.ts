@@ -22,8 +22,8 @@
  * ticket wakes the agents waiting on the canvas's queue with the reason, and
  * its author can amend it and send it back (`/resubmit`). Rejecting an epic
  * moves the epic alone: none of its tickets is touched, so its proposed
- * tickets stay proposed and each waits on its own. The pane cannot undo it;
- * the web board can move it back to proposed.
+ * tickets stay proposed and each waits on its own. `M` on it later
+ * re-proposes it (pane/move.ts).
  */
 import { answeredState, ownerPost, plain, request, serverReason, targetLabel, type ApproveOptions, type ApproveTarget } from "./approve.js";
 
@@ -84,7 +84,7 @@ export async function rejectFromPane(target: RejectTarget, reasonText: string, o
 
 /** What rejecting does, in plain words, from the server code (see the file comment). */
 export function rejectConsequence(t: RejectTarget): string {
-  const undo = "The pane cannot undo it; the web board can move it back to proposed.";
+  const undo = "M on it later can re-propose it.";
   if (t.kind === "ticket") return `The agent that proposed it gets it back with your reason, and can change it and send it again. ${undo}`;
   const n = t.proposed;
   const stay = n ? ` Its ${n} proposed ${n === 1 ? "ticket stays" : "tickets stay"} proposed and each waits on you on its own.` : "";

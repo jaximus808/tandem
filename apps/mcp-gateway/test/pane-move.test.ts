@@ -10,8 +10,8 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 
 import { renderFrame } from "../src/pane/index.js";
-import { initialUi, reduceKey, withState, type PaneKey, type PaneUi } from "../src/pane/keys.js";
-import { describeMove, moveFromPane, ticketMovesFor, type MoveOption, type MoveTarget } from "../src/pane/move.js";
+import { initialUi, reduceKey, reofferMoves, withState, type PaneKey, type PaneUi } from "../src/pane/keys.js";
+import { describeMove, epicMovesFor, moveFromPane, ticketMovesFor, type MoveOption, type MoveTarget } from "../src/pane/move.js";
 import type { PaneState, PaneTicketRow } from "../src/pane/state.js";
 
 const CODE = "MOVECODE";
@@ -57,7 +57,7 @@ const BASE: Record<string, Reply> = {
 const opts = (apiUrl: string, check: () => string[] = () => []) => ({ check, apiUrl, code: CODE, canvasToken: async () => "jwt-move" });
 const moveOf = (state: string, label: string): MoveOption => ticketMovesFor(state).find((m) => m.label === label)!;
 
-const STALLED: MoveTarget = { kind: "ticket", id: "t-14", ref: "TDM-14", title: "Refunds", state: "executing", holder: "worker-refunds", minutesHeld: 47, stalled: true };
+const STALLED: MoveTarget = { kind: "ticket", id: "t-14", ref: "TDM-14", title: "Refunds", state: "executing", holder: "worker-refunds", minutesHeld: 47, lease: "stalled" };
 const FAILED: MoveTarget = { kind: "ticket", id: "t-15", ref: "TDM-15", title: "Invoices", state: "failed" };
 
 // ── the keys ──
@@ -69,6 +69,7 @@ function moveState(): PaneState {
     row(14, "executing", { holder: "worker-refunds", minutesHeld: 47, stalled: true }),
     row(15, "failed"),
     row(16, "proposed"),
+    row(17, "approved"),
   ];
   return {
     canvas: { name: "Shop", code: CODE, url: "" },
@@ -93,13 +94,19 @@ const press = (ui: PaneUi, ...keys: string[]) => keys.reduce<{ ui: PaneUi; inten
 
 test("the moves offered are the server's matrix, per state; proposed has none", () => {
   const labels = (s: string) => ticketMovesFor(s).map((m) => `${m.label}>${m.to}`);
-  assert.deepEqual(labels("approved"), ["start>executing"]);
+  // The board's matrix, then the gate's less the row both have (rejected to proposed, offered once).
+  assert.deepEqual(labels("approved"), ["start>executing", "send back to proposed>proposed"]);
   assert.deepEqual(labels("executing"), ["mark done>done", "mark failed>failed", "release>approved"]);
   assert.deepEqual(labels("failed"), ["re-queue>approved"]);
-  assert.deepEqual(labels("done"), ["reopen>approved"]);
+  assert.deepEqual(labels("done"), ["reopen to the queue>approved", "reopen to proposed>proposed"]);
   assert.deepEqual(labels("rejected"), ["re-propose>proposed"]);
   assert.deepEqual(labels("proposed"), []);
   assert.deepEqual(labels("constructor"), [], "a state the server does not know has none");
+  const epic = (s: string) => epicMovesFor(s).map((m) => `${m.label}>${m.to}`);
+  assert.deepEqual(epic("approved"), ["send back to proposed>proposed"]);
+  assert.deepEqual(epic("done"), ["reopen>proposed", "retire>rejected"]);
+  assert.deepEqual(epic("rejected"), ["re-propose>proposed"]);
+  assert.deepEqual(epic("proposed"), []);
 });
 
 test("M lists the moves, a number asks for the note, Enter asks, y sends; any other key cancels; the confirm names the holder", () => {
@@ -141,7 +148,9 @@ test("M lists the moves, a number asks for the note, Enter asks, y sends; any ot
   assert.equal(press(proposed, "1").ui.mode, "browse");
   // Working: the selected row's ticket. An epic heading, and a blocked pane: nothing.
   assert.equal(press(withState(initialUi(), moveState()), "tab", "tab", "M").ui.moving?.target.id, "t-13");
-  assert.equal(press(board, "M").ui.mode, "browse", "an epic heading has no ticket move");
+  // The epic heading: the epic's moves, with its approved tickets counted.
+  const epicMoves = press(board, "M").ui.moving;
+  assert.deepEqual([epicMoves?.target.kind, epicMoves?.target.approved, epicMoves?.moves.map((m) => m.label)], ["epic", 1, ["send back to proposed"]]);
   const blocked = withState(initialUi({ answerBlocked: "stdin is not a terminal" }), moveState());
   assert.equal(press(blocked, "tab", "j", "M").ui.mode, "browse");
   assert.doesNotMatch(frame(press(blocked, "tab", "j").ui, 80).join("\n"), /M move/);
@@ -188,8 +197,8 @@ test("no request when the terminal check refuses; a ticket that moved or changed
     await srv.close();
   }
   for (const [action, said] of [
-    [{ state: "approved" }, 'Not moved: it is "approved" now, not "executing": nothing was moved.'],
-    [{ state: "executing", claimedBy: "worker-2" }, "Not moved: worker-2 holds it now, not worker-refunds: nothing was moved."],
+    [{ state: "approved" }, 'Not moved: it is "approved" now, not "executing": nothing was moved. Its moves now are below.'],
+    [{ state: "executing", claimedBy: "worker-2" }, "Not moved: worker-2 holds it now, not worker-refunds: nothing was moved. Its moves now are below."],
   ] as const) {
     const moved = await moveServer({ ...BASE, "GET /api/canvas/actions/t-14": jsonReply({ action: { id: "t-14", ...action } }) });
     try {
@@ -206,8 +215,70 @@ test("no request when the terminal check refuses; a ticket that moved or changed
   });
   try {
     const out = await moveFromPane(FAILED, moveOf("failed", "re-queue"), "", opts(refused.apiUrl));
-    assert.equal(describeMove(out), 'Not moved: the server said: a task in "approved" cannot be moved to "approved".');
+    assert.equal(describeMove(out), 'Not moved: the server said: a task in "approved" cannot be moved to "approved". Its moves now are below.');
   } finally {
     await refused.close();
+  }
+});
+
+const EPIC: MoveTarget = { kind: "epic", id: "e-1", title: "Billing", state: "approved", approved: 3 };
+const APPROVED: MoveTarget = { kind: "ticket", id: "t-17", ref: "TDM-17", title: "Receipts", state: "approved" };
+
+test("an epic goes back through /epics/{id}/move with {to, reason}, and the footer counts the tickets that left the queue", async () => {
+  const srv = await moveServer({
+    ...BASE,
+    "GET /api/canvas/actions/e-1": jsonReply({ action: { id: "e-1", type: "epic", state: "approved" } }),
+    "POST /api/canvas/epics/e-1/move": jsonReply({
+      action: { id: "e-1", state: "proposed" },
+      moved: true,
+      unapproved: [{ id: "t-17", ticketId: "TDM-17", state: "proposed" }, { id: "t-18", ticketId: "TDM-18", state: "proposed" }],
+      unapprovedCount: 2,
+    }),
+    "GET /api/canvas/actions/t-17": jsonReply({ action: { id: "t-17", state: "approved" } }),
+    "POST /api/canvas/tasks/t-17/move": jsonReply({ action: { id: "t-17", state: "proposed" }, moved: true }),
+  });
+  try {
+    const out = await moveFromPane(EPIC, epicMovesFor("approved")[0], "Scope is wrong: refunds first.", opts(srv.apiUrl));
+    assert.deepEqual(srv.paths(), ["GET /api/config", "GET /api/canvas/actions/e-1", `GET /c/${CODE}`, "POST /api/canvas/epics/e-1/move"]);
+    assert.deepEqual(JSON.parse(srv.seen[3].body), { to: "proposed", reason: "Scope is wrong: refunds first." }, "the body MoveEpic decodes");
+    assert.equal(srv.seen[3].headers.cookie, `tandem_session=${COOKIE}`);
+    assert.equal(srv.seen[3].headers["x-tandem-agent"], undefined);
+    assert.equal(
+      describeMove(out),
+      'Sent epic "Billing" back to proposed. 2 tickets left the ready queue: TDM-17 and TDM-18. Your reason: "Scope is wrong: refunds first."'
+    );
+
+    const ticket = await moveFromPane(APPROVED, moveOf("approved", "send back to proposed"), "", opts(srv.apiUrl));
+    assert.equal(srv.seen[7].path, "/api/canvas/tasks/t-17/move", "a ticket's gate move goes to MoveTask");
+    assert.deepEqual(JSON.parse(srv.seen[7].body), { to: "proposed" });
+    assert.equal(describeMove(ticket), 'Sent TDM-17 "Receipts" back to proposed: it waits on you again.');
+  } finally {
+    await srv.close();
+  }
+});
+
+test("a refused move offers the moves of the state the server names, with the refusal above them", async () => {
+  const srv = await moveServer({
+    ...BASE,
+    "GET /api/canvas/actions/e-1": jsonReply({ action: { id: "e-1", state: "approved" } }),
+    "POST /api/canvas/epics/e-1/move": jsonReply(
+      { error: "epic_move_illegal", message: 'an epic in "done" cannot be moved to "proposed"', state: "done", moves: [{ to: "proposed", label: "re-open" }, { to: "rejected", label: "retire" }] },
+      400
+    ),
+  });
+  try {
+    const out = await moveFromPane(EPIC, epicMovesFor("approved")[0], "", opts(srv.apiUrl));
+    assert.deepEqual(out.now, { state: "done" });
+    const notice = describeMove(out);
+    assert.equal(notice, 'Not moved: the server said: an epic in "done" cannot be moved to "proposed". Its moves now are below.');
+    const ui = reofferMoves(withState(initialUi(), moveState()), EPIC, out.now!);
+    assert.deepEqual([ui.mode, ui.moving?.target.state, ui.moving?.moves.map((m) => m.label)], ["move", "done", ["reopen", "retire"]]);
+    const text = renderFrame(moveState(), ui, { width: 80, height: 30, color: false, frames: true, notice }).join("\n");
+    assert.match(text, /moves now are below\.\nMove epic "Billing", now done:\n1 reopen · 2 retire\n1-2 pick one/);
+    // Not in browse (the owner is typing something else): nothing is offered over it.
+    const typing = press(withState(initialUi(), moveState()), "tab", "/").ui;
+    assert.equal(reofferMoves(typing, EPIC, out.now!), typing);
+  } finally {
+    await srv.close();
   }
 });
