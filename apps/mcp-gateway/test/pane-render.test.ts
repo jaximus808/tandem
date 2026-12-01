@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import type { Rule } from "../src/decisions.js";
 import { parsePaneArgs, renderFrame } from "../src/pane/index.js";
 import { initialUi, reduceKey, withState } from "../src/pane/keys.js";
-import { firstSentence, questionCards, renderLine, renderPane, renderRuleView, renderTicketView } from "../src/pane/render.js";
+import { BAR_CELLS, barSegments, firstSentence, questionCards, renderLine, renderPane, renderRuleView, renderTicketView } from "../src/pane/render.js";
 import { builtOf, paneRulesOf, type PaneState, type PaneTicket, type PaneTicketRow, type PaneWorkingRow } from "../src/pane/state.js";
 import { box, colorDepth, joinColumns, keyCaps, painter, rule, toneCode } from "../src/pane/theme.js";
 import { createFleetLog, fleetEventOfMessage, fleetNeedsTick, fleetOf, FLEET_SETTLE_MS } from "../src/pane/fleet.js";
@@ -565,10 +565,13 @@ for (const width of [100, 50]) {
     assert.match(text, /▾ Board export {2}proposed/);
     for (const n of [31, 32, 33, 34, 35, 40, 41, 42]) assert.match(text, new RegExp(`TDM-${n} `), `TDM-${n} has a row`);
     // The holder and age follow the title, on its line or the next.
-    assert.match(text, /TDM-32 +executing +Board view[^\n]*(\n +[^\n]*)*?board-view-worker · 12m/);
+    const rows = text.split("\n");
+    const at32 = rows.findIndex((l) => /TDM-32 +● executing +Board view/.test(l));
+    assert.ok(at32 >= 0 && rows.slice(at32, at32 + 4).some((l) => l.includes("board-view-worker · 12m")));
     assert.ok(!/board-view-worker · 12m · STALLED/.test(text), "the live claim is not marked");
-    assert.match(text, /plan-worker · 47m · STALLED/);
-    assert.match(text, /TDM-35 +proposed +Switch boards from the pane[\s]*needs its own approval/);
+    // At 50 columns the holder's name gives way to the state chip's dot; the age and STALLED stay.
+    assert.match(text, /plan-wor\S* · 47m · STALLED/);
+    assert.match(text, /TDM-35 +● proposed +Switch boards from the\s+pane\s*needs its own approval/);
     // Each state word has one colour: executing is bold cyan on every row.
     assert.equal(colored.join("\n").match(/\x1b\[1;36mexecuting/g)?.length, 2);
   });
@@ -604,7 +607,7 @@ test("i on a ticket opens it in full in place of the list, wrapped, with its che
 
   const back = reduceKey(ui, { name: "escape" }).ui;
   assert.deepEqual([back.boardOpen, back.boardKey, back.selected], [undefined, "ticket:t-32", atRow], "back on the same row");
-  assert.match(renderFrame(state, back, { width: 62, height: 60, color: false, now: Date.parse(NOW) }).join("\n"), /› {3}TDM-32 +executing/);
+  assert.match(renderFrame(state, back, { width: 62, height: 60, color: false, now: Date.parse(NOW) }).join("\n"), /› {3}TDM-32 +● executing/);
 });
 
 test("an open ticket scrolls with j/k inside the height; a ticket that came back shows the reason; a failed read says why in a sentence", () => {
@@ -681,10 +684,10 @@ test("a done ticket's row marks a built chart as planned, differing or not state
   });
   const plain = renderPane(state, { width: 62, section: "board", color: false, now: NOW });
   const text = plain.join("\n");
-  assert.match(text, /TDM-51 +done +Share 51 {2}chart as planned\n/);
-  assert.match(text, /TDM-52 +done +Share 52 {2}chart differs\n/);
-  assert.match(text, /TDM-53 +done +Share 53 {2}chart not stated\n/);
-  assert.match(text, /TDM-54 +done +Share 54\n/);
+  assert.match(text, /TDM-51 +● done +Share 51 {2}chart as planned\n/);
+  assert.match(text, /TDM-52 +● done +Share 52 {2}chart differs\n/);
+  assert.match(text, /TDM-53 +● done +Share 53 {2}chart not stated\n/);
+  assert.match(text, /TDM-54 +● done +Share 54\n/);
   const colored = renderPane(state, { width: 62, section: "board", color: true, now: NOW }).join("\n");
   assert.match(colored, /\x1b\[33mchart differs/);
   assert.match(colored, /\x1b\[33mchart not stated/);
@@ -741,9 +744,10 @@ test("theme: the depth comes from COLORTERM and TERM, none for NO_COLOR or a non
 const PANE_FRAMES_ACCENT = { "16": "\x1b[33m", truecolor: "\x1b[38;2;210;165;83m" } as const;
 const PANE_FRAMES_GREY = { "16": "\x1b[90m", truecolor: "\x1b[38;2;62;62;70m" } as const;
 
+// One column: under TWO_COLUMN_MIN (the two-column screen has its own test below).
 for (const [width, height] of [
   [80, 24],
-  [140, 40],
+  [119, 40],
 ] as const) {
   test(`framed at ${width}x${height}: every line fits, the focused section's border is the accent, the others grey, and the header is one bar`, () => {
     const state = paneRenderBoard({ fires: paneRenderState().fires });
@@ -790,6 +794,97 @@ test("framed, a short screen keeps the card first: the other sections shrink to 
   const cut = renderPane(state, { width: 80, height: 16, color: false, frames: true, now: NOW });
   assert.equal(cut.length, 16);
   assert.match(cut[15], /^╰─ … \d+ more lines ─+╯$/);
+});
+
+test("an epic's bar: one run per state in board order, widths in proportion summing to the bar, each state its own block", () => {
+  const tickets = [
+    ...[1, 2, 3].map((n) => paneRenderTicket(n, "done", `Done ${n}`, "e-bar")),
+    paneRenderTicket(4, "executing", "Doing", "e-bar", { holder: "w", minutesHeld: 3, stalled: false }),
+    ...[5, 6].map((n) => paneRenderTicket(n, "proposed", `Asked ${n}`, "e-bar")),
+  ];
+  const segments = barSegments([...tickets].reverse());
+  assert.deepEqual(
+    segments.map((x) => [x.state, x.cells]),
+    [
+      ["done", 5],
+      ["executing", 2],
+      ["proposed", 3],
+    ]
+  );
+  assert.equal(segments.reduce((n, x) => n + x.cells, 0), BAR_CELLS);
+  // One ticket of a state still gets a cell beside many of another.
+  assert.deepEqual(barSegments([...Array.from({ length: 40 }, () => ({ state: "done" })), { state: "failed" }]).map((x) => x.cells), [BAR_CELLS - 1, 1]);
+  const state = paneRenderState({
+    waitingOnYou: { questions: [], proposedEpics: 0, proposedTasks: 0 },
+    epics: [{ id: "e-bar", title: "Bars", state: "approved", counts: {}, drained: false }],
+    tickets: { epics: [{ id: "e-bar", title: "Bars", state: "approved", tickets }], loose: [] },
+  });
+  // Without colour the runs are still told apart, by their blocks; each ticket row has a chip.
+  const plain = renderPane(state, { width: 80, section: "board", color: false, now: NOW }).join("\n");
+  assert.match(plain, /▾ Bars {2}approved {2}█████▓▓░░░ 3\/6/);
+  assert.match(plain, /TDM-4 {2}● executing {2}Doing/);
+  // With colour each run is in its state's colour.
+  const colored = renderPane(state, { width: 80, section: "board", color: "16", now: NOW }).join("\n");
+  assert.ok(colored.includes("\x1b[32m█████\x1b[0m\x1b[1;36m▓▓\x1b[0m\x1b[33m░░░\x1b[0m"), "green, teal, amber");
+});
+
+test("two columns from 120: Waiting on you and the Board on the left, the Fleet beside them, Recent and Your rules across; one column at 80", () => {
+  const state = paneRenderBoard({ fires: paneRenderState().fires });
+  const frame = (width: number, height: number, section: "waiting" | "board" | "working" | "recent" | "rules", color: false | "16" | "truecolor" = false) =>
+    renderFrame(state, { ...withState(initialUi(), state), section }, { width, height, color, frames: true, feed: "live", now: Date.parse(NOW) });
+  for (const [width, height] of [
+    [80, 24],
+    [140, 40],
+  ] as const) {
+    for (const section of ["waiting", "board", "working", "recent", "rules"] as const) {
+      for (const depth of [false, "truecolor"] as const) {
+        const lines = frame(width, height, section, depth);
+        assert.equal(lines.length, height);
+        for (const l of lines) assert.ok(visible(l) <= width, `${width} ${section}: too wide (${visible(l)}): ${JSON.stringify(l)}`);
+        assert.equal(lines.map((l) => l.replace(/\x1b\[[0-9;]*m/g, "")).join("\n").match(/[╭─]─ ▸ /g)?.length, 1, `${width} ${section}: one focused section`);
+      }
+    }
+  }
+  /** The row and column where the section whose heading starts `title` begins: its box's top corner, or its rule. */
+  const where = (lines: string[], title: string) => {
+    for (const [row, l] of lines.entries()) {
+      const col = l.search(new RegExp(`[╭─]─ (▸ )?${title}`));
+      if (col >= 0) return { row, col };
+    }
+    return undefined;
+  };
+  const wide = frame(140, 40, "waiting");
+  const [waiting, board, fleet, recent, rules] = ["Waiting on you", "Board", "Fleet", "Recent", "Your rules"].map((t) => where(wide, t)!);
+  assert.deepEqual([waiting.col, board.col], [0, 0], "Waiting on you and the Board on the left");
+  assert.ok(board.row > waiting.row, "the Board under Waiting on you");
+  assert.equal(fleet.row, waiting.row, "the Fleet beside them, from the top");
+  assert.equal(fleet.col, 70, "in the right half");
+  assert.ok(wide[board.row].includes("╮ │"), "the Board beside the Fleet's column");
+  assert.ok(recent.row > board.row && recent.col === 0 && rules.row > recent.row && rules.col === 0, "Recent and Your rules below, across");
+  assert.match(wide[recent.row], /╮$/, "the whole width");
+  // The Board without the focus has the room for its tickets, each with its chip.
+  assert.ok(wide.some((l) => /^│ {5}TDM-32 {2}● executing/.test(l)));
+  // Focused, the Board takes its column and the Fleet stays beside it.
+  const focused = frame(140, 40, "board");
+  assert.equal(where(focused, "Board")!.col, 0);
+  assert.equal(where(focused, "Fleet")!.col, 70);
+  assert.match(focused[where(focused, "Waiting on you")!.row], /^── Waiting on you/);
+  // Your rules focused takes the whole screen, as in one column.
+  const ruled = frame(140, 40, "rules");
+  assert.ok(ruled.every((l) => !/│ │/.test(l)) && where(ruled, "Fleet")!.col === 0);
+
+  const narrow = frame(80, 24, "waiting");
+  for (const t of ["Waiting on you", "Board", "Fleet", "Recent"]) assert.equal(where(narrow, t)?.col, 0, `${t} in the one column`);
+  // 119 columns is still one column.
+  assert.equal(where(frame(119, 40, "waiting"), "Fleet")!.col, 0);
+  // A decision card that does not fit its column even at its tightest: one column, where it has the whole width.
+  const carded = paneRenderState();
+  const ui = withState(initialUi(), carded);
+  const tall = renderFrame(carded, ui, { width: 140, height: 40, color: false, frames: true, now: Date.parse(NOW) });
+  const short = renderFrame(carded, ui, { width: 140, height: 18, color: false, frames: true, now: Date.parse(NOW) });
+  assert.equal(where(tall, "Fleet")!.col, 70);
+  assert.ok(where(short, "Fleet") === undefined || where(short, "Fleet")!.col === 0);
+  assert.ok(short.some((l) => l.includes("DECISION 1 of 2")) && !short.some((l) => /│ │/.test(l)));
 });
 
 test("--once is as before: no escape codes, the same words, no frame", () => {
@@ -929,12 +1024,13 @@ function paneFleetCard(lines: string[], name: string): { top: number; bottom: nu
   return { top, bottom, left, right };
 }
 
-test("Fleet: a planner and three executors are one wide card beside a grid at 140 columns and stacked at 80; no line wider than the screen", () => {
+// 119 columns: the widest one-column screen (from 120 the Fleet has its own column, below).
+test("Fleet: a planner and three executors are one wide card beside a grid at 119 columns and stacked at 80; no line wider than the screen", () => {
   const state = paneFleetState();
   const ui = { ...withState(initialUi(), state), section: "working" as const };
-  const wide = renderFrame(state, ui, { width: 140, height: 40, color: "truecolor", frames: true, now: PANE_FLEET_NOW });
+  const wide = renderFrame(state, ui, { width: 119, height: 40, color: "truecolor", frames: true, now: PANE_FLEET_NOW });
   const narrow = renderFrame(state, ui, { width: 80, height: 40, color: "truecolor", frames: true, now: PANE_FLEET_NOW });
-  for (const [w, lines] of [[140, wide], [80, narrow]] as const) for (const l of lines) assert.ok(visible(l) <= w, `${w}: too wide (${visible(l)}): ${JSON.stringify(l)}`);
+  for (const [w, lines] of [[119, wide], [80, narrow]] as const) for (const l of lines) assert.ok(visible(l) <= w, `${w}: too wide (${visible(l)}): ${JSON.stringify(l)}`);
 
   const w = wide.map(paneFleetStrip);
   const planner = paneFleetCard(w, "fleet-planner");
@@ -942,7 +1038,7 @@ test("Fleet: a planner and three executors are one wide card beside a grid at 14
   const bravo = paneFleetCard(w, "fleet-bravo");
   const charlie = paneFleetCard(w, "fleet-charlie");
   assert.equal(planner.left, 2, "the planner's card is on the left, inside the Fleet's frame");
-  assert.ok(planner.right - planner.left > 0.4 * 136, "and wide");
+  assert.ok(planner.right - planner.left > 0.4 * 115, "and wide");
   assert.equal(alpha.top, planner.top, "the grid starts beside it");
   assert.equal(bravo.top, alpha.top, "two cards a row");
   assert.ok(alpha.left > planner.right && bravo.left > alpha.right);
@@ -980,7 +1076,7 @@ test("Fleet: a fact from the socket lands on its agent's card and on no other", 
   let changed = 0;
   for (let i = 0; i < after.length; i++) {
     // The Fleet's heading counts the refusal: that row is not a card.
-    if (/^╭─ (▸ )?Fleet /.test(after[i])) continue;
+    if (/╭─ (▸ )?Fleet /.test(after[i])) continue;
     for (let j = 0; j < Math.max(after[i].length, before[i].length); j++) {
       if (after[i][j] === before[i][j]) continue;
       changed++;

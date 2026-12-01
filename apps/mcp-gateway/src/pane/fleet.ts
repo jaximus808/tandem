@@ -649,9 +649,11 @@ export type FleetDraw = {
  * row, FLEET_STACKED_ROWS lines each. When rows run short the cards lose lines
  * first, then the last grid row goes (`more`); when not even one line fits,
  * nothing is drawn. `fill` (the Fleet taking the screen): the cards grow to
- * FLEET_FILL_ROWS lines.
+ * FLEET_FILL_ROWS lines. `share` (the Fleet in its own column, stacked): the
+ * stacked cards share `maxRows` between them, each between FLEET_STACKED_ROWS
+ * and FLEET_FILL_ROWS lines.
  */
-export function renderFleet(state: PaneState, o: { width: number; maxRows?: number; now: number; paint: Paint; fill?: boolean; view?: FleetRenderView }): FleetDraw {
+export function renderFleet(state: PaneState, o: { width: number; maxRows?: number; now: number; paint: Paint; fill?: boolean; share?: boolean; view?: FleetRenderView }): FleetDraw {
   const width = Math.floor(o.width);
   const maxRows = o.maxRows === undefined ? Infinity : Math.floor(o.maxRows);
   const cards = fleetCards(state);
@@ -725,7 +727,7 @@ export function renderFleet(state: PaneState, o: { width: number; maxRows?: numb
   if (width < FLEET_WIDE_MIN) {
     // Stacked: the planner first, then the rest, each FLEET_STACKED_ROWS lines (fewer only when one card would not fit).
     const order = [...(main ? [main] : []), ...byNeed];
-    let body = FLEET_STACKED_ROWS;
+    let body = o.share && Number.isFinite(maxRows) ? Math.max(FLEET_STACKED_ROWS, Math.min(FLEET_FILL_ROWS, Math.floor(maxRows / order.length) - 2)) : FLEET_STACKED_ROWS;
     let n = Math.min(order.length, Math.floor(maxRows / (body + 2)));
     if (n < 1) {
       n = 1;

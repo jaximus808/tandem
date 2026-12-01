@@ -24,7 +24,7 @@ From the top:
 | `OFFLINE` banner | Only when a canvas code was found but the board could not be read. It says why, then `Showing local questions and rule fires only.` The pane keeps polling until the server is back. |
 | Problems | One `!` entry per local file that could not be read (a malformed questions or rules file, a `.mcp.json` that is not JSON), wrapped over up to 4 lines so the bad rule's id is never cut off. |
 | Waiting on you | Your open decision questions as cards (below), then the proposed epics and the proposed tickets outside a proposed epic, one row each (8 tickets at most, then `and N more`). `i` on an epic's row opens its plan (below). |
-| Board | Every epic and its tickets (below). Without the focus: how many epics and tickets are done, one line per unfinished epic with a count per ticket state, and a count of the finished epics. In a `--once` snapshot a proposed epic's line also says how many decisions its plan has (`3 decisions`), counted from the ticket text the board read already holds. A board with no tickets (no canvas, offline, empty) leaves it out. |
+| Board | Every epic and its tickets (below). Without the focus: how many epics and tickets are done, one line per unfinished epic with a count per ticket state (on the live screen its bar and done out of total first, the bars in one column), and a count of the finished epics. In a `--once` snapshot a proposed epic's line also says how many decisions its plan has (`3 decisions`), counted from the ticket text the board read already holds. A board with no tickets (no canvas, offline, empty) leaves it out. |
 | Working | Every claimed ticket: ref, holder, minutes held, title and the newest progress line. A claim past its lease with no heartbeat is marked `stalled`. On the live screen this is the Fleet instead: one card per agent (Fleet, below). |
 | Recent | The landings and checks your rules fired on, from the newest 20 rule fires, newest first: one row per landing or check (below). |
 | Your rules | Every rule the gate reads, deny first, then ask, then allow, then the ones you retired (below). |
@@ -75,6 +75,19 @@ The live screen is drawn in frames:
 - The key hint at the bottom is a bar of keys: each key on a small grey cap
   from 256 colours up, in bold at 16 colours, as plain text with no colour.
 - Under 30 columns the screen is drawn flat, without frames.
+- From 120 columns the screen is two columns, split in half: Waiting on you
+  with the Board under it on the left, the Fleet on the right at the full
+  height of the two, and Recent and Your rules across the bottom. Each section
+  is drawn for its column's width. The Board without the focus lists its epics
+  and tickets there when it has the room (4 rows more than its summary), else
+  its summary, else its heading. A section that takes the screen in one column
+  takes its own column here: the Board, a plan and a ticket in full take the
+  left one (Waiting on you shrinks to its heading line above them), the Fleet
+  the right one, and Recent and Your rules shrink to their heading lines. Your
+  rules focused takes the whole screen, as in one column. Recent shows at most
+  4 rows across the bottom. Tab order and the keys are the same. When a
+  decision card does not fit its column even with its blocks left out, the
+  screen is one column for that frame, so the card has the whole width.
 
 `--once`, `--line` and a run without a terminal print flat text with no colour,
 the same as before frames.
@@ -98,6 +111,10 @@ frames and quiet text, one amber accent for the focus and for what waits on
 you, and one colour per ticket state. At every depth a frame stays grey and the
 accent amber. The pane never paints the screen's background; the only
 background it draws is behind the keys in the footer.
+
+On the two-column screen the same order holds inside the left column and across
+the bottom: the card first, then Your rules gives way to its heading, then
+Recent loses rows, and the Board gives way to its heading before Recent does.
 
 When the screen is too short for everything and a question card is on it, the
 card comes first: Board, Working (the Fleet), Recent and Your rules shrink to their heading line
@@ -378,30 +395,37 @@ Recent and Your rules to theirs below it.
   ▹ Terminal pane  approved  4/4
 
 › ▾ The board in the pane: every ticket, managed
-    from the terminal  approved  ██░░░░░░░░ 1/5
+    from the terminal  approved  ██▓▓▓▓▒▒░░ 1/5
     1 proposed · 1 approved · 2 executing · 1 done
-    TDM-31  done       The pane's state carries every ticket …
-    TDM-32  executing  Board view: epics, their tickets, and a
-                       ticket opened in full
-                       board-view-worker · 12m
-    TDM-33  executing  Plan view for a proposed epic
-                       plan-worker · 47m · STALLED
+    TDM-31  ● done       The pane's state carries every ticket …
+    TDM-32  ● executing  Board view: epics, their tickets, and a
+                         ticket opened in full
+                         board-view-worker · 12m
+    TDM-33  ● executing  Plan view for a proposed epic
+                         plan-worker · 47m · STALLED
 ```
 
 - The heading counts the epics, the tickets done out of all of them, and the
   stalled claims. With a filter it says the filter and how many tickets it
   leaves: `filter: plan · 2 of 18 tickets`.
 - An epic heading has its title in bold, its state, a bar and done out of total,
-  and the count of its tickets in each state. A finished epic (every ticket
+  and the count of its tickets in each state. The bar is 10 cells, one run per
+  state with tickets, in this order: done `█`, executing `▓`, approved `▒`,
+  proposed `░`, failed `▚`, rejected `·` (a state the pane does not know: `?`,
+  dim). Each run is in its state's colour, its width is in proportion to its
+  tickets, the runs fill the bar exactly, and a state with any ticket gets at
+  least one cell. The blocks tell the runs apart without colour. A finished epic (every ticket
   done, rejected or failed) folds to one line, `▹ Decision gate  approved  6/6`,
   unless the selection is on it or inside it, so what is unfolded is the work
   that is not finished. `i` on a heading folds or unfolds it by hand, until the
   pane closes; on a proposed epic's heading it opens the epic's plan instead
   (below).
-- A ticket row has its ref, its state word and its title. An open ticket's
+- A ticket row has its ref, its state as a chip (a dot and the word, both in
+  the state's colour: `● executing`) and its title. An open ticket's
   title wraps over two lines; a finished one's is cut to one. An executing
   ticket adds its holder and how long it has been held, and `STALLED` when the
-  claim outlived its lease. A ticket that needs its own approval under an
+  claim outlived its lease; on a narrow screen the holder's name is cut before
+  the age and `STALLED` are. A ticket that needs its own approval under an
   approved epic says `needs its own approval`. On a screen of 100 columns or
   more a done ticket adds the first line of its result, dim. A done ticket
   whose body plans a statechart says how the chart its result states compares:
@@ -572,7 +596,9 @@ what it did on the board, one line per fact, newest at the bottom.
   it, each row's cards the same height, the planner's as tall as the grid.
   With no planner, two per row, three from 140 columns. Under 100 columns,
   one card per row, 3 lines each. Focused, the Fleet takes the screen and its
-  cards grow.
+  cards grow. On the two-column screen the Fleet's column is its width (under
+  100 columns: one card per row) and the cards share its height, up to 12
+  lines each.
 - **A card.** The top border has a dot in the agent's colour (a square for the
   planner), its name and model, and on the right what it holds: a ticket ref,
   `stalled`, `planner`, `queue` (waiting on the queue) or `idle`. Each fact is
