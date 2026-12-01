@@ -167,12 +167,16 @@ const SLOT = 4;
 /** The row of the wave headings. */
 const HEADER = 1;
 
-type Cell = { ch: string; tone?: Tone };
+/** One cell of a drawn diagram. */
+export type Cell = { ch: string; tone?: Tone };
 const U = 1;
 const D = 2;
 const L = 4;
 const R = 8;
-const LINE_CHAR: Record<number, string> = {
+/** The direction bits a line cell is drawn from: up, down, left, right. */
+export const LINE_DIR = { U, D, L, R } as const;
+/** The rounded line character for a cell's direction bits. */
+export const LINE_CHAR: Record<number, string> = {
   [L]: "─", [R]: "─", [L | R]: "─", [U]: "│", [D]: "│", [U | D]: "│",
   [R | D]: "╭", [L | D]: "╮", [U | R]: "╰", [U | L]: "╯",
   [U | D | R]: "├", [U | D | L]: "┤", [L | R | D]: "┬", [L | R | U]: "┴", [U | D | L | R]: "┼",
@@ -537,7 +541,7 @@ function band(m: FlowModel, from: number, count: number, width: number, paint: P
 const ghostLabel = (n: Node) => `${n.ref} ● ${chipWord(n)}`;
 
 /** A row of cells as text, each run of one tone painted once. */
-function paintRow(row: Cell[], paint: Paint): string {
+export function paintRow(row: Cell[], paint: Paint): string {
   let out = "";
   let run = "";
   let tone: Tone | undefined;

@@ -552,3 +552,82 @@ long event or guard wraps under itself. With `color` off (the default) there
 are no escape bytes. Names are agent text, so control characters, escape
 sequences and bidi overrides are removed when a chart is parsed and again when
 it is drawn.
+
+## Drawing one machine as a diagram
+
+`apps/mcp-gateway/src/pane/chartdraw.ts` draws one machine as boxes and
+arrows for a terminal. It is pure: a chart, options and a width in, lines out.
+
+```text
+       ╭─╮ share [no recipient]
+     ╭─┴─▼──╮                               ╭─────────╮                          ╔════════╗
+●─┬─▶│ idle ├── share [has a recipient] ─┬─▶│ sending ├─┬─ delivered ───────────▶║ sent   ║
+  │  ╰──────╯                            │  ╰─────────╯ │                        ╚════════╝
+  │                                      │              │
+  │                                      │              │                        ╭────────╮
+  │                                      │              ╰─ bounced · timed out ─▶│ failed ├─╮
+  │                                      │                                       ╰────────╯ │
+  │                                      │                                                  │
+  │                                      ╰─────────────────────◀ retry ─────────────────────┤
+  ╰───────────────────────────────────────◀ give up ────────────────────────────────────────╯
+```
+
+| What | How it is drawn |
+|---|---|
+| A state | A box with its name. The start state has a `●─▶` lead-in, a final state a double border. |
+| Columns | Left to right by the longest path from the start state, lines back left out of the count. Inside a column, ordered to cross as little as a few barycentre sweeps allow. |
+| A line to a later column | Out of the source's right side, into the target's left side, the label set into the line between the two columns. Each line there has a row of its own, so no label sits on another line. A line that skips columns runs through a free row of each. |
+| A line back | Down from the source to a channel row under the boxes, left along it with `◀` and its label, up into the target. |
+| A self-loop | A hook over the box, its label beside it. |
+| Two lines between one pair | One line, the labels joined with ` · `, or stacked when that is too wide. |
+| A marker | `(1)` in the box's top border by its right corner; right after a transition's label. Up to 3 characters. |
+| `planned` | Dashed: `┄` and `┆`. |
+| `removed` | Dim, and the name or label starts with `×`. |
+
+Labels wrap before they are cut: lines are tried at 28, 22, 16 and 12 columns,
+up to 4 lines a label. A label still too long is cut with an ellipsis, and the
+result says which. The layout with the fewest cut labels wins, then the fewest
+bands, then the widest labels.
+
+A machine wider than the width wraps its columns into bands, one under the
+other, at most 3. A line with an end in another band is drawn once, in the
+band of its other end, to or from a ghost: the far state's name, without a
+box, in a column on the left.
+
+Every layout is drawn into a grid and checked cell by cell. A label, box or
+line that would land on another is refused and the next layout is tried.
+
+### When it draws the list instead
+
+`renderStatechart`'s list comes back, with a one-line reason as its first line
+(`Drawn as a list: 20 states, more than the diagram draws (16).`), when:
+
+| Limit | Value |
+|---|---|
+| States | More than 16 |
+| Transitions | More than 32 |
+| Width | Under 44 columns |
+| Fit | No layout of at most 3 bands fits the width without overlap |
+
+These were picked by rendering. A shallow 15-state machine draws in one band at
+120 columns; a 12-state machine that runs in a long chain needs 3 bands at 160
+and falls back at 120; a 9-state checkout with long guards draws in 3 bands at
+100 to 140 and falls back at 80. A shallow 21-state machine still draws, but
+49 rows tall.
+
+### For callers
+
+`drawStatechart(chart, options)` returns
+`{ lines, form, reason?, height, tall, bands, cut }`.
+
+| Option | Meaning |
+|---|---|
+| `width` | Visible columns every line fits in. |
+| `maxHeight` | Rows the caller shows. A taller diagram comes back whole with `tall: true`; the caller scrolls. |
+| `color` | `false` or absent for no escape codes, else a depth as theme.ts takes it. |
+| `states` | `{ [name]: { marker?, tone?, style? } }`. |
+| `transitions` | The same per transition, in the order of `chart.transitions`. |
+
+`cut` lists every transition in chart order: `{ index, from, to, event, guard?,
+text, cut, marker?, style }`, `text` the full label, `cut` true when the drawing
+ends it in an ellipsis. `CHART_DRAW_LIMITS` holds the limits above.
