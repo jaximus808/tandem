@@ -105,16 +105,19 @@ The live screen is drawn in frames:
 the same as before frames: no bars by colour, no activity strip, no marked
 rows.
 
-When the live screen starts it shows a splash until its first read is in:
-the Tandem mark and wordmark, the version (`tandem-mcp 3.2.0`) and one dim line
-saying what it reads (`reading SHOPCODE at 127.0.0.1:7891`). The lines come in
-one by one over at most 600 ms. The first read ends it at once, even mid-way, so
-it never holds the board back; once it is all shown it waits for that read with
-no timer running. Any key skips it and does nothing else; Ctrl-C still quits.
-On a screen smaller than 80 by 24 it is one line, `○╱●  Tandem  3.2.0`, over
-the reading line. It is never shown for `--once`, `--line` or without a
-terminal, and `--no-splash` or `TANDEM_PANE_SPLASH=0` turns it off. With
-`NO_COLOR` it shows without colour.
+When the live screen starts on a board it shows a splash until its first read
+is in: the Tandem art, the version (`tandem-mcp 3.2.0`) and one dim line saying
+what it reads (`reading SHOPCODE at 127.0.0.1:7891`). The art is the one home
+shows (Home, below): from 140 by 40 or so the large mark over the six-row
+TANDEM wordmark, at 80 by 24 a small mark beside the wordmark. The lines come
+in one by one over at most 600 ms. The first read ends it at once, even
+mid-way, so it never holds the board back; once it is all shown it waits for
+that read with no timer running. Any key skips it and does nothing else;
+Ctrl-C still quits. On a screen smaller than 80 by 24 it is one line,
+`○╱●  Tandem  3.2.0`, over the reading line. It is never shown for `--once`,
+`--line` or without a terminal, and `--no-splash` or `TANDEM_PANE_SPLASH=0`
+turns it off. With `NO_COLOR` it shows without colour. When the pane starts at
+home instead, home is the intro and there is no splash.
 
 Colour depth comes from the environment: truecolor when `COLORTERM` is
 `truecolor` or `24bit`, 256 colours when `TERM` contains `256color`, else the 16
@@ -201,22 +204,23 @@ Which canvas, at start:
 3. else the boards used from this folder. The gateway notes the folder each
    time an agent connects to a board or creates one (`folders.json` in the
    Tandem data dir; a worktree counts as its repo). One board: it opens, and
-   the header says `this folder`. Several: the pane opens in the board list
-   (Switching boards, below) showing only those, the most recently used first.
-   None: the board list with every board on the server.
+   the header says `this folder`. Several, or none: the pane opens at home
+   (Home, below), which lists this folder's boards, the most recently used
+   first, and `b` there lists every board on the server.
 
-A board picked from that list shows `picked` in the header. When this folder's
-one board is no longer on the server, the pane opens the list of every board
-and the footer says why. When the server does not answer, that board opens
-anyway and reads as offline until the server is back. When the list cannot be
-read (the server is down or not in local mode), several boards open the most
-recently used one, and none gives the screen with no board.
+A board picked from home or the list shows `picked` in the header. When this
+folder's one board is no longer on the server, the pane opens at home and the
+line over its bottom line says why. When the server does not answer, that
+board opens anyway and reads as offline until the server is back. When the
+list cannot be read (the server is down or not in local mode), several boards
+open the most recently used one, and none opens home with `offline` (or `not
+local`) on its bottom line.
 
 While the pane runs, a board recorded for this folder that it has not seen (an
 agent beside it ran `canvas_create`, or connected to a board from here for the
-first time) is followed only by a pane with no board: one on the no-board
-screen, or in the list it opened by itself. It switches to the new board the
-way a pick from the list does, and the header says `this folder`. A pane on a
+first time) is followed only by a pane with no board: one at home as it
+started, or on the no-board screen. It switches to the new board the way a
+pick from the list does (home closes), and the header says `this folder`. A pane on a
 board (`--code`, `.mcp.json`, this folder's board, or one picked) is never
 moved: the footer says `New board for this folder: <name> (<CODE>). b opens
 it.` Nothing is written either way.
@@ -248,7 +252,7 @@ command it runs has a short timeout (1 second in all for tmux, 1.5 for Ghostty).
 | `--once` | Print one plain snapshot and exit. Works without a terminal. It has every block of the card but no key hints, since no key works there. |
 | `--line` | Print one summary line and exit, for a status bar. |
 | `--quiet` | No bell and no desktop notification. New things are still marked. |
-| `--no-splash` | Start on the board, without the splash (How it looks, below). `TANDEM_PANE_SPLASH=0` does the same. |
+| `--no-splash` | No splash before the board, and no reveal of home (How it looks, below). Home still shows when there is no single board to open: it is a screen, not an animation. `TANDEM_PANE_SPLASH=0` does the same. |
 | `--open` | Open the pane beside this terminal, then exit. `--code`, `--quiet` and `--interval` carry over. Not with `--once` or `--line`. |
 
 `--line` prints something like `2 waiting on you · 3 working · 1 stalled`, or
@@ -263,8 +267,8 @@ Browse:
 
 | Key | What it does |
 |---|---|
-| `j` / `k`, down / up | Move over the rows of the focused section. In Waiting on you these are the epic and ticket rows under the card. On the Board, the epic headings and ticket rows; with a ticket open, they scroll it a line. In a plan, its tickets. In the Fleet, its cards: the planner's, then the others as the grid reads. |
-| tab / shift-tab | Next / previous section: Waiting on you, Board, Working (the Fleet on the live screen), Recent, Your rules, and round again. The Board keeps its selected row (and an open ticket) while you are elsewhere, and the Fleet its selected card. |
+| down / up, `j` / `k` | Move over the rows of the focused section. In Waiting on you these are the epic and ticket rows under the card. On the Board, the epic headings and ticket rows. In the Fleet, its cards: the planner's, then the others as the grid reads. Past a section's last row, or in a section with no rows, down moves the focus to the next section in tab order, on its first row; up past the first row moves to the previous section, on its last row. At the first section's top and the last section's bottom they stop: no wrap. A section shrunk to its heading takes the focus and opens, as it does with tab. They never leave a ticket open in full on the Board (they scroll it a line), a plan (they move over its tickets), or a card with a picked line (they move over the rows under it). On the two-column screen the order is still the tab order. |
+| tab / shift-tab | Next / previous section: Waiting on you, Board, Working (the Fleet on the live screen), Recent, Your rules, and round again. The Board keeps its selected row (and an open ticket) while you are elsewhere, and the Fleet its selected card. Arrowing into the Board lands on its first or last row instead, unless a ticket or a plan is open there. |
 | left / right, `h` / `l` | Previous / next question card (wraps around). |
 | `y` | Allow everything on the card, or the one picked line. |
 | `n` | Deny everything on the card, or the one picked line. |
@@ -280,6 +284,7 @@ Browse:
 | `b` | List the boards on this server, over the whole screen, from any section (Switching boards, below). |
 | `d` | List the board's documents, over the whole screen, from any section (Documents, below). |
 | `s` | Show the board's settings, over the whole screen, from any section (Settings, below). |
+| `H` (capital) | Open home over the whole screen, from any section (Home, below). Esc or `H` there comes back to everything as it was. Lowercase `h` still flips cards. |
 | `N` (capital) | On the Board: add a task, after its title, its body and a `y` or `h` (Adding a task, below). Elsewhere it does nothing. |
 | `w` | In the Fleet: open the selected agent's Claude Code session in the Fleet's place (Watching an agent, below). Elsewhere it does nothing. |
 | `i` | Show the selected row (or the card) in full. Again to hide it. In Your rules, the selected rule is already in full under the list; `i` gives it its roomiest layout, the list shrinking to a few rows around it. On the Board: on a ticket, open it in full in place of the list; on a proposed epic's heading, open its plan; on any other epic heading, fold or unfold it; with a ticket open, back to the list. Under Waiting on you, on a proposed epic's row: open its plan. In a plan: open the selected ticket in full; again, back to the plan. In the Fleet: open the ticket the selected card holds, in full on the Board (Esc there goes back to the Board's list); on a card that holds nothing, nothing. |
@@ -287,10 +292,16 @@ Browse:
 | `q` | Quit. |
 
 The answer keys (`y`, `n`, Enter, `1` to `9`, and left / right or `h` / `l`) work
-only while Waiting on you has the focus and a card is on screen. In any other
+only while Waiting on you has the focus and a card is on screen. Arrowing away
+from Waiting on you and back answers, picks and changes nothing. In any other
 section they do nothing, nor while a plan is open in Waiting on you (it takes
 the card's place), and a card drawn elsewhere shows no key letters and says to
 tab here to answer it; `u` works in every section.
+
+The browse hint at the bottom reads `↑↓ move · tab section · i details · b boards
+· d docs · s settings · H home · q quit`. On a narrow screen it drops `q quit`
+first, then `H home`, then `s settings`; the keys still work. At 80 columns it
+drops `q quit`.
 
 Prompt (typing an answer, the filter for Your rules or the Board, the reason to reject, a move's note or reason, a new task's title and body, a policy's name or a board's code typed to confirm, or a board's name):
 
@@ -415,6 +426,83 @@ Rule (after `x` in Your rules):
 | `y` | Retires the rule, or brings it back. |
 | Any other key | Cancels. Nothing is written. |
 
+## Home
+
+Home is the pane's title screen. It is what the pane opens on when there is no
+single board to open: no `--code`, no `.mcp.json` code, and none or several
+boards recorded for this folder. `H` brings it up from the board at any time,
+and Esc (or `H`) goes back to everything as it was. On a terminal of 80 by 24:
+
+```text
+     ▗▄▄▄▄▟██▄     ████████╗  █████╗  ███╗   ██╗ ██████╗  ███████╗ ███╗   ███╗
+   ▟█▀▀  ▜████▖    ╚══██╔══╝ ██╔══██╗ ████╗  ██║ ██╔══██╗ ██╔════╝ ████╗ ████║
+  ▟█    ▄█▘  ▐█▖      ██║    ███████║ ██╔██╗ ██║ ██║  ██║ █████╗   ██╔████╔██║
+  ▜█▄▄▄▟▀    ▟█▘      ██║    ██╔══██║ ██║╚██╗██║ ██║  ██║ ██╔══╝   ██║╚██╔╝██║
+   █▛▀▀█▙▄▄▄█▛▘       ██║    ██║  ██║ ██║ ╚████║ ██████╔╝ ███████╗ ██║ ╚═╝ ██║
+   ▀█▙█▛▀▀▀▘          ╚═╝    ╚═╝  ╚═╝ ╚═╝  ╚═══╝ ╚═════╝  ╚══════╝ ╚═╝     ╚═╝
+
+      A shared task board that humans and AI agents co-edit in real time.
+
+                 ▸ Garden planner  GARD1234                   1
+                   Kitchen remodel  KITC3456                  2
+
+                   All boards                                 b
+                   New board                                  n
+                   Your rules                                 r
+                   Quit                                       q
+
+  tandem-mcp 3.2.0  ·  127.0.0.1:7891  ● live  ·  ~/work/garden
+                   ↑↓ move · enter open · esc close · q quit
+```
+
+- The art: from about 140 by 40 the large Tandem mark over the six-row TANDEM
+  wordmark; at 80 columns a small mark beside it; narrower, the wordmark alone,
+  then a three-row wordmark, then one line, `○╱●  Tandem  3.2.0`. The line
+  saying what Tandem is goes before the menu does; the menu always shows. The
+  wordmark is bright, shaded down the grey ramp from 256 colours up, its
+  shadow dim grey; the mark is grey with the agent's bead in the accent.
+- The menu: the boards used from this folder (`folders.json`), the most
+  recently used first, 5 at most, numbered `1` to `5`, each with its code (the
+  one on screen says `on screen`); then `b` all boards (the board list,
+  Switching boards, below), `n` new board (the board list's `N`: its name,
+  Enter, then `y`), `r` your rules (the pane with Your rules focused, which
+  works with no board) and `q` quit. Documents and settings belong to a board,
+  so they are not here.
+- When open decision questions wait, a line in the accent says how many, and
+  `w` closes home onto Waiting on you.
+- The bottom line: the version, the server, whether it answered (`live`,
+  `offline`, or `not local` when it answered but is not in local mode) and the
+  folder. With a board on screen it is that board's read; with none, the last
+  read of the board list (at start, or `b`).
+- At start, unless `--no-splash` or `TANDEM_PANE_SPLASH=0`, home comes in line
+  by line over at most 600 ms; a key shows it whole and does what it does.
+  With either, it shows at once. It is never shown for `--once`, `--line` or
+  without a terminal.
+- It costs nothing idle: it redraws on a key, a resize, a change to this
+  folder's boards, and a board read, and adds no timer of its own once it is
+  shown. The Fleet's and the activity strip's frame timers do not run while
+  it covers the screen.
+- A board picked from home switches as Enter in the board list does. Home
+  stays until the switch is in, so a refusal shows on it. A board an agent
+  records for this folder while the pane started at home is followed: the pane
+  switches to it (Live updates, above). Opened with `H` from a board, home lists
+  it and the footer says so.
+
+Home's keys are the only ones while it is open:
+
+| Key | What it does |
+|---|---|
+| down / up, `j` / `k` | Move over the menu's rows. |
+| Enter | Do what the selected row does. |
+| `1` to `5` | Switch to that board; the board on screen just closes home. |
+| `b` | The board list, over home. Esc there comes back to home. |
+| `n` | A new board: its name (prompt mode), Enter, then `y` (board mode). |
+| `r` | Close home onto Your rules. |
+| `w` | Close home onto Waiting on you. |
+| Esc, `H` | Close home. |
+| `q` | Quit. |
+| Anything else | Nothing. No answer, approve, reject or move key acts from home. |
+
 ## Switching boards
 
 `b` lists the boards on the server the pane reads, over the whole screen above
@@ -423,8 +511,8 @@ the footer, from any section. It reads the list when it opens, showing
 and its code, then what it is to the pane (`on screen`, `this folder's board`,
 the one `.mcp.json` names or one used from this folder) and when anything on it
 last changed. The board on screen comes first, then the most recently changed.
-When the pane opened the list by itself for this folder's boards, it shows only
-those, the most recently used first, and `a` shows every board (and back). The server gives no counts
+When boards are recorded for this folder, `a` narrows the list to those, the
+most recently used first, and `a` again shows every board. The server gives no counts
 in that list, so none are shown, and the pane makes no request per board to
 find them. The last line says a switch saves nothing.
 

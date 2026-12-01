@@ -156,6 +156,25 @@ export function painter(color: Color | undefined): Paint {
   };
 }
 
+/**
+ * Text in a grey on the ramp from the palette's bright (`t` 0) down to its mid
+ * (`t` 1): what art is shaded top to bottom with. From 256 colours up, bold;
+ * at 16 colours the bright tone for every `t` (no ramp there); with no colour
+ * the text alone.
+ */
+export function shade(t: number, color: Color | undefined): (text: string) => string {
+  const depth = depthOf(color);
+  if (!depth) return (text) => text;
+  if (depth === "16") return (text) => painter(depth)("bright", text);
+  const k = Math.max(0, Math.min(1, t));
+  // 256 colours: the grey ramp from 255 (#eeeeee) down to 248 (#a8a8a8).
+  const code =
+    depth === "256"
+      ? `1;38;5;${Math.round(255 - k * 7)}`
+      : `1;38;2;${[0, 1, 2].map((i) => Math.round(BRIGHT[i] + 8 - k * (BRIGHT[i] + 8 - MID[i]))).join(";")}`;
+  return (text) => (text ? `${ESC}[${code}m${text}${RESET}` : text);
+}
+
 // ── width ───────────────────────────────────────────────────────────────────
 
 const SGR = /\x1b\[[0-9;]*m/g;

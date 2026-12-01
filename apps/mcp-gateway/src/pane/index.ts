@@ -66,7 +66,14 @@
  * feed replaces the board half and reconnects the socket (live.ts
  * `switchBoard`). The local half is not re-read and nothing rings. Nothing is
  * written: the next start is on this folder's board (or `--code`) again.
+ *
+ * With no single board to open (none recorded for this folder, or several) the
+ * pane starts at home (home.ts): the Tandem title and a short menu of this
+ * folder's boards and the actions. `H` brings it up from the board. Home is
+ * "no board" for following a board just recorded for this folder.
  */
+import os from "node:os";
+import path from "node:path";
 import readline from "node:readline";
 
 import { answerRefusals } from "../decisions-cli.js";
@@ -94,8 +101,9 @@ import {
   ruleFilterOf,
   selectedBoardRow,
   shownRuleRows,
-  startInBoardList,
+  startAtHome,
   switchedUi,
+  withHomeBoards,
   withBoardList,
   askSaveNote,
   withDocList,
@@ -126,7 +134,8 @@ import { fromWords } from "../vcs.js";
 import { changeRule, describeRuleChange, ruleQuestion, ruleQuestionKeys } from "./rules.js";
 import { colorDepth, keyCaps, type Color } from "./theme.js";
 import { createFleetLog, fleetEventOfMessage, FLEET_FRAME_MS, FLEET_SETTLE_MS, type FleetRenderView } from "./fleet.js";
-import { renderSplash, splashConnecting, splashHoldMs, splashLineCount, splashWanted } from "./splash.js";
+import { apiHost, renderSplash, revealStepMs, splashConnecting, splashHoldMs, splashLineCount, splashWanted } from "./splash.js";
+import { HOME_REVEAL_STEPS, renderHome, type HomeBoard, type HomeInfo } from "./home.js";
 import { runPaneOpen, selfCommand, spawnExec } from "./open.js";
 import { startWatch, type WatchData, type Watcher } from "./watch.js";
 import { spawn } from "node:child_process";
@@ -243,7 +252,7 @@ const FLAGS: Record<string, FlagSpec> = {
   "--once": { help: "Print one plain snapshot and exit. Works without a terminal.", set: (a) => (a.once = true) },
   "--line": { help: "Print one summary line and exit, for a status bar.", set: (a) => (a.line = true) },
   "--quiet": { help: "No bell and no desktop notification. New things are still marked.", set: (a) => (a.quiet = true) },
-  "--no-splash": { help: "Start on the board, without the Tandem splash. So does TANDEM_PANE_SPLASH=0.", set: (a) => (a.noSplash = true) },
+  "--no-splash": { help: "No splash or reveal at start; home still shows. So does TANDEM_PANE_SPLASH=0.", set: (a) => (a.noSplash = true) },
   "--open": {
     help: "Open the pane beside this terminal (tmux, or Ghostty on macOS), then exit.",
     set: (a) => (a.open = true),
@@ -290,8 +299,16 @@ export function paneHelp(): string {
     `watched, and the board follows the server's websocket (the header says\n` +
     `live), or is read every 2 seconds while the socket is down (polling).\n` +
     `\n` +
-    `Keys: j/k or up/down move, tab and shift-tab switch section, i shows the\n` +
-    `selected row in full (esc hides it), q or Ctrl-C quits.\n` +
+    `Keys: up/down (or j/k) move over the rows, and past a section's last row\n` +
+    `(or first) on to the next section (or the previous one); tab and shift-tab\n` +
+    `switch section too. An open ticket, a plan and the other full views keep\n` +
+    `up/down to themselves. i shows the selected row in full (esc hides it), q\n` +
+    `or Ctrl-C quits.\n` +
+    `Home is the start screen when there is no single board to open (none used\n` +
+    `from this folder, or several): the Tandem title, then this folder's boards\n` +
+    `(1-5), b all boards, n a new board, r your rules, q quit; up/down and enter\n` +
+    `work too. H opens it from the board, esc or H closes it. --no-splash skips\n` +
+    `its reveal, not the screen.\n` +
     `b lists the boards on this server (local mode only): j/k move, / filters by\n` +
     `name or code, enter switches the pane to one, esc goes back. A switch lasts\n` +
     `for this run and writes nothing: the next start is on this folder's board.\n` +
@@ -513,14 +530,14 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number, at?: n
 /** What an owner call on its way is, in words. */
 const OWNER_CALL_WORD = { approve: "an approval", reject: "a rejection", move: "a move", batch: "a batch", create: "a new task", edit: "a note's save", policy: "a policy change", board: "a board change" } as const;
 
-/** The browse hint. The answer keys are listed on the question card itself. On a narrow screen `q quit` goes first. */
-const KEY_HINT = "j/k move · tab section · i details · b boards · d docs · s settings · q quit";
+/** The browse hint. The answer keys are listed on the question card itself. On a narrow screen `q quit` goes first, then `H home`, then `s settings`. */
+const KEY_HINT = "↑↓ move · tab section · i details · b boards · d docs · s settings · H home · q quit";
 /** The browse hint; with `M move` after `i details` when the selected row is a ticket the server allows a move on, and `w watch` on a Fleet card. */
 const keyHint = (width: number, ui?: PaneUi) => {
   let hint = ui && movable(ui) ? KEY_HINT.replace("i details", "i details · M move") : KEY_HINT;
   if (ui && ui.section === "working" && ui.fleet[ui.selected]) hint = hint.replace(" · b boards", " · w watch · b boards");
-  if (visibleWidth(hint) > width) hint = hint.replace(" · q quit", "");
-  return visibleWidth(hint) > width ? hint.replace(" · s settings", "") : hint;
+  for (const drop of [" · q quit", " · H home", " · s settings"]) if (visibleWidth(hint) > width) hint = hint.replace(drop, "");
+  return hint;
 };
 /** `M` has a move to offer here: a ticket is selected and its state has one. */
 const movable = (ui: PaneUi) => {
@@ -530,8 +547,8 @@ const movable = (ui: PaneUi) => {
 /** The hint while an agent's session is open over the Fleet. */
 const WATCH_HINT = "k/j scroll · G latest · esc back · q quit";
 /** The browse hint in Your rules: what `x` does is in the rule's last block. */
-const RULES_HINT = "j/k move · / filter · x retire/restore · tab section · q quit";
-const RULES_FILTERED_HINT = "j/k move · / edit filter · esc all rules · x retire/restore";
+const RULES_HINT = "↑↓ move · / filter · x retire/restore · tab section · q quit";
+const RULES_FILTERED_HINT = "↑↓ move · / edit filter · esc all rules · x retire/restore";
 
 /**
  * The browse hint on the Board: what `i` does to the selected row, the filter,
@@ -547,7 +564,7 @@ export function boardHint(ui: PaneUi, width = Infinity): string {
   const parts = ui.boardOpen
     ? ["j/k scroll", ...(reject ? [reject] : []), ...(moves ? [moves] : []), "esc back to the list", "tab section", "q quit"]
     : [
-        "j/k move",
+        "↑↓ move",
         !row ? "" : row.kind === "ticket" ? "i open" : row.epic.state === "proposed" ? "i plan" : row.folded ? "i unfold" : "i fold",
         reject,
         moves,
@@ -801,6 +818,8 @@ export type FrameOptions = {
   flashes?: ReadonlyMap<string, BoardFlash>;
   /** What the session open in `ui.watch` holds (watch.ts); absent: none is being read. */
   watch?: WatchData;
+  /** What home's bottom line says, and since when its reveal runs; absent: the version and nothing else. */
+  home?: { info: HomeInfo; revealMs?: number };
 };
 
 /** What the live screen holds for an open plan. */
@@ -931,6 +950,22 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
           ...(opts.frames ? { frames: true } : {}),
         })
       : [fit(dim("Tandem  reading the board…"), width)];
+  // Home takes the whole screen; its own bottom lines (and any notice) in browse mode, the prompt or question under it otherwise.
+  if (ui.home && !ui.boards) {
+    const home = {
+      width,
+      color,
+      boards: ui.homeBoards ?? [],
+      selected: ui.home.selected,
+      info: opts.home?.info ?? { version: VERSION, host: "", server: "offline" as const, folder: "" },
+      ...(state?.canvas?.code || state?.code ? { current: (state.canvas?.code || state.code)! } : {}),
+      questions: state?.waitingOnYou.questions.length ?? 0,
+      ...(opts.home?.revealMs !== undefined ? { revealMs: opts.home.revealMs } : {}),
+    };
+    if (ui.mode === "browse") return renderHome({ ...home, height, ...(opts.notice ? { notice: noticeLines(opts.notice, width).map(bold) } : {}) });
+    const h = Math.max(0, height - footer.length);
+    return [...renderHome({ ...home, height: h, bottom: false }), ...footer].slice(-height);
+  }
   // The documents take the whole screen above the footer.
   const docs = !ui.boards ? docsViewOf(ui) : undefined;
   if (docs) {
@@ -1033,6 +1068,19 @@ export function terminalHandover(io: HandoverIo): { suspend(): void; resume(): v
 }
 
 const CSI = "\x1b[";
+
+/**
+ * Each line of a frame as the bytes that put it on its row: the cursor to the
+ * row's first column, the line, the style reset, and an erase of the rest of
+ * the row only when the line is narrower than the screen. A line that fills
+ * the row ends with the cursor on its last column, and an erase from there
+ * (`CSI K` erases the cursor's own cell) would wipe that last character: a
+ * box's right corner and right border, the header's last column.
+ */
+export function frameRows(lines: string[], width: number): string[] {
+  return lines.map((l, i) => `${CSI}${i + 1};1H${l}${CSI}0m${visibleWidth(l) < width ? `${CSI}K` : ""}`);
+}
+
 const ENTER_SCREEN = `${CSI}?1049h${CSI}?25l${CSI}?7l${CSI}2J`; // alternate screen, hide cursor, no autowrap, clear
 const LEAVE_SCREEN = `${CSI}0m${CSI}?7h${CSI}?25h${CSI}?1049l`; // reset style, autowrap, show cursor, main screen
 const SYNC_ON = `${CSI}?2026h`; // synchronized output: ignored by terminals without it
@@ -1073,8 +1121,17 @@ function runLive(opts: LiveOptions): Promise<number> {
   /** The boards used from this folder (folders.json), newest first: marked in the board list, which `a` narrows to them. */
   let folderCodes = (start?.folderBoards ?? []).map((b) => b.code.toUpperCase());
   let ui: PaneUi = initialUi({ answerBlocked: blocked.length ? blocked.join(", and ") : undefined });
-  // No board passed and none or several for this folder: the pane opens in the board list.
-  if (start?.kind === "list") ui = startInBoardList(ui, start.read, { folderCodes, scope: start.scope });
+  // No board passed and none or several for this folder: the pane opens at home, which lists this folder's boards.
+  const homeBoardsOf = (boards: { code: string; name: string }[]): HomeBoard[] => boards.map((b) => ({ code: b.code.toUpperCase(), name: b.name }));
+  ui = start && start.kind !== "board" ? startAtHome(ui, homeBoardsOf(start.folderBoards)) : withHomeBoards(ui, homeBoardsOf(start?.folderBoards ?? []));
+  /** Whether the server answered the last board list read (home's bottom line, with no board on screen). */
+  let listServer: HomeInfo["server"] = start?.kind === "list" ? "live" : start?.kind === "none" && start.answered ? "not local" : "offline";
+  /** Home's reveal at start (not with --no-splash): when it started, and the timer of its next step. */
+  let homeReveal: { at: number; timer?: ReturnType<typeof setTimeout> } | undefined = opts.splash && ui.home ? { at: Date.now() } : undefined;
+  const endHomeReveal = () => {
+    if (homeReveal?.timer) clearTimeout(homeReveal.timer);
+    homeReveal = undefined;
+  };
   let state: PaneState | null = null;
   let lastFrame = "";
   /** The rows last written, to write only the rows that changed. */
@@ -1141,7 +1198,8 @@ function runLive(opts: LiveOptions): Promise<number> {
   /** A switch is on its way (connecting): a second one waits for it. */
   let switching = false;
   /** The splash, while it holds the screen: when it started, and the timer of its next reveal step. */
-  let splash: { at: number; timer?: ReturnType<typeof setTimeout> } | undefined = opts.splash ? { at: Date.now() } : undefined;
+  // Not when the pane opens at home: home is the intro then.
+  let splash: { at: number; timer?: ReturnType<typeof setTimeout> } | undefined = opts.splash && !ui.home ? { at: Date.now() } : undefined;
   const splashLine = splashConnecting(opts.apiUrl, start?.kind === "board" ? { kind: "board", code: start.code } : start ? { kind: start.kind } : undefined, opts.code);
   /** The splash ends: the first read is in, a key skipped it, or the pane quits. Its timer goes with it. */
   const endSplash = () => {
@@ -1149,6 +1207,14 @@ function runLive(opts: LiveOptions): Promise<number> {
     if (splash.timer) clearTimeout(splash.timer);
     splash = undefined;
     lastFrame = "";
+  };
+
+  /** Home's bottom line: the version, the server and whether it answered, the folder. With a board on screen, its read says; else the last list read. */
+  const homeInfo = (): HomeInfo => {
+    const onBoard = !!(state?.canvas?.code || state?.code) && !state?.reading;
+    const home = os.homedir();
+    const folder = home && (opts.cwd === home || opts.cwd.startsWith(`${home}${path.sep}`)) ? `~${opts.cwd.slice(home.length)}` : opts.cwd;
+    return { version: VERSION, host: apiHost(opts.apiUrl), server: onBoard ? (state?.offline ? "offline" : "live") : listServer, folder };
   };
 
   // Anything else written to stderr while the screen is up (a runtime warning,
@@ -1193,7 +1259,7 @@ function runLive(opts: LiveOptions): Promise<number> {
    * card rows alone. After a reset (`lastFrame` emptied) every row is written.
    */
   const writeFrame = (lines: string[]) => {
-    const rows = lines.map((l, i) => `${CSI}${i + 1};1H${l}${CSI}0m${CSI}K`);
+    const rows = frameRows(lines, stdout.columns || 80);
     const frame = rows.join("");
     if (frame === lastFrame) return;
     const whole = lastFrame === "" || rows.length !== lastRows.length;
@@ -1229,6 +1295,20 @@ function runLive(opts: LiveOptions): Promise<number> {
   const draw = () => {
     if (ended || suspended) return;
     if (drawSplash()) return;
+    // Home's reveal: a step at a time over at most 600 ms, then no timer. Closing home ends it.
+    if (homeReveal && !ui.home) endHomeReveal();
+    let revealMs: number | undefined;
+    if (homeReveal) {
+      revealMs = Date.now() - homeReveal.at;
+      const step = revealStepMs(revealMs, HOME_REVEAL_STEPS);
+      if (homeReveal.timer) clearTimeout(homeReveal.timer);
+      if (Number.isFinite(step))
+        homeReveal.timer = setTimeout(() => {
+          if (homeReveal) homeReveal.timer = undefined;
+          draw();
+        }, step);
+      else endHomeReveal();
+    }
     const layout: PaneLayout = {};
     const lines = renderFrame(state, ui, {
       width: stdout.columns || 80,
@@ -1246,6 +1326,7 @@ function runLive(opts: LiveOptions): Promise<number> {
       fleet: { events: fleetLog.events(), arrivals: fleetLog.arrivals() },
       flashes: boardFlashes.current(Date.now()),
       layout,
+      ...(ui.home ? { home: { info: homeInfo(), ...(revealMs !== undefined ? { revealMs } : {}) } } : {}),
     });
     // A spinner on screen, a line or a row settling: one more frame soon, 8 a second at most. Else the
     // activity strip's next bucket, while it shows anything. Nothing moving: no timer.
@@ -1365,6 +1446,7 @@ function runLive(opts: LiveOptions): Promise<number> {
       if (ended) return;
       ended = true;
       endSplash();
+      endHomeReveal();
       if (rereadTimer) clearTimeout(rereadTimer);
       if (planTimer) clearTimeout(planTimer);
       if (docTimer) clearTimeout(docTimer);
@@ -1528,7 +1610,9 @@ function runLive(opts: LiveOptions): Promise<number> {
           // One read: the config, the dashboard page for the owner cookie, the list. Its answer fills the list if it is still open.
           const n = ++listReads;
           void loadBoardList({ apiUrl: opts.apiUrl }).then((read) => {
-            if (ended || n !== listReads || !ui.boards) return;
+            if (ended || n !== listReads) return;
+            listServer = read.ok ? "live" : read.onTheWeb ? "not local" : "offline";
+            if (!ui.boards) return;
             ui = withBoardList(ui, read, { current: state?.canvas?.code || state?.code || boardCode, folder: folderCode, folderCodes });
             draw();
           });
@@ -1784,6 +1868,13 @@ function runLive(opts: LiveOptions): Promise<number> {
           return;
         }
         case "switch": {
+          // From home, the board already on screen: home just closes.
+          const current = state?.canvas?.code || state?.code;
+          if (ui.home && current && current.toUpperCase() === intent.code.toUpperCase()) {
+            const { home: _closed, ...rest } = ui;
+            ui = rest;
+            return;
+          }
           switchTo(intent.code, intent.name);
           return;
         }
@@ -1994,9 +2085,14 @@ function runLive(opts: LiveOptions): Promise<number> {
       check: () => {
         const fresh = follower.check();
         folderCodes = [...fresh.map((b) => b.code.toUpperCase()), ...folderCodes];
+        if (fresh.length) {
+          // Home lists it at once, newest first; a pane with no board switches to it below.
+          const seen = new Set(fresh.map((b) => b.code.toUpperCase()));
+          ui = withHomeBoards(ui, [...homeBoardsOf(fresh), ...(ui.homeBoards ?? []).filter((b) => !seen.has(b.code))]);
+        }
         return fresh;
       },
-      // No board: nothing passed, nothing picked, no .mcp.json code (the auto-opened list included).
+      // No board: nothing passed, nothing picked, no .mcp.json code (home at start included).
       following: () => boardCode === undefined && !state?.code,
       current: () => state?.canvas?.code || state?.code || boardCode,
       switchTo: (b) => switchTo(b.code, b.name, true),
@@ -2050,6 +2146,8 @@ function runLive(opts: LiveOptions): Promise<number> {
           return;
         }
       }
+      // A key shows home whole at once, and does what it does there.
+      endHomeReveal();
       notice = undefined;
       // A key means the owner is here: what he could see is no longer new.
       marks = seenOnKey(marks, ui.cards[ui.card]?.taskId);

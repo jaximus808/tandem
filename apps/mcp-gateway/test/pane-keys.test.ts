@@ -26,21 +26,66 @@ const press = (ui: PaneUi, ...keys: (string | PaneKey)[]) =>
 
 const paneKeysUi = () => withRows(initialUi(), { waiting: 2, board: 0, working: 3, recent: 0, rules: 4 });
 
-test("j/k and the arrows move the selection and stop at both ends", () => {
-  const ui = paneKeysUi();
-  assert.equal(press(ui, "k").ui.selected, 0, "k at the top stays at the top");
-  assert.equal(press(ui, "j").ui.selected, 1);
-  assert.equal(press(ui, "j", "j", "down", "j").ui.selected, 1, "the last of 2 rows is the floor");
-  assert.equal(press(ui, "down", "up").ui.selected, 0);
+test("up/down and j/k move over a section's rows, then on into the next section and back; they stop at the very top and bottom", () => {
+  const ui = paneKeysUi(); // waiting 2, board 0, working 3, recent 0, rules 4
+  const at = (u: PaneUi) => [u.section, u.selected];
+  assert.deepEqual(at(press(ui, "k").ui), ["waiting", 0], "up at the very top stays");
+  assert.deepEqual(at(press(ui, "j").ui), ["waiting", 1]);
+  assert.deepEqual(at(press(ui, "down", "up").ui), ["waiting", 0]);
 
-  const working = press(ui, "tab", "tab").ui;
-  assert.equal(press(working, "j", "j", "j", "j").ui.selected, 2, "3 rows: stops at index 2");
-  const recent = press(ui, "tab", "tab", "tab").ui;
-  assert.equal(press(recent, "j").ui.selected, 0, "an empty section keeps 0");
+  // The bottom row of Waiting on you: down goes on to the Board (no rows), and down again straight through it.
+  const board = press(ui, "j", "j").ui;
+  assert.deepEqual(at(board), ["board", 0]);
+  assert.deepEqual(at(press(board, "down").ui), ["working", 0], "an empty section passes straight through, landing on the next one's first row");
+  assert.deepEqual(at(press(board, "up").ui), ["waiting", 1], "and up from it lands on the previous section's last row");
+  assert.deepEqual(at(press(board, "j", "k").ui), ["board", 0], "up from a first row goes back");
 
+  const working = press(board, "j").ui;
+  assert.deepEqual(at(press(working, "j", "j").ui), ["working", 2]);
+  assert.deepEqual(at(press(working, "j", "j", "j").ui), ["recent", 0], "past the last of 3 rows: the next section");
+  assert.deepEqual(at(press(working, "j", "j", "j", "j").ui), ["rules", 0], "Recent is empty: straight through to Your rules");
+  assert.deepEqual(at(press(working, "j", "j", "j", "j", "up", "up").ui), ["working", 2], "back up lands on Working's last row");
+
+  const rules = press(ui, { name: "tab", shift: true }).ui;
+  assert.deepEqual(at(press(rules, "j", "j", "j").ui), ["rules", 3]);
+  assert.deepEqual(at(press(rules, "j", "j", "j", "j", "down").ui), ["rules", 3], "the last section's last row: down does nothing, no wrap");
+
+  // Tab and shift-tab are as they were.
+  assert.deepEqual(at(press(ui, "j", "tab").ui), ["board", 0]);
   // A reload that leaves fewer rows pulls the selection back in.
   const deep = press(working, "j", "j").ui;
   assert.equal(withRows(deep, { waiting: 2, board: 0, working: 1, recent: 0, rules: 4 }).selected, 0);
+});
+
+test("inside a ticket open in full, a plan or a card with a picked line, up/down stay there; arrowing away from a card and back answers and picks nothing", () => {
+  const state = paneKeysBoard();
+  const board = press(withState(initialUi(), state), "tab").ui;
+  const first = press(board, "k", "k", "k", "k").ui;
+  assert.equal(first.boardKey, "epic:e-done", "the Board's first row");
+  assert.equal(press(first, "k").ui.section, "waiting", "up from the Board's first row goes back to Waiting on you");
+  const open = press(board, "j", "j", "i").ui;
+  assert.equal(open.boardOpen, "t-4");
+  const scrolled = press(open, "down", "down", "down", "up").ui;
+  assert.deepEqual([scrolled.section, scrolled.boardOpen, scrolled.boardScroll], ["board", "t-4", 2], "down and up scroll the open ticket");
+  assert.deepEqual([press(open, "up", "up", "k").ui.section, press(open, "up").ui.boardScroll], ["board", 0], "and up at its top stays in it");
+  // The ticket closed, back on TDM-4: down to TDM-5, the Board's last row, then on to the next section.
+  const closed = press(open, "escape").ui;
+  assert.deepEqual([press(closed, "j").ui.section, press(closed, "j").ui.boardKey], ["board", "ticket:t-5"]);
+  assert.equal(press(closed, "j", "j").ui.section, "working");
+
+  // A card with two lines: 2 picks the second; up/down then stay under Waiting on you.
+  const waiting = { ...paneKeysUi(), cards: [{ taskId: "t-a", ids: ["q-a1", "q-a2"] }] };
+  const picked = press(waiting, { name: "2", sequence: "2" }).ui;
+  assert.equal(picked.picked, 1);
+  assert.deepEqual([press(picked, "down", "down", "down").ui.section, press(picked, "up").ui.section], ["waiting", "waiting"]);
+  // No pick: down past the rows leaves for the Board and up comes back; the card, its lines and the picks are as they were.
+  const away = press(waiting, "down", "down").ui;
+  assert.equal(away.section, "board");
+  const back = press(away, "up").ui;
+  assert.deepEqual([back.section, back.selected], ["waiting", 1]);
+  assert.deepEqual([back.card, back.picked, back.cards, back.marked], [waiting.card, waiting.picked, waiting.cards, waiting.marked]);
+  assert.deepEqual(press(back, "y").intent, { type: "answer", ids: ["q-a1", "q-a2"], answer: { verdict: "allow" } }, "the whole card, as before");
+  assert.equal(press(away, "y").intent, undefined, "y on the Board answers nothing");
 });
 
 test("tab and shift-tab cycle the five sections, wrapping, and start at the first row", () => {

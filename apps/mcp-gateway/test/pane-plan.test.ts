@@ -136,6 +136,7 @@ test("i on a proposed epic opens its plan from the Board and from Waiting on you
   // j/k over its tickets; i opens one, esc comes back to the plan on it, esc again to the same row.
   const moved = press(fromBoard.ui, "j", "j", "j").ui;
   assert.equal(moved.plan?.selected, 2, "j stops at the last ticket");
+  assert.deepEqual([press(moved, "down").ui.section, press(fromBoard.ui, "up").ui.section, press(fromBoard.ui, "up").ui.plan?.epicId], ["board", "board", "e-bill"], "up/down never leave a plan for another section");
   const open = press(moved, "i");
   assert.deepEqual([open.intent, open.ui.plan?.open], [{ type: "ticket", id: "t-43" }, "t-43"]);
   assert.equal(press(open.ui, SHIFT_A).ui.mode, "browse", "A does not approve from a ticket opened in full");

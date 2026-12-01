@@ -19,7 +19,15 @@
  * once, y or n (`confirm` mode). Either way the typed text is the rule's
  * sentence. `u` asks the screen to undo the last answer it wrote. Left and
  * right flip between cards; j and k still move over the rows of the focused
- * section, and `i` shows the selected one in full.
+ * section, and `i` shows the selected one in full. Past a section's last row
+ * (or first) they go on to the next section (or the previous one), in tab
+ * order, without wrapping (`handOff`); a ticket open in full, a plan and a
+ * card with a picked line keep them.
+ *
+ * Home (`home`, home.ts) is the start screen with no single board to open,
+ * and `H` opens it from the board. While it is open its own table (HOME_KEYS)
+ * is the only one: up/down and Enter over its menu, `1` to `5` a board, `b`
+ * the board list, `n` a new board, `r` Your rules, Esc or `H` closes it.
  *
  * "Your rules" is the fourth section: tab reaches it, j and k select a rule
  * (the active rules, then on into the retired ones: one selection over both
@@ -117,6 +125,7 @@ import type { WatchAgent } from "./watch.js";
 import { MOVE_NOTE_MAX, movesFor, type MoveOption, type MoveTarget } from "./move.js";
 import { REJECT_REASON_MAX, type RejectTarget } from "./reject.js";
 import { BOARD_NAME_MAX, type BoardContents } from "./boards.js";
+import { homeItems, type HomeBoard } from "./home.js";
 import { POLICIES, typedToConfirm, type ApprovalPolicy, type SettingsRead, type SettingsView } from "./settings.js";
 import {
   approvalRows,
@@ -296,6 +305,10 @@ export type PaneUi = {
   policyChange?: { from: ApprovalPolicy; to?: ApprovalPolicy };
   /** What `board` mode asks a `y` for, in the board list. */
   boardChange?: BoardChange;
+  /** The home screen, open over everything (`H`, or at start with no single board to open): the selected row of its menu. Absent: closed. */
+  home?: { selected: number };
+  /** This folder's boards, newest used first, as home lists them: set by the screen at start and when one is recorded. */
+  homeBoards?: HomeBoard[];
 };
 
 /** A change to a board from the board list that a `y` sends. */
@@ -658,11 +671,23 @@ export function keyName(key: PaneKey): string {
   return `${mods}${key.shift && base === "tab" ? "shift-" : ""}${base}`;
 }
 
-/** j/k: the next or previous row; on the Board, by row key; with a ticket open, a line of its view; in a plan, its tickets. */
+/**
+ * j/k: the next or previous row; on the Board, by row key; with a ticket open,
+ * a line of its view; in a plan, its tickets. On a plain section list, past
+ * its last row (or first, going up), or in a section with no rows, the focus
+ * goes to the next (previous) section in tab order (`handOff`). A ticket open
+ * in full, a plan, and a card with a picked line keep the keys to themselves.
+ */
 const move = (by: number): Binding => (ui) => {
   const p = planOpen(ui);
   if (p?.open) return { ui: { ...ui, boardScroll: Math.max(0, ui.boardScroll + by) } };
   if (p) return { ui: withPlan(ui, { ...p, selected: Math.max(0, Math.min(planTickets(ui).length - 1, p.selected + by)) }) };
+  const pickedCard = ui.section === "waiting" && ui.picked !== undefined;
+  const ticketOpen = ui.section === "board" && !!ui.boardOpen;
+  if (!pickedCard && !ticketOpen) {
+    const { at, count } = listPlace(ui);
+    if (at + by < 0 || at + by >= count) return handOff(ui, by);
+  }
   if (ui.section === "working" && ui.fleet.length) {
     const selected = Math.max(0, Math.min(ui.fleet.length - 1, ui.selected + by));
     return { ui: { ...ui, selected, fleetKey: ui.fleet[selected].name } };
@@ -674,6 +699,43 @@ const move = (by: number): Binding => (ui) => {
   const to = rows[Math.max(0, Math.min(rows.length - 1, (i < 0 ? 0 : i) + by))];
   return to ? { ui: syncBoard({ ...ui, boardKey: boardRowKey(to) }) } : { ui };
 };
+
+/** Where the selection is in the focused section's list, and how many rows the list has. */
+function listPlace(ui: PaneUi): { at: number; count: number } {
+  if (ui.section === "working" && ui.fleet.length) return { at: ui.selected, count: ui.fleet.length };
+  if (ui.section === "board") {
+    const rows = shownBoardRows(ui);
+    return { at: Math.max(0, rows.findIndex((r) => boardRowKey(r) === ui.boardKey)), count: rows.length };
+  }
+  return { at: ui.selected, count: rowCount(ui) };
+}
+
+/**
+ * Down past the last row, or up past the first: the focus goes to the next
+ * (previous) section in tab order, on its first row going down and its last
+ * row going up. At the first and the last section it stops: no wrap. What
+ * tab keeps between visits is kept the same way: the Board's open ticket or
+ * plan, a plan open under Waiting on you, the card and its picked line, the
+ * picks. Nothing is answered, picked or changed.
+ */
+function handOff(ui: PaneUi, by: number): KeyResult {
+  const i = PANE_SECTIONS.indexOf(ui.section) + by;
+  if (i < 0 || i >= PANE_SECTIONS.length) return { ui };
+  const section = PANE_SECTIONS[i];
+  const next: PaneUi = { ...ui, section, selected: 0 };
+  // A plan or an open ticket there takes the screen as tab would show it: where the selection lands does not matter.
+  if (next.plan?.from === section || (section === "board" && next.boardOpen)) return { ui: section === "board" ? syncBoard(next) : next };
+  if (section === "board") {
+    const rows = shownBoardRows({ ...next, boardKey: undefined });
+    const to = by > 0 ? rows[0] : rows[rows.length - 1];
+    return { ui: syncBoard({ ...next, boardKey: to ? boardRowKey(to) : undefined }) };
+  }
+  if (section === "working" && next.fleet.length) {
+    const selected = by > 0 ? 0 : next.fleet.length - 1;
+    return { ui: { ...next, selected, fleetKey: next.fleet[selected].name } };
+  }
+  return { ui: by > 0 ? next : { ...next, selected: Math.max(0, rowCount(next) - 1) } };
+}
 
 /** Tab and shift-tab. The Board keeps its selected row (and an open ticket) between visits. */
 const switchSection = (by: number): Binding => (ui) => {
@@ -1106,8 +1168,9 @@ export function withBoardList(
 }
 
 /**
- * The pane starts in the board list it opened by itself (resolvePaneStart):
- * the list open over the screen, already read, with no `boards` intent.
+ * The board list open over the screen, already read (as resolvePaneStart read
+ * it), with no `boards` intent. The live pane starts at home instead
+ * (`startAtHome`).
  */
 export function startInBoardList(ui: PaneUi, read: PaneBoardList, marks: { folderCodes?: string[]; scope?: "folder" | "all" }): PaneUi {
   return withBoardList({ ...ui, boards: {} }, read, marks);
@@ -1463,6 +1526,7 @@ export function switchedUi(ui: PaneUi): PaneUi {
     fleet: [],
     fleetKey: undefined,
     watch: undefined,
+    home: undefined,
     ...(local ? {} : { selected: 0, expanded: false }),
   };
 }
@@ -1475,6 +1539,86 @@ export function switchedUi(ui: PaneUi): PaneUi {
 export function deletedBoardUi(ui: PaneUi): PaneUi {
   return { ...switchedUi(ui), boards: {} };
 }
+
+// ── home ──
+
+/** `H`: open home over the screen, its first row selected. Everything under it stays as it was. */
+const openHome: Binding = (ui) => ({ ui: { ...ui, home: { selected: 0 }, expanded: false } });
+
+/** The ui with home open, as the pane starts with no single board to open. */
+export function startAtHome(ui: PaneUi, boards: HomeBoard[]): PaneUi {
+  return { ...ui, home: { selected: 0 }, homeBoards: boards };
+}
+
+/** The ui with this folder's boards as home lists them now. The selection stays on the same row, kept in bounds. */
+export function withHomeBoards(ui: PaneUi, boards: HomeBoard[]): PaneUi {
+  if (!ui.home) return { ...ui, homeBoards: boards };
+  const was = homeItems(ui.homeBoards ?? [])[ui.home.selected];
+  const items = homeItems(boards);
+  const kept = !was ? -1 : was.kind === "board" ? items.findIndex((it) => it.kind === "board" && it.code === was.code) : items.findIndex((it) => it.kind === was.kind);
+  return { ...ui, homeBoards: boards, home: { selected: kept >= 0 ? kept : Math.min(ui.home.selected, items.length - 1) } };
+}
+
+/** Esc or `H` on home: close it, back to what is under it (the board, or the screen with no board). */
+const closeHome: Binding = (ui) => {
+  const { home: _closed, ...rest } = ui;
+  return { ui: rest };
+};
+
+/** Up and down on home: the selected row, stopping at both ends. */
+const moveHome = (by: number): Binding => (ui) => {
+  if (!ui.home) return { ui };
+  const last = homeItems(ui.homeBoards ?? []).length - 1;
+  return { ui: { ...ui, home: { selected: Math.max(0, Math.min(last, ui.home.selected + by)) } } };
+};
+
+/**
+ * What a row of home does, by its key or Enter on it. A board: switch to it
+ * (home stays until the switch is in, so a refusal shows on it); the board
+ * already on screen just closes home. `b` the board list over home, `n` the
+ * name of a new board (the board list's create), `r` the pane with Your rules
+ * focused, `q` quit.
+ */
+const homeAction = (ui: PaneUi, index: number): KeyResult => {
+  const item = homeItems(ui.homeBoards ?? [])[index];
+  if (!ui.home || !item) return { ui };
+  const here = { ...ui, home: { selected: index } };
+  switch (item.kind) {
+    case "board":
+      return { ui: here, intent: { type: "switch", code: item.code, name: item.name } };
+    case "boards":
+      return openBoards(here, {});
+    case "new":
+      return { ui: openPrompt(here, "New board name", { kind: "boardName" }) };
+    case "rules": {
+      const { home: _closed, ...rest } = here;
+      return { ui: { ...rest, section: "rules", selected: 0, expanded: false } };
+    }
+    case "quit":
+      return quit(here, {});
+  }
+};
+
+/** A key on home that names a row: that row's action. */
+const homeKey = (key: string): Binding => (ui) => homeAction(ui, homeItems(ui.homeBoards ?? []).findIndex((it) => it.key === key));
+
+/** Home's keys: while it is open in browse mode, the only ones. No answer, approve, reject or move key acts from it. */
+export const HOME_KEYS: Record<string, Binding> = {
+  j: moveHome(1),
+  down: moveHome(1),
+  k: moveHome(-1),
+  up: moveHome(-1),
+  return: (ui) => homeAction(ui, ui.home?.selected ?? -1),
+  enter: (ui) => homeAction(ui, ui.home?.selected ?? -1),
+  ...Object.fromEntries(["1", "2", "3", "4", "5", "b", "n", "r", "q"].map((k) => [k, homeKey(k)])),
+  w: (ui) => {
+    // The questions line's key: the pane with Waiting on you focused, where the cards are.
+    const { home: _closed, ...rest } = ui;
+    return { ui: { ...rest, section: "waiting", selected: 0, expanded: false } };
+  },
+  escape: closeHome,
+  H: closeHome,
+};
 
 // ── the prompt ──
 
@@ -1635,6 +1779,7 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     d: openDocs,
     s: openSettings,
     N: askCompose,
+    H: openHome,
     ...NUMBER_KEYS,
   },
   prompt: {
@@ -1702,9 +1847,9 @@ const shiftedLetter = (key: PaneKey): string | undefined =>
 export function reduceKey(ui: PaneUi, key: PaneKey): KeyResult {
   const name = keyName(key);
   const upper = shiftedLetter(key);
-  // The board list, the documents, the settings, or a session open over the Fleet, has its own table and no fallback.
+  // The board list, home, the documents, the settings, or a session open over the Fleet, has its own table and no fallback.
   const over =
-    ui.mode === "browse" ? (ui.boards ? BOARD_LIST_KEYS : ui.docs ? (ui.docs.open ? DOC_KEYS : DOC_LIST_KEYS) : ui.settings ? SETTINGS_KEYS : ui.watch ? WATCH_KEYS : undefined) : undefined;
+    ui.mode === "browse" ? (ui.boards ? BOARD_LIST_KEYS : ui.home ? HOME_KEYS : ui.docs ? (ui.docs.open ? DOC_KEYS : DOC_LIST_KEYS) : ui.settings ? SETTINGS_KEYS : ui.watch ? WATCH_KEYS : undefined) : undefined;
   const table = over ?? KEYMAPS[ui.mode];
   const fallback = over ? undefined : FALLBACK[ui.mode];
   const binding = ANY_MODE[name] ?? (upper ? table[upper] : undefined) ?? table[name] ?? fallback;

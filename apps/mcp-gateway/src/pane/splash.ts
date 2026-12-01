@@ -1,13 +1,14 @@
 /**
- * The splash the live pane shows while its first read is on its way: the
- * Tandem mark and wordmark, the version, and one dim line saying what it is
- * reading. Revealed line by line over at most SPLASH_REVEAL_MS, and gone the
- * moment the first read is in or a key is pressed, so it never holds the
- * board back. Never for `--once`, `--line` or a stream that is not a terminal.
+ * The Tandem art and the splash the live pane shows while its first read is
+ * on its way: the mark and the wordmark, the version, and one dim line saying
+ * what it is reading. Revealed line by line over at most SPLASH_REVEAL_MS, and
+ * gone the moment the first read is in or a key is pressed, so it never holds
+ * the board back. Never for `--once`, `--line` or a stream that is not a
+ * terminal. The home screen (home.ts) draws the same art.
  *
  * Pure functions: index.ts owns the timer and the screen.
  */
-import { fit, painter, visibleWidth, type Color, type Tone } from "./theme.js";
+import { fit, painter, shade, visibleWidth, type Color, type Tone } from "./theme.js";
 
 /** The whole reveal takes at most this long. */
 export const SPLASH_REVEAL_MS = 600;
@@ -35,7 +36,7 @@ const MARK = [
   "   ▝██▙▄▄▟█▛▀▀▀▀▀▀        ",
   "     ▝▀▀▀▀▘               ",
 ];
-/** Which part each cell of MARK draws: `a` the agent's bead (its own colour), anything else the mark. */
+/** Which part each cell of MARK draws: `a` the agent's bead (the accent), anything else the mark. */
 const MARK_PARTS = [
   "................aaaaa.....",
   "......mmmmmmmmmmaaaaaaa...",
@@ -53,7 +54,41 @@ const MARK_PARTS = [
   ".....hhhhhh...............",
 ];
 
-/** TANDEM in a 5 by 5 pixel face, half blocks, two pixels a row. */
+// The same mark six rows tall, to stand beside the wordmark: the same geometry
+// with the beads and strokes a little heavier, so they survive the scale.
+const MINI_MARK = [
+  "   ▗▄▄▄▄▟██▄  ",
+  " ▟█▀▀  ▜████▖ ",
+  "▟█    ▄█▘  ▐█▖",
+  "▜█▄▄▄▟▀    ▟█▘",
+  " █▛▀▀█▙▄▄▄█▛▘ ",
+  " ▀█▙█▛▀▀▀▘    ",
+];
+const MINI_MARK_PARTS = [
+  "...mmmmaaaaa..",
+  ".mmmm..aaaaam.",
+  "mm....mmm..mmm",
+  "mmhhhmm....mmm",
+  ".hhhhhhmmmmmm.",
+  ".hhhhhhmmm....",
+];
+
+/**
+ * TANDEM, six rows: heavy full blocks with a one-cell shadow drawn in box
+ * lines below and to the right of each stroke, the face LazyVim's logo uses.
+ * One column between letters, so T, A, N, D, E and M stay apart at a glance.
+ */
+const LETTERS: Record<string, string[]> = {
+  T: ["████████╗", "╚══██╔══╝", "   ██║   ", "   ██║   ", "   ██║   ", "   ╚═╝   "],
+  A: [" █████╗ ", "██╔══██╗", "███████║", "██╔══██║", "██║  ██║", "╚═╝  ╚═╝"],
+  N: ["███╗   ██╗", "████╗  ██║", "██╔██╗ ██║", "██║╚██╗██║", "██║ ╚████║", "╚═╝  ╚═══╝"],
+  D: ["██████╗ ", "██╔══██╗", "██║  ██║", "██║  ██║", "██████╔╝", "╚═════╝ "],
+  E: ["███████╗", "██╔════╝", "█████╗  ", "██╔══╝  ", "███████╗", "╚══════╝"],
+  M: ["███╗   ███╗", "████╗ ████║", "██╔████╔██║", "██║╚██╔╝██║", "██║ ╚═╝ ██║", "╚═╝     ╚═╝"],
+};
+const WORDMARK_LARGE = Array.from({ length: 6 }, (_, row) => [..."TANDEM"].map((c) => LETTERS[c][row]).join(" "));
+
+/** TANDEM in a 5 by 5 pixel face, half blocks, two pixels a row: the wordmark where the large one does not fit. */
 const WORDMARK = [
   "▀▀█▀▀  ▄▀▀▀▄  █▄  █  █▀▀▀▄  █▀▀▀▀  █▄ ▄█",
   "  █    █▀▀▀█  █ ▀▄█  █   █  █▀▀▀   █ ▀ █",
@@ -61,7 +96,131 @@ const WORDMARK = [
 ];
 
 /** The one-line mark: the hollow bead, the bar, the solid bead. */
-const SMALL_MARK = "○╱●";
+export const SMALL_MARK = "○╱●";
+
+/** One line of art, before centring: the text (styled) and the width of the block it is centred as. */
+export type ArtLine = { text: string; block: number };
+
+/**
+ * How large the art is drawn, from the largest down:
+ * `hero` the large mark over the six-row wordmark (21 rows, 59 columns);
+ * `lockup` the six-row mark beside the six-row wordmark (6 rows, 76 columns);
+ * `wordmark` the six-row wordmark alone (6 rows, 59 columns);
+ * `small` the three-row wordmark (3 rows, 40 columns);
+ * `line` one line, `○╱●  Tandem  3.2.0`.
+ */
+export type ArtTier = "hero" | "lockup" | "wordmark" | "small" | "line";
+
+const LARGE_WIDTH = Math.max(...WORDMARK_LARGE.map((l) => [...l].length));
+const MARK_WIDTH = Math.max(...MARK.map((l) => [...l].length));
+const MINI_WIDTH = Math.max(...MINI_MARK.map((l) => [...l].length));
+const SMALL_WIDTH = Math.max(...WORDMARK.map((l) => [...l].length));
+/** Columns between the mark and the wordmark in the lockup. */
+const LOCKUP_GAP = 3;
+
+/** Each tier's size: its rows and its widest line. */
+export const ART_SIZE: Record<ArtTier, { rows: number; width: number }> = {
+  hero: { rows: MARK.length + 1 + WORDMARK_LARGE.length, width: Math.max(MARK_WIDTH, LARGE_WIDTH) },
+  lockup: { rows: WORDMARK_LARGE.length, width: MINI_WIDTH + LOCKUP_GAP + LARGE_WIDTH },
+  wordmark: { rows: WORDMARK_LARGE.length, width: LARGE_WIDTH },
+  small: { rows: WORDMARK.length, width: SMALL_WIDTH },
+  line: { rows: 1, width: 0 },
+};
+
+const TIERS: ArtTier[] = ["hero", "lockup", "wordmark", "small", "line"];
+
+/** The largest art that fits `width` columns and `rows` rows; `line` when nothing larger does. */
+export function artTier(width: number, rows: number): ArtTier {
+  return TIERS.find((t) => t === "line" || (ART_SIZE[t].width <= width && ART_SIZE[t].rows <= rows)) ?? "line";
+}
+
+/** A row of a mark in its colours: the agent's bead in the accent, the rest of the mark mid grey. */
+function markRow(row: string, parts: string, paint: (tone: Tone, text: string) => string): string {
+  const cells = [...row];
+  const kinds = [...parts];
+  let out = "";
+  let run = "";
+  let tone: Tone | undefined;
+  const flush = () => {
+    if (run) out += tone ? paint(tone, run) : run;
+    run = "";
+  };
+  cells.forEach((ch, j) => {
+    const t: Tone | undefined = ch === " " ? undefined : kinds[j] === "a" ? "accent" : "mid";
+    if (t !== tone) {
+      flush();
+      tone = t;
+    }
+    run += ch;
+  });
+  flush();
+  return out;
+}
+
+/**
+ * A row of the large wordmark: the blocks bright, shaded down the grey ramp
+ * from the top row to the bottom (from 256 colours up), the box-line shadow
+ * in the dim grey.
+ */
+function wordRow(i: number, color: Color | undefined): string {
+  const paint = painter(color);
+  const block = shade(i / (WORDMARK_LARGE.length - 1), color);
+  let out = "";
+  let run = "";
+  let kind: "block" | "shadow" | "space" | undefined;
+  const flush = () => {
+    if (run) out += kind === "block" ? block(run) : kind === "shadow" ? paint("dim", run) : run;
+    run = "";
+  };
+  for (const ch of WORDMARK_LARGE[i]) {
+    const k = ch === " " ? "space" : ch === "█" ? "block" : "shadow";
+    if (k !== kind) {
+      flush();
+      kind = k;
+    }
+    run += ch;
+  }
+  flush();
+  return out;
+}
+
+/**
+ * The art at a tier, top to bottom, each line with the width of the block it
+ * is centred as: a mark or a wordmark as one block, so it stays in one piece.
+ * `version` goes on the one-line form.
+ */
+export function titleArt(tier: ArtTier, o: { color?: Color; version: string }): ArtLine[] {
+  const paint = painter(o.color);
+  const words = (i: number) => wordRow(i, o.color);
+  switch (tier) {
+    case "hero":
+      return [
+        ...MARK.map((l, i) => ({ text: markRow(l, MARK_PARTS[i], paint), block: MARK_WIDTH })),
+        { text: "", block: 0 },
+        ...WORDMARK_LARGE.map((_, i) => ({ text: words(i), block: LARGE_WIDTH })),
+      ];
+    case "lockup":
+      return WORDMARK_LARGE.map((_, i) => ({
+        text: `${markRow(MINI_MARK[i], MINI_MARK_PARTS[i], paint)}${" ".repeat(LOCKUP_GAP)}${words(i)}`,
+        block: ART_SIZE.lockup.width,
+      }));
+    case "wordmark":
+      return WORDMARK_LARGE.map((_, i) => ({ text: words(i), block: LARGE_WIDTH }));
+    case "small":
+      return WORDMARK.map((l) => ({ text: paint("bright", l), block: SMALL_WIDTH }));
+    case "line": {
+      const text = `${paint("accent", SMALL_MARK)}  ${paint("bright", "Tandem")}  ${paint("dim", o.version)}`;
+      return [{ text, block: visibleWidth(text) }];
+    }
+  }
+}
+
+/** `line` centred in `width` columns as its block is, cut to fit. Blank stays blank. */
+export function centred(l: ArtLine, width: number): string {
+  if (!l.text) return "";
+  const at = Math.max(0, Math.floor((width - l.block) / 2));
+  return fit(`${" ".repeat(at)}${l.text}`, width);
+}
 
 export type SplashOptions = {
   /** The screen. The splash is exactly `height` lines, none wider than `width`. */
@@ -76,32 +235,16 @@ export type SplashOptions = {
   elapsedMs?: number;
 };
 
-/** The large splash on a screen of 80 by 24 or more, else the one-line wordmark. */
-export function splashSize(width: number, height: number): "large" | "small" {
-  return width >= SPLASH_LARGE.width && height >= SPLASH_LARGE.height ? "large" : "small";
+/** The splash's art: the largest that leaves room for a blank line, the two lines of text and a row above and below. */
+function splashTier(width: number, height: number): ArtTier {
+  if (width < SPLASH_LARGE.width || height < SPLASH_LARGE.height) return "line";
+  const tier = artTier(width, height - 5);
+  return tier === "small" || tier === "line" ? "small" : tier;
 }
 
-/** A row of MARK in its colours: the agent's bead in its lane colour, the rest of the mark mid grey. */
-function markRow(i: number, paint: (tone: Tone, text: string) => string): string {
-  const row = [...MARK[i]];
-  const parts = [...MARK_PARTS[i]];
-  let out = "";
-  let run = "";
-  let tone: Tone | undefined;
-  const flush = () => {
-    if (run) out += tone ? paint(tone, run) : run;
-    run = "";
-  };
-  row.forEach((ch, j) => {
-    const t: Tone | undefined = ch === " " ? undefined : parts[j] === "a" ? "clay" : "mid";
-    if (t !== tone) {
-      flush();
-      tone = t;
-    }
-    run += ch;
-  });
-  flush();
-  return out;
+/** The large splash on a screen of 80 by 24 or more, else the one-line wordmark. */
+export function splashSize(width: number, height: number): "large" | "small" {
+  return splashTier(width, height) === "line" ? "small" : "large";
 }
 
 /**
@@ -109,22 +252,14 @@ function markRow(i: number, paint: (tone: Tone, text: string) => string): string
  * the block it is centred as: the mark and the wordmark each as one block, a
  * line of text on its own.
  */
-function splashBody(o: SplashOptions): { text: string; block: number }[] {
+function splashBody(o: SplashOptions): ArtLine[] {
   const paint = painter(o.color);
-  const text = (t: string) => ({ text: t, block: visibleWidth(t) });
-  if (splashSize(o.width, o.height) === "large") {
-    const markWidth = Math.max(...MARK.map((l) => [...l].length));
-    const wordWidth = Math.max(...WORDMARK.map((l) => [...l].length));
-    return [
-      ...MARK.map((_, i) => ({ text: markRow(i, paint), block: markWidth })),
-      text(""),
-      ...WORDMARK.map((l) => ({ text: paint("bright", l), block: wordWidth })),
-      text(""),
-      text(paint("dim", `tandem-mcp ${o.version}`)),
-      text(paint("dim", o.connecting)),
-    ];
+  const text = (t: string): ArtLine => ({ text: t, block: visibleWidth(t) });
+  const tier = splashTier(o.width, o.height);
+  if (tier !== "line") {
+    return [...titleArt(tier, o), text(""), text(paint("dim", `tandem-mcp ${o.version}`)), text(paint("dim", o.connecting))];
   }
-  return [text(`${paint("clay", SMALL_MARK)}  ${paint("bright", "Tandem")}  ${paint("dim", o.version)}`), text(paint("dim", o.connecting))];
+  return [...titleArt("line", o), text(paint("dim", o.connecting))];
 }
 
 /** How many of `lines` show `elapsedMs` into the reveal: one at once, all of them by SPLASH_REVEAL_MS. */
@@ -147,16 +282,15 @@ export function renderSplash(o: SplashOptions): string[] {
   const top = Math.max(0, Math.floor((height - body.length) / 2));
   const lines: string[] = Array.from({ length: height }, () => "");
   body.slice(0, shown).forEach((l, i) => {
-    if (top + i >= height || !l.text) return;
-    const at = Math.max(0, Math.floor((width - l.block) / 2));
-    lines[top + i] = fit(`${" ".repeat(at)}${l.text}`, width);
+    if (top + i >= height) return;
+    lines[top + i] = centred(l, width);
   });
   return lines;
 }
 
 /** How many lines the splash at this size reveals: what the reveal's steps are counted over. */
 export function splashLineCount(o: Pick<SplashOptions, "width" | "height">): number {
-  return splashSize(o.width, o.height) === "large" ? MARK.length + 1 + WORDMARK.length + 1 + 2 : 2;
+  return splashBody({ ...o, version: "", connecting: "" }).length;
 }
 
 /**
@@ -167,10 +301,15 @@ export function splashLineCount(o: Pick<SplashOptions, "width" | "height">): num
  */
 export function splashHoldMs(o: { elapsedMs: number; firstRead: boolean; skipped?: boolean; lines: number }): number {
   if (o.firstRead || o.skipped) return 0;
-  if (o.elapsedMs >= SPLASH_REVEAL_MS || o.lines <= 1) return Infinity;
-  const step = SPLASH_REVEAL_MS / o.lines;
-  const next = (Math.floor(Math.max(0, o.elapsedMs) / step) + 1) * step;
-  return Math.max(1, Math.ceil(Math.min(next, SPLASH_REVEAL_MS) - o.elapsedMs));
+  return revealStepMs(o.elapsedMs, o.lines);
+}
+
+/** The ms until the next line of a reveal of `lines` lines `elapsedMs` in; Infinity once it is all shown. */
+export function revealStepMs(elapsedMs: number, lines: number): number {
+  if (elapsedMs >= SPLASH_REVEAL_MS || lines <= 1) return Infinity;
+  const step = SPLASH_REVEAL_MS / lines;
+  const next = (Math.floor(Math.max(0, elapsedMs) / step) + 1) * step;
+  return Math.max(1, Math.ceil(Math.min(next, SPLASH_REVEAL_MS) - elapsedMs));
 }
 
 /**
@@ -184,9 +323,14 @@ export function splashWanted(o: { env: Record<string, string | undefined>; termi
 
 /** The one plain line under the splash: what the pane is about to read, on which server. */
 export function splashConnecting(apiUrl: string, start: { kind: "board"; code: string } | { kind: "list" | "none" } | undefined, code?: string): string {
-  const host = apiUrl.replace(/[\x00-\x1f\x7f-\x9f]/g, "").replace(/^[a-z]+:\/\//i, "").replace(/\/+$/, "");
+  const host = apiHost(apiUrl);
   const board = (start?.kind === "board" ? start.code : code)?.replace(/[\x00-\x1f\x7f-\x9f]/g, "");
   if (board) return `reading ${board} at ${host}`;
   if (start?.kind === "list") return `listing the boards at ${host}`;
   return "reading your decision questions";
+}
+
+/** The server as the pane names it: the URL without its scheme or a trailing slash, `127.0.0.1:7891`. */
+export function apiHost(apiUrl: string): string {
+  return apiUrl.replace(/[\x00-\x1f\x7f-\x9f]/g, "").replace(/^[a-z]+:\/\//i, "").replace(/\/+$/, "");
 }

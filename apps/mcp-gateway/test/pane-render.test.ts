@@ -6,7 +6,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import type { Rule } from "../src/decisions.js";
-import { parsePaneArgs, renderFrame } from "../src/pane/index.js";
+import { frameRows, parsePaneArgs, renderFrame } from "../src/pane/index.js";
+import { renderHome } from "../src/pane/home.js";
 import { initialUi, reduceKey, withState } from "../src/pane/keys.js";
 import { ACTIVITY_CELL_MS, activityStrip, BAR_CELLS, barSegments, firstSentence, headerBar, questionCards, renderLine, renderPane, renderRuleView, renderTicketView } from "../src/pane/render.js";
 import { builtOf, paneRulesOf, type PaneState, type PaneTicket, type PaneTicketRow, type PaneWorkingRow } from "../src/pane/state.js";
@@ -989,7 +990,7 @@ test("splash: the large art fits 80x24 and 140x40, the one-line wordmark fits 40
       for (const l of lines) assert.ok(visible(l) <= width, `too wide (${visible(l)}): ${JSON.stringify(l)}`);
     }
     const text = at(width, height).join("\n");
-    assert.match(text, /▀▀█▀▀ {2}▄▀▀▀▄ {2}█▄ {2}█/, "the wordmark");
+    assert.match(text, /████████╗ {2}█████╗ {2}███╗ {3}██╗ ██████╗ {2}███████╗ ███╗ {3}███╗/, "the six-row wordmark");
     assert.match(text, /tandem-mcp 3\.2\.0\n +reading SHOPCODE at 127\.0\.0\.1:7891/);
   }
   assert.equal(splashSize(79, 40), "small");
@@ -999,7 +1000,7 @@ test("splash: the large art fits 80x24 and 140x40, the one-line wordmark fits 40
   for (const l of small) assert.ok(visible(l) <= 40, JSON.stringify(l));
   assert.deepEqual(small.filter(Boolean).map((l) => l.trim()), ["○╱●  Tandem  3.2.0", "reading SHOPCODE at 127.0.0.1:7891"]);
   assert.ok(!at(80, 24).join("").includes("\x1b"), "no colour: no escapes, the art all the same");
-  assert.ok(at(80, 24, "truecolor").join("").includes("\x1b[38;2;224;149;111m▗▄▄▄▄"), "the agent's bead in its lane colour");
+  assert.match(at(80, 24, "truecolor").join(""), /\x1b\[38;2;210;165;83m[▄▟█]+/, "the agent's bead in the accent");
 });
 
 test("splash: revealed line by line within 600 ms, and it holds the screen for nothing once the first read is in", () => {
@@ -1009,7 +1010,9 @@ test("splash: revealed line by line within 600 ms, and it holds the screen for n
   assert.equal(splashRevealed(lines, SPLASH_REVEAL_MS), lines);
   const opts = { width: 80, height: 24, version: "3.2.0", connecting: "x" };
   assert.equal(renderSplash({ ...opts, elapsedMs: 0 }).filter(Boolean).length, 1, "a line not revealed is blank");
-  assert.equal(splashLineCount(opts), renderSplash(opts).filter(Boolean).length + 2, "every line counted, the two blank ones too");
+  assert.equal(splashLineCount(opts), renderSplash(opts).filter(Boolean).length + 1, "every line counted, the blank one too");
+  const tall = { ...opts, width: 140, height: 40 };
+  assert.equal(splashLineCount(tall), renderSplash(tall).filter(Boolean).length + 2, "the large mark over the wordmark: two blank lines");
   // The first read ends it at once, mid-reveal or not; so does a key.
   for (const elapsedMs of [0, 200, 900]) assert.equal(splashHoldMs({ elapsedMs, firstRead: true, lines }), 0);
   assert.equal(splashHoldMs({ elapsedMs: 100, firstRead: false, skipped: true, lines }), 0);
@@ -1029,6 +1032,57 @@ test("splash: only on a terminal, never for --once or --line, off with --no-spla
   assert.equal(parsePaneArgs([]).noSplash, undefined);
   assert.equal(splashConnecting("http://127.0.0.1:7891/", { kind: "board", code: "SHOPCODE" }), "reading SHOPCODE at 127.0.0.1:7891");
   assert.equal(splashConnecting("http://127.0.0.1:7891", { kind: "list" }), "listing the boards at 127.0.0.1:7891");
+});
+
+// ── home ──
+
+test("home: the title, what Tandem is, the menu with its keys and the bottom line fit 80x24, 120x40 and 200x60; the art shrinks on a small screen and the menu stays", () => {
+  const boards = [
+    { code: "GARD1234", name: "Garden planner" },
+    { code: "KITC3456", name: "Kitchen remodel" },
+  ];
+  const info = { version: "3.2.0", host: "127.0.0.1:7891", server: "live" as const, folder: "~/work/shop" };
+  const at = (width: number, height: number, color: false | "256" | "truecolor" = false) => renderHome({ width, height, color, boards, selected: 0, info });
+  for (const [width, height] of [
+    [80, 24],
+    [120, 40],
+    [200, 60],
+  ]) {
+    for (const color of [false, "256", "truecolor"] as const) {
+      const lines = at(width, height, color);
+      assert.equal(lines.length, height, `${width}x${height}`);
+      for (const l of lines) assert.ok(visible(l) <= width, `too wide at ${width}: ${JSON.stringify(l)}`);
+    }
+    const text = at(width, height).join("\n");
+    assert.match(text, /████████╗ {2}█████╗ {2}███╗ {3}██╗ ██████╗ {2}███████╗ ███╗ {3}███╗/, "the six-row wordmark");
+    assert.match(text, /A shared task board that humans and AI agents co-edit in real time\./);
+    assert.match(text, /▸ Garden planner {2}GARD1234 +1\n +Kitchen remodel {2}KITC3456 +2\n\n +All boards +b\n +New board +n\n +Your rules +r\n +Quit +q/);
+    assert.match(text, /tandem-mcp 3\.2\.0 {2}· {2}127\.0\.0\.1:7891 {2}● live {2}· {2}~\/work\/shop/);
+    assert.ok(!text.includes("\x1b"), "no colour: no escapes");
+  }
+  // 80x24: the small mark beside the wordmark; from 120x40 the large mark over it.
+  assert.ok(!at(80, 24).join("\n").includes("▗▄▟█████████████▖"));
+  assert.ok(at(120, 40).join("\n").includes("▗▄▟█████████████▖"));
+  // A smaller screen: the three-row wordmark; a short one: one line. Every row of the menu still shows.
+  for (const [w, h, title] of [
+    [50, 16, /▀▀█▀▀ {2}▄▀▀▀▄ {2}█▄ {2}█/],
+    [50, 12, /○╱● {2}Tandem {2}3\.2\.0/],
+  ] as const) {
+    const small = at(w, h).join("\n");
+    assert.match(small, title, `${w}x${h}`);
+    for (const key of ["1", "2", "b", "n", "r", "q"]) assert.match(small, new RegExp(` ${key}\\n`), `${w}x${h}: ${key}`);
+  }
+  // Questions waiting: one line in the accent, and the key that shows them.
+  assert.match(renderHome({ width: 80, height: 24, color: false, boards, selected: 0, info, questions: 2 }).join("\n"), /2 questions wait on you {2}· {2}w shows them/);
+  // The board on screen says so; the selection marks its row.
+  assert.match(renderHome({ width: 80, height: 24, color: false, boards, selected: 1, info, current: "KITC3456" }).join("\n"), /▸ Kitchen remodel {2}KITC3456 {2}on screen +2/);
+});
+
+test("the live screen erases the rest of a row only after a line narrower than the screen: a full-width line keeps its last column", () => {
+  const full = "╭─ Board ─╮";
+  const [wide, narrow] = frameRows([full, "short"], visible(full));
+  assert.equal(wide, `\x1b[1;1H${full}\x1b[0m`, "no erase after a line that fills the row: it would wipe the corner");
+  assert.equal(narrow, "\x1b[2;1Hshort\x1b[0m\x1b[K", "a shorter line clears what was after it");
 });
 
 // ── the Fleet ───────────────────────────────────────────────────────────────

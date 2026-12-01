@@ -17,7 +17,7 @@ import path from "node:path";
 import { alertsFor } from "../src/pane/alert.js";
 import { Gateway } from "../src/gateway.js";
 import { renderFrame, runPane } from "../src/pane/index.js";
-import { askDeleteBoard, BOARD_LIST_KEYS, deletedBoardUi, initialUi, reduceKey, startInBoardList, switchedUi, withBoardList, withState, type PaneKey, type PaneUi } from "../src/pane/keys.js";
+import { askDeleteBoard, BOARD_LIST_KEYS, deletedBoardUi, HOME_KEYS, initialUi, reduceKey, startAtHome, startInBoardList, switchedUi, withBoardList, withHomeBoards, withState, type PaneKey, type PaneUi } from "../src/pane/keys.js";
 import { renderPane, visibleWidth } from "../src/pane/render.js";
 import { createPaneFeed, paneSocketUrl, type PaneSocket, type PaneTimers } from "../src/pane/live.js";
 import { connectForSwitch, loadBoardList, mergePaneState, resolvePaneStart, type PaneBoard, type PaneBoardList, type PaneLocal, type PaneStart, type PaneState } from "../src/pane/state.js";
@@ -177,8 +177,8 @@ test("a config without local: true shows the one-line message and makes no list 
 
 test("Esc closes the list and leaves everything as it was; y, n, A and X do nothing while it is open", () => {
   const state = mergePaneState(local, board("GARD1234", "Garden planner"));
-  // A card on screen and a proposed epic row selected: every answer key would act here.
-  let before = press(withState(initialUi(), state), k("j"));
+  // A card on screen and a proposed epic row selected (the only row: a j there would go on to the Board): every answer key would act here.
+  let before = withState(initialUi(), state);
   assert.equal(reduceKey(before, k("y")).intent?.type, "answer");
   assert.equal(reduceKey(before, { name: "a", sequence: "A", shift: true }).ui.mode, "approve");
   const read: PaneBoardList = { ok: true, boards: [{ code: "GARD1234", name: "Garden planner" }, { code: "BIRD5678", name: "Bird survey" }] };
@@ -642,4 +642,52 @@ test("R and D in the list: R asks for the name then a y; D asks for the code typ
   const text = frame(empty, relisted, 80).join("\n");
   assert.match(text, /Garden planner/);
   assert.doesNotMatch(text, /SHOP0001|on screen/);
+});
+
+test("home: its keys are the only ones while it is open; a number or Enter switches to that board, b lists every board, n names a new one, r opens Your rules, Esc and H close it", () => {
+  const state = mergePaneState(local, board("GARD1234", "Garden planner"));
+  const boards = [
+    { code: "GARD1234", name: "Garden planner" },
+    { code: "BIRD5678", name: "Bird survey" },
+  ];
+  // A card on screen and a proposed epic row: the answer, approve, reject and move keys would all act without home.
+  const under = withState(initialUi(), state);
+  assert.equal(reduceKey(under, k("y")).intent?.type, "answer");
+  const home = startAtHome(under, boards);
+  for (const key of [k("y"), { name: "a", sequence: "A", shift: true }, { name: "x", sequence: "X", shift: true }, { name: "m", sequence: "M", shift: true }, k("space", " "), k("i"), k("tab"), k("u"), k("6"), k("d"), k("s")]) {
+    const out = reduceKey(home, key);
+    assert.equal(out.intent, undefined, `${key.sequence ?? key.name} sends nothing`);
+    assert.deepEqual(out.ui, home, `${key.sequence ?? key.name} changes nothing`);
+  }
+  assert.ok(!("y" in HOME_KEYS) && !("A" in HOME_KEYS) && !("X" in HOME_KEYS) && !("M" in HOME_KEYS) && !("tab" in HOME_KEYS));
+
+  // Up and down over the rows, stopping at both ends; Enter does the selected row's action.
+  assert.equal(press(home, k("k")).home?.selected, 0);
+  assert.equal(press(home, k("down"), k("down"), k("down"), k("down"), k("down"), k("down"), k("down")).home?.selected, 5, "2 boards and 4 actions");
+  assert.deepEqual(reduceKey(press(home, k("j")), k("return")).intent, { type: "switch", code: "BIRD5678", name: "Bird survey" });
+  assert.deepEqual(reduceKey(home, k("2")).intent, { type: "switch", code: "BIRD5678", name: "Bird survey" });
+  assert.ok(reduceKey(home, k("2")).ui.home, "home stays until the switch is in, so a refusal shows on it");
+  assert.equal(reduceKey(home, k("3")).intent, undefined, "no third board");
+
+  const list = reduceKey(home, k("b"));
+  assert.deepEqual([list.intent, !!list.ui.boards, !!list.ui.home], [{ type: "boards" }, true, true], "the board list opens over home");
+  assert.deepEqual(reduceKey(list.ui, k("escape")).ui.boards, undefined, "and Esc there is back on home");
+  const named = reduceKey(home, k("n")).ui;
+  assert.deepEqual([named.mode, named.prompt?.purpose], ["prompt", { kind: "boardName" }], "n: the board list's create, its name first");
+  const rules = reduceKey(home, k("r")).ui;
+  assert.deepEqual([rules.home, rules.section], [undefined, "rules"]);
+  assert.deepEqual(reduceKey(home, k("q")).intent, { type: "quit" });
+  const closed = { ...under, homeBoards: boards };
+  assert.deepEqual(reduceKey(home, k("escape")).ui, closed, "Esc closes it: everything under it as it was");
+  const H = { name: "h", sequence: "H", shift: true };
+  assert.deepEqual(reduceKey(home, H).ui, closed);
+
+  // H opens it from the board; a plain h still flips cards.
+  const opened = reduceKey(under, H).ui;
+  assert.deepEqual(opened.home, { selected: 0 });
+  assert.equal(reduceKey(under, k("h")).ui.home, undefined);
+  // A board recorded for this folder while home is open goes on its list, the selection kept on its row; a switch closes home.
+  const more = withHomeBoards(press(home, k("j")), [{ code: "NEWB0000", name: "New one" }, ...boards]);
+  assert.deepEqual([more.homeBoards?.[0].code, more.home?.selected], ["NEWB0000", 2]);
+  assert.equal(switchedUi(more).home, undefined);
 });

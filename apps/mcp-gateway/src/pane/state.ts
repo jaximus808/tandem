@@ -1362,10 +1362,10 @@ export function resolvePaneCodeSync(opts: { code?: string; cwd: string; env: Env
 /** What the live pane opens on. */
 export type PaneStart =
   | { kind: "board"; code: string; codeSource: PaneCodeSource; folderBoards: FolderBoard[] }
-  /** The board list, opened by itself: this folder's boards (`folder`) or every board (`all`). `why`: a one-line reason for the footer. */
+  /** No single board: the list was read (this folder's boards, `folder`, or every board, `all`); the live pane opens at home. `why`: a one-line reason for the footer. */
   | { kind: "list"; scope: "folder" | "all"; read: PaneBoardList; folderBoards: FolderBoard[]; why?: string }
   /** No board, and no list to offer (the server is down or not in local mode): the local-only screen. */
-  | { kind: "none"; folderBoards: FolderBoard[]; why?: string };
+  | { kind: "none"; folderBoards: FolderBoard[]; why?: string; answered?: boolean };
 
 /**
  * Which board the live pane starts on. `--code` or a `.mcp.json` code opens that
@@ -1396,7 +1396,10 @@ export async function resolvePaneStart(opts: {
   if (sync.code && sync.codeSource.kind !== "folder") return { kind: "board", code: sync.code, codeSource: sync.codeSource, folderBoards };
   const listAll = async (why?: string): Promise<PaneStart> => {
     const read = await opts.listBoards().catch((): PaneBoardList => ({ ok: false, onTheWeb: false, why: DID_NOT_ANSWER }));
-    return read.ok ? { kind: "list", scope: "all", read, folderBoards, ...(why ? { why } : {}) } : { kind: "none", folderBoards, ...(why ? { why } : {}) };
+    // `answered`: the server answered but is not in local mode (home says so, not offline).
+    return read.ok
+      ? { kind: "list", scope: "all", read, folderBoards, ...(why ? { why } : {}) }
+      : { kind: "none", folderBoards, ...(why ? { why } : {}), ...(read.onTheWeb ? { answered: true } : {}) };
   };
   if (folderBoards.length === 1) {
     const only = folderBoards[0];
