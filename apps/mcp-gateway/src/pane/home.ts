@@ -129,15 +129,17 @@ function infoLine(info: HomeInfo, width: number, color: Color | undefined): stri
  * The menu's lines, each `w` columns: a mark on the selected row, the label,
  * the key against the right edge. A board's row is its name and its code.
  */
-function menuLines(items: HomeItem[], o: { w: number; selected: number; current?: string; color?: Color }): string[] {
+function menuLines(items: HomeItem[], o: { w: number; selected: number; current?: string; color?: Color; airy?: boolean }): string[] {
   const paint = painter(o.color);
   const out: string[] = [];
   items.forEach((item, i) => {
     // A blank line between this folder's boards and the actions; with none linked, between linking or making one and the rest.
-    if (i > 0 && ((items[i - 1].kind === "board" && item.kind !== "board") || (items[0].kind === "link" && items[i - 1].kind === "new"))) out.push("");
+    // Airy (when the screen has the rows): a blank line between every row, so the menu breathes.
+    if (i > 0 && (o.airy || (items[i - 1].kind === "board" && item.kind !== "board") || (items[0].kind === "link" && items[i - 1].kind === "new"))) out.push("");
     const on = i === o.selected;
     const mark = on ? paint("accent", "▸") : " ";
-    const key = on ? paint("accent", item.key) : paint("mid", item.key);
+    // The keys are the one warm colour on the page.
+    const key = paint("brandAgent", item.key);
     const room = Math.max(1, o.w - 2 - 2 - visibleWidth(item.key));
     let label: string;
     if (item.kind === "board") {
@@ -172,9 +174,11 @@ export function renderHome(o: HomeOptions): string[] {
   const items = homeItems(o.boards);
   const selected = Math.max(0, Math.min(items.length - 1, o.selected));
   const menuW = Math.min(width - 2, Math.max(46, ...items.map((it) => (it.kind === "board" ? visibleWidth(`${clean(it.name)}  ${it.code}  on screen`) : it.label.length) + 6)));
-  const menu = menuLines(items, { w: menuW, selected, ...(o.current ? { current: o.current } : {}), ...(o.color !== undefined ? { color: o.color } : {}) }).map(
-    (text): ArtLine => ({ text, block: menuW })
-  );
+  const menuOf = (airy: boolean) =>
+    menuLines(items, { w: menuW, selected, airy, ...(o.current ? { current: o.current } : {}), ...(o.color !== undefined ? { color: o.color } : {}) }).map(
+      (text): ArtLine => ({ text, block: menuW })
+    );
+  let menu = menuOf(false);
   const text = (t: string): ArtLine => ({ text: t, block: visibleWidth(t) });
   const notice = (o.notice ?? []).map((l) => centred({ text: l, block: visibleWidth(l) }, width));
   const hint = keyCaps(HOME_HINT, width, o.color);
@@ -191,6 +195,14 @@ export function renderHome(o: HomeOptions): string[] {
   const under = (withTagline: boolean): ArtLine[] => [text(""), ...(withTagline ? tagline : []), ...asks, text(""), ...unlinked, ...(unlinked.length ? [text("")] : []), ...menu];
   let rest = under(true);
   let tier = artTier(width - 2, room - rest.length - 2);
+  // A blank line between the menu's rows when that costs the art nothing: the same tier still fits.
+  {
+    const compact = menu;
+    menu = menuOf(true);
+    const airy = under(true);
+    if (artTier(width - 2, room - airy.length - 2) === tier && tier !== "line") rest = airy;
+    else menu = compact;
+  }
   if (tier === "line" && tagline.length) {
     const tighter = under(false);
     const t = artTier(width - 2, room - tighter.length - 2);

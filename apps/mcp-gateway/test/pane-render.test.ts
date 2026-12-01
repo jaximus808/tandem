@@ -1082,11 +1082,11 @@ test("title art: with no colour it is the same characters as ever and no escapes
       });
     }
   }
-  // The three steps of the teal, the ball's highlight and crescent, and the ring's grey are all on the large mark.
+  // The art is drawn FLAT: one teal for the orbit, the letters and their outline, one orange, one white. No highlight, no shadow, no background.
   const large = titleArt("hero", { version: "3.2.0", color: "truecolor" }).map((l) => l.text).join("\n");
-  // The body is the logo's own teal, #0D6E66.
-  for (const rgb of ["94;196;182", "13;110;102", "9;82;76", "238;150;112", "224;122;84", "188;98;64", "231;231;234", "180;182;190"]) assert.ok(large.includes(`38;2;${rgb}`), rgb);
-  assert.match(large, /\x1b\[38;2;94;196;182;48;2;13;110;102m▔+\x1b\[0m/, "the wordmark's cap: a thin highlight over the face");
+  const colours = new Set([...large.matchAll(/\x1b\[([0-9;]+)m/g)].map((m) => m[1]).filter((c) => c !== "0"));
+  assert.deepEqual([...colours].sort(), ["1;38;2;224;122;84", "1;38;2;231;231;234", "1;38;2;38;166;154"].sort());
+  assert.ok(!large.includes("▔"), "no cap on the letters");
 });
 
 test("splash: drawn whole on the first frame, and it holds the screen for nothing once the first read is in", () => {
@@ -1140,7 +1140,7 @@ test("home: the title, what Tandem is, the menu with its keys and the bottom lin
     const text = at(width, height).join("\n");
     assert.match(text, /████████╗ {2}█████╗ {2}███╗ {3}██╗ ██████╗ {2}███████╗ ███╗ {3}███╗/, "the six-row wordmark");
     assert.match(text, /A shared task board that humans and AI agents co-edit in real time\./);
-    assert.match(text, /▸ Garden planner {2}GARD1234 +1\n +Kitchen remodel {2}KITC3456 +2\n\n +All boards +b\n +New board +n\n +Your rules +r\n +Quit +q/);
+    assert.match(text, /▸ Garden planner {2}GARD1234 +1\n+ +Kitchen remodel {2}KITC3456 +2\n\n +All boards +b\n+ +New board +n\n+ +Your rules +r\n+ +Quit +q/);
     assert.match(text, /tandem-mcp 3\.2\.0 {2}· {2}127\.0\.0\.1:7891 {2}● live {2}· {2}~\/work\/shop/);
     assert.ok(!text.includes("\x1b"), "no colour: no escapes");
   }

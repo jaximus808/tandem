@@ -227,6 +227,24 @@ const ART_TONES: Record<string, Tone> = {
   g: "brandHumanShade",
 };
 
+/**
+ * What the art is painted with: FLAT. Every step of a hue is that hue's one
+ * colour, so a letter and its outline are a single teal, the way a LazyVim
+ * title is one colour, and the beads are one orange and one white. No
+ * highlight, no shadow, no background colour. The shading grids above stay as
+ * data (SHADED_ART) but are not drawn.
+ */
+const FLAT_TONES: Record<string, Tone> = {
+  T: "brand",
+  t: "brand",
+  d: "brand",
+  O: "brandAgent",
+  o: "brandAgent",
+  c: "brandAgent",
+  w: "bright",
+  g: "bright",
+};
+
 /** One piece of art: the characters with no colour, and its shading (the character, the foreground tone and the background tone of each cell). */
 export type Art = { plain: string[]; ink: string[]; fg: string[]; bg: string[] };
 
@@ -271,7 +289,8 @@ function backgroundCode(tone: Tone, depth: ColorDepth): string {
 function artRow(art: Art, i: number, color: Color | undefined): string {
   const depth: ColorDepth | undefined = color === true ? "16" : color ? color : undefined;
   if (!depth) return art.plain[i];
-  const ink = [...art.ink[i]];
+  // Flat: the plain characters, each in its hue's one colour. A cell the shading split in two is one hue, so its foreground letter names it.
+  const ink = [...art.plain[i]];
   let out = "";
   let run = "";
   let style = "";
@@ -280,9 +299,8 @@ function artRow(art: Art, i: number, color: Color | undefined): string {
     run = "";
   };
   ink.forEach((ch, j) => {
-    const fg = ART_TONES[art.fg[i][j]];
-    const bg = ART_TONES[art.bg[i][j]];
-    const st = fg ? [toneCode(fg, depth), bg ? backgroundCode(bg, depth) : ""].filter(Boolean).join(";") : "";
+    const fg = FLAT_TONES[art.fg[i][j]];
+    const st = fg ? toneCode(fg, depth) : "";
     if (st !== style) {
       flush();
       style = st;
