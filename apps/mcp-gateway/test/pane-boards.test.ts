@@ -536,7 +536,7 @@ test("home with no board linked to this folder leads with linking one: l lists e
     for (const l of lines) assert.ok(visibleWidth(l) <= width, l);
     const text = lines.join("\n");
     assert.match(text, /No board is linked to ~\/code\/shop\./);
-    assert.match(text, /Link a board to this folder +l\n +New board for this folder +n\n\n +All boards +b\n +Your rules +r\n +Quit +q/);
+    assert.match(text, /Link a board to this folder +l\n+ +New board for this folder +n\n\n +All boards +b\n+ +Your rules +r\n+ +Quit +q/);
   }
   const l = reduceKey(home, k("l"));
   assert.deepEqual([l.intent, !!l.ui.boards], [{ type: "boards" }, true]);
