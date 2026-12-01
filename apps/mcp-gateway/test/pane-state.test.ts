@@ -476,3 +476,58 @@ test("loadTicket keeps the notes and items it links and its edit history, newest
   assert.ok(bare.ok);
   assert.equal("linked" in bare || "audit" in bare, false);
 });
+
+test("a finished epic keeps its summary and when it drained, from the epic list the board read already makes", async () => {
+  const { root, env } = decisionsEnv();
+  const real = globalThis.fetch;
+  const requests: string[] = [];
+  const task = (n: number, state: string, epicId: string, updatedAt: string) => ({
+    id: `t-${n}`,
+    ticketId: `TDM-${n}`,
+    ticket: n,
+    state,
+    createdAt: "2026-11-20T09:00:00Z",
+    updatedAt,
+    payload: { title: `Ticket ${n}`, assignee: "agent", epicId },
+  });
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = new URL(String(input));
+    requests.push(`${url.pathname}${url.search}`);
+    if (url.pathname === "/api/mcp/auth") return json({ token: "t", canvasId: "canvas-1", canvasName: "Shop", canvasCode: CODE });
+    if (url.pathname === "/api/canvas/epics") {
+      return json({
+        epics: [
+          { id: "e-1", title: "Gate", state: "approved", tasks: { total: 2, byState: { done: 1, failed: 1 } }, done: [], drained: true, summaryNeeded: false, summary: "Shipped the gate." },
+          { id: "e-2", title: "Pane", state: "approved", tasks: { total: 1, byState: { executing: 1 } }, done: [], drained: false, summaryNeeded: false },
+          { id: "e-3", title: "Old idea", state: "rejected", tasks: { total: 0, byState: {} }, done: [], drained: false, summaryNeeded: false },
+        ],
+      });
+    }
+    if (url.pathname === "/api/canvas/actions" && url.searchParams.get("type") === "epic") {
+      return json({
+        actions: [
+          { id: "e-1", type: "epic", state: "approved", updatedAt: "2026-11-21T00:00:00Z", payload: { title: "Gate", body: "The gate.", summary: "  Shipped the gate: rules, landing check, cards.\nFollow-ups in TDM-9.  " } },
+          { id: "e-2", type: "epic", state: "approved", payload: { title: "Pane", body: "The pane." } },
+          { id: "e-3", type: "epic", state: "rejected", updatedAt: "2026-11-25T08:00:00Z", payload: { title: "Old idea" } },
+        ],
+      });
+    }
+    if (url.pathname === "/api/canvas/actions") {
+      return json({ actions: [task(1, "done", "e-1", "2026-11-27T10:00:00Z"), task(2, "failed", "e-1", "2026-11-28T15:30:00Z"), task(3, "executing", "e-2", "2026-11-29T11:00:00Z")] });
+    }
+    throw new Error(`unexpected request: ${url.pathname}`);
+  }) as typeof globalThis.fetch;
+  try {
+    const state = await loadPaneState({ gateway: new Gateway({ apiUrl: "http://api.test" }), env, cwd: root, code: CODE });
+    const [gate, pane, old] = state.tickets.epics;
+    assert.equal(gate.summary, "Shipped the gate: rules, landing check, cards.\nFollow-ups in TDM-9.", "the whole summary, trimmed");
+    assert.equal(gate.drainedAt, "2026-11-28T15:30:00.000Z", "the newest update among its tickets, as the web's timeline counts it");
+    assert.equal(pane.summary, undefined);
+    assert.equal(pane.drainedAt, undefined, "open work: not drained");
+    assert.equal(old.drainedAt, "2026-11-25T08:00:00Z", "a rejected epic: its own update");
+    assert.equal(pane.tickets[0].createdAt, "2026-11-20T09:00:00Z", "each row keeps when it was created, for the oldest open");
+    assert.deepEqual(requests.filter((r) => r !== "/api/mcp/auth").sort(), ["/api/canvas/actions?type=epic", "/api/canvas/actions?type=task", "/api/canvas/epics"], "no request of its own");
+  } finally {
+    globalThis.fetch = real;
+  }
+});

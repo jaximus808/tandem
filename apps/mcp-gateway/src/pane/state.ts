@@ -282,6 +282,8 @@ export type PaneTicketRow = {
   built?: "same" | "differs" | "not_stated";
   /** No check, though the body has a backticked `Check:` after other text on its line, which the gate does not read (`checkNotOnOwnLine`). */
   checkNotOwnLine?: true;
+  /** When it was created (ISO): how long an open ticket has been open, as the web's Oldest open counts it. */
+  createdAt?: string;
 };
 
 /** One epic with its tickets, by ticket number. */
@@ -297,6 +299,14 @@ export type PaneEpicTickets = {
   /** Who proposed it ("agent:<name>", "human"), and when (ISO), when the epic list says. */
   proposedBy?: string;
   createdAt?: string;
+  /** What the batch delivered, in the words its last worker or the owner wrote (`payload.summary`), from the same list. */
+  summary?: string;
+  /**
+   * When it finished (ISO), as the web's timeline counts it: every ticket
+   * finished, the newest update among them; a rejected epic, its own update.
+   * Absent while it has open work.
+   */
+  drainedAt?: string;
   /**
    * A proposed epic's decision hits (its and its tickets' text against the
    * owner's rules), counted from the bodies the board read already holds. Only
@@ -653,9 +663,10 @@ async function readBoard(gateway: Gateway, code: string): Promise<{ board: unkno
 type EpicListRow = {
   id?: string;
   createdAt?: string;
+  updatedAt?: string;
   proposedBy?: string;
   authoredBy?: string;
-  payload?: { title?: string; body?: string };
+  payload?: { title?: string; body?: string; summary?: string };
 };
 
 /** One task as GET /api/canvas/actions lists it, as far as the pane reads it. */
@@ -666,6 +677,7 @@ type TaskListRow = {
   state?: string;
   result?: string;
   createdAt?: string;
+  updatedAt?: string;
   claimedBy?: string;
   payload?: { title?: string; body?: string; epicId?: string; requiresApproval?: unknown; assignee?: unknown };
 };
@@ -795,7 +807,24 @@ function ticketRowOf(t: TaskListRow & { id: string }, working: Map<string, PaneW
     ...(resultLine ? { resultLine } : {}),
     ...(built ? { built } : {}),
     ...(check === undefined && checkNotOnOwnLine(t.payload?.body) ? { checkNotOwnLine: true as const } : {}),
+    ...(text(t.createdAt) ? { createdAt: t.createdAt } : {}),
   };
+}
+
+/** Ticket states no one works again. */
+const TERMINAL = new Set(["done", "rejected", "failed"]);
+
+/**
+ * When an epic finished, as the web's timeline (summaryDerive `epicTimeline`)
+ * counts it: with tickets, all finished, the newest update among them; a
+ * rejected epic, its own update. Undefined while any ticket is open.
+ */
+function drainedAtOf(state: string, epicUpdatedAt: string | undefined, tasks: TaskListRow[]): string | undefined {
+  if (tasks.length && tasks.every((t) => TERMINAL.has(t.state ?? ""))) {
+    const newest = Math.max(...tasks.map((t) => Date.parse(t.updatedAt ?? "")).filter(Number.isFinite));
+    return Number.isFinite(newest) ? new Date(newest).toISOString() : undefined;
+  }
+  return state === "rejected" ? text(epicUpdatedAt) : undefined;
 }
 
 /**
@@ -805,12 +834,14 @@ function ticketRowOf(t: TaskListRow & { id: string }, working: Map<string, PaneW
 export function ticketsOf(tasks: TaskListRow[], epics: PaneEpicRow[], working: PaneWorkingRow[], epicList: EpicListRow[] = []): PaneTickets {
   const held = new Map(working.map((w) => [w.taskId, w]));
   const under = new Map<string, PaneTicketRow[]>(epics.map((e) => [e.id, []]));
+  const rawUnder = new Map<string, TaskListRow[]>(epics.map((e) => [e.id, []]));
   const loose: PaneTicketRow[] = [];
   const rows = tasks.filter((t): t is TaskListRow & { id: string } => typeof t.id === "string" && t.id !== "");
   for (const t of [...rows].sort(byTicket)) {
     const row = ticketRowOf(t, held);
     const list = row.epicId ? under.get(row.epicId) : undefined;
     (list ?? loose).push(row);
+    if (list) rawUnder.get(row.epicId!)!.push(t);
   }
   const listed = new Map(epicList.filter((e) => typeof e.id === "string").map((e) => [e.id as string, e]));
   return {
@@ -820,6 +851,8 @@ export function ticketsOf(tasks: TaskListRow[], epics: PaneEpicRow[], working: P
       const charts = chartCount(l?.payload?.body);
       const proposedBy = text(l?.authoredBy) ?? text(l?.proposedBy);
       const createdAt = text(l?.createdAt);
+      const summary = text(l?.payload?.summary?.trim());
+      const drainedAt = drainedAtOf(e.state, l?.updatedAt, rawUnder.get(e.id) ?? []);
       return {
         id: e.id,
         title: e.title,
@@ -829,6 +862,8 @@ export function ticketsOf(tasks: TaskListRow[], epics: PaneEpicRow[], working: P
         ...(charts ? { charts } : {}),
         ...(proposedBy ? { proposedBy } : {}),
         ...(createdAt ? { createdAt } : {}),
+        ...(summary ? { summary } : {}),
+        ...(drainedAt ? { drainedAt } : {}),
       };
     }),
     loose,

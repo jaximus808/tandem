@@ -1216,3 +1216,48 @@ test("the activity strip: the last minute in 5-second buckets, fixed to the cloc
   assert.equal(layoutOf(now - 1_000), ACTIVITY_CELL_MS - 2_000);
   assert.equal(layoutOf(now - 120_000), undefined);
 });
+
+test("a folded finished epic says when it drained and what it delivered, or no summary; the Board heading names the oldest open ticket", () => {
+  const ago = (min: number) => new Date(Date.parse(NOW) - min * 60_000).toISOString();
+  const base = paneRenderBoard();
+  const [gate, board, plan] = base.tickets!.epics;
+  const aged = board.tickets.map((t, i) => ({ ...t, createdAt: ago(60 * 24 * 3 - i * 60) }));
+  const summary = "Shipped the decision gate: the rules file, the landing check and the pane cards.\nFollow-ups are filed.";
+  const state = (withSummary: boolean): PaneState => ({
+    ...base,
+    epics: [...base.epics, { id: "e-pane", title: "Terminal pane", state: "approved", counts: { done: 1 }, drained: true }],
+    tickets: {
+      epics: [
+        { ...gate, drainedAt: ago(60 * 24 * 2), ...(withSummary ? { summary } : {}) },
+        { id: "e-pane", title: "Terminal pane", state: "approved", tickets: [paneRenderTicket(50, "done", "Pane", "e-pane")], drainedAt: ago(300) },
+        { ...board, tickets: aged },
+        plan,
+      ],
+      loose: [],
+    },
+  });
+  for (const width of [80, 140]) {
+    const lines = renderPane(state(true), { width, section: "board", color: false, now: NOW });
+    for (const l of lines) assert.ok(visible(l) <= width, `too wide (${visible(l)}): ${l}`);
+    const text = lines.join("\n");
+    // TDM-31 is done; TDM-32 is the oldest of the open ones, created 3d less an hour ago.
+    assert.match(text, /▸ Board {2}4 epics · 5\/12 tickets done · 1 stalled · oldest open TDM-32 2d/);
+    const folded = lines.find((l) => l.includes("Decision gate"))!;
+    assert.match(folded, /▹ Decision gate {2}approved {2}3\/3 {2}drained 2d ago · Shipped the decision gate/, "one line: when, then the summary's first line");
+    assert.doesNotMatch(text, /Follow-ups are filed/, "only the first line while folded");
+    assert.match(text, /▹ Terminal pane {2}approved {2}1\/1 {2}drained 5h ago · no summary/);
+  }
+  // Without a summary the folded line says so.
+  assert.match(renderPane(state(false), { width: 80, section: "board", color: false, now: NOW }).join("\n"), /▹ Decision gate {2}approved {2}3\/3 {2}drained 2d ago · no summary/);
+  // Unfolded (the selection on it): the whole summary under its counts.
+  const s = state(true);
+  let ui = reduceKey(withState(initialUi(), s), { name: "tab" }).ui;
+  for (let i = 0; i < 12 && ui.boardKey !== "epic:e-gate"; i++) ui = reduceKey(ui, { name: "k" }).ui;
+  const open = renderFrame(s, ui, { width: 80, height: 30, color: false, now: Date.parse(NOW) }).join("\n");
+  assert.match(open, /▾ Decision gate/);
+  assert.match(open, /3 done · drained 2d ago/);
+  assert.match(open, /Follow-ups are filed\./, "unfolded, the summary in full");
+  // No ticket open: no oldest part.
+  const empty = paneRenderBoard({ tickets: { epics: [gate], loose: [] } });
+  assert.doesNotMatch(renderPane(empty, { width: 80, section: "board", color: false, now: NOW }).join("\n"), /oldest open/);
+});

@@ -1392,6 +1392,9 @@ export type BoardEpic = {
   charts?: number;
   proposedBy?: string;
   createdAt?: string;
+  /** What the batch delivered (its `summary`), and when it finished, as the board state has them. */
+  summary?: string;
+  drainedAt?: string;
   /** A proposed epic's decision hits, when the read counted them (the snapshot). */
   decisionHits?: { deny: number; ask: number };
 };
@@ -1421,6 +1424,8 @@ export function boardModel(state: PaneState): BoardModel {
       ...(e.charts ? { charts: e.charts } : {}),
       ...(e.proposedBy ? { proposedBy: e.proposedBy } : {}),
       ...(e.createdAt ? { createdAt: e.createdAt } : {}),
+      ...(e.summary ? { summary: e.summary } : {}),
+      ...(e.drainedAt ? { drainedAt: e.drainedAt } : {}),
       ...(e.decisionHits ? { decisionHits: e.decisionHits } : {}),
     })),
     loose: tickets.loose,
@@ -1497,6 +1502,28 @@ export function defaultBoardKey(model: BoardModel, view: BoardView = {}): string
 
 /** Every agent ticket on the Board: what its counts count. The owner's todos are not in it. */
 const allTickets = (model: BoardModel): PaneTicketRow[] => [...model.epics.flatMap((e) => e.tickets), ...model.loose];
+
+/**
+ * The agents' open ticket created longest ago, as the web's Oldest open ranks
+ * them (lib/oldestOpen.ts): open is any state but done, failed and rejected;
+ * age is from createdAt; a tie goes to the lower ticket number. The owner's
+ * todos are left out, as from every count in the heading.
+ */
+export function oldestOpen(model: BoardModel): PaneTicketRow | undefined {
+  const num = (t: PaneTicketRow) => Number(/(\d+)$/.exec(t.ticketId ?? "")?.[1] ?? Infinity);
+  let best: PaneTicketRow | undefined;
+  let bestAt = Infinity;
+  for (const t of allTickets(model)) {
+    if (FINISHED.has(t.state)) continue;
+    const at = Date.parse(t.createdAt ?? "");
+    if (!Number.isFinite(at)) continue;
+    if (at < bestAt || (at === bestAt && best && num(t) < num(best))) {
+      best = t;
+      bestAt = at;
+    }
+  }
+  return best;
+}
 
 /** The owner's todos the Board lists: every one not finished. */
 const openTodos = (model: BoardModel): PaneTicketRow[] => (model.todos ?? []).filter((t) => !FINISHED.has(t.state));
@@ -1626,22 +1653,53 @@ function heldFor(minutes: number | undefined): string {
 /** Where a row's text starts after the selection mark and the fold glyph or the ticket indent. */
 const BOARD_LEAD = 4;
 
+/** "3d", "5h", "12m", "<1m": how long ago `at` was, short, for a heading. Empty when either time is unreadable. */
+export function shortAge(at: string | undefined, now: number): string {
+  const ms = now - Date.parse(at ?? "");
+  if (!Number.isFinite(ms)) return "";
+  const m = Math.floor(Math.max(0, ms) / 60000);
+  if (m < 1) return "<1m";
+  if (m < 60) return `${m}m`;
+  if (m < 1440) return `${Math.floor(m / 60)}h`;
+  return `${Math.floor(m / 1440)}d`;
+}
+
+/** The first line of an epic's summary, whitespace and control characters folded. */
+const summaryLine = (summary: string | undefined): string => clean((summary ?? "").split("\n").find((l) => l.trim()) ?? "");
+
+/** A finished epic's when and what: "drained 2d ago", then its summary's first line, or "no summary". */
+function drainedParts(e: BoardEpic, now: number): { when: string; what: string } {
+  const age = e.drainedAt && Number.isFinite(now) ? ago(e.drainedAt, now) : "";
+  return { when: age ? `drained ${age}` : "", what: summaryLine(e.summary) };
+}
+
+/** The summary lines an unfolded finished epic shows under its counts. */
+export const EPIC_SUMMARY_LINES = 6;
+
 /**
- * An epic heading. Folded: one line, its title, state and done out of total.
- * Open: the title in bold over two lines at most with its state after it, and
- * under it the progress figure and the count per ticket state.
+ * An epic heading. Folded: one line, its title, state and done out of total;
+ * a finished epic adds, dim, when it drained and its summary's first line (or
+ * `no summary`), cut to the line. Open: the title in bold over two lines at
+ * most with its state after it, under it the progress figure and the count per
+ * ticket state; a finished epic adds when it drained to the counts, and its
+ * summary in full under them (EPIC_SUMMARY_LINES at most).
  */
-function epicLines(row: Extract<BoardRow, { kind: "epic" }>, selected: boolean, width: number, paint: Paint): string[] {
+function epicLines(row: Extract<BoardRow, { kind: "epic" }>, selected: boolean, width: number, paint: Paint, now = NaN): string[] {
   const e = row.epic;
   const mark = rowMark(selected, paint);
   const glyph = paint("dim", row.folded ? "▹ " : "▾ ");
   const title = clean(e.title) || clean(e.id).slice(0, 8);
   const word = clean(e.state) || "?";
   const state = `  ${paintState(paint, word)}`;
+  const finished = e.drained ? drainedParts(e, now) : undefined;
   if (row.folded) {
     const tail = `${state}  ${progressFigure(e.tickets, paint, false)}`;
     const room = Math.max(8, width - BOARD_LEAD - visibleWidth(tail));
-    return [fit(`${mark}${glyph}${fit(title, room)}${tail}`, width)];
+    const line = `${mark}${glyph}${fit(title, room)}${tail}`;
+    const left = width - visibleWidth(line) - 2;
+    if (!finished || left < 6) return [fit(line, width)];
+    const said = [finished.when, finished.what || "no summary"].filter(Boolean).join(" · ");
+    return [fit(`${line}  ${paint("dim", fit(said, left))}`, width)];
   }
   const titleLines = wrapWords(title, Math.max(8, width - BOARD_LEAD - visibleWidth(state)), 2);
   const out = titleLines.map((l, i) => `${i === 0 ? mark + glyph : " ".repeat(BOARD_LEAD)}${paint("bold", l)}${i === titleLines.length - 1 ? state : ""}`);
@@ -1650,10 +1708,13 @@ function epicLines(row: Extract<BoardRow, { kind: "epic" }>, selected: boolean, 
   const figure = progressFigure(e.tickets, paint, room >= 40);
   const parts = countParts(e.tickets, paint);
   if (!e.tickets.length) parts.push(paint("dim", "no tickets"));
+  if (finished?.when) parts.push(paint("dim", finished.when));
+  if (finished && !e.summary?.trim()) parts.push(paint("dim", "no summary"));
   const last = out.length - 1;
   if (visibleWidth(out[last]) + 2 + visibleWidth(figure) <= width) out[last] += `  ${figure}`;
   else parts.unshift(figure);
   out.push(...flow(parts, paint("dim", " · "), room).map((l) => `${" ".repeat(BOARD_LEAD)}${l}`));
+  if (finished && e.summary?.trim()) out.push(...wrapWords(clean(e.summary), Math.max(8, room), EPIC_SUMMARY_LINES).map((l) => `${" ".repeat(BOARD_LEAD)}${l}`));
   return out.map((l) => fit(l, width));
 }
 
@@ -1745,7 +1806,7 @@ function flashOf(opts: RenderOptions, id: string, now: number): BoardFlash | und
  * tickets are done, and how many claims are stalled. With one (focused): the
  * filter and how many tickets it leaves. With a ticket open: its ref.
  */
-function boardHeading(model: BoardModel, focused: boolean, paint: Paint, width: number, filter = "", open?: string): string {
+function boardHeading(model: BoardModel, focused: boolean, paint: Paint, width: number, filter = "", open?: string, now = NaN): string {
   const title = `${focused ? paint("cyan", "▸ ") : "  "}${paint("bold", "Board")}`;
   const all = allTickets(model);
   const f = focused ? clean(filter) : "";
@@ -1754,9 +1815,17 @@ function boardHeading(model: BoardModel, focused: boolean, paint: Paint, width: 
   if (f) parts.push(`${paint("cyan", `filter: ${f}`)}${paint("dim", ` · ${all.filter((t) => ticketMatches(t, f)).length} of ${plural(all.length, "ticket")}`)}`);
   if (!open && !f) {
     const done = all.filter((t) => t.state === "done").length;
-    parts.push(paint("dim", `${plural(model.epics.length, "epic")} · ${done}/${plural(all.length, "ticket")} done`));
+    const epics = paint("dim", `${plural(model.epics.length, "epic")} · `);
+    parts.push(`${epics}${paint("dim", `${done}/${plural(all.length, "ticket")} done`)}`);
     const stalled = all.filter((t) => t.state === "executing" && t.stalled).length;
     if (stalled) parts.push(paint("yellow", `${stalled} stalled`));
+    const oldest = oldestOpen(model);
+    const age = oldest ? shortAge(oldest.createdAt, now) : "";
+    if (oldest && age) {
+      parts.push(paint("dim", `oldest open ${ticketRefOf(oldest)} ${age}`));
+      // Too long for the line (set in a frame's border it has 2 columns less): the epic count gives way, not the oldest ticket.
+      if (visibleWidth(`${title}  ${parts.join(" · ")}`) > width - 2) parts[0] = parts[0].replace(epics, "");
+    }
   }
   return fit(`${title}  ${parts.join(paint("dim", " · "))}`, width);
 }
@@ -1774,7 +1843,7 @@ function boardSummary(state: PaneState, opts: RenderOptions, paint: Paint): stri
   const { width } = opts;
   const model = boardModel(state);
   if (!model.epics.length && !model.loose.length && !model.todos?.length) return [];
-  const lines = [boardHeading(model, false, paint, width)];
+  const lines = [boardHeading(model, false, paint, width, "", undefined, toMs(opts.now ?? state.readAt))];
   if (model.todos?.length) lines.push(todosHeading(model, paint, width));
   const open = model.epics.filter((e) => !e.drained);
   const shown = open.slice(0, BOARD_SUMMARY_EPICS);
@@ -1892,7 +1961,7 @@ function boardSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
   const view: BoardRenderView = focused ? (opts.board ?? {}) : { ...opts.board, filter: undefined, open: undefined };
   const filter = clean(view.filter);
   if (view.open) return openTicketSection(state, model, opts, paint, maxLines);
-  const lines = [boardHeading(model, focused, paint, width, filter)];
+  const lines = [boardHeading(model, focused, paint, width, filter, undefined, toMs(opts.now ?? state.readAt))];
   if (!model.epics.length && !model.loose.length && !model.todos?.length) {
     const why = state.reading
       ? "Reading the board…"
@@ -1933,7 +2002,7 @@ function boardSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
     if (r.kind === "epic") {
       // A blank line around an open epic; folded ones stack.
       if (blocks.length && (lastOpen || !r.folded)) blocks.push({ lines: [""], row: -1 });
-      blocks.push({ lines: epicLines(r, focused && i === at, width, paint), row: i });
+      blocks.push({ lines: epicLines(r, focused && i === at, width, paint, now), row: i });
       lastOpen = !r.folded;
       return;
     }

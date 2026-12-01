@@ -618,8 +618,14 @@ line above it, and Working, Recent and Your rules to theirs below it.
 ```
 
 - The heading counts the epics, the tickets done out of all of them, and the
-  stalled claims. With a filter it says the filter and how many tickets it
-  leaves: `filter: plan · 2 of 18 tickets`.
+  stalled claims, then names the oldest open ticket and how long it has been
+  open: `oldest open TDM-12 3d`. Open is any state but done, failed and
+  rejected, and the age is from when the ticket was created, as the web's
+  Oldest open counts it: a ticket made a week ago and approved an hour ago reads
+  `7d`. Your own todos are left out of it, as from the other counts. When the
+  heading does not fit its line, the epic count gives way first. With a filter
+  it says the filter and how many tickets it leaves: `filter: plan · 2 of 18
+  tickets`.
 - An epic heading has its title in bold, its state, a bar and done out of total,
   and the count of its tickets in each state. The bar is 10 cells, one run per
   state with tickets, in this order: done `█`, executing `▓`, approved `▒`,
@@ -627,9 +633,16 @@ line above it, and Working, Recent and Your rules to theirs below it.
   dim). Each run is in its state's colour, its width is in proportion to its
   tickets, the runs fill the bar exactly, and a state with any ticket gets at
   least one cell. The blocks tell the runs apart without colour. A finished epic (every ticket
-  done, rejected or failed) folds to one line, `▹ Decision gate  approved  6/6`,
-  unless the selection is on it or inside it, so what is unfolded is the work
-  that is not finished. `i` on a heading folds or unfolds it by hand, until the
+  done, rejected or failed) folds to one line, unless the selection is on it or
+  inside it, so what is unfolded is the work that is not finished. The line
+  says, dim, when it drained and the first line of its summary (what the batch
+  delivered, as its last worker or you wrote it), cut to the line, or `no
+  summary`: `▹ Decision gate  approved  6/6  drained 2d ago · Shipped the gate…`.
+  Unfolded, its counts end with `drained 2d ago` and the summary follows in
+  full, 6 lines at most. When it drained is the newest update among its
+  tickets, as the web's timeline counts it. Both come from the board read
+  already made (the epic list carries the summary, the task list the times):
+  no request of their own. `i` on a heading folds or unfolds it by hand, until the
   pane closes; on a proposed epic's heading it opens the epic's plan instead
   (below).
 - A ticket row has its ref, its state as a chip (a dot and the word, both in

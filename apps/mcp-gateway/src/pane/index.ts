@@ -279,7 +279,8 @@ export function paneHelp(): string {
     `e in a tab opens the selected note (its line marked ›) in $VISUAL, $EDITOR\n` +
     `or vi; a changed note is saved after a y, unless it changed on the server.\n` +
     `Board lists your own todos first (tasks for you, not the agents), then every\n` +
-    `epic and its tickets; finished epics fold to one line.\n` +
+    `epic and its tickets; finished epics fold to one line saying when each\n` +
+    `drained and what it delivered. The heading names the oldest open ticket.\n` +
     `i on a ticket opens it in full (j/k scroll it, esc goes back to the list);\n` +
     `i on an epic folds or unfolds it. / filters the tickets by ref, title or\n` +
     `holder as you type (enter keeps it, esc clears it).\n` +

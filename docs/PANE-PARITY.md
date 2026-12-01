@@ -23,9 +23,9 @@ websocket state instead, the REST read the pane can use is named too.
 | New task: title, body, agent or human, epic (TaskComposer) | Adds work without asking an agent to propose it | Yes: `N` on the Board; the epic is the approved one selected. No linked notes | POST `/api/canvas/actions` |
 | A proposed epic read as a plan (ProposedEpicReview) | Reviews a batch at once | Yes: `i` on a proposed epic opens its plan | Derived from websocket state |
 | Plan digest: surfaces touched, quality warnings (ProposedEpicReview) | Spots vague or oversized tickets | Yes: the plan's heading names the packages and counts each warning; each ticket lists 2 surfaces then `+N` and its warnings | Derived (shared `ticketQuality`) |
-| Finished epics in order, when each drained (EpicTimeline) | Sees what the project shipped | Partly: Board folds a finished epic to one line with done out of total. No date, no epic summary | Derived from websocket state |
+| Finished epics in order, when each drained (EpicTimeline) | Sees what the project shipped | Yes: a finished epic's folded line on the Board says when it drained and its summary's first line (or `no summary`); unfolded, the whole summary | Pane: the epic list and task list the board read already makes |
 | Done share, tickets by state, per-epic progress (SummaryPanel, CompletionStats) | "Where does this stand" | Partly: Board heading counts done and stalled, each epic counts its states. Being built: bars (TDM-45) | Derived from websocket state |
-| Oldest open tickets (StaleTasksSection) | Finds what has sat longest | No | Derived from websocket state |
+| Oldest open tickets (StaleTasksSection) | Finds what has sat longest | Partly: the Board heading names the oldest open ticket and its age (`oldest open TDM-12 3d`), not a list of ten | Pane: derived from the task list the board read already makes |
 | Agents and what each holds (FleetView) | Watches the fleet | Partly: Working section lists every claim, holder, minutes, newest progress, `stalled`. Being built: Fleet section (TDM-44) | GET `/api/canvas/agents` |
 | What the fleet did, newest first (ActivityFeed) | Reads completions and handoffs | Being built (TDM-44) | GET `/api/canvas/activity?limit=50`, websocket `activity` |
 | One agent's live Claude Code session (AgentWatch) | Watches a subagent work | Yes: `w` on a Fleet card, in the Fleet's place, read only while open | GET `/api/canvas/agents/{agentId}/transcript?tail=100`, then `?after=&transcript=` |
@@ -44,7 +44,7 @@ websocket state instead, the REST read the pane can use is named too.
 | Bell, log of agent changes, mute (NotificationBell) | Hears that something happened | Partly: bell and OSC 9 for a new question, a deny, a stalled claim, a new plan, a new proposed ticket outside a plan, a failed ticket; `--quiet` mutes. Activity strip in the header. No log of past alerts | Websocket `activity` |
 | Live GitHub status per link (TaskLinks) | Sees merged, open, checks failing | Partly: ticket in full lists the links, no status | GET `/api/canvas/github/status?url=` |
 
-Of 34 rows, 16 are in the pane, 5 partly, 1 is being built (TDM-44), and 12
+Of 34 rows, 17 are in the pane, 5 partly, 1 is being built (TDM-44), and 11
 have no pane equivalent today.
 
 Left out as browser only: landing and marketing pages, sign-in, account and
