@@ -1003,25 +1003,21 @@ test("splash: the large art fits 80x24 and 140x40, the one-line wordmark fits 40
   assert.match(at(80, 24, "truecolor").join(""), /\x1b\[1;38;2;224;122;84m[▄▟█]+/, "the agent's bead in the agent colour");
 });
 
-test("title art: with no colour it is the same characters as ever and no escapes; in colour it is shaded by cell, a background only under a whole cell and always reset", () => {
-  // The art before it was shaded, byte for byte: shading adds colour, and with no colour adds nothing.
+test("title art: with no colour it is the pixel mark and the wordmark and no escapes; in colour it is flat, one colour a part, no background, every run reset", () => {
+  // The art byte for byte: the mark as a 12 by 12 pixel icon (two cells a pixel over the wordmark, half blocks beside it). Colour adds colour and nothing else.
   const hero = [
-    "            ▄▄▄▄▄▄▖  ▄▄▄▄       ",
-    "       ▄▄█████████▌▄██████▙     ",
-    "    ▗▄█████▛▀▀▀▀▀▀ ████████▌    ",
-    "   ▄████▀▘         ▀██████▛ ▄   ",
-    "  ▟███▛           ▗▄▖▀▀▀▀ ▐██▙  ",
-    " ▟███▘           ▄██▌     ▝███▙ ",
-    "▐███▛           ▟██▛       ▜███▌",
-    "▟███▘         ▗███▘        ▝███▙",
-    "▜███▖        ▗███▘         ▗███▛",
-    "▐███▙       ▟██▛           ▟███▌",
-    " ▜███▖     ▐██▀           ▗███▛ ",
-    "  ▜▛▀▄▟████▙▖            ▟███▛  ",
-    "    ▟█▀   ▝▜█▙        ▗▄████▀   ",
-    "   ▐██      ██ ▄▄▄▄▄▟█████▀▘    ",
-    "    ▜█▄   ▗▟█▛▐████████▀▀       ",
-    "     ▀▜████▛▘ ▝▀▀▀▀▀            ",
+    "                ████████",
+    "  ████████████  ████████",
+    "  ██            ████████",
+    "  ██            ████████",
+    "  ██          ██        ",
+    "  ██        ██      ██  ",
+    "  ██      ██        ██  ",
+    "        ██          ██  ",
+    "████████            ██  ",
+    "██    ██            ██  ",
+    "██    ██  ████████████  ",
+    "████████                ",
     "",
     "████████╗  █████╗  ███╗   ██╗ ██████╗  ███████╗ ███╗   ███╗",
     "╚══██╔══╝ ██╔══██╗ ████╗  ██║ ██╔══██╗ ██╔════╝ ████╗ ████║",
@@ -1031,12 +1027,12 @@ test("title art: with no colour it is the same characters as ever and no escapes
     "   ╚═╝    ╚═╝  ╚═╝ ╚═╝  ╚═══╝ ╚═════╝  ╚══════╝ ╚═╝     ╚═╝",
   ];
   const lockup = [
-    "  ▄▄███▌▟██▙    ████████╗  █████╗  ███╗   ██╗ ██████╗  ███████╗ ███╗   ███╗",
-    "▗██▀▘   ▜██▛    ╚══██╔══╝ ██╔══██╗ ████╗  ██║ ██╔══██╗ ██╔════╝ ████╗ ████║",
-    "██▘   ▄█▀ ▝██      ██║    ███████║ ██╔██╗ ██║ ██║  ██║ █████╗   ██╔████╔██║",
-    "██▖ ▄█▀   ▗██      ██║    ██╔══██║ ██║╚██╗██║ ██║  ██║ ██╔══╝   ██║╚██╔╝██║",
-    " ▟▀▀▙   ▗▄██▘      ██║    ██║  ██║ ██║ ╚████║ ██████╔╝ ███████╗ ██║ ╚═╝ ██║",
-    " ▜▄▄▛▐███▀▀        ╚═╝    ╚═╝  ╚═╝ ╚═╝  ╚═══╝ ╚═════╝  ╚══════╝ ╚═╝     ╚═╝",
+    " ▄▄▄▄▄▄ ████   ████████╗  █████╗  ███╗   ██╗ ██████╗  ███████╗ ███╗   ███╗",
+    " █      ████   ╚══██╔══╝ ██╔══██╗ ████╗  ██║ ██╔══██╗ ██╔════╝ ████╗ ████║",
+    " █    ▄▀  ▄       ██║    ███████║ ██╔██╗ ██║ ██║  ██║ █████╗   ██╔████╔██║",
+    " ▀  ▄▀    █       ██║    ██╔══██║ ██║╚██╗██║ ██║  ██║ ██╔══╝   ██║╚██╔╝██║",
+    "█▀▀█      █       ██║    ██║  ██║ ██║ ╚████║ ██████╔╝ ███████╗ ██║ ╚═╝ ██║",
+    "█▄▄█ ▀▀▀▀▀▀       ╚═╝    ╚═╝  ╚═╝ ╚═╝  ╚═══╝ ╚═════╝  ╚══════╝ ╚═╝     ╚═╝",
   ];
   for (const color of [undefined, false] as const) {
     assert.deepEqual(titleArt("hero", { version: "3.2.0", ...(color === false ? { color } : {}) }).map((l) => l.text), hero);
@@ -1063,6 +1059,14 @@ test("title art: with no colour it is the same characters as ever and no escapes
       });
     });
   }
+  // The marks are flat as data: the ink is the plain art, no background, and only the three flat letters. Half blocks and whole cells only, so every pixel is square.
+  for (const name of ["mark", "mini"]) {
+    const art = SHADED_ART[name];
+    assert.deepEqual(art.ink, art.plain, name);
+    assert.match(art.bg.join(""), /^\.+$/, `${name}: no background`);
+    assert.match(art.fg.join(""), /^[tow.]+$/, `${name}: three flat colours`);
+    assert.match(art.plain.join(""), /^[ ▀▄█]+$/u, `${name}: half blocks and whole cells only`);
+  }
   const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
   for (const tier of ["hero", "lockup", "wordmark"] as const) {
     const plain = titleArt(tier, { version: "3.2.0" });
@@ -1077,6 +1081,7 @@ test("title art: with no colour it is the same characters as ever and no escapes
         assert.equal(codes.length % 2, 0, at);
         codes.forEach((c, k) => assert.equal(c === "\x1b[0m", k % 2 === 1, `${at}: ${JSON.stringify(c)}`));
         assert.doesNotMatch(l.text, /\x1b\[[0-9;]*m *\x1b\[0m/, `${at}: an empty cell is never styled`);
+        for (const c of codes) assert.doesNotMatch(c, /(?:^|[\[;])(?:4[0-9]|10[0-7])(?:;|m)/, `${at}: no background colour`);
         if (color === true || color === "16") assert.doesNotMatch(l.text, /[34]8;[25];/, `${at}: 16 colours only`);
         if (color === "256") assert.doesNotMatch(l.text, /[34]8;2;/, `${at}: no truecolor at 256`);
       });
@@ -1096,7 +1101,7 @@ test("splash: drawn whole on the first frame, and it holds the screen for nothin
   for (const elapsedMs of [0, 1, 300]) assert.equal(splashRevealed(lines, elapsedMs), lines);
   const opts = { width: 80, height: 24, version: "3.2.0", connecting: "x" };
   assert.deepEqual(renderSplash({ ...opts, elapsedMs: 0 }), renderSplash(opts), "the first frame is the whole splash");
-  assert.equal(splashLineCount(opts), renderSplash(opts).filter(Boolean).length + 1, "every line counted, the blank one too");
+  assert.equal(splashLineCount(opts), renderSplash(opts).filter(Boolean).length + 2, "every line counted, the blank ones too: at 80x24 the large mark now fits over the wordmark");
   const tall = { ...opts, width: 140, height: 40 };
   assert.equal(splashLineCount(tall), renderSplash(tall).filter(Boolean).length + 2, "the large mark over the wordmark: two blank lines");
   // The first read ends it at once; so does a key. Until then there is no timer.
@@ -1144,9 +1149,9 @@ test("home: the title, what Tandem is, the menu with its keys and the bottom lin
     assert.match(text, /tandem-mcp 3\.2\.0 {2}· {2}127\.0\.0\.1:7891 {2}● live {2}· {2}~\/work\/shop/);
     assert.ok(!text.includes("\x1b"), "no colour: no escapes");
   }
-  // 80x24: the small mark beside the wordmark; from 120x40 the large mark over it.
-  assert.ok(!at(80, 24).join("\n").includes("▄▄█████████▌▄██████▙"));
-  assert.ok(at(120, 40).join("\n").includes("▄▄█████████▌▄██████▙"));
+  // 80x24: the small mark beside the wordmark; at 120x40 the large mark over it.
+  assert.ok(!at(80, 24).join("\n").includes("  ████████████  ████████"));
+  assert.ok(at(120, 40).join("\n").includes("  ████████████  ████████"));
   // A smaller screen: the three-row wordmark; a short one: one line. Every row of the menu still shows.
   for (const [w, h, title] of [
     [50, 16, /▀▀█▀▀ {2}▄▀▀▀▄ {2}█▄ {2}█/],

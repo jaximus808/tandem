@@ -16,142 +16,61 @@ export const SPLASH_REVEAL_MS = 0;
 /** The large splash needs this many columns and rows; below it, the one-line wordmark. */
 export const SPLASH_LARGE = { width: 80, height: 24 } as const;
 
-// The mark of apps/web/src/components/TandemLogo.tsx: an orbit in two arcs that
-// stop short of the beads, a bar between the two beads, the agent's bead solid
-// (top right) and the human's hollow (bottom left). Rasterized from the SVG's
-// geometry into quadrant blocks (2 by 2 pixels a cell, each pixel half as wide
-// as it is tall, for a cell a little over twice as tall as wide), 8 by 8
-// samples a pixel, a pixel on from half covered. Heavier than the SVG so it
-// holds up over the wordmark: the orbit 9.5 units wide (the SVG's is 8), the
-// bar 7 (4.5); the beads sized and placed to whole pixel rows so the disc and
-// the ring come out even. No cell mixes two parts. These are the characters printed
-// with no colour; in colour the three grids under them say what each cell shows.
+// The mark of apps/web/src/components/TandemLogo.tsx as a pixel icon, not a
+// tracing of its curves: 12 by 12 square pixels, every stroke one pixel thick.
+// The orbit is a square in two corner brackets that stop a pixel short of the
+// beads; the beads sit on its other two corners, four pixels square, the
+// agent's solid (top right) and the human's a ring (bottom left); the bar is
+// an exact diagonal between them. Here each pixel is two whole cells side by
+// side, so the large mark is only `█` and spaces: 24 columns by 12 rows.
 const MARK = [
-  "            ▄▄▄▄▄▄▖  ▄▄▄▄       ",
-  "       ▄▄█████████▌▄██████▙     ",
-  "    ▗▄█████▛▀▀▀▀▀▀ ████████▌    ",
-  "   ▄████▀▘         ▀██████▛ ▄   ",
-  "  ▟███▛           ▗▄▖▀▀▀▀ ▐██▙  ",
-  " ▟███▘           ▄██▌     ▝███▙ ",
-  "▐███▛           ▟██▛       ▜███▌",
-  "▟███▘         ▗███▘        ▝███▙",
-  "▜███▖        ▗███▘         ▗███▛",
-  "▐███▙       ▟██▛           ▟███▌",
-  " ▜███▖     ▐██▀           ▗███▛ ",
-  "  ▜▛▀▄▟████▙▖            ▟███▛  ",
-  "    ▟█▀   ▝▜█▙        ▗▄████▀   ",
-  "   ▐██      ██ ▄▄▄▄▄▟█████▀▘    ",
-  "    ▜█▄   ▗▟█▛▐████████▀▀       ",
-  "     ▀▜████▛▘ ▝▀▀▀▀▀            ",
+  "                ████████",
+  "  ████████████  ████████",
+  "  ██            ████████",
+  "  ██            ████████",
+  "  ██          ██        ",
+  "  ██        ██      ██  ",
+  "  ██      ██        ██  ",
+  "        ██          ██  ",
+  "████████            ██  ",
+  "██    ██            ██  ",
+  "██    ██  ████████████  ",
+  "████████                ",
 ];
-/**
- * The mark's shading, lit from the upper left, one letter a cell (ART_TONES).
- * The body is the logo's own teal and stays flat: the orbit takes a highlight
- * only along its OUTER edge where that faces the light (the upper left arc) and
- * a shadow only along its outer edge where that faces away (the lower right
- * arc), and the bar takes neither. A stroke never carries both, so it reads as
- * the flat logo with a lit rim, not as a tube. The agent's bead is a ball (a
- * highlight up and left, a darker crescent down and right), the human's ring
- * white with a grey shadow on its lower right and on the inner wall under its
- * lit side.
- *
- * A cell has one foreground and one background. A cell the art only partly
- * covers keeps the terminal's background, so it takes ONE tone: MARK_FG. A cell
- * the art covers whole (`█` in MARK) can show two: MARK_INK is the character
- * drawn in the MARK_FG tone, over the MARK_BG tone. `.` is no tone. Emitted by
- * the rasteriser from the geometry and the light's direction, not painted by hand.
- */
-const MARK_INK = [
-  "            ▄▄▄▄▄▄▖  ▄▄▄▄       ",
-  "       ▄▄▛▀▀▘█████▌▄▗▄▄███▙     ",
-  "    ▗▄▛▘███▛▀▀▀▀▀▀ ██▀▀███▟▌    ",
-  "   ▄▛███▀▘         ▀▖███▄▟▛ ▄   ",
-  "  ▟▘██▛           ▗▄▖▀▀▀▀ ▐██▙  ",
-  " ▟▘██▘           ▄██▌     ▝███▙ ",
-  "▐▘██▛           ▟██▛       ▜███▌",
-  "▟███▘         ▗███▘        ▝███▙",
-  "▜███▖        ▗███▘         ▗███▛",
-  "▐███▙       ▟██▛           ▟██▗▌",
-  " ▜███▖     ▐██▀           ▗██▗▛ ",
-  "  ▜▛▀▄▟▀▀▜█▙▖            ▟██▗▛  ",
-  "    ▟▌▀   ▝▜█▙        ▗▄███▟▀   ",
-  "   ▐█▌      █▌ ▄▄▄▄▄▟███▗▟▀▘    ",
-  "    ▜█▄   ▗▟▀▛▐████▗▄▄▟▀▀       ",
-  "     ▀▜▀▀▀▀▛▘ ▝▀▀▀▀▀            ",
-];
+/** The mark's colour, one letter a cell: `t` the teal, `o` the agent's orange, `w` the ring's white, `.` nothing. One flat colour a part. */
 const MARK_FG = [
-  "............TTTTTTT..oooo.......",
-  ".......TTTTTTttttttoOOOoooc.....",
-  "....TTTTtttttttttt.ooOOooocc....",
-  "...TTttttt.........ocoooccc.t...",
-  "..TTttt...........tttcccc.tttt..",
-  ".TTttt...........tttt.....ttttd.",
-  "TTttt...........tttt.......ttttd",
-  "Ttttt.........ttttt........ttttd",
-  "Ttttt........ttttt.........ttttd",
-  "Ttttt.......tttt...........tttdd",
-  ".Ttttt.....tttt...........tttdd.",
-  "..tttwwwwwwww............tttdd..",
-  "....wwg...wwwg........tttttdd...",
-  "...www......ww.tttttttttdddd....",
-  "....www...wwwgtttttdddddd.......",
-  ".....wwwwwwgg.dddddd............",
-];
-const MARK_BG = [
-  "................................",
-  ".........tttt.......ooo.........",
-  "......tt.............oo...o.....",
-  "....t...............o...oo......",
-  "...t............................",
-  "..t.............................",
-  ".t..............................",
-  "................................",
-  "................................",
-  "..............................t.",
-  ".............................t..",
-  ".......ggg..................t...",
-  ".....g.....................t....",
-  ".....g.......g..........tt......",
-  "............g......tttt.........",
-  ".......gggg.....................",
+  "................oooooooo",
+  "..tttttttttttt..oooooooo",
+  "..tt............oooooooo",
+  "..tt............oooooooo",
+  "..tt..........tt........",
+  "..tt........tt......tt..",
+  "..tt......tt........tt..",
+  "........tt..........tt..",
+  "wwwwwwww............tt..",
+  "ww....ww............tt..",
+  "ww....ww..tttttttttttt..",
+  "wwwwwwww................",
 ];
 
-// The same mark six rows tall, to stand beside the wordmark. Too few pixels for
-// the SVG's proportions, so it is built on the pixel grid: each bead four cells
-// by two rows on cell edges (a disc; a ring one pixel thick with an open
-// centre), the orbit two cells thick through their centres, the bar between.
+// The same 12 by 12 icon at one pixel a half cell (`▀` `▄` `█`), six rows tall,
+// to stand beside the wordmark. The beads fill whole cells, so no cell holds
+// two colours.
 const MINI_MARK = [
-  "  ▄▄███▌▟██▙ ",
-  "▗██▀▘   ▜██▛ ",
-  "██▘   ▄█▀ ▝██",
-  "██▖ ▄█▀   ▗██",
-  " ▟▀▀▙   ▗▄██▘",
-  " ▜▄▄▛▐███▀▀  ",
-];
-/** The small mark's shading, as MARK_INK, MARK_FG and MARK_BG: the same light and the same highlight on the orbit's upper left; no shadow on the orbit, and the bar and the ring's upper half left flat (too thin for an edge). */
-const MINI_MARK_INK = [
-  "  ▄▄▛▀▀▌▟▄█▙ ",
-  "▗▛▘▀▘   ▜▄▄▛ ",
-  "▛█▘   ▄█▀ ▝██",
-  "▌█▖ ▄█▀   ▗██",
-  " ▟▀▀▙   ▗▄██▘",
-  " ▜▄▄▛▐███▀▀  ",
+  " ▄▄▄▄▄▄ ████",
+  " █      ████",
+  " █    ▄▀  ▄ ",
+  " ▀  ▄▀    █ ",
+  "█▀▀█      █ ",
+  "█▄▄█ ▀▀▀▀▀▀ ",
 ];
 const MINI_MARK_FG = [
-  "..TTTTTtoOoo.",
-  "TTTtt...occc.",
-  "Ttt...ttt.ttt",
-  "Ttt.ttt...ttt",
-  ".wwww...ttttt",
-  ".wwggtttttt..",
-];
-const MINI_MARK_BG = [
-  "....ttt..o...",
-  ".tt......oo..",
-  "t............",
-  "t............",
-  ".............",
-  ".............",
+  ".tttttt.oooo",
+  ".t......oooo",
+  ".t....tt..t.",
+  ".t..tt....t.",
+  "wwww......t.",
+  "wwww.tttttt.",
 ];
 
 /**
@@ -184,8 +103,8 @@ export type ArtLine = { text: string; block: number };
 
 /**
  * How large the art is drawn, from the largest down:
- * `hero` the large mark over the six-row wordmark (23 rows, 59 columns);
- * `lockup` the six-row mark beside the six-row wordmark (6 rows, 75 columns);
+ * `hero` the large mark over the six-row wordmark (19 rows, 59 columns);
+ * `lockup` the six-row mark beside the six-row wordmark (6 rows, 74 columns);
  * `wordmark` the six-row wordmark alone (6 rows, 59 columns);
  * `small` the three-row wordmark (3 rows, 40 columns);
  * `line` one line, `○╱●  Tandem  3.2.0`.
@@ -231,8 +150,8 @@ const ART_TONES: Record<string, Tone> = {
  * What the art is painted with: FLAT. Every step of a hue is that hue's one
  * colour, so a letter and its outline are a single teal, the way a LazyVim
  * title is one colour, and the beads are one orange and one white. No
- * highlight, no shadow, no background colour. The shading grids above stay as
- * data (SHADED_ART) but are not drawn.
+ * highlight, no shadow, no background colour. The marks are flat as data too;
+ * the wordmark's shading grids stay as data (SHADED_ART) but are not drawn.
  */
 const FLAT_TONES: Record<string, Tone> = {
   T: "brand",
@@ -248,8 +167,11 @@ const FLAT_TONES: Record<string, Tone> = {
 /** One piece of art: the characters with no colour, and its shading (the character, the foreground tone and the background tone of each cell). */
 export type Art = { plain: string[]; ink: string[]; fg: string[]; bg: string[] };
 
-const MARK_ART: Art = { plain: MARK, ink: MARK_INK, fg: MARK_FG, bg: MARK_BG };
-const MINI_ART: Art = { plain: MINI_MARK, ink: MINI_MARK_INK, fg: MINI_MARK_FG, bg: MINI_MARK_BG };
+/** A piece drawn flat: its ink is its plain characters and it has no background. */
+const flat = (plain: string[], fg: string[]): Art => ({ plain, ink: plain, fg, bg: plain.map((row) => ".".repeat([...row].length)) });
+
+const MARK_ART: Art = flat(MARK, MARK_FG);
+const MINI_ART: Art = flat(MINI_MARK, MINI_MARK_FG);
 
 /**
  * The large wordmark's shading: the face in the logo's own teal, the box-line
