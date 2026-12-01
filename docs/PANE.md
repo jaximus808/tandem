@@ -26,7 +26,7 @@ From the top:
 | `OFFLINE` banner | Only when a canvas code was found but the board could not be read. It says why, then `Showing local questions and rule fires only.` The pane keeps polling until the server is back. |
 | Problems | One `!` entry per local file that could not be read (a malformed questions or rules file, a `.mcp.json` that is not JSON), wrapped over up to 4 lines so the bad rule's id is never cut off. |
 | Waiting on you | Your open decision questions as cards (below), then the proposed epics and the proposed tickets outside a proposed epic, one row each (8 tickets at most, then `and N more`). `i` on an epic's row opens its plan (below). |
-| Board | Every epic and its tickets (below). Without the focus: how many epics and tickets are done, one line per unfinished epic with a count per ticket state (on the live screen its bar and done out of total first, the bars in one column), and a count of the finished epics. In a `--once` snapshot a proposed epic's line also says how many decisions its plan has (`3 decisions`), counted from the ticket text the board read already holds. A board with no tickets (no canvas, offline, empty) leaves it out. |
+| Board | Your own todos, then every epic and its tickets (below). Without the focus: how many epics and tickets are done, a line counting your todos when you have any, one line per unfinished epic with a count per ticket state (on the live screen its bar and done out of total first, the bars in one column), and a count of the finished epics. In a `--once` snapshot a proposed epic's line also says how many decisions its plan has (`3 decisions`), counted from the ticket text the board read already holds. A board with no tickets (no canvas, offline, empty) leaves it out. |
 | Working | Every claimed ticket: ref, holder, minutes held, title and the newest progress line. A claim past its lease with no heartbeat is marked `stalled`. On the live screen this is the Fleet instead: one card per agent (Fleet, below). |
 | Recent | The landings and checks your rules fired on, from the newest 20 rule fires, newest first: one row per landing or check (below). |
 | Your rules | Every rule the gate reads, deny first, then ask, then allow, then the ones you retired (below). |
@@ -141,11 +141,16 @@ Fleet's cards lose lines and then cards, and then the Fleet is its heading
 line too. Rows Recent has nothing for go to the Fleet's cards.
 
 The board is read through the same computation as the `board_status` tool.
-One board read is three requests: the agent task list, the epic rollup and the
+One board read is three requests: the task list, the epic rollup and the
 epic list. The live screen adds a fourth for the Fleet, the agent roster
-(`GET /api/canvas/agents`); `--once` and `--line` do not read it. Every ticket on the board, grouped under its epic, and the proposed
-tickets you can approve both come from that same task list, so a board with
-many tickets costs no more to read than a small one. A single ticket's body,
+(`GET /api/canvas/agents`); `--once` and `--line` do not read it. The task list
+is every task (`GET /api/canvas/actions?type=task`), split in the pane the way
+the server's `assignee` filter splits it: the agent tickets (assignee `agent`, or
+none) go to the same computation as `board_status`, which sees exactly the list
+it would have asked for, and your own todos (assignee `human`) are kept apart,
+so they cost no request of their own. Every ticket on the board, grouped under
+its epic, and the proposed tickets you can approve come from that same list, so
+a board with many tickets costs no more to read than a small one. A single ticket's body,
 progress and review are read only when one is opened on the Board, one request
 each, and read again while it stays open each time the board changes (once the
 changes have been still for 300 ms). Opening a plan reads its epic and each of
@@ -434,10 +439,31 @@ one `--code` names) again. `--once` and `--line` always read that board.
 
 ## Board
 
-Every epic on the board, oldest first, each with its tickets by ticket number,
-then the tickets outside an epic under `Outside an epic`. Tab to it and it takes
-the screen: Waiting on you shrinks to its heading line above it, and Working,
-Recent and Your rules to theirs below it.
+Your own todos first, then every epic on the board, oldest first, each with its
+tickets by ticket number, then the tickets outside an epic under `Outside an
+epic`. Tab to it and it takes the screen: Waiting on you shrinks to its heading
+line above it, and Working, Recent and Your rules to theirs below it.
+
+```text
+▸ Board  2 epics · 2/9 tickets done · 1 stalled
+    Your todos  2 open · 1 finished · yours, not the agents'
+› □ TDM-60  ● approved   Call the bank about the card fees
+  □ TDM-61  ● executing  Renew the domain  human
+
+  ▾ Billing  approved  ████▓▓▓▒▒▒ 2/6
+```
+
+- **Your todos** are the tasks you wrote for yourself (assignee `human`: `h`
+  when adding one, below, or `For me` on the web board). The group heading counts
+  the open ones and the finished ones; each unfinished one is a row with a `□`
+  before its ref, its state and its title, and the finished ones are only
+  counted. They are kept out of everything counted for the agents: the Board's
+  heading, the header's counts, Working and the Fleet, Waiting on you, `--line`
+  and the alerts. `j`, `k`, `i` and `/` work on their rows as on any ticket, and
+  `M` offers the server's moves for their state: an approved todo is started
+  (`start`), then marked done (`mark done`). There is no one-step done: the
+  server moves a ticket to done only from executing. With none, there is no
+  group.
 
 ```text
 ▸ Board  4 epics · 11/18 tickets done · 1 stalled
@@ -1322,7 +1348,8 @@ most; Enter with none goes on), then says what will be added:
 Add "Refunds from the admin page" under the epic "Billing"?
 Body: "With a reason field and a confirmation step before money moves."
 It is born approved. y: for agents, in the ready queue now, so an agent waiting
-on the queue takes it at once. h: your own todo, which no agent takes.
+on the queue takes it at once. h: your own todo, at the top of the Board, which
+no agent takes.
 y for agents · h your todo  · any other key cancels
 ```
 
@@ -1352,8 +1379,8 @@ characters replaced by a space. A step that refuses makes no later request.
 
 The footer then names it, with the ref the server gave it: `Added TDM-61
 "Refunds from the admin page" under "Billing" for agents: it is in the ready
-queue now.`, or `Added your todo TDM-62 "Call the bank". No agent takes it.`,
-or why it was not added. The board is read again.
+queue now.`, or `Added your todo TDM-62 "Call the bank", at the top of the
+Board. No agent takes it.`, or why it was not added. The board is read again.
 
 ## Alerts
 

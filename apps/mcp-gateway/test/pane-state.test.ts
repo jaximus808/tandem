@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { Gateway } from "../src/gateway.js";
-import { renderPane } from "../src/pane/render.js";
+import { renderLine, renderPane } from "../src/pane/render.js";
 import { findCanvasCode, loadPaneState, loadTicket } from "../src/pane/state.js";
 import { firesPath, writeQuestions, type DecisionQuestion } from "../src/vcs.js";
 
@@ -312,13 +312,61 @@ test("every ticket maps through under its epic by ticket number, loose ones apar
     // One board read, already connected: the task list once, the two epic reads, nothing per ticket.
     requests.length = 0;
     await loadPaneState({ gateway, env, cwd: root, code: CODE });
+    // Every task in one read (the owner's todos are split from it), not the agent-only list board_status asks for.
     assert.deepEqual([...requests].sort(), [
       "/api/canvas/actions?type=epic",
-      "/api/canvas/actions?type=task&assignee=agent",
+      "/api/canvas/actions?type=task",
       "/api/canvas/epics",
     ]);
   } finally {
     restore();
+  }
+});
+
+test("the owner's own todos come from the same read, by ticket number, and stay out of every agent count", async () => {
+  const { root, env } = decisionsEnv();
+  const real = globalThis.fetch;
+  const requests: string[] = [];
+  const task = (n: number, state: string, assignee: string | undefined, extra: Record<string, unknown> = {}) => ({
+    id: `t-${n}`,
+    ticketId: `TDM-${n}`,
+    ticket: n,
+    state,
+    payload: { title: `Ticket ${n}`, ...(assignee ? { assignee } : {}) },
+    ...extra,
+  });
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = new URL(String(input));
+    requests.push(`${url.pathname}${url.search}`);
+    if (url.pathname === "/api/mcp/auth") return json({ token: "t", canvasId: "canvas-1", canvasName: "Shop", canvasCode: CODE });
+    if (url.pathname === "/api/canvas/epics") return json({ epics: [] });
+    if (url.pathname === "/api/canvas/actions" && url.searchParams.get("type") === "epic") return json({ actions: [] });
+    if (url.pathname === "/api/canvas/actions" && url.searchParams.get("type") === "task" && !url.searchParams.has("assignee")) {
+      return json({
+        actions: [
+          task(9, "approved", "human"),
+          task(3, "proposed", "agent"),
+          task(4, "approved", undefined),
+          task(8, "executing", "human", { claimedBy: "human", claimedAt: new Date().toISOString() }),
+          task(5, "done", "human"),
+          task(6, "proposed", "human"),
+        ],
+      });
+    }
+    throw new Error(`unexpected request: ${url.pathname}${url.search}`);
+  }) as typeof globalThis.fetch;
+  try {
+    const state = await loadPaneState({ gateway: new Gateway({ apiUrl: "http://api.test" }), env, cwd: root, code: CODE });
+    assert.deepEqual(state.todos?.map((t) => `${t.ticketId} ${t.state}${t.holder ? ` ${t.holder}` : ""}`), ["TDM-5 done", "TDM-6 proposed", "TDM-8 executing human", "TDM-9 approved"]);
+    // An agent task is one that says agent, or nothing (from before the field).
+    assert.deepEqual(state.tickets.loose.map((t) => t.ticketId), ["TDM-3", "TDM-4"]);
+    assert.equal(state.waitingOnYou.proposedTasks, 1, "board_status counts the agent proposal only");
+    assert.deepEqual(state.waitingOnYou.proposedTickets?.map((t) => t.ticketId), ["TDM-3"]);
+    assert.deepEqual(state.working, [], "a todo the owner started is not an agent at work");
+    assert.equal(renderLine(state), `${state.waitingOnYou.questions.length + 1} waiting on you`, "--line: the questions and the one agent proposal, not the proposed todo");
+    assert.equal(requests.filter((r) => r.startsWith("/api/canvas/actions?type=task")).length, 1, "one task read for both");
+  } finally {
+    globalThis.fetch = real;
   }
 });
 

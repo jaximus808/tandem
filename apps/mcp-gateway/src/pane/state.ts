@@ -416,6 +416,12 @@ export type PaneState = {
   readAt: string;
   /** The agents and their facts, for the live screen's Fleet (fleet.ts). Only when the read was asked for them (`fleet`). */
   fleet?: PaneFleet;
+  /**
+   * The owner's own tasks (`assignee: human`), by ticket number: from the same
+   * task list as the agent tickets, and kept out of everything counted for the
+   * agents. Absent when the board was not read.
+   */
+  todos?: PaneTicketRow[];
 };
 
 export type LoadPaneStateOptions = {
@@ -552,6 +558,30 @@ export function mapBoardAnswer(board: unknown): {
  */
 const AGENT_TASKS_PATH = "/api/canvas/actions?type=task&assignee=agent";
 
+/**
+ * What the pane asks for in its place: every task, the owner's own todos
+ * included, split here (`splitByAssignee`) so board_status still sees exactly
+ * the agent list and the todos cost no request of their own.
+ */
+const ALL_TASKS_PATH = "/api/canvas/actions?type=task";
+
+/**
+ * The server's `assignee` filter, client side (store/sqlite/actions.go): an
+ * agent task is one whose `payload.assignee` is "agent" or missing (tasks from
+ * before the field); a human one says "human". Anything else is in neither,
+ * as the server's filter has it. The order is kept.
+ */
+export function splitByAssignee<T extends { payload?: { assignee?: unknown } }>(rows: T[]): { agent: T[]; human: T[] } {
+  const agent: T[] = [];
+  const human: T[] = [];
+  for (const r of rows) {
+    const a = r?.payload?.assignee;
+    if (a === undefined || a === null || a === "agent") agent.push(r);
+    else if (a === "human") human.push(r);
+  }
+  return { agent, human };
+}
+
 /** The agent roster: who is registered, their role, model and parent, and who holds the queue open. Read only for the Fleet. */
 const ROSTER_PATH = "/api/canvas/agents";
 
@@ -564,12 +594,22 @@ const EPICS_PATH = "/api/canvas/actions?type=epic";
  * fetched is at hand afterwards without fetching it again. Everything else is
  * the real gateway, called on itself.
  */
-function recordingGateway(gateway: Gateway): { gateway: Gateway; seen: Map<string, unknown> } {
+function recordingGateway(gateway: Gateway): { gateway: Gateway; seen: Map<string, unknown>; todos: () => TaskListRow[] } {
   const seen = new Map<string, unknown>();
+  let human: TaskListRow[] = [];
   const recording = new Proxy(gateway, {
     get(target, prop) {
       if (prop === "get") {
         return async (p: string) => {
+          if (p === AGENT_TASKS_PATH) {
+            // Every task in one read; board_status is handed the agent ones, as if it had asked for them.
+            const all = (await target.get(ALL_TASKS_PATH)) as { actions?: TaskListRow[] } | null;
+            const split = splitByAssignee(Array.isArray(all?.actions) ? all.actions : []);
+            human = split.human;
+            const answer = { ...(all ?? {}), actions: split.agent };
+            seen.set(p, answer);
+            return answer;
+          }
           const answer = await target.get(p);
           seen.set(p, answer);
           return answer;
@@ -579,14 +619,14 @@ function recordingGateway(gateway: Gateway): { gateway: Gateway; seen: Map<strin
       return typeof v === "function" ? v.bind(target) : v;
     },
   });
-  return { gateway: recording, seen };
+  return { gateway: recording, seen, todos: () => human };
 }
 
 /**
  * The board_status answer and the task list it was computed from, connecting
  * the gateway to `code` first if it is not on it.
  */
-async function readBoard(gateway: Gateway, code: string): Promise<{ board: unknown; tasks: TaskListRow[]; epics: EpicListRow[] }> {
+async function readBoard(gateway: Gateway, code: string): Promise<{ board: unknown; tasks: TaskListRow[]; epics: EpicListRow[]; todos: TaskListRow[] }> {
   const onCode = () => gateway.isConnected() && gateway.getSession().canvasCode.toUpperCase() === code.toUpperCase();
   const fresh = !onCode();
   if (fresh) await gateway.connectWithCode(code);
@@ -602,11 +642,11 @@ async function readBoard(gateway: Gateway, code: string): Promise<{ board: unkno
     board = await handleFacadeTool(rec.gateway, "board_status", {});
   }
   // Should board_status ever stop reading this list, read it here: one more request, never a wrong board.
-  const listed = rec.seen.has(AGENT_TASKS_PATH) ? rec.seen.get(AGENT_TASKS_PATH) : await gateway.get(AGENT_TASKS_PATH);
+  const listed = rec.seen.has(AGENT_TASKS_PATH) ? rec.seen.get(AGENT_TASKS_PATH) : await rec.gateway.get(AGENT_TASKS_PATH);
   const tasks = (listed as { actions?: TaskListRow[] } | null)?.actions;
   // The epic list only when board_status read it: an extra request for an intro line is not worth it.
   const epicList = (rec.seen.get(EPICS_PATH) as { actions?: EpicListRow[] } | null | undefined)?.actions;
-  return { board, tasks: Array.isArray(tasks) ? tasks : [], epics: Array.isArray(epicList) ? epicList : [] };
+  return { board, tasks: Array.isArray(tasks) ? tasks : [], epics: Array.isArray(epicList) ? epicList : [], todos: rec.todos() };
 }
 
 /** One epic as GET /api/canvas/actions?type=epic lists it, as far as the pane reads it. */
@@ -626,7 +666,8 @@ type TaskListRow = {
   state?: string;
   result?: string;
   createdAt?: string;
-  payload?: { title?: string; body?: string; epicId?: string; requiresApproval?: unknown };
+  claimedBy?: string;
+  payload?: { title?: string; body?: string; epicId?: string; requiresApproval?: unknown; assignee?: unknown };
 };
 
 /**
@@ -792,6 +833,18 @@ export function ticketsOf(tasks: TaskListRow[], epics: PaneEpicRow[], working: P
     }),
     loose,
   };
+}
+
+/**
+ * The owner's own tasks as board rows, by ticket number. Not in board_status's
+ * in-flight list, so one he started takes its holder from the task itself.
+ */
+export function todosOf(tasks: TaskListRow[]): PaneTicketRow[] {
+  const rows = tasks.filter((t): t is TaskListRow & { id: string } => typeof t.id === "string" && t.id !== "");
+  return [...rows].sort(byTicket).map((t) => {
+    const row = ticketRowOf(t, new Map());
+    return row.state === "executing" ? { ...row, holder: t.claimedBy || "human" } : row;
+  });
 }
 
 /** What GET /api/canvas/actions/{id} answers, as far as the full ticket view reads it. */
@@ -1043,6 +1096,8 @@ export type PaneBoard = {
   readAt: string;
   /** Read when asked (`LoadPaneStateOptions.fleet`). */
   fleet?: PaneFleet;
+  /** The owner's own tasks, from the same task list; absent until the board is read. */
+  todos?: PaneTicketRow[];
 };
 
 /** The local decision files, as the pane shows them. */
@@ -1097,6 +1152,8 @@ export async function loadPaneBoard(opts: LoadPaneStateOptions): Promise<PaneBoa
   // The proposed tickets' ids are what lets the pane approve one.
   out.tickets = ticketsOf(read.tasks, board.epics, board.working, read.epics);
   out.proposedTickets = proposedTicketsOf(read.tasks, board.epics);
+  // The owner's own: split from the same list, so no request of their own, and never in the counts above.
+  out.todos = todosOf(read.todos);
   if (opts.decisionCounts) await countDecisions(out.tickets, read, opts.env ?? process.env);
   if (opts.fleet) {
     // The one request the Fleet adds. A server without the roster (or a failed read) still gives the facts the lists hold.
@@ -1144,6 +1201,7 @@ export function mergePaneState(local: PaneLocal, board: PaneBoard): PaneState {
     problems: [...local.problems, ...board.problems],
     readAt: local.readAt > board.readAt ? local.readAt : board.readAt,
     ...(board.fleet ? { fleet: board.fleet } : {}),
+    ...(board.todos ? { todos: board.todos } : {}),
   };
 }
 

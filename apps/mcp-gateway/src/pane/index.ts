@@ -268,7 +268,8 @@ export function paneHelp(): string {
     `b lists the boards on this server (local mode only): j/k move, / filters by\n` +
     `name or code, enter switches the pane to one, esc goes back. A switch lasts\n` +
     `for this run and writes nothing: the next start is on this folder's board.\n` +
-    `Board lists every epic and its tickets; finished epics fold to one line.\n` +
+    `Board lists your own todos first (tasks for you, not the agents), then every\n` +
+    `epic and its tickets; finished epics fold to one line.\n` +
     `i on a ticket opens it in full (j/k scroll it, esc goes back to the list);\n` +
     `i on an epic folds or unfolds it. / filters the tickets by ref, title or\n` +
     `holder as you type (enter keeps it, esc clears it).\n` +

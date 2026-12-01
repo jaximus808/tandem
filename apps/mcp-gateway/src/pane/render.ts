@@ -1392,8 +1392,12 @@ export type BoardEpic = {
   decisionHits?: { deny: number; ask: number };
 };
 
-/** What the Board shows: the epics in board order with their tickets, then the tickets outside an epic. */
-export type BoardModel = { epics: BoardEpic[]; loose: PaneTicketRow[] };
+/**
+ * What the Board shows: the owner's own todos (every one, finished included),
+ * the epics in board order with their tickets, then the tickets outside an
+ * epic. Everything counted for the agents (`allTickets`) leaves the todos out.
+ */
+export type BoardModel = { epics: BoardEpic[]; loose: PaneTicketRow[]; todos?: PaneTicketRow[] };
 
 /** A Board with nothing on it: before the first read. */
 export const EMPTY_BOARD: BoardModel = Object.freeze({ epics: [], loose: [] }) as BoardModel;
@@ -1416,6 +1420,7 @@ export function boardModel(state: PaneState): BoardModel {
       ...(e.decisionHits ? { decisionHits: e.decisionHits } : {}),
     })),
     loose: tickets.loose,
+    ...(state.todos?.length ? { todos: state.todos } : {}),
   };
 }
 
@@ -1438,7 +1443,7 @@ export type BoardRenderView = BoardView & {
 /** One row `j` and `k` move over: an epic heading, or a ticket. */
 export type BoardRow =
   | { kind: "epic"; id: string; epic: BoardEpic; folded: boolean; /** Its tickets the filter leaves. */ tickets: PaneTicketRow[] }
-  | { kind: "ticket"; id: string; ticket: PaneTicketRow; /** Absent for a ticket outside an epic. */ epicId?: string };
+  | { kind: "ticket"; id: string; ticket: PaneTicketRow; /** Absent for a ticket outside an epic. */ epicId?: string; /** One of the owner's own todos, listed in their group at the top. */ todo?: true };
 
 /** A row's identity across reloads: "epic:<id>" or "ticket:<id>". */
 export const boardRowKey = (r: { kind: "epic" | "ticket"; id: string }): string => `${r.kind}:${r.id}`;
@@ -1463,6 +1468,8 @@ export function ticketMatches(t: PaneTicketRow, filter: string | undefined): boo
 export function boardRows(model: BoardModel, view: BoardView = {}): BoardRow[] {
   const f = clean(view.filter);
   const out: BoardRow[] = [];
+  // The owner's own todos first: the unfinished ones (the finished are only counted).
+  for (const t of openTodos(model)) if (ticketMatches(t, f)) out.push({ kind: "ticket", id: t.id, ticket: t, todo: true });
   for (const e of model.epics) {
     const tickets = f ? e.tickets.filter((t) => ticketMatches(t, f)) : e.tickets;
     if (f && !tickets.length) continue;
@@ -1484,12 +1491,27 @@ export function defaultBoardKey(model: BoardModel, view: BoardView = {}): string
   return row ? boardRowKey(row) : undefined;
 }
 
-/** Every ticket on the Board. */
+/** Every agent ticket on the Board: what its counts count. The owner's todos are not in it. */
 const allTickets = (model: BoardModel): PaneTicketRow[] => [...model.epics.flatMap((e) => e.tickets), ...model.loose];
+
+/** The owner's todos the Board lists: every one not finished. */
+const openTodos = (model: BoardModel): PaneTicketRow[] => (model.todos ?? []).filter((t) => !FINISHED.has(t.state));
+
+/** Every ticket on the Board, the owner's todos included: what an action on a row looks in. */
+export const everyBoardTicket = (model: BoardModel): PaneTicketRow[] => [...allTickets(model), ...(model.todos ?? [])];
 
 /** The ticket with this id, wherever it is on the Board. */
 export function findBoardTicket(model: BoardModel, id: string): PaneTicketRow | undefined {
-  return allTickets(model).find((t) => t.id === id);
+  return everyBoardTicket(model).find((t) => t.id === id);
+}
+
+/** The todos group's heading: `Your todos`, how many are open and how many done. */
+function todosHeading(model: BoardModel, paint: Paint, width: number): string {
+  const all = model.todos ?? [];
+  const open = openTodos(model).length;
+  const finished = all.length - open;
+  const counts = [open ? `${open} open` : "none open", ...(finished ? [`${finished} finished`] : [])].join(" · ");
+  return fit(`${" ".repeat(BOARD_LEAD)}${paint("bold", "Your todos")}  ${paint("dim", `${counts} · yours, not the agents'`)}`, width);
 }
 
 /** Tickets per state: the known states in TICKET_STATES order, then any other word, alphabetically. */
@@ -1648,12 +1670,12 @@ type TicketCols = { ref: number; state: number };
  * line of its result, dim. When the title would have too little room beside
  * the ref and state, it goes on the lines under them.
  */
-function ticketLines(t: PaneTicketRow, selected: boolean, cols: TicketCols, width: number, paint: Paint, flash?: BoardFlash, fresh = false): string[] {
+function ticketLines(t: PaneTicketRow, selected: boolean, cols: TicketCols, width: number, paint: Paint, flash?: BoardFlash, fresh = false, todo = false): string[] {
   const st = clean(t.state) || "?";
   // Marked: the ref and title in the new state's colour, the marker word against the right edge.
   const tone = flash ? flashTone(flash) : undefined;
-  // The state as a chip, `● executing`: the dot and the word in the state's colour.
-  const head = `${rowMark(selected, paint)}  ${paint(tone ?? "bold", pad(ticketRefOf(t), cols.ref))}  ${stateChip(st, paint, pad(st, cols.state))}  `;
+  // The state as a chip, `● executing`: the dot and the word in the state's colour. An owner's todo has a box before its ref.
+  const head = `${rowMark(selected, paint)}${todo ? `${paint("bold", "□")} ` : "  "}${paint(tone ?? "bold", pad(ticketRefOf(t), cols.ref))}  ${stateChip(st, paint, pad(st, cols.state))}  `;
   const lead = BOARD_LEAD + cols.ref + 2 + CHIP_DOT + cols.state + 2;
   const title = clean(t.title) || "(no title)";
   const finished = FINISHED.has(st);
@@ -1747,8 +1769,9 @@ export const BOARD_SUMMARY_EPICS = 6;
 function boardSummary(state: PaneState, opts: RenderOptions, paint: Paint): string[] {
   const { width } = opts;
   const model = boardModel(state);
-  if (!model.epics.length && !model.loose.length) return [];
+  if (!model.epics.length && !model.loose.length && !model.todos?.length) return [];
   const lines = [boardHeading(model, false, paint, width)];
+  if (model.todos?.length) lines.push(todosHeading(model, paint, width));
   const open = model.epics.filter((e) => !e.drained);
   const shown = open.slice(0, BOARD_SUMMARY_EPICS);
   const sep = paint("dim", " · ");
@@ -1866,7 +1889,7 @@ function boardSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
   const filter = clean(view.filter);
   if (view.open) return openTicketSection(state, model, opts, paint, maxLines);
   const lines = [boardHeading(model, focused, paint, width, filter)];
-  if (!model.epics.length && !model.loose.length) {
+  if (!model.epics.length && !model.loose.length && !model.todos?.length) {
     const why = state.reading
       ? "Reading the board…"
       : state.offline
@@ -1893,7 +1916,16 @@ function boardSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
   const blocks: { lines: string[]; row: number }[] = [];
   let lastOpen = false;
   let looseHeading = false;
+  // The owner's todos first, under their own heading, even when every one is finished (then the heading alone counts them).
+  if (model.todos?.length && (!filter || rows.some((r) => r.kind === "ticket" && r.todo))) {
+    blocks.push({ lines: [todosHeading(model, paint, width)], row: -1 });
+    lastOpen = true;
+  }
   rows.forEach((r, i) => {
+    if (r.kind === "ticket" && r.todo) {
+      blocks.push({ lines: ticketLines(r.ticket, focused && i === at, cols, width, paint, undefined, false, true), row: i });
+      return;
+    }
     if (r.kind === "epic") {
       // A blank line around an open epic; folded ones stack.
       if (blocks.length && (lastOpen || !r.folded)) blocks.push({ lines: [""], row: -1 });
@@ -3028,7 +3060,7 @@ function isEmpty(state: PaneState): boolean {
   const rules = state.rules;
   const hasRules = !!rules && (rules.active.length > 0 || rules.retired.length > 0 || !!rules.error);
   const model = boardModel(state);
-  const hasBoard = model.epics.length > 0 || model.loose.length > 0;
+  const hasBoard = model.epics.length > 0 || model.loose.length > 0 || !!model.todos?.length;
   return !state.offline && !state.reading && !waitingCount(state) && !state.working.length && !state.fires.length && !state.problems.length && !hasRules && !hasBoard;
 }
 

@@ -577,6 +577,38 @@ for (const width of [100, 50]) {
   });
 }
 
+test("the owner's own todos: their own group at the top of the Board, out of the agent counts, M on them; absent when there are none", () => {
+  const todo = (n: number, state: string, title: string, extra: Partial<PaneTicketRow> = {}): PaneTicketRow => ({ id: `t-${n}`, ticketId: `TDM-${n}`, title, state, hasCheck: false, ...extra });
+  const todos = [todo(60, "approved", "Call the bank about the card fees"), todo(61, "executing", "Renew the domain", { holder: "human" }), todo(62, "done", "Pay the invoice")];
+  const state = paneRenderBoard({ todos });
+  for (const width of [80, 140]) {
+    for (const color of [false, true]) {
+      for (const l of renderPane(state, { width, section: "board", color, now: NOW, frames: true })) assert.ok(visible(l) <= width, `too wide: ${JSON.stringify(l)}`);
+    }
+  }
+  const text = renderPane(state, { width: 80, section: "board", color: false, now: NOW }).join("\n");
+  assert.match(text, /▸ Board {2}3 epics · 4\/11 tickets done · 1 stalled/, "the agent counts leave the todos out");
+  assert.match(text, /Your todos {2}2 open · 1 finished · yours, not the agents'\n +□ TDM-60 +● approved +Call the bank/);
+  assert.match(text, /□ TDM-61 +● executing +Renew the domain/);
+  assert.ok(!/TDM-62/.test(text), "a finished todo is counted, not listed");
+  assert.ok(text.indexOf("Your todos") < text.indexOf("Decision gate"), "at the top");
+  // Without the focus, the summary says so in one line.
+  assert.match(renderPane(state, { width: 80, color: false, now: NOW }).join("\n"), /Board {2}3 epics · 4\/11 tickets done[^]*\n {4}Your todos {2}2 open · 1 finished/);
+  // M on a todo lists the server's moves for its state: start, then mark done.
+  let ui = withState(initialUi(), state);
+  ui = reduceKey(ui, { name: "tab" }).ui;
+  for (let i = 0; i < 30 && ui.boardKey !== "ticket:t-60"; i++) ui = reduceKey(ui, { name: "k" }).ui;
+  const moving = reduceKey(ui, { name: "m", sequence: "M", shift: true }).ui;
+  assert.deepEqual([moving.moving?.target.ref, moving.moving?.moves.map((m) => m.label)], ["TDM-60", ["start", "send back to proposed"]]);
+  ui = reduceKey(ui, { name: "j" }).ui;
+  const done = reduceKey(ui, { name: "m", sequence: "M", shift: true }).ui;
+  assert.deepEqual([done.moving?.target.holder, done.moving?.moves.map((m) => m.label)], ["human", ["mark done", "mark failed", "release"]]);
+  // None: no group, and the Board is as it was.
+  const none = renderPane(paneRenderBoard(), { width: 80, section: "board", color: false, now: NOW }).join("\n");
+  assert.ok(!none.includes("Your todos"));
+  assert.ok(!renderPane(paneRenderBoard({ todos: [] }), { width: 80, color: false, now: NOW }).join("\n").includes("Your todos"));
+});
+
 test("i on a ticket opens it in full in place of the list, wrapped, with its check and newest progress; Esc returns to the same row", () => {
   const state = paneRenderBoard();
   let ui = withState(initialUi(), state);

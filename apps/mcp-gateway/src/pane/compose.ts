@@ -95,7 +95,7 @@ export function composeQuestion(draft: TaskDraft): string[] {
   return [
     `Add "${draftText(draft.title)}"${draft.epic ? ` under the epic "${draft.epic.title}"` : ""}?`,
     ...(body ? [`Body: "${body}"`] : ["No body."]),
-    "It is born approved. y: for agents, in the ready queue now, so an agent waiting on the queue takes it at once. h: your own todo, which no agent takes.",
+    "It is born approved. y: for agents, in the ready queue now, so an agent waiting on the queue takes it at once. h: your own todo, at the top of the Board, which no agent takes.",
   ];
 }
 
@@ -107,6 +107,6 @@ export function describeCreated(o: ComposeOutcome): string {
   const where = o.draft.epic ? ` under "${o.draft.epic.title}"` : "";
   const state = o.state && o.state !== "approved" ? ` The server made it ${o.state}, not approved.` : "";
   return o.assignee === "human"
-    ? `Added your todo ${what}${where}. No agent takes it.${state}`
+    ? `Added your todo ${what}${where}, at the top of the Board. No agent takes it.${state}`
     : `Added ${what}${where} for agents: it is in the ready queue now.${state}`;
 }

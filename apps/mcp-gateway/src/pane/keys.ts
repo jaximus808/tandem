@@ -123,6 +123,7 @@ import {
   boardRows,
   defaultBoardKey,
   EMPTY_BOARD,
+  everyBoardTicket,
   PANE_SECTIONS,
   questionCards,
   recentRows,
@@ -381,7 +382,7 @@ export function boardTarget(ui: PaneUi): BoardTarget | undefined {
   if (ui.section !== "board") return undefined;
   if (planOpen(ui)) return planTarget(ui);
   if (ui.boardOpen) {
-    const t = [...ui.board.epics.flatMap((e) => e.tickets), ...ui.board.loose].find((x) => x.id === ui.boardOpen);
+    const t = everyBoardTicket(ui.board).find((x) => x.id === ui.boardOpen);
     return t ? { kind: "ticket", id: t.id, state: t.state, ...(t.ticketId ? { ref: t.ticketId } : {}), title: t.title } : undefined;
   }
   const row = selectedBoardRow(ui);
@@ -847,7 +848,7 @@ const cancelBatch: Binding = (ui) => ({ ui: endBatch(ui) });
 
 /** The ticket `id` as the Board has it, wherever it is filed. */
 const boardTicket = (ui: PaneUi, id: string | undefined): PaneTicketRow | undefined =>
-  id ? [...ui.board.epics.flatMap((e) => e.tickets), ...ui.board.loose].find((t) => t.id === id) : undefined;
+  id ? everyBoardTicket(ui.board).find((t) => t.id === id) : undefined;
 
 /**
  * What `M` would move: in an open plan, its ticket open in full, else its
@@ -934,7 +935,7 @@ const cancelMove: Binding = (ui) => ({ ui: endMove(ui) });
 export function composeEpic(ui: PaneUi): TaskDraft["epic"] {
   if (ui.section !== "board" || planOpen(ui)) return undefined;
   const row = ui.boardOpen ? undefined : selectedBoardRow(ui);
-  const open = ui.boardOpen ? [...ui.board.epics.flatMap((e) => e.tickets), ...ui.board.loose].find((t) => t.id === ui.boardOpen) : undefined;
+  const open = ui.boardOpen ? everyBoardTicket(ui.board).find((t) => t.id === ui.boardOpen) : undefined;
   const id = open ? open.epicId : row?.kind === "epic" ? row.id : row?.epicId;
   const epic = id ? ui.board.epics.find((e) => e.id === id) : undefined;
   return epic && epic.state === "approved" ? { id: epic.id, title: epic.title } : undefined;
