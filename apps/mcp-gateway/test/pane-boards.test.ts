@@ -501,7 +501,10 @@ test("N asks for a name, Enter shows what will be made, y sends it and any other
     assert.match(lines.join("\n"), /y creates it/);
     assert.match(lines.join("\n"), /Garden planner/, "the list stays drawn behind the question");
   }
-  assert.deepEqual(reduceKey(asking, k("y")).intent, { type: "createBoard", name: "Kitchen" });
+  // y: approve by exception, the default; e: epic.
+  assert.match(renderFrame(state, asking, { width: 80, height: 24, color: false, frames: true }).join(" "), /y approve by exception \(default\)/);
+  assert.deepEqual(reduceKey(asking, k("y")).intent, { type: "createBoard", name: "Kitchen", policy: "auto" });
+  assert.deepEqual(reduceKey(asking, k("e")).intent, { type: "createBoard", name: "Kitchen", policy: "epic" });
   const no = reduceKey(asking, k("n"));
   assert.equal(no.intent, undefined);
   assert.equal(no.ui.mode, "browse");

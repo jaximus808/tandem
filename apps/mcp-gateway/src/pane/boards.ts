@@ -34,6 +34,7 @@
 import { forgetBoardUse, recordBoardUse } from "../folders.js";
 import { ownerDelete, ownerPatch, ownerPost, plain, request, serverReason, type ApproveOptions } from "./approve.js";
 import { plural } from "./render.js";
+import { EXCEPTION_NAME, EXCEPTION_SENTENCE, setPolicyFromPane, type ApprovalPolicy } from "./settings.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -45,12 +46,27 @@ export type BoardCallOptions = Pick<ApproveOptions, "check" | "apiUrl" | "timeou
 
 const CREATE_ON_THE_WEB = "make it on the web page";
 
-/** The question before the `y`: what will be made, and what happens next. */
+/** The question before the `y` or `e`: what will be made, and what happens next. */
 export function createBoardQuestion(name: string): string {
-  return `Create a board named "${plain(name)}"? It starts empty, on the epic approval policy, and is yours. The pane switches to it and records it as a board used from this folder.`;
+  return `Create a board named "${plain(name)}"? It starts empty and is yours. The pane switches to it and records it as a board used from this folder.`;
 }
 
-export type CreateBoardOutcome = { name: string; created: boolean; code?: string; refused?: string };
+/** The two policies a board made from the pane can start on, the default first, each with the key that picks it and what it means. */
+export const CREATE_POLICIES: readonly { key: string; policy: ApprovalPolicy; words: string }[] = [
+  { key: "y", policy: "auto", words: `${EXCEPTION_NAME} (default): ${EXCEPTION_SENTENCE}` },
+  { key: "e", policy: "epic", words: "epic: you approve each plan before its tickets start." },
+];
+
+export type CreateBoardOutcome = {
+  name: string;
+  created: boolean;
+  code?: string;
+  refused?: string;
+  /** The policy asked for. */
+  policy?: ApprovalPolicy;
+  /** The board was made but its policy could not be set: why. It is still on `epic`, the server's default. */
+  policyRefused?: string;
+};
 
 /**
  * Make a board as the owner: `POST /api/canvases` with `{"name": name}`, the
@@ -81,9 +97,33 @@ export async function createBoardFromPane(name: string, opts: BoardCallOptions):
   return { name: typeof body.name === "string" && body.name ? plain(body.name) : clean, created: true, code };
 }
 
-/** The footer after `y`: refused, or what was made (the switch says the rest). */
+/**
+ * Make a board, then put it on `policy` through the same owner path as `P` in
+ * the settings (settings.ts `setPolicyFromPane`: a fresh read of the policy,
+ * the board page for the cookie, the PATCH). A board starts on `epic`, the
+ * server's default, so `epic` needs no second call. When the second call
+ * fails the board is kept, and the outcome says why it is still on `epic`.
+ * Never throws.
+ */
+export async function createBoardWithPolicy(name: string, policy: ApprovalPolicy, opts: BoardCallOptions): Promise<CreateBoardOutcome> {
+  const made = await createBoardFromPane(name, opts);
+  if (!made.created || !made.code || policy === "epic") return { ...made, policy };
+  const set = await setPolicyFromPane("epic", policy, {
+    ...opts,
+    code: made.code,
+    canvasToken: () => Promise.reject(new Error("no canvas token is sent")),
+  }).catch((): { changed: false; refused: string } => ({ changed: false, refused: "the server did not answer" }));
+  return set.changed ? { ...made, policy } : { ...made, policy, policyRefused: set.refused ?? "unknown" };
+}
+
+/** The policy as the footer names it. */
+const policyWords = (p: ApprovalPolicy) => (p === "auto" ? EXCEPTION_NAME : p);
+
+/** The footer after `y` or `e`: refused, or what was made and on which policy (the switch says the rest). */
 export function describeCreatedBoard(o: CreateBoardOutcome): string {
-  return o.created ? `Created ${o.name} (${o.code}).` : `Not created: ${o.refused ?? "unknown"}.`;
+  if (!o.created) return `Not created: ${o.refused ?? "unknown"}.`;
+  if (o.policyRefused) return `Created ${o.name} (${o.code}). It is still on epic: its policy was not changed to ${policyWords(o.policy ?? "auto")} (${o.policyRefused}). s then P changes it.`;
+  return o.policy ? `Created ${o.name} (${o.code}) on ${policyWords(o.policy)}.` : `Created ${o.name} (${o.code}).`;
 }
 
 /** What the screen does once a board is made: switch to it, as Enter on its row would. */

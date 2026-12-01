@@ -109,6 +109,7 @@ import {
   withDocList,
   withDocTab,
   withSettings,
+  withOffer,
   askDeleteBoard,
   deletedBoardUi,
   withState,
@@ -142,8 +143,9 @@ import { spawn } from "node:child_process";
 import { describeNoteEdit, describeSavedNote, docsHint, editNote, keptSentence, loadDocList, loadDocTab, renderDocs, saveNoteFromPane, saveNoteQuestion, shellEditor, type NoteToEdit } from "./docs.js";
 import { composePromptLine, composeQuestion, createTaskFromPane, describeCreated } from "./compose.js";
 import {
-  createBoardFromPane,
+  CREATE_POLICIES,
   createBoardQuestion,
+  createBoardWithPolicy,
   deleteBoardFromPane,
   deleteBoardQuestion,
   describeCreatedBoard,
@@ -157,7 +159,22 @@ import {
   renameBoardQuestion,
   switchToCreated,
 } from "./boards.js";
-import { describePolicyChange, loadSettings, policyConsequence, policyQuestion, policySentence, POLICIES, renderSettings, setPolicyFromPane, settingsHint } from "./settings.js";
+import {
+  describePolicyChange,
+  dismissOffer,
+  loadSettings,
+  offerFor,
+  policyConsequence,
+  policyLabel,
+  policyQuestion,
+  policySentence,
+  POLICIES,
+  readPolicy,
+  renderSettings,
+  setPolicyFromPane,
+  settingsHint,
+  type ApprovalPolicy,
+} from "./settings.js";
 import {
   boardChanges,
   createBoardFlashes,
@@ -312,11 +329,13 @@ export function paneHelp(): string {
     `b lists the boards on this server (local mode only): j/k move, / filters by\n` +
     `name or code, enter switches the pane to one, esc goes back. A switch lasts\n` +
     `for this run and writes nothing: the next start is on this folder's board.\n` +
-    `N there makes a board: its name, Enter, then y. The pane switches to it and\n` +
-    `records it as a board used from this folder. R renames the selected board\n` +
-    `(the new name, Enter, then y). D deletes it, with everything on it: the pane\n` +
-    `reads what it holds, refuses while a ticket on it is executing, and asks\n` +
-    `for its code typed out. The same checks as A.\n` +
+    `N there (or n on home) makes a board: its name, Enter, then y for approve\n` +
+    `by exception (agents start at once; a ticket waits for you only when it\n` +
+    `trips one of your rules or names something new) or e for epic. The pane\n` +
+    `switches to it and records it as a board used from this folder. R renames\n` +
+    `the selected board (the new name, Enter, then y). D deletes it, with\n` +
+    `everything on it: the pane reads what it holds, refuses while a ticket on\n` +
+    `it is executing, and asks for its code typed out. The same checks as A.\n` +
     `d lists the board's documents: j/k move, / filters by name, enter reads\n` +
     `one (j/k scroll, g top, G end), esc goes back. They are read only while open.\n` +
     `e in a tab opens the selected note (its line marked ›) in $VISUAL, $EDITOR\n` +
@@ -326,6 +345,9 @@ export function paneHelp(): string {
     `j/k scroll, esc goes back. P there changes the approval policy: 1-4 picks\n` +
     `one, then y for strict or epic, or the policy's name typed out and Enter\n` +
     `for auto or peer. The same checks as A.\n` +
+    `A board on strict or epic shows one row under Waiting on you offering\n` +
+    `approve by exception (auto): P switches to it after you type auto, x hides\n` +
+    `the offer for that board for good.\n` +
     `Board lists your own todos first (tasks for you, not the agents), then every\n` +
     `epic and its tickets; finished epics fold to one line saying when each\n` +
     `drained and what it delivered. The heading names the oldest open ticket.\n` +
@@ -655,7 +677,8 @@ function policyLines(ui: PaneUi, width: number, bold: (s: string) => string): st
   const c = ui.policyChange;
   if (!c) return [fit("any key closes", width)];
   if (!c.to) {
-    const list = POLICIES.flatMap((p, i) => wrap(`${bold(String(i + 1))} ${p}${p === c.from ? " (now)" : ""}: ${policySentence(p)}`, width).slice(0, 2));
+    const gateOn = ui.settings?.read?.gateOn === true;
+    const list = POLICIES.flatMap((p, i) => wrap(`${bold(String(i + 1))} ${policyLabel(p, gateOn)}${p === c.from ? " (now)" : ""}: ${policySentence(p)}`, width).slice(0, p === "auto" ? 3 : 2));
     return [fit(`Approval policy now: ${c.from}. Change it to:`, width), ...list, fit(`${bold("1-4 pick one")}  · any other key cancels`, width)];
   }
   return [...wrap(oneLine(policyQuestion(c.from, c.to)), width).slice(0, 2), ...wrap(oneLine(policyConsequence(c.to)), width).slice(0, 4), fit(`${bold("y changes it")}  · any other key cancels`, width)];
@@ -666,7 +689,9 @@ function boardChangeLines(ui: PaneUi, width: number, bold: (s: string) => string
   const c = ui.boardChange;
   if (!c) return [fit("any key closes", width)];
   if (c.kind === "rename") return [...wrap(oneLine(renameBoardQuestion(c.code, c.from, c.to)), width).slice(0, 3), fit(`${bold("y renames it")}  · any other key cancels`, width)];
-  return [...wrap(oneLine(createBoardQuestion(c.name)), width).slice(0, 4), fit(`${bold("y creates it")}  · any other key cancels`, width)];
+  // A new board: which policy it starts on, approve by exception first (the default).
+  const choices = CREATE_POLICIES.flatMap((p) => wrap(`${bold(p.key)} ${p.words}`, width).slice(0, 2));
+  return [...wrap(oneLine(createBoardQuestion(c.name)), width).slice(0, 3), ...choices, fit(`${bold("y creates it")} · ${bold("e")} on epic  · any other key cancels`, width)];
 }
 
 /** The approve footer: what `y` would approve, then the question. */
@@ -856,7 +881,7 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
               : purpose?.kind === "boardRename"
                 ? wrap(oneLine(`Renaming "${purpose.from || purpose.code}" (${purpose.code}). Type its new name; Enter asks before anything is sent.`), width).slice(0, 2)
               : purpose?.kind === "policyName"
-                ? [...wrap(oneLine(policyQuestion(purpose.from, purpose.to)), width).slice(0, 2), ...wrap(oneLine(policyConsequence(purpose.to)), width).slice(0, 5)]
+                ? [...wrap(oneLine(policyQuestion(purpose.from, purpose.to)), width).slice(0, 2), ...wrap(oneLine(policyConsequence(purpose.to)), width).slice(0, 7)]
               : purpose?.kind === "title" || purpose?.kind === "body"
                 ? [
                     ...(purpose.kind === "body" ? wrap(`Title: "${oneLine(purpose.title)}"`, width).slice(0, 2) : []),
@@ -915,6 +940,7 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
           picked: ui.picked,
           answerBlocked: ui.answerBlocked,
           marked: ui.marked,
+          ...(ui.offer ? { offer: ui.offer } : {}),
           color,
           fresh: opts.fresh,
           // The card previews against the rules this same read loaded.
@@ -1559,6 +1585,33 @@ function runLive(opts: LiveOptions): Promise<number> {
       });
     };
 
+    /**
+     * The board's approval policy, for the offer under Waiting on you: read once
+     * when a board is first on screen (`GET /api/canvases/<code>`, no
+     * credential), and known again from the settings and from a change made
+     * here. Never on a board read.
+     */
+    let policyOf: { code: string; policy?: ApprovalPolicy; reading?: boolean } | undefined;
+    const knowPolicy = (code: string, policy: ApprovalPolicy) => {
+      policyOf = { code: code.toUpperCase(), policy };
+      ui = withOffer(ui, offerFor(code, policy, opts.env));
+    };
+    const readPolicyOnce = (s: PaneState) => {
+      const code = (s.canvas?.code || "").toUpperCase();
+      if (!code || s.offline || s.reading || policyOf?.code === code) return;
+      policyOf = { code, reading: true };
+      void readPolicy(opts.apiUrl, code).then((read) => {
+        if (ended || policyOf?.code !== code || !policyOf.reading) return;
+        // A read that fails offers nothing, and is tried again on the next landing on this board.
+        if (!read.ok) {
+          policyOf = undefined;
+          return;
+        }
+        knowPolicy(code, read.policy);
+        draw();
+      });
+    };
+
     const busyNotice = (what: keyof typeof OWNER_CALL_WORD) => `${OWNER_CALL_WORD[what].replace(/^a/, "A")} is already on its way.`;
 
     /** What the screen does for an intent from the reducer. */
@@ -1647,7 +1700,7 @@ function runLive(opts: LiveOptions): Promise<number> {
           }
           ownerCall = "board";
           notice = "Creating…";
-          void createBoardFromPane(intent.name, { check: answerRefusals, apiUrl: opts.apiUrl })
+          void createBoardWithPolicy(intent.name, intent.policy, { check: answerRefusals, apiUrl: opts.apiUrl })
             .then((out) => {
               ownerCall = undefined;
               notice = describeCreatedBoard(out);
@@ -1768,6 +1821,15 @@ function runLive(opts: LiveOptions): Promise<number> {
             });
           return;
         }
+        case "dismissOffer": {
+          try {
+            dismissOffer(intent.code, opts.env);
+            notice = "Hidden for this board: the pane will not offer it again. s then P changes the policy at any time.";
+          } catch (err) {
+            notice = `Hidden for now, but not saved: ${oneLine(err instanceof Error ? err.message : String(err)).slice(0, 120)}. It shows again next start.`;
+          }
+          return;
+        }
         case "policyMismatch": {
           notice = `Not changed: you typed "${oneLine(intent.typed).slice(0, 40)}", not "${intent.to}". Nothing was sent.`;
           return;
@@ -1787,6 +1849,7 @@ function runLive(opts: LiveOptions): Promise<number> {
           void setPolicyFromPane(intent.from, intent.to, ownerOptions(code))
             .then((out) => {
               notice = describePolicyChange(out);
+              if (out.changed) knowPolicy(code, out.to);
             })
             .catch(() => {
               notice = "Not changed: change it on the web page.";
@@ -1807,8 +1870,10 @@ function runLive(opts: LiveOptions): Promise<number> {
             ui = withSettings(ui, { none: "No board is open here: settings belong to a board. b lists the boards." });
             return;
           }
-          void loadSettings({ apiUrl: opts.apiUrl, code, get: docGet }).then((read) => {
-            if (ended || n !== settingsReads || !ui.settings) return;
+          void loadSettings({ apiUrl: opts.apiUrl, code, get: docGet, env: opts.env }).then((read) => {
+            if (ended || n !== settingsReads) return;
+            if (read.policy.ok) knowPolicy(code, read.policy.policy);
+            if (!ui.settings) return;
             ui = withSettings(ui, read);
             draw();
           });
@@ -2040,6 +2105,8 @@ function runLive(opts: LiveOptions): Promise<number> {
       boardFlashes.read(boardChanges(prev, next), Date.now());
       state = next;
       ui = withState(ui, next);
+      // A board just on screen: its policy, once, for the offer.
+      readPolicyOnce(next);
       // The editor has the terminal: the state is kept for when it returns, and nothing else happens now.
       if (suspended) return;
       // The rules changed with a plan open: its decisions again, from the bodies held.

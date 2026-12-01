@@ -12,8 +12,9 @@ import os from "node:os";
 import path from "node:path";
 
 import { renderFrame } from "../src/pane/index.js";
-import { initialUi, reduceKey, withSettings, withState, type PaneKey, type PaneUi } from "../src/pane/keys.js";
-import { describePolicyChange, loadSettings, setPolicyFromPane, type SettingsRead } from "../src/pane/settings.js";
+import { createBoardWithPolicy, describeCreatedBoard } from "../src/pane/boards.js";
+import { initialUi, reduceKey, withOffer, withSettings, withState, type PaneKey, type PaneUi } from "../src/pane/keys.js";
+import { describePolicyChange, dismissOffer, loadSettings, offerFor, setPolicyFromPane, type SettingsRead } from "../src/pane/settings.js";
 import { visibleWidth } from "../src/pane/theme.js";
 import type { PaneState } from "../src/pane/state.js";
 
@@ -198,7 +199,7 @@ test("changing the policy: one PATCH with the cookie and no canvas token, after 
     assert.equal(patch.headers.authorization, undefined, "the route takes the cookie and nothing else");
     assert.equal(patch.headers["x-tandem-agent"], undefined);
     assert.equal(tokens, 0, "no canvas token is even fetched");
-    assert.match(describePolicyChange(out), /^Approval policy changed from strict to auto\. Agent tasks are ready immediately: no approval gate\.$/);
+    assert.match(describePolicyChange(out), /^Approval policy changed from strict to auto\. Agents start at once\. A ticket waits for you only when it trips one of your rules or names something new\.$/);
 
     // The policy moved on the server since the view was read: nothing is sent.
     srv.seen.length = 0;
@@ -261,4 +262,85 @@ test("P lists the four policies; strict and epic take a y, auto and peer their n
   assert.deepEqual(press(typed(peer, "peer"), "return").intent, { type: "policy", from: "epic", to: "peer" });
   // Before the policy is read there is nothing to change from.
   assert.equal(press(press(withState(initialUi(), state()), "s").ui, "p", "P").ui.mode, "browse");
+});
+
+test("approve by exception: offered on an epic board, not on an auto one; P asks for the name typed out; x hides it for good", () => {
+  const env = { TANDEM_DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), "pane-offer-")) };
+  assert.deepEqual(offerFor(CODE, "epic", env), { code: CODE, from: "epic" });
+  assert.deepEqual(offerFor(CODE, "strict", env), { code: CODE, from: "strict" });
+  assert.equal(offerFor(CODE, "auto", env), undefined);
+  assert.equal(offerFor(CODE, "peer", env), undefined);
+
+  const offered = withOffer(withState(initialUi(), state()), offerFor(CODE, "epic", env));
+  for (const w of [80, 140]) {
+    const lines = frame(offered, w, 24);
+    for (const l of lines) assert.ok(visibleWidth(l) <= w, `fits ${w}: ${l}`);
+    assert.match(lines.join(" "), /Approve by exception: agents start at once/);
+    assert.match(lines.join("\n"), /P switches to it, after you type auto · x hides this/);
+  }
+  assert.doesNotMatch(frame(withOffer(withState(initialUi(), state()), offerFor(CODE, "auto", env))).join("\n"), /Approve by exception/);
+
+  // P: nothing is sent until the policy's name is typed and Enter pressed; the confirmation says what is not covered.
+  const asked = press(offered, "p", "P");
+  assert.equal(asked.intent, undefined);
+  assert.equal(asked.ui.mode, "prompt");
+  const confirm = frame(asked.ui, 80, 24).join(" ");
+  assert.match(confirm, /from epic to auto\?/);
+  assert.match(confirm, /Not covered: a ticket proposed through a gateway without that check/);
+  const typed = (u: PaneUi, text: string) => [...text].reduce((acc, ch) => press(acc, ch).ui, u);
+  assert.equal(press(asked.ui, "y").intent, undefined, "y only types");
+  assert.deepEqual(press(typed(asked.ui, "auto"), "return").intent, { type: "policy", from: "epic", to: "auto" });
+  assert.deepEqual(press(typed(asked.ui, "yes"), "return").intent, { type: "policyMismatch", typed: "yes", to: "auto" });
+  // Elsewhere P does nothing.
+  assert.equal(press(press(offered, "tab").ui, "p", "P").ui.mode, "browse");
+
+  // x: hidden at once, and the screen writes it down under TANDEM_DATA_DIR; the next start does not offer it.
+  const hid = press(offered, "x");
+  assert.deepEqual(hid.intent, { type: "dismissOffer", code: CODE });
+  assert.doesNotMatch(frame(hid.ui).join("\n"), /Approve by exception/);
+  const file = dismissOffer(CODE, env);
+  assert.ok(file.startsWith(env.TANDEM_DATA_DIR), file);
+  assert.ok(JSON.parse(fs.readFileSync(file, "utf8")).dismissed[CODE]);
+  assert.equal(offerFor(CODE, "epic", env), undefined);
+  assert.deepEqual(offerFor("OTHER123", "epic", env), { code: "OTHER123", from: "epic" }, "per board");
+});
+
+test("a board made from the pane ends on approve by exception: the POST, then the policy PATCH; a failed PATCH says it is still on epic", async () => {
+  const NEW = "NEWB0001";
+  const routes = (patch: Reply): Record<string, Reply> => ({
+    "GET /api/config": ROUTES["GET /api/config"],
+    "GET /": { status: 200, body: "<!doctype html>", headers: { "content-type": "text/html", "set-cookie": `tandem_session=${COOKIE}; Path=/; HttpOnly` } },
+    [`GET /c/${NEW}`]: { status: 200, body: "<!doctype html>", headers: { "content-type": "text/html", "set-cookie": `tandem_session=${COOKIE}; Path=/; HttpOnly` } },
+    "POST /api/canvases": json({ id: "c-9", code: NEW, name: "Kitchen" }, 201),
+    [`GET /api/canvases/${NEW}`]: json({ code: NEW, name: "Kitchen", approvalPolicy: "epic" }),
+    [`PATCH /api/canvases/${NEW}/approval-policy`]: patch,
+  });
+  const srv = await fakeServer(routes(json({ approvalPolicy: "auto" })));
+  try {
+    const out = await createBoardWithPolicy("Kitchen", "auto", { check: () => [], apiUrl: srv.apiUrl });
+    assert.equal(out.created, true);
+    const writes = srv.seen.filter((x) => x.method !== "GET");
+    assert.deepEqual(writes.map((x) => `${x.method} ${x.path}`), ["POST /api/canvases", `PATCH /api/canvases/${NEW}/approval-policy`]);
+    assert.deepEqual(JSON.parse(writes[1].body), { approvalPolicy: "auto" });
+    for (const w of writes) assert.equal(w.headers.cookie, `tandem_session=${COOKIE}`);
+    assert.equal(describeCreatedBoard(out), `Created Kitchen (${NEW}) on approve by exception.`);
+  } finally {
+    await srv.close();
+  }
+  const failing = await fakeServer(routes(json({ error: "boom" }, 500)));
+  try {
+    const out = await createBoardWithPolicy("Kitchen", "auto", { check: () => [], apiUrl: failing.apiUrl });
+    assert.equal(out.created, true, "the board is kept");
+    assert.match(describeCreatedBoard(out), /^Created Kitchen \(NEWB0001\)\. It is still on epic: its policy was not changed to approve by exception \(the server said: boom\)\./);
+  } finally {
+    await failing.close();
+  }
+  // Epic is the server's default: one write only.
+  const plain = await fakeServer(routes(json({ approvalPolicy: "auto" })));
+  try {
+    await createBoardWithPolicy("Kitchen", "epic", { check: () => [], apiUrl: plain.apiUrl });
+    assert.deepEqual(plain.seen.filter((x) => x.method !== "GET").map((x) => x.method), ["POST"]);
+  } finally {
+    await plain.close();
+  }
 });

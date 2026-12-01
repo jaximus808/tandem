@@ -10,7 +10,8 @@ It is a viewer. It never starts the Tandem server: start that with
 questions (as rules), the undo of the last one, a rule you retire or bring back
 from Your rules, and, in local mode, an approval, a rejection or a move of a
 ticket, a task you add, a document's note you edit, the board's approval
-policy, or a board you make, rename or delete, once you confirm it.
+policy, or a board you make, rename or delete, once you confirm it. Hiding the
+offer of approve by exception for a board (below) writes one local note.
 Watching an agent's session (`w`, below) writes nothing either, nor does
 reading the board's documents (`d`, below) or its settings (`s`, below).
 Listing and filtering your rules writes nothing, and so does the Board: reading
@@ -27,7 +28,7 @@ From the top:
 | Header | `Tandem`, the canvas name and code, then where the board came from when it was not passed (`this folder` or `picked`, below), then one dim word for the board's feed: `live` or `polling` (below), or `reading…` just after a switch to another board, until its first read is in. Or `no canvas for this folder`, with a line under it: `b` lists the boards, or start with `--code CODE`. On the live screen it is one bar with counts (How it looks, below). |
 | `OFFLINE` banner | Only when a canvas code was found but the board could not be read. It says why, then `Showing local questions and rule fires only.` The pane keeps polling until the server is back. |
 | Problems | One `!` entry per local file that could not be read (a malformed questions or rules file, a `.mcp.json` that is not JSON), wrapped over up to 4 lines so the bad rule's id is never cut off. |
-| Waiting on you | Your open decision questions as cards (below), then the proposed epics and the proposed tickets outside a proposed epic, one row each (8 tickets at most, then `and N more`). `i` on an epic's row opens its plan (below). |
+| Waiting on you | Your open decision questions as cards (below), then the proposed epics and the proposed tickets outside a proposed epic, one row each (8 tickets at most, then `and N more`). `i` on an epic's row opens its plan (below). Last, on a board on `strict` or `epic`, the offer of approve by exception (Approve by exception, below), until you take it or hide it. Not in `--once`. |
 | Board | Your own todos, then every epic and its tickets (below). Without the focus: how many epics and tickets are done, a line counting your todos when you have any, one line per unfinished epic with a count per ticket state (on the live screen its bar and done out of total first, the bars in one column), and a count of the finished epics. In a `--once` snapshot a proposed epic's line also says how many decisions its plan has (`3 decisions`), counted from the ticket text the board read already holds. A board with no tickets (no canvas, offline, empty) leaves it out. |
 | Working | Every claimed ticket: ref, holder, minutes held, title and the newest progress line. A claim past its lease with no heartbeat is marked `stalled`. On the live screen this is the Fleet instead: one card per agent (Fleet, below). |
 | Recent | The landings and checks your rules fired on, from the newest 20 rule fires, newest first: one row per landing or check (below). |
@@ -167,6 +168,10 @@ The board's documents (`d`) are read only while they are open: the list of
 tabs once when it opens, a tab's notes once when it opens and once more after
 each board read while it stays open (300 ms after the board goes quiet), and
 nothing added to a board read (Documents, below).
+When the live screen first has a board on screen (at start, after a switch),
+it reads that board's approval policy once, `GET /api/canvases/<code>` with no
+credential, for the offer under Waiting on you. It is not read again on a board
+read; the settings (`s`) and a change made from the pane update it.
 The questions, rule fires and rules are local files (see
 [DECISIONS.md](DECISIONS.md)), so they show even with the server down and even
 with no canvas.
@@ -278,7 +283,8 @@ Browse:
 | `A` (capital) | Approve the selected epic or ticket under Waiting on you, or the epic of the open plan, after asking (approve mode). With tickets picked (space) under Waiting on you: all of them, after asking (batch mode). Lowercase `a` does nothing. |
 | space | Under Waiting on you: pick the selected proposed ticket row, or un-pick it, so `A` and `X` act on every picked one. An epic row cannot be picked. Elsewhere it does nothing. |
 | `X` (capital) | Reject a proposed epic or ticket, with your reason: the selected row under Waiting on you, the selected epic heading or ticket row on the Board (or the ticket open there in full), and in a plan its epic, or the plan's ticket open in full. It opens the prompt for the reason (prompt mode), then asks (reject mode). With tickets picked under Waiting on you: all of them, with one reason (batch mode). On anything not proposed it does nothing. In Your rules it does what `x` does. |
-| `x` | In Your rules: retire the selected rule, or bring back the selected retired one, after asking (rule mode). Elsewhere it does nothing. |
+| `x` | In Your rules: retire the selected rule, or bring back the selected retired one, after asking (rule mode). Under Waiting on you with the offer of approve by exception on screen: hide the offer for this board for good. Elsewhere it does nothing. |
+| `P` (capital) | Under Waiting on you with the offer of approve by exception on screen: change this board's policy to `auto`, after you type `auto` and Enter (prompt mode). In the settings: change the policy (below). Elsewhere it does nothing. |
 | `M` (capital) | Move a ticket or an epic: the selected ticket row or epic heading on the Board (or the ticket open there in full), an open plan's epic or its ticket open in full, the selected Working row, or the ticket the selected Fleet card holds. It lists the moves the server allows from its state (move mode, below). Under Waiting on you, in Recent and in Your rules it does nothing. Lowercase `m` does nothing. |
 | `/` | In Your rules or on the Board: filter the list (prompt mode). On the Board an open ticket closes first. Elsewhere it does nothing. |
 | `b` | List the boards on this server, over the whole screen, from any section (Switching boards, below). |
@@ -401,11 +407,12 @@ Policy (after `P` in the settings):
 | `y` | Once strict or epic is picked: changes it. On the list it cancels. |
 | Any other key | Cancels. Nothing is changed. |
 
-Board (in the board list, after `N` or `R` and a name):
+Board (in the board list or on home, after `N`, `n` or `R` and a name):
 
 | Key | What it does |
 |---|---|
-| `y` | Makes the board, then switches to it; or renames it. |
+| `y` | Makes the board on approve by exception (`auto`), then switches to it; or renames it. |
+| `e` | Makes the board on `epic`, then switches to it. On a rename it cancels. |
 | Any other key | Cancels. Nothing is sent, and the list stays open. |
 
 To move to auto or peer you type the policy's name in the prompt and press
@@ -465,7 +472,7 @@ and Esc (or `H`) goes back to everything as it was. On a terminal of 80 by 24:
   recently used first, 5 at most, numbered `1` to `5`, each with its code (the
   one on screen says `on screen`); then `b` all boards (the board list,
   Switching boards, below), `n` new board (the board list's `N`: its name,
-  Enter, then `y`), `r` your rules (the pane with Your rules focused, which
+  Enter, then `y` or `e`), `r` your rules (the pane with Your rules focused, which
   works with no board) and `q` quit. Documents and settings belong to a board,
   so they are not here.
 - When open decision questions wait, a line in the accent says how many, and
@@ -496,7 +503,7 @@ Home's keys are the only ones while it is open:
 | Enter | Do what the selected row does. |
 | `1` to `5` | Switch to that board; the board on screen just closes home. |
 | `b` | The board list, over home. Esc there comes back to home. |
-| `n` | A new board: its name (prompt mode), Enter, then `y` (board mode). |
+| `n` | A new board: its name (prompt mode), Enter, then `y` for approve by exception or `e` for epic (board mode). |
 | `r` | Close home onto Your rules. |
 | `w` | Close home onto Waiting on you. |
 | Esc, `H` | Close home. |
@@ -562,7 +569,7 @@ The list's keys are the only ones while it is open:
 | `/` | Filter by name or code as you type (prompt mode, as for the other filters: Enter keeps it, Esc clears it). |
 | `a` | This folder's boards only, or every board. Only when boards are recorded for this folder. |
 | Enter | Switch to the selected board; the list closes. On the board already on screen: just close the list. |
-| `N` (capital) | Make a board: its name (prompt mode, 100 characters), Enter, then `y` (board mode). Only when the list was read. |
+| `N` (capital) | Make a board: its name (prompt mode, 100 characters), Enter, then `y` for approve by exception or `e` for epic (board mode). Only when the list was read. |
 | `R` (capital) | Rename the selected board: the prompt holds its name, Enter, then `y` (board mode). |
 | `D` (capital) | Delete the selected board: the pane reads what it holds, then asks for its code typed out (Deleting a board, below). |
 | Esc, `b` | Close the list. Everything under it is as it was. |
@@ -592,23 +599,37 @@ one `--code` names) again. `--once` and `--line` always read that board.
 
 ### Making a board
 
-`N` in the list asks for the new board's name. Enter says what will be made,
-over the list:
+`N` in the list (or `n` on home) asks for the new board's name. Enter says
+what will be made and asks which approval policy it starts on, approve by
+exception first:
 
 ```text
-Create a board named "Tax return 2027"? It starts empty, on the epic approval
-policy, and is yours. The pane switches to it and records it as a board used
-from this folder.
-y creates it  · any other key cancels
+Create a board named "Tax return 2027"? It starts empty and is yours. The pane
+switches to it and records it as a board used from this folder.
+y approve by exception (default): Agents start at once. A ticket waits for you
+only when it trips one of your rules or names something new.
+e epic: you approve each plan before its tickets start.
+y creates it · e on epic  · any other key cancels
 ```
 
-`y` sends it; any other key sends nothing and the list stays as it was. It is
+`y` makes it on approve by exception, `e` on epic; any other key sends nothing
+and the list stays as it was. It is
 sent as the owner, in this order: the terminal check (inside a Claude Code
 session it refuses and sends nothing); a fresh `/api/config` that must say
 `local: true`; `GET /`, the dashboard page, for the owner cookie; then `POST
 /api/canvases` with `{"name": "..."}` and that cookie alone (no canvas token,
 no agent marker), as the web's board launcher sends it. The cookie is what
 makes the board yours. A refusal is the footer line and the list stays open.
+
+On `y` the pane then sets the new board's policy to `auto` through the same
+steps as `P` in the settings (Changing the approval policy, below): a fresh
+`/api/config`, the policy read again (a new board is on `epic`), the board page
+for the cookie, then `PATCH /api/canvases/<code>/approval-policy`. So the two
+writes are the `POST` and then the `PATCH`; `e` makes only the `POST`, since a
+board starts on `epic`. When the `PATCH` fails the board is kept and the footer
+says so: `Created Tax return 2027 (TAXE2027). It is still on epic: its policy
+was not changed to approve by exception (the server said: ...). s then P
+changes it.`
 
 Once the server answers with the new board's code, the pane switches to it the
 way Enter on its row does, and then records it in `folders.json` against this
@@ -849,13 +870,17 @@ view says so. A private board answers the policy read with `canvas not found`.
 ### Changing the approval policy
 
 `P` in the settings lists the four policies, numbered, one sentence each, the
-one in force marked `now`. The policy in force stays on screen above.
+one in force marked `now`. The policy in force stays on screen above. `auto` is
+named by what it does, approve by exception, and marked `recommended` when the
+decision gate is on for this machine: a rules file exists, or `TANDEM_VCS` is
+set in the pane's environment.
 
 ```text
 Approval policy now: epic. Change it to:
 1 strict: Every agent-proposed task waits for your approval.
 2 epic (now): Approve an epic once; its tasks flow without per-task approval.
-3 auto: Agent tasks are ready immediately: no approval gate.
+3 auto, approve by exception, recommended: Agents start at once. A ticket waits
+for you only when it trips one of your rules or names something new.
 4 peer: Agent tasks wait for approval, but another agent can give it, not just
 you.
 1-4 pick one  · any other key cancels
@@ -869,7 +894,7 @@ policy and moves no ticket):
 |---|---|
 | strict | Every ticket an agent proposes waits for your approval, and approving an epic no longer releases its tickets. |
 | epic | A ticket an agent proposes under an epic you approved is born approved, and approving an epic releases its proposed tickets; anything else waits for you. |
-| auto | Every ticket an agent proposes is born approved and goes straight to the ready queue, unless it asks for approval itself: work can reach an agent without you seeing it first. |
+| auto | Agents start at once: each ticket an agent proposes is born approved, unless the proposal check holds it back for tripping one of your rules or naming a new dependency, datastore or secret. Then what that does not cover (Approve by exception, below). |
 | peer | Tickets agents propose wait for approval, and a reviewer agent other than the proposer can give it: work can reach an agent without you seeing it first. Epics and rejecting stay yours, and approving an epic no longer releases its tickets. |
 
 Strict and epic then take a `y`. Auto and peer take the policy's name typed out
@@ -877,10 +902,12 @@ and Enter, because both let work reach an agent without you seeing it first:
 
 ```text
 Change this board's approval policy from epic to auto?
-From now on every ticket an agent proposes is born approved and goes straight to
-the ready queue, unless it asks for approval itself: work can reach an agent
-without you seeing it first. Tickets already on the board keep the state they
-are in now.
+From now on agents start at once: each ticket an agent proposes is born
+approved, unless the proposal check holds it back for tripping one of your rules
+or naming a new dependency, datastore or secret. Not covered: a ticket proposed
+through a gateway without that check (TANDEM_VCS off there) is not held back, so
+work can reach an agent without you seeing it first; the landing gate still
+checks its diff. Tickets already on the board keep the state they are in now.
 Type auto to confirm: au█  enter answers · esc cancels
 ```
 
@@ -893,9 +920,39 @@ page for the owner cookie; then `PATCH /api/canvases/<code>/approval-policy`
 with `{"approvalPolicy": "auto"}` and the cookie alone: no canvas token (the
 route takes the session cookie and nothing else) and no agent marker. A step
 that refuses makes no later request. The footer gives the server's answer
-(`Approval policy changed from epic to auto. Agent tasks are ready immediately:
-no approval gate.`) and the view reads its settings again. The peer policy's
+(`Approval policy changed from epic to auto. Agents start at once. A ticket
+waits for you only when it trips one of your rules or names something new.`) and the view reads its settings again. The peer policy's
 cross-model setting is not sent, so the server leaves it as it was.
+
+### Approve by exception
+
+The server's `auto` policy births every agent ticket approved, and a ticket
+proposed with `requiresApproval` still waits. The gateway's proposal check
+(DECISIONS.md, Proposal-time matching, with `TANDEM_VCS=1`) sets that on a
+ticket that trips one of your rules or names a new dependency, datastore or
+service, or secret. Together: agents start at once, and a ticket waits for you
+only when it trips something. The pane calls `auto` that.
+
+What it does not cover: a ticket proposed through a gateway without the
+proposal check (`TANDEM_VCS` off where the agent runs) is not held back, so
+work can reach an agent without you seeing it first. The landing gate still
+checks its diff when it lands.
+
+A board on `strict` or `epic` shows one offer at the bottom of Waiting on you:
+
+```text
+◆ Approve by exception: agents start at once, and a ticket waits for you
+  only when it trips one of your rules or names something new.
+  P switches to it, after you type auto · x hides this
+```
+
+`P` asks as a move to `auto` from the settings does (the question, what
+changes, what it does not cover) and takes `auto` typed out and Enter; the
+steps are the same. `x` hides the offer for this board from now on: the pane
+writes the board's code to `pane-offers.json` in the Tandem data dir
+(`TANDEM_DATA_DIR`, else `~/.tandem`) and does not offer it for that board
+again. The policy can still be changed with `s` then `P`. A board on `auto` or
+`peer` shows no offer, nor does `--once`.
 
 ## Board
 

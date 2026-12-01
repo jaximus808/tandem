@@ -43,6 +43,7 @@ import {
   type PlanHit,
   type PlanRead,
 } from "./state.js";
+import type { PolicyOffer } from "./settings.js";
 
 /** The pane's sections, top to bottom: what `section` can focus. */
 export const PANE_SECTIONS = ["waiting", "board", "working", "recent", "rules"] as const;
@@ -68,6 +69,8 @@ export type RenderOptions = {
   answerBlocked?: string;
   /** Proposed ticket rows under Waiting on you picked with space, by id: `A` and `X` act on all of them. */
   marked?: string[];
+  /** The offer of approve by exception (settings.ts offerFor), as one row under Waiting on you. Absent: not shown. */
+  offer?: PolicyOffer;
   /** ANSI colors. Default false. */
   color?: Color;
   /** What is marked "new" (alert.ts): cards, working rows, rule fires. */
@@ -684,9 +687,34 @@ function waitingParts(state: PaneState): string[] {
   ].filter(Boolean);
 }
 
+/** The settings' words for the offer, kept here so render.ts needs settings.ts for types only. */
+const OFFER_TITLE = "Approve by exception";
+const OFFER_SENTENCE = "agents start at once, and a ticket waits for you only when it trips one of your rules or names something new.";
+
+/**
+ * The offer of approve by exception, under Waiting on you: what it does, then
+ * its keys where they work (focused, keys on, not refused here).
+ */
+function offerLines(_offer: PolicyOffer, opts: RenderOptions, paint: Paint, focused: boolean): string[] {
+  const inner = Math.max(1, opts.width - 4);
+  const words = wrapWords(`${OFFER_TITLE}: ${OFFER_SENTENCE}`, inner, 3);
+  const lines = words.map((l, i) => fit(`  ${i === 0 ? `${paint("cyan", "◆")} ${paint("bold", l.slice(0, OFFER_TITLE.length))}${l.slice(OFFER_TITLE.length)}` : `  ${l}`}`, opts.width));
+  const keys =
+    opts.keys === false
+      ? paint("dim", "s then P in the live pane changes the policy.")
+      : !focused
+        ? paint("dim", "Tab here to switch this board, or hide this.")
+        : opts.answerBlocked
+          ? paint("dim", `Switching here is off: ${clean(opts.answerBlocked)}.`)
+          : `${paint("bold", "P")} ${paint("dim", "switches to it, after you type auto ·")} ${paint("bold", "x")} ${paint("dim", "hides this")}`;
+  return [...lines, fit(`    ${keys}`, opts.width)];
+}
+
 function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint, level = 0): string[] {
   const { width } = opts;
   const focused = (opts.section ?? "waiting") === "waiting";
+  // The offer goes last, under everything that waits on the owner now.
+  const offer = opts.offer ? offerLines(opts.offer, opts, paint, focused) : [];
   const cards = questionCards(state.waitingOnYou.questions);
   const parts = waitingParts(state);
   // Picks count only for rows still listed (a read may have taken one away before the keys catch up).
@@ -696,7 +724,7 @@ function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint, lev
   // The picks first: on a narrow column the heading is cut from the end.
   const lines = [fit(heading("Waiting on you", [picked, ...parts].filter(Boolean).join(" · "), focused, paint), width)];
   if (!parts.length) {
-    lines.push(fit(`  ${paint("dim", "Nothing.")}`, width));
+    lines.push(fit(`  ${paint("dim", "Nothing.")}`, width), ...offer);
     return lines;
   }
   const now = toMs(opts.now ?? state.readAt);
@@ -742,7 +770,7 @@ function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint, lev
     const n = marked.size;
     lines.push(fit(`  ${paint("bold", "A")} ${paint("dim", `approves the ${n} picked ·`)} ${paint("bold", "X")} ${paint("dim", `rejects ${n === 1 ? "it" : "them"}, with one reason`)}`, width));
     lines.push(fit(`  ${paint("bold", "space")} ${paint("dim", "picks or un-picks ·")} ${paint("bold", "esc")} ${paint("dim", "drops every pick")}`, width));
-    return lines;
+    return [...lines, ...offer];
   }
   if (rows.length) lines.push(fit(`  ${approveHint(rows, opts.answerBlocked, opts.keys !== false, paint, focused, rows[selected])}`, width));
   // `X` where it works: focused, keys on, answering not blocked, and an epic or ticket selected.
@@ -750,7 +778,7 @@ function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint, lev
   if (keysHere && pick && pick.kind !== "count") {
     lines.push(fit(`  ${paint("bold", "X")} ${paint("dim", "rejects the selected one, with your reason, after a y")}`, width));
   }
-  return lines;
+  return [...lines, ...offer];
 }
 
 function workingSection(state: PaneState, opts: RenderOptions, paint: Paint): string[] {
@@ -3211,7 +3239,7 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
 
   // The live screen draws the Fleet (fleet.ts) where Working is; a snapshot and a flat screen keep Working.
   const fleetFull = framed ? fleetSection(state, o, paint) : undefined;
-  if (isEmpty(state) && !fleetFull?.cards && !opts.watch) {
+  if (isEmpty(state) && !fleetFull?.cards && !opts.watch && !opts.offer) {
     say("");
     say(fit("Nothing waiting on you, nothing in flight.", width));
     if (state.canvas) {

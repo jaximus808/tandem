@@ -126,7 +126,7 @@ import { MOVE_NOTE_MAX, movesFor, type MoveOption, type MoveTarget } from "./mov
 import { REJECT_REASON_MAX, type RejectTarget } from "./reject.js";
 import { BOARD_NAME_MAX, type BoardContents } from "./boards.js";
 import { homeItems, type HomeBoard } from "./home.js";
-import { POLICIES, typedToConfirm, type ApprovalPolicy, type SettingsRead, type SettingsView } from "./settings.js";
+import { POLICIES, typedToConfirm, type ApprovalPolicy, type PolicyOffer, type SettingsRead, type SettingsView } from "./settings.js";
 import {
   approvalRows,
   boardModel,
@@ -309,6 +309,8 @@ export type PaneUi = {
   home?: { selected: number };
   /** This folder's boards, newest used first, as home lists them: set by the screen at start and when one is recorded. */
   homeBoards?: HomeBoard[];
+  /** The offer of approve by exception under Waiting on you (settings.ts offerFor): set by the screen once the board's policy is read. Absent: not shown. */
+  offer?: PolicyOffer;
 };
 
 /** A change to a board from the board list that a `y` sends. */
@@ -359,8 +361,10 @@ export type PaneIntent =
   | { type: "policy"; from: ApprovalPolicy; to: ApprovalPolicy }
   /** The name typed to confirm was not the policy's: nothing is sent, and the footer says so. */
   | { type: "policyMismatch"; typed: string; to: ApprovalPolicy }
-  /** Make a board with this name (the owner pressed N in the board list, typed it, Enter, then y). */
-  | { type: "createBoard"; name: string }
+  /** Make a board with this name on this policy (the owner pressed N in the board list or n on home, typed it, Enter, then y for approve by exception or e for epic). */
+  | { type: "createBoard"; name: string; policy: ApprovalPolicy }
+  /** Hide the offer of approve by exception for this board from now on (x on it). */
+  | { type: "dismissOffer"; code: string }
   /** Rename this board (R in the board list, the new name, Enter, then y). */
   | { type: "renameBoard"; code: string; from: string; to: string }
   /** Read what this board holds before asking to delete it (D in the board list). */
@@ -1206,12 +1210,18 @@ const askNewBoard: Binding = (ui) => (ui.boards?.read?.ok ? { ui: openPrompt(ui,
 
 const endBoardChange = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", boardChange: undefined });
 
-/** `y` in `board` mode: the intent for what was asked about. The list stays open until the answer is in. */
+/** `y` in `board` mode: the intent for what was asked about; a new board on approve by exception. The list stays open until the answer is in. */
 const confirmBoardChange: Binding = (ui) => {
   const c = ui.boardChange;
   if (!c) return { ui: endBoardChange(ui) };
   if (c.kind === "rename") return { ui: endBoardChange(ui), intent: { type: "renameBoard", code: c.code, from: c.from, to: c.to } };
-  return { ui: endBoardChange(ui), intent: { type: "createBoard", name: c.name } };
+  return { ui: endBoardChange(ui), intent: { type: "createBoard", name: c.name, policy: "auto" } };
+};
+
+/** `e` in `board` mode, asked about a new board: make it on epic, the server's default. On a rename it cancels. */
+const createOnEpic: Binding = (ui) => {
+  const c = ui.boardChange;
+  return c?.kind === "create" ? { ui: endBoardChange(ui), intent: { type: "createBoard", name: c.name, policy: "epic" } } : { ui: endBoardChange(ui) };
 };
 
 /** `R` in the board list: the prompt for the selected board's new name, holding the name it has. */
@@ -1251,6 +1261,31 @@ const filterBoards: Binding = (ui) => {
   const open = openPrompt(ui, "Filter", { kind: "filter" });
   return { ui: { ...open, prompt: { ...open.prompt!, text: ui.boards.filter ?? "" } } };
 };
+
+// ── the offer of approve by exception ──
+
+/** The offer is on screen and its keys act: Waiting on you has the focus and no plan is open in it. */
+const offerHere = (ui: PaneUi): PolicyOffer | undefined => (ui.offer && ui.section === "waiting" && !planOpen(ui) ? ui.offer : undefined);
+
+/** The ui with the offer the screen worked out for this board (undefined: none shown). */
+export function withOffer(ui: PaneUi, offer: PolicyOffer | undefined): PaneUi {
+  if (ui.offer?.code === offer?.code && ui.offer?.from === offer?.from) return ui;
+  return { ...ui, offer };
+}
+
+/** `P` under Waiting on you with the offer on screen: the policy change to auto, confirmed by typing its name, as from the settings. */
+const takeOffer: Binding = (ui) => {
+  const o = offerHere(ui);
+  return o ? { ui: openPrompt(ui, "Type auto to confirm", { kind: "policyName", from: o.from, to: "auto" }) } : { ui };
+};
+
+/** `x` under Waiting on you with the offer on screen: hide it for this board. Elsewhere: what `x` does there. */
+const hideOfferOr =
+  (otherwise: Binding): Binding =>
+  (ui, key) => {
+    const o = offerHere(ui);
+    return o ? { ui: { ...ui, offer: undefined }, intent: { type: "dismissOffer", code: o.code } } : otherwise(ui, key);
+  };
 
 // ── the settings ──
 
@@ -1513,6 +1548,7 @@ export function switchedUi(ui: PaneUi): PaneUi {
     noteEdit: undefined,
     policyChange: undefined,
     boardChange: undefined,
+    offer: undefined,
     marked: [],
     approvals: [],
     working: [],
@@ -1770,7 +1806,8 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     u: undo,
     A: askApprove,
     X: askReject,
-    x: askRuleChange,
+    x: hideOfferOr(askRuleChange),
+    P: takeOffer,
     M: askMove,
     space: toggleMark,
     "/": openFilter,
@@ -1814,6 +1851,7 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
   },
   board: {
     y: confirmBoardChange,
+    e: createOnEpic,
   },
   policy: {
     y: confirmPolicy,

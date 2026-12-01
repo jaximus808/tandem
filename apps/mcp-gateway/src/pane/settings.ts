@@ -29,6 +29,12 @@
  * `auto` or `peer` takes the policy's name typed out, not a `y`: both let work
  * reach an agent without the owner seeing it first.
  */
+import fs from "node:fs";
+import path from "node:path";
+
+import { decisionsPath } from "../decisions.js";
+import { defaultDataDir } from "../up.js";
+import { vcsEnabled } from "../vcs.js";
 import { ownerGet, ownerPatch, plain, request, serverReason, type ApproveOptions } from "./approve.js";
 import { docLine, wrapText } from "./docs.js";
 import { heading, plural, screenHead } from "./render.js";
@@ -41,13 +47,29 @@ export type ApprovalPolicy = (typeof POLICIES)[number];
 
 export const isPolicy = (s: unknown): s is ApprovalPolicy => typeof s === "string" && (POLICIES as readonly string[]).includes(s);
 
-/** The policy in one sentence, as the web's Settings says it (apps/web/src/lib/provenance.ts approvalPolicySentence). */
+/**
+ * What the pane calls `auto`: what it does. The server's policy births every
+ * agent ticket approved, and a ticket proposed with `requiresApproval` still
+ * waits; the gateway's proposal check (decisions.ts proposalReasons) sets that
+ * on a ticket that trips one of the owner's rules or names something new.
+ */
+export const EXCEPTION_NAME = "approve by exception";
+export const EXCEPTION_SENTENCE = "Agents start at once. A ticket waits for you only when it trips one of your rules or names something new.";
+/** What approve by exception does not cover, said in its confirmation and in PANE.md. */
+export const EXCEPTION_LIMIT =
+  "Not covered: a ticket proposed through a gateway without that check (TANDEM_VCS off there) is not held back, so work can reach an agent without you seeing it first; the landing gate still checks its diff.";
+
+/**
+ * The policy in one sentence, as the web's Settings says it
+ * (apps/web/src/lib/provenance.ts approvalPolicySentence), except `auto`,
+ * which the pane names by what it does with the proposal check in front of it.
+ */
 export function policySentence(p: ApprovalPolicy): string {
   switch (p) {
     case "strict":
       return "Every agent-proposed task waits for your approval.";
     case "auto":
-      return "Agent tasks are ready immediately: no approval gate.";
+      return EXCEPTION_SENTENCE;
     case "peer":
       return "Agent tasks wait for approval, but another agent can give it, not just you.";
     case "epic":
@@ -76,7 +98,13 @@ export type GateRead = { ok: true; windowDays: number; window: GateTally; allTim
 /** How many webhooks the board has, and how many deliveries the server gave up on (`dead`), at most DEAD_LIMIT counted. */
 export type WebhooksRead = { ok: true; webhooks: number; dead: number } | { ok: false; why: string };
 
-export type SettingsRead = { policy: PolicyRead; gate: GateRead; webhooks: WebhooksRead };
+export type SettingsRead = {
+  policy: PolicyRead;
+  gate: GateRead;
+  webhooks: WebhooksRead;
+  /** The decision gate is on for this machine (`gateOnHere`): approve by exception is marked recommended. */
+  gateOn?: boolean;
+};
 
 /** The settings as the live screen holds them (keys.ts `ui.settings`). */
 export type SettingsView = {
@@ -94,6 +122,7 @@ export const GATE_DAYS = 30;
 export const DEAD_LIMIT = 50;
 
 type Obj = Record<string, unknown>;
+type Env = Record<string, string | undefined>;
 const obj = (v: unknown): Obj => (v && typeof v === "object" && !Array.isArray(v) ? (v as Obj) : {});
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 
@@ -190,13 +219,13 @@ export async function readWebhooks(apiUrl: string, code: string, timeoutMs?: num
 }
 
 /** Every read the view makes, at once. Never throws. */
-export async function loadSettings(opts: { apiUrl: string; code: string; get: (path: string) => Promise<unknown>; timeoutMs?: number }): Promise<SettingsRead> {
+export async function loadSettings(opts: { apiUrl: string; code: string; get: (path: string) => Promise<unknown>; timeoutMs?: number; env?: Env }): Promise<SettingsRead> {
   const [policy, gate, webhooks] = await Promise.all([
     readPolicy(opts.apiUrl, opts.code, opts.timeoutMs).catch((): PolicyRead => ({ ok: false, why: "the server did not answer" })),
     readGate(opts.get).catch((): GateRead => ({ ok: false, why: "the server did not answer" })),
     readWebhooks(opts.apiUrl, opts.code, opts.timeoutMs).catch((): WebhooksRead => ({ ok: false, why: "the server did not answer" })),
   ]);
-  return { policy, gate, webhooks };
+  return { policy, gate, webhooks, ...(opts.env && gateOnHere(opts.env) ? { gateOn: true } : {}) };
 }
 
 // ── the view ────────────────────────────────────────────────────────────────
@@ -340,7 +369,7 @@ export function policyConsequence(to: ApprovalPolicy): string {
     case "epic":
       return `From now on a ticket an agent proposes under an epic you approved is born approved, and approving an epic releases its proposed tickets; anything else waits for you. ${kept}`;
     case "auto":
-      return `From now on every ticket an agent proposes is born approved and goes straight to the ready queue, unless it asks for approval itself: work can reach an agent without you seeing it first. ${kept}`;
+      return `From now on agents start at once: each ticket an agent proposes is born approved, unless the proposal check holds it back for tripping one of your rules or naming a new dependency, datastore or secret. ${EXCEPTION_LIMIT} ${kept}`;
     case "peer":
       return `From now on tickets agents propose wait for approval, and a reviewer agent other than the proposer can give it: work can reach an agent without you seeing it first. Epics and rejecting stay yours, and approving an epic no longer releases its tickets. ${kept}`;
   }
@@ -388,4 +417,65 @@ export async function setPolicyFromPane(from: ApprovalPolicy, to: ApprovalPolicy
 export function describePolicyChange(o: PolicyOutcome): string {
   if (!o.changed) return `Not changed: ${o.refused ?? "unknown"}.`;
   return `Approval policy changed from ${o.from} to ${o.to}. ${policySentence(o.to)}`;
+}
+
+// ── approve by exception: the gate on this machine, and the offer ───────────
+
+/**
+ * The decision gate is on for this machine: a rules file exists (decisions.ts
+ * `decisionsPath`) or TANDEM_VCS is set in the pane's environment. Then
+ * approve by exception is the policy the pane recommends. Reads one path.
+ */
+export function gateOnHere(env: Env = process.env): boolean {
+  if (vcsEnabled(env)) return true;
+  try {
+    return fs.existsSync(decisionsPath(env));
+  } catch {
+    return false;
+  }
+}
+
+/** The policy's name as the pane's list shows it: `auto` says what it is, and that it is recommended when the gate is on. */
+export const policyLabel = (p: ApprovalPolicy, gateOn = false): string => (p === "auto" ? `auto, ${EXCEPTION_NAME}${gateOn ? ", recommended" : ""}` : p);
+
+/** Where the boards the owner said no to the offer for are kept: the pane's own note in the Tandem data dir. */
+export function offersPath(env: Env = process.env): string {
+  return path.join(defaultDataDir(env as NodeJS.ProcessEnv), "pane-offers.json");
+}
+
+type OffersFile = { dismissed: Record<string, string> };
+
+function readOffers(env: Env): OffersFile {
+  try {
+    const doc = obj(JSON.parse(fs.readFileSync(offersPath(env), "utf8")));
+    const d = obj(doc.dismissed);
+    return { dismissed: Object.fromEntries(Object.entries(d).filter(([, v]) => typeof v === "string")) as Record<string, string> };
+  } catch {
+    return { dismissed: {} };
+  }
+}
+
+/** The offer was hidden for this board (`x` on it). A missing or unreadable file hides nothing. */
+export function offerDismissed(code: string, env: Env = process.env): boolean {
+  return !!readOffers(env).dismissed[code.toUpperCase()];
+}
+
+/** Hide the offer for this board from now on: written to `pane-offers.json` (temp file and rename). Returns the path. Throws when it cannot be written. */
+export function dismissOffer(code: string, env: Env = process.env, now: Date = new Date()): string {
+  const file = offersPath(env);
+  const doc = readOffers(env);
+  doc.dismissed[code.toUpperCase()] = now.toISOString();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`, { mode: 0o600 });
+  fs.renameSync(tmp, file);
+  return file;
+}
+
+/** The offer under Waiting on you: shown for a board on `strict` or `epic` the owner has not hidden it for. */
+export type PolicyOffer = { code: string; from: ApprovalPolicy };
+
+export function offerFor(code: string | undefined, policy: ApprovalPolicy | undefined, env: Env = process.env): PolicyOffer | undefined {
+  if (!code || (policy !== "strict" && policy !== "epic")) return undefined;
+  return offerDismissed(code, env) ? undefined : { code: code.toUpperCase(), from: policy };
 }
