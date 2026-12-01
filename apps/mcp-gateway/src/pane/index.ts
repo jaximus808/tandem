@@ -64,19 +64,22 @@
  * this run: the gateway connects to its code (state.ts `connectForSwitch`),
  * everything tied to the old board is dropped (keys.ts `switchedUi`), and the
  * feed replaces the board half and reconnects the socket (live.ts
- * `switchBoard`). The local half is not re-read and nothing rings. Nothing is
- * written: the next start is on this folder's board (or `--code`) again.
+ * `switchBoard`). The local half is not re-read and nothing rings. A switch
+ * writes nothing; `L` there links a board to this folder (folders.ts), and in a
+ * folder with no board linked Enter asks first whether to link it.
  *
  * With no single board to open (none recorded for this folder, or several) the
  * pane starts at home (home.ts): the Tandem title and a short menu of this
  * folder's boards and the actions. `H` brings it up from the board. Home is
  * "no board" for following a board just recorded for this folder.
  */
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 
 import { answerRefusals } from "../decisions-cli.js";
+import { folderRootSync, foldersPath, recordBoardUse, unlinkBoard } from "../folders.js";
 import { Gateway } from "../gateway.js";
 import { DEFAULT_API_URL, VERSION } from "../server.js";
 import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, type PaneMarks } from "./alert.js";
@@ -122,6 +125,7 @@ import {
   startAtHome,
   switchedUi,
   withHomeBoards,
+  withBoardLinks,
   withBoardList,
   askSaveNote,
   withDocList,
@@ -165,6 +169,11 @@ import { composePromptLine, composeQuestion, createTaskFromPane, describeCreated
 import {
   CREATE_POLICIES,
   createBoardQuestion,
+  describeLinked,
+  describeUnlinked,
+  linkBoardQuestion,
+  openUnlinkedQuestion,
+  unlinkBoardQuestion,
   createBoardWithPolicy,
   deleteBoardFromPane,
   deleteBoardQuestion,
@@ -249,6 +258,8 @@ export class PaneUsageError extends Error {
 
 export type PaneArgs = {
   code?: string;
+  /** `--dir PATH` (or `tdm PATH`): the folder the pane runs for, as if started there. Absent: the working directory. */
+  dir?: string;
   /** The fallback timer, in seconds: how often the live screen re-reads what it cannot follow live. */
   interval: number;
   once: boolean;
@@ -277,6 +288,14 @@ const FLAGS: Record<string, FlagSpec> = {
     set: (a, v) => {
       if (!v.trim()) throw new PaneUsageError("--code needs a canvas code");
       a.code = v.trim();
+    },
+  },
+  "--dir": {
+    value: "PATH",
+    help: "The folder to open the pane for, as if started there (tdm PATH does this).",
+    set: (a, v) => {
+      if (!v.trim()) throw new PaneUsageError("--dir needs a folder");
+      a.dir = v;
     },
   },
   "--interval": {
@@ -326,10 +345,12 @@ export function paneHelp(): string {
   const rows = Object.entries(FLAGS).map(([name, spec]) => [`${name}${spec.value ? ` ${spec.value}` : ""}`, spec.help]);
   const w = Math.max(...rows.map(([f]) => f.length));
   return (
-    `Usage: tandem-mcp pane [options]\n` +
+    `Usage: tandem-mcp pane [options]    (or: tdm [PATH] [options])\n` +
     `\n` +
     `The board and your open decision questions, in this terminal. Reads the\n` +
-    `canvas in the nearest .mcp.json (or --code) and the local decision files.\n` +
+    `canvas in the nearest .mcp.json (or --code), else the boards linked to this\n` +
+    `folder, and the local decision files. tdm PATH (tdm ., tdm ~/code/shop) is\n` +
+    `pane --dir PATH: the pane for that folder, as if started there.\n` +
     `It never starts the server: start it with \`tandem-mcp up\`.\n` +
     `\n` +
     rows.map(([f, h]) => `  ${f.padEnd(w)}  ${h}\n`).join("") +
@@ -343,18 +364,22 @@ export function paneHelp(): string {
     `switch section too. An open ticket, a plan and the other full views keep\n` +
     `up/down to themselves. i shows the selected row in full (esc hides it), q\n` +
     `or Ctrl-C quits.\n` +
-    `Home is the start screen when there is no single board to open (none used\n` +
-    `from this folder, or several): the Tandem title, then this folder's boards\n` +
+    `Home is the start screen when there is no single board to open (none linked\n` +
+    `to this folder, or several): the Tandem title, then this folder's boards\n` +
     `(1-5), b all boards, n a new board, r your rules, q quit; up/down and enter\n` +
-    `work too. H opens it from the board, esc or H closes it. --no-splash skips\n` +
-    `its reveal, not the screen.\n` +
+    `work too. With none linked it leads with l (link a board to this folder)\n` +
+    `and n (a new board for it). H opens it from the board, esc or H closes it.\n` +
+    `--no-splash skips its reveal, not the screen.\n` +
     `b lists the boards on this server (local mode only): j/k move, / filters by\n` +
     `name or code, enter switches the pane to one, esc goes back. A switch lasts\n` +
-    `for this run and writes nothing: the next start is on this folder's board.\n` +
+    `for this run. L links the selected board to this folder (or unlinks it),\n` +
+    `after a y: tdm started here opens it. In a folder with no board linked,\n` +
+    `enter asks first: l links it and opens it, enter or o opens it this once.\n` +
+    `The pane writes folders.json only to link, unlink, make or delete a board.\n` +
     `N there (or n on home) makes a board: its name, Enter, then y for approve\n` +
     `by exception (agents start at once; a ticket waits for you only when it\n` +
     `trips one of your rules or names something new) or e for epic. The pane\n` +
-    `switches to it and records it as a board used from this folder. R renames\n` +
+    `switches to it and links it to this folder. R renames\n` +
     `the selected board (the new name, Enter, then y). D deletes it, with\n` +
     `everything on it: the pane reads what it holds, refuses while a ticket on\n` +
     `it is executing, and asks for its code typed out. The same checks as A.\n` +
@@ -497,6 +522,11 @@ export function paneGateway(env: Env, cwd: string, code?: string): Gateway {
 }
 
 /** The server the pane talks to: API_URL, else the .mcp.json entry's API_URL, else the local default. */
+/** A path with the home directory as `~`: `~/code/shop`. */
+export function shortFolder(p: string, home: string = os.homedir()): string {
+  return home && (p === home || p.startsWith(`${home}${path.sep}`)) ? `~${p.slice(home.length)}` : p;
+}
+
 export function paneApiUrl(env: Env, cwd: string, code?: string): string {
   const found = code ? null : findCanvasCode(cwd);
   return (env.API_URL?.trim() || found?.apiUrl || DEFAULT_API_URL).replace(/\/$/, "");
@@ -741,6 +771,11 @@ function boardChangeLines(ui: PaneUi, width: number, bold: (s: string) => string
   const c = ui.boardChange;
   if (!c) return [fit("any key closes", width)];
   if (c.kind === "rename") return [...wrap(oneLine(renameBoardQuestion(c.code, c.from, c.to)), width).slice(0, 3), fit(`${bold("y renames it")}  · any other key cancels`, width)];
+  const folder = ui.boards?.folderName || "this folder";
+  if (c.kind === "link") return [...wrap(oneLine(linkBoardQuestion(c.code, c.name, folder)), width).slice(0, 3), fit(`${bold("y links it")}  · any other key cancels`, width)];
+  if (c.kind === "unlink") return [...wrap(oneLine(unlinkBoardQuestion(c.code, c.name, folder)), width).slice(0, 3), fit(`${bold("y unlinks it")}  · any other key cancels`, width)];
+  if (c.kind === "open")
+    return [...wrap(oneLine(openUnlinkedQuestion(c.code, c.name, folder)), width).slice(0, 3), fit(`${bold("l")} link it and open it · ${bold("enter")} open it this once · ${bold("esc")} cancel`, width)];
   // A new board: which policy it starts on, approve by exception first (the default).
   const choices = CREATE_POLICIES.flatMap((p) => wrap(`${bold(p.key)} ${p.words}`, width).slice(0, 2));
   return [...wrap(oneLine(createBoardQuestion(c.name)), width).slice(0, 3), ...choices, fit(`${bold("y creates it")} · ${bold("e")} on epic  · any other key cancels`, width)];
@@ -1404,6 +1439,8 @@ function runLive(opts: LiveOptions): Promise<number> {
   let boardSource: PaneCodeSource | undefined = start?.kind === "board" ? start.codeSource : undefined;
   /** The board recorded for this folder: marked in the board list. */
   const folderCode = findCanvasCode(opts.cwd)?.code;
+  /** The folder boards are linked to from here (the repo's main checkout, else this folder), short: what linking names. */
+  const linkFolder = shortFolder(folderRootSync(opts.cwd));
   /** Counts the board list's reads: only the newest one's answer is shown. */
   let listReads = 0;
   /** The owner's editor has the terminal (`e` on a note): nothing is drawn, rung or read for the screen until it returns. */
@@ -1441,9 +1478,7 @@ function runLive(opts: LiveOptions): Promise<number> {
   /** Home's bottom line: the version, the server and whether it answered, the folder. With a board on screen, its read says; else the last list read. */
   const homeInfo = (): HomeInfo => {
     const onBoard = !!(state?.canvas?.code || state?.code) && !state?.reading;
-    const home = os.homedir();
-    const folder = home && (opts.cwd === home || opts.cwd.startsWith(`${home}${path.sep}`)) ? `~${opts.cwd.slice(home.length)}` : opts.cwd;
-    return { version: VERSION, host: apiHost(opts.apiUrl), server: onBoard ? (state?.offline ? "offline" : "live") : listServer, folder };
+    return { version: VERSION, host: apiHost(opts.apiUrl), server: onBoard ? (state?.offline ? "offline" : "live") : listServer, folder: shortFolder(opts.cwd), linkFolder };
   };
 
   // Anything else written to stderr while the screen is up (a runtime warning,
@@ -1769,7 +1804,8 @@ function runLive(opts: LiveOptions): Promise<number> {
           return;
         }
         // Everything tied to the old board goes; the local half stays as it is, unread.
-        const board = fromFolder ? { ...out.board, codeSource: { kind: "folder" as const, of: folderCodes.length } } : out.board;
+        const of = folderCodes.includes(code.toUpperCase()) ? folderCodes.length : folderCodes.length + 1;
+        const board = fromFolder ? { ...out.board, codeSource: { kind: "folder" as const, of } } : out.board;
         boardCode = board.code ?? code;
         boardSource = board.codeSource;
         boardGone = false;
@@ -1791,6 +1827,32 @@ function runLive(opts: LiveOptions): Promise<number> {
         boardFlashes.reset();
         feed.switchBoard(board);
       });
+    };
+
+    /**
+     * Link a board to this folder in folders.json (`L`, or `l` when asked), or
+     * unlink it. Only the local note: no request. The follower is told first,
+     * so a pane with no board does not switch to a board linked from here.
+     * Home's list, the board list's marks and `folderCodes` follow at once.
+     * Returns the footer line. Never throws.
+     */
+    const linkHere = async (code: string, name: string, link: boolean): Promise<string> => {
+      const CODE = code.toUpperCase();
+      const label = name || CODE;
+      follower.know(CODE);
+      try {
+        if (link) {
+          if (!(await recordBoardUse({ code: CODE, name, dir: opts.cwd }, opts.env))) return `Not linked: ${foldersPath(opts.env)} could not be read, so it was left as it is.`;
+        } else unlinkBoard(CODE, opts.cwd, opts.env);
+      } catch (err) {
+        return `Not ${link ? "linked" : "unlinked"}: ${oneLine(err instanceof Error ? err.message : String(err)).slice(0, 160)}.`;
+      }
+      const rest = folderCodes.filter((c) => c !== CODE);
+      folderCodes = link ? [CODE, ...rest] : rest;
+      const others = (ui.homeBoards ?? []).filter((b) => b.code !== CODE);
+      ui = withHomeBoards(ui, link ? [{ code: CODE, name }, ...others] : others);
+      ui = withBoardLinks(ui, folderCodes);
+      return link ? describeLinked(label, linkFolder, folderCodes.length) : describeUnlinked(label, linkFolder);
     };
 
     /**
@@ -1906,7 +1968,7 @@ function runLive(opts: LiveOptions): Promise<number> {
             if (ended || n !== listReads) return;
             listServer = read.ok ? "live" : read.onTheWeb ? "not local" : "offline";
             if (!ui.boards) return;
-            ui = withBoardList(ui, read, { current: state?.canvas?.code || state?.code || boardCode, folder: folderCode, folderCodes });
+            ui = withBoardList(ui, read, { current: state?.canvas?.code || state?.code || boardCode, folder: folderCode, folderCodes, folderName: linkFolder });
             draw();
           });
           return;
@@ -2180,7 +2242,21 @@ function runLive(opts: LiveOptions): Promise<number> {
             ui = rest;
             return;
           }
+          // `l` when asked: linked to this folder once it is on screen, and the header says `this folder`.
+          if (intent.link) {
+            const { code, name } = intent;
+            switchTo(code, name, true, { notice: `Opened ${name || code}.`, after: () => void linkHere(code, name, true).then((said) => ((notice = said), draw())) });
+            return;
+          }
           switchTo(intent.code, intent.name);
+          return;
+        }
+        case "linkBoard": {
+          notice = intent.link ? "Linking…" : "Unlinking…";
+          void linkHere(intent.code, intent.name, intent.link).then((said) => {
+            notice = said;
+            draw();
+          });
           return;
         }
         case "approve": {
@@ -2606,6 +2682,23 @@ function runLive(opts: LiveOptions): Promise<number> {
 
 // ── the command ─────────────────────────────────────────────────────────────
 
+/**
+ * The folder `--dir` names, absolute: `~` and `~/...` are the home directory,
+ * anything else is relative to `cwd`. Why not, in a few words, when it does
+ * not exist or is not a directory.
+ */
+export function paneDir(raw: string, cwd: string, home: string = os.homedir()): { ok: true; dir: string } | { ok: false; why: string } {
+  const expanded = raw === "~" ? home : raw.startsWith("~/") ? path.join(home, raw.slice(2)) : raw;
+  const dir = path.resolve(cwd, expanded);
+  let st: fs.Stats;
+  try {
+    st = fs.statSync(dir);
+  } catch {
+    return { ok: false, why: `no such folder: ${raw}` };
+  }
+  return st.isDirectory() ? { ok: true, dir } : { ok: false, why: `not a folder: ${raw}` };
+}
+
 /** `tandem-mcp pane ...`. Returns the exit code. */
 export async function runPane(argv: string[], env: Env = process.env, cwd: string = process.cwd()): Promise<number> {
   let args: PaneArgs;
@@ -2619,6 +2712,15 @@ export async function runPane(argv: string[], env: Env = process.env, cwd: strin
   if (args.help) {
     process.stdout.write(paneHelp());
     return 0;
+  }
+  // `--dir` (tdm PATH): everything after this runs as if started there. Checked before any screen opens.
+  if (args.dir !== undefined) {
+    const dir = paneDir(args.dir, cwd);
+    if (!dir.ok) {
+      process.stderr.write(`tandem pane: ${dir.why}\n`);
+      return 1;
+    }
+    cwd = dir.dir;
   }
   if (args.open) {
     return runPaneOpen(args, {

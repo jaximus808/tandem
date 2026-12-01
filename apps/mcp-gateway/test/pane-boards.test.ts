@@ -279,7 +279,8 @@ test("Enter on the second board switches: the next read uses its code, the heade
     assert.ok(release, "the old board's read is in flight");
 
     let ui = withState(initialUi(), before);
-    ui = withBoardList(reduceKey(ui, k("b")).ui, { ok: true, boards: [{ code: "GARD1234", name: "Garden planner" }, { code: "BIRD5678", name: "Bird survey" }] }, { current: "GARD1234" });
+    // This folder has a board linked, so Enter switches without asking whether to link the other.
+    ui = withBoardList(reduceKey(ui, k("b")).ui, { ok: true, boards: [{ code: "GARD1234", name: "Garden planner" }, { code: "BIRD5678", name: "Bird survey" }] }, { current: "GARD1234", folderCodes: ["GARD1234"] });
     const enter = reduceKey(press(ui, k("j")), k("return"));
     assert.deepEqual(enter.intent, { type: "switch", code: "BIRD5678", name: "Bird survey" });
 
@@ -447,6 +448,99 @@ test("--once with no code and one board used from this folder prints that board,
   const first = out.split("\n")[0];
   assert.equal(first, "Tandem  Board AAAA1111 · AAAA1111  this folder");
   assert.doesNotMatch(out, /no canvas for this folder/);
+});
+
+test("--dir runs the pane as if started there; a path that is not a folder says so in one line and exits 1", async () => {
+  const { cwd, env } = folderStartEnv(["AAAA1111"]);
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), "tandem-pane-elsewhere-"));
+  const realFetch = globalThis.fetch;
+  const realOut = process.stdout.write;
+  const realErr = process.stderr.write;
+  let out = "";
+  let err = "";
+  const reply = (body: unknown) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/api/mcp/auth") return reply({ token: "t", canvasId: "c-a", canvasName: "Board AAAA1111", canvasCode: "AAAA1111" });
+    if (url.pathname === "/api/canvas/epics") return reply({ epics: [] });
+    if (url.pathname === "/api/canvas/actions") return reply({ actions: [] });
+    throw new Error(`unexpected request: ${url.pathname}`);
+  }) as typeof globalThis.fetch;
+  process.stdout.write = ((chunk: string) => ((out += chunk), true)) as typeof process.stdout.write;
+  process.stderr.write = ((chunk: string) => ((err += chunk), true)) as typeof process.stderr.write;
+  try {
+    const run = (argv: string[]) => runPane(argv, { ...env, API_URL: "http://api.test", COLUMNS: "80" }, elsewhere);
+    assert.equal(await run(["--once", "--dir", path.relative(elsewhere, cwd)]), 0);
+    assert.equal(out.split("\n")[0], "Tandem  Board AAAA1111 · AAAA1111  this folder", "the folder named, not the one it ran in");
+    out = "";
+    assert.equal(await run(["--line", "--dir", path.join(cwd, "missing")]), 1);
+    assert.equal(await run(["--dir", path.join(cwd, "..", "data", "folders.json")]), 1);
+    assert.equal(out, "", "no screen, no snapshot");
+    assert.deepEqual(err.trim().split("\n"), [`tandem pane: no such folder: ${path.join(cwd, "missing")}`, `tandem pane: not a folder: ${path.join(cwd, "..", "data", "folders.json")}`]);
+  } finally {
+    process.stdout.write = realOut;
+    process.stderr.write = realErr;
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("L links the selected board to this folder or unlinks it, after a y; Enter in a folder with none linked asks first", () => {
+  const state = mergePaneState(local, board("GARD1234", "Garden planner"));
+  const read: PaneBoardList = { ok: true, boards: [{ code: "GARD1234", name: "Garden planner" }, { code: "BIRD5678", name: "Bird survey" }] };
+  const L = { name: "l", sequence: "L", shift: true };
+  // Nothing linked here: the folder's name is what the questions name.
+  const open = withBoardList(reduceKey(withState(initialUi(), state), k("b")).ui, read, { current: "GARD1234", folderName: "~/code/shop" });
+  const bird = press(open, k("j"));
+  assert.equal(bird.boards?.selected, "BIRD5678");
+
+  const linking = reduceKey(bird, L).ui;
+  assert.equal(linking.mode, "board");
+  for (const width of [80, 140]) {
+    const lines = frame(state, linking, width);
+    for (const l of lines) assert.ok(visibleWidth(l) <= width, l);
+    assert.match(lines.join(" "), /Link Bird survey \(BIRD5678\) to ~\/code\/shop\? tdm started there opens it\./);
+  }
+  assert.deepEqual(reduceKey(linking, k("y")).intent, { type: "linkBoard", code: "BIRD5678", name: "Bird survey", link: true });
+  assert.equal(reduceKey(linking, k("n")).intent, undefined, "any other key sends nothing");
+  assert.ok(reduceKey(linking, k("n")).ui.boards, "and the list stays open");
+
+  // Enter on another board, none linked: asked first. l links it and opens it, Enter or o only opens it, Esc does neither.
+  const asked = reduceKey(bird, k("return"));
+  assert.equal(asked.intent, undefined);
+  assert.equal(asked.ui.mode, "board");
+  assert.match(frame(state, asked.ui, 80).join(" "), /No board is linked to ~\/code\/shop\. Link Bird survey \(BIRD5678\) to it, so tdm opens it here from now on\?/);
+  assert.match(frame(state, asked.ui, 80).join("\n"), /l link it and open it · enter open it this once · esc cancel/);
+  const linked = reduceKey(asked.ui, k("l"));
+  assert.deepEqual(linked.intent, { type: "switch", code: "BIRD5678", name: "Bird survey", link: true });
+  assert.equal(linked.ui.boards, undefined, "the list closes, as a switch closes it");
+  for (const key of [k("return"), k("o")]) assert.deepEqual(reduceKey(asked.ui, key).intent, { type: "switch", code: "BIRD5678", name: "Bird survey" });
+  const esc = reduceKey(asked.ui, k("escape"));
+  assert.deepEqual([esc.intent, esc.ui.mode, !!esc.ui.boards], [undefined, "browse", true]);
+
+  // A board linked here: L asks to unlink it; Enter on another board switches without asking.
+  const withLink = withBoardList(reduceKey(withState(initialUi(), state), k("b")).ui, read, { current: "GARD1234", folderCodes: ["BIRD5678"], folderName: "~/code/shop" });
+  const onBird = { ...withLink, boards: { ...withLink.boards!, selected: "BIRD5678" } };
+  const unlinking = reduceKey(onBird, L).ui;
+  assert.match(frame(state, unlinking, 80).join(" "), /Unlink Bird survey \(BIRD5678\) from ~\/code\/shop\? tdm started there stops opening it\. The board itself is not touched\./);
+  assert.deepEqual(reduceKey(unlinking, k("y")).intent, { type: "linkBoard", code: "BIRD5678", name: "Bird survey", link: false });
+  assert.deepEqual(reduceKey(onBird, k("return")).intent, { type: "switch", code: "BIRD5678", name: "Bird survey" });
+});
+
+test("home with no board linked to this folder leads with linking one: l lists every board, n makes one, and one dim line says none is linked", () => {
+  const home = startAtHome(initialUi(), []);
+  for (const width of [80, 140]) {
+    const lines = renderFrame(null, home, { width, height: width === 80 ? 24 : 40, color: false, home: { info: { version: "3.2.0", host: "127.0.0.1:7891", server: "live", folder: "~/code/shop/apps/web", linkFolder: "~/code/shop" } } });
+    for (const l of lines) assert.ok(visibleWidth(l) <= width, l);
+    const text = lines.join("\n");
+    assert.match(text, /No board is linked to ~\/code\/shop\./);
+    assert.match(text, /Link a board to this folder +l\n +New board for this folder +n\n\n +All boards +b\n +Your rules +r\n +Quit +q/);
+  }
+  const l = reduceKey(home, k("l"));
+  assert.deepEqual([l.intent, !!l.ui.boards], [{ type: "boards" }, true]);
+  assert.deepEqual(reduceKey(home, k("return")).intent, { type: "boards" }, "Enter on the first row is l");
+  assert.deepEqual(reduceKey(home, k("n")).ui.prompt?.purpose, { kind: "boardName" });
+  // With a board linked, the menu is as before: l does nothing.
+  assert.equal(reduceKey(startAtHome(initialUi(), [{ code: "SHOP1111", name: "Shop" }]), k("l")).intent, undefined);
 });
 
 test("N in the list makes a board as the owner: POST /api/canvases with the name and the cookie, then the switch to the code it returns", async () => {

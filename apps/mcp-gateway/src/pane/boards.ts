@@ -11,8 +11,10 @@
  * MAKING ONE: `POST /api/canvases` with `{"name": ...}`, the web's
  * CanvasLauncher body. The cookie makes the board the owner's. The pane then
  * switches to it through the `switch` intent, the path Enter on a row takes,
- * and records it in folders.json against this folder, as the gateway does for
- * a board an agent makes (folders.ts `recordBoardUse`).
+ * and links it to this folder in folders.json, as the gateway does for a board
+ * an agent makes (folders.ts `recordBoardUse`).
+ *
+ * LINKING (`L`): a local note in folders.json, no request (below).
  *
  * RENAMING: `PATCH /api/canvases/{code}/name` with `{"name": ...}`, after a `y`.
  *
@@ -48,7 +50,7 @@ const CREATE_ON_THE_WEB = "make it on the web page";
 
 /** The question before the `y` or `e`: what will be made, and what happens next. */
 export function createBoardQuestion(name: string): string {
-  return `Create a board named "${plain(name)}"? It starts empty and is yours. The pane switches to it and records it as a board used from this folder.`;
+  return `Create a board named "${plain(name)}"? It starts empty and is yours. The pane switches to it and links it to this folder.`;
 }
 
 /** The two policies a board made from the pane can start on, the default first, each with the key that picks it and what it means. */
@@ -141,6 +143,37 @@ export async function recordCreatedBoard(code: string, name: string, cwd: string
     /* a note, never a failure */
   }
 }
+
+// ── linking ─────────────────────────────────────────────────────────────────
+//
+// A board is linked to a folder when folders.json has an entry for it there:
+// `tdm` started in that folder opens it (one linked), or lists it at home
+// (several). An agent's connect and create write that entry; `L` in the board
+// list writes it (recordBoardUse, the same entry) or drops it (unlinkBoard).
+// Nothing is sent to the server.
+
+const named = (name: string, code: string) => `${plain(name) || code} (${code})`;
+
+/** The question before the `y` that links a board to this folder. */
+export const linkBoardQuestion = (code: string, name: string, folder: string) =>
+  `Link ${named(name, code)} to ${folder}? tdm started there opens it. Nothing changes on the server.`;
+
+/** The question before the `y` that unlinks it. */
+export const unlinkBoardQuestion = (code: string, name: string, folder: string) =>
+  `Unlink ${named(name, code)} from ${folder}? tdm started there stops opening it. The board itself is not touched.`;
+
+/** Enter on a board in a folder with none linked: asked once, before the switch. */
+export const openUnlinkedQuestion = (code: string, name: string, folder: string) =>
+  `No board is linked to ${folder}. Link ${named(name, code)} to it, so tdm opens it here from now on?`;
+
+/** The footer after a link: what happened and what it means. `linked`: how many boards this folder has now. */
+export function describeLinked(name: string, folder: string, linked: number): string {
+  const what = linked > 1 ? `tdm lists it here from now on, with ${plural(linked - 1, "other board")}` : "tdm opens it here from now on";
+  return `Linked ${plain(name)} to ${folder}: ${what}.`;
+}
+
+/** The footer after an unlink. */
+export const describeUnlinked = (name: string, folder: string) => `Unlinked ${plain(name)} from ${folder}: tdm no longer opens it here. The board is still on the server.`;
 
 // ── renaming ────────────────────────────────────────────────────────────────
 

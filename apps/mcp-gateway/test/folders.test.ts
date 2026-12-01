@@ -13,7 +13,7 @@ import path from "node:path";
 
 import { Gateway } from "../src/gateway.js";
 import { handleTool } from "../src/tools.js";
-import { boardsForFolder, foldersPath, readFolders, recordBoardUse, settleBoardNotes } from "../src/folders.js";
+import { boardsForFolder, folderRootSync, foldersPath, readFolders, recordBoardUse, settleBoardNotes, unlinkBoard } from "../src/folders.js";
 
 /** A temp data dir plus a git repo with one commit; os.tmpdir() is a symlink on macOS. */
 function foldersFixtureTdm40() {
@@ -114,6 +114,26 @@ test("a malformed folders.json is left untouched and treated as empty", async ()
     assert.equal(fs.readFileSync(file, "utf8"), "{ not json");
     assert.deepEqual(boardsForFolder(f.repo, f.env), []);
     assert.deepEqual(fs.readdirSync(path.dirname(file)), ["folders.json"], "no temp file left behind");
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("unlinking drops this folder's entry for that board and nothing else; a subfolder links to its repo root", async () => {
+  const f = foldersFixtureTdm40();
+  try {
+    const other = path.join(f.base, "other");
+    fs.mkdirSync(other);
+    fs.mkdirSync(path.join(f.repo, "apps", "web"), { recursive: true });
+    const sub = path.join(f.repo, "apps", "web");
+    assert.equal(folderRootSync(sub), fs.realpathSync(f.repo), "a link from a subfolder names the repo root");
+    await recordBoardUse({ code: "SHOP1111", name: "Shop", dir: sub }, f.env);
+    await recordBoardUse({ code: "DOCS2222", name: "Docs", dir: f.repo }, f.env);
+    await recordBoardUse({ code: "SHOP1111", name: "Shop", dir: other }, f.env);
+    assert.equal(unlinkBoard("shop1111", sub, f.env), 1);
+    assert.deepEqual(boardsForFolder(f.repo, f.env).map((b) => b.code), ["DOCS2222"]);
+    assert.deepEqual(boardsForFolder(other, f.env).map((b) => b.code), ["SHOP1111"], "still linked to the other folder");
+    assert.equal(unlinkBoard("SHOP1111", sub, f.env), 0, "nothing left to unlink here");
   } finally {
     f.cleanup();
   }

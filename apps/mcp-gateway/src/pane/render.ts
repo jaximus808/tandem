@@ -3377,8 +3377,10 @@ export type BoardListView = {
   current?: string;
   /** The board recorded for this folder (`.mcp.json`), by code: marked. */
   folder?: string;
-  /** The boards used from this folder (folders.json), by code, newest first: marked. */
+  /** The boards linked to this folder (folders.json), by code, newest first: marked. */
   folderCodes?: string[];
+  /** The folder boards are linked to from here, short (`~/code/shop`): what `L` and the link question name. */
+  folderName?: string;
   /** `folder`: only `folderCodes`, newest first (`a` widens it). Absent or `all`: every board. */
   scope?: "folder" | "all";
   /** The selected board, by code. */
@@ -3428,15 +3430,15 @@ export function boardListRows(view: BoardListView): BoardListRow[] {
 /** The list shows only this folder's boards. */
 export const folderScoped = (view: BoardListView): boolean => view.scope === "folder" && !!view.folderCodes?.length;
 
-/** The board list's last line: a switch is for this run only. */
-export const BOARD_LIST_NOTE = "Switching saves nothing: the pane starts on this folder's board (or --code) next time.";
+/** The board list's last line: a switch is for this run; a link is what tdm opens next time. */
+export const BOARD_LIST_NOTE = "A switch lasts this run. L links a board to this folder.";
 
 /** The browse hint under the board list. */
 export function boardListHint(view: BoardListView, width = Infinity): string {
   const scope = view.folderCodes?.length ? [folderScoped(view) ? "a all boards" : "a this folder only"] : [];
-  let parts = view.read?.ok ? ["j/k move", "enter switch", clean(view.filter) ? "/ edit filter" : "/ filter", ...scope, "N new", "R rename", "D delete", "esc back", "q quit"] : ["esc back", "q quit"];
+  let parts = view.read?.ok ? ["j/k move", "enter switch", clean(view.filter) ? "/ edit filter" : "/ filter", ...scope, "L link", "N new", "R rename", "D delete", "esc back", "q quit"] : ["esc back", "q quit"];
   // On a narrow screen `q quit` goes first, then the board keys, the rarest first.
-  for (const drop of ["q quit", "D delete", "R rename", "N new"]) if (visibleWidth(parts.join(" · ")) > width) parts = parts.filter((p) => p !== drop);
+  for (const drop of ["q quit", "D delete", "R rename", "N new", "L link"]) if (visibleWidth(parts.join(" · ")) > width) parts = parts.filter((p) => p !== drop);
   return parts.join(" · ");
 }
 

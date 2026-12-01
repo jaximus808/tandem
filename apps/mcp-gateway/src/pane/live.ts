@@ -540,7 +540,7 @@ export function paneFoldersTarget(env: Env): { dir: string; file: string } {
  * another folder's entry) returns nothing. `known`: the boards already seen,
  * by code.
  */
-export function folderFollower(o: { cwd: string; env: Env; known: string[]; boardsFor?: (dir: string, env: Env) => FolderBoard[] }): { check(): FolderBoard[] } {
+export function folderFollower(o: { cwd: string; env: Env; known: string[]; boardsFor?: (dir: string, env: Env) => FolderBoard[] }): { check(): FolderBoard[]; know(code: string): void } {
   const file = foldersPath(o.env);
   const boardsFor = o.boardsFor ?? boardsForFolder;
   const seen = new Set(o.known.map((c) => c.toUpperCase()));
@@ -561,6 +561,10 @@ export function folderFollower(o: { cwd: string; env: Env; known: string[]; boar
       const fresh = boardsFor(o.cwd, o.env).filter((b) => !seen.has(b.code.toUpperCase()));
       for (const b of fresh) seen.add(b.code.toUpperCase());
       return fresh;
+    },
+    /** A board the pane itself links here: not news when the rewrite shows it. */
+    know(code: string) {
+      seen.add(code.toUpperCase());
     },
   };
 }

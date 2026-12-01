@@ -4,7 +4,10 @@
  * The server stores no folder for a canvas, so the gateway keeps a local note:
  * after every successful canvas_connect or canvas_create it records the folder
  * it runs in against the board's code, in `folders.json` in the Tandem data
- * dir. The pane reads it at startup to open this folder's board by itself.
+ * dir. The pane reads it at startup to open this folder's board by itself, and
+ * writes it only when the owner links a board to a folder or unlinks it (`L`
+ * in its board list), makes a board, or deletes one. A board with an entry for
+ * a folder is "linked" to it.
  *
  * The folder is the main checkout root of the git repo the gateway runs in (the
  * first entry of `git worktree list`, so every worktree of one repo shares it),
@@ -117,16 +120,31 @@ function mainRootSync(dir: string): string | undefined {
 export function boardsForFolder(dir: string, env: Env = process.env): FolderBoard[] {
   const boards = readFolders(env);
   if (boards.length === 0) return [];
+  const mine = ofFolder(dir);
+  return boards.filter(mine).sort((a, b) => (a.lastUsed < b.lastUsed ? 1 : a.lastUsed > b.lastUsed ? -1 : 0));
+}
+
+/** Whether an entry is one of `dir`'s, as `boardsForFolder` matches it (one synchronous git call, made once). */
+function ofFolder(dir: string): (b: FolderBoard) => boolean {
   const here = real(dir);
   const candidates = [here];
   const main = mainRootSync(here);
   if (main) candidates.push(real(main));
-  return boards
-    .filter((b) => {
-      const root = real(b.root);
-      return candidates.some((c) => inside(c, root));
-    })
-    .sort((a, b) => (a.lastUsed < b.lastUsed ? 1 : a.lastUsed > b.lastUsed ? -1 : 0));
+  return (b) => {
+    const root = real(b.root);
+    return candidates.some((c) => inside(c, root));
+  };
+}
+
+/**
+ * The folder a board is linked to from `dir`, synchronously: the main checkout
+ * root of its repo (one git call), else `dir` itself. What the pane names when
+ * it links, and the root `recordBoardUse` writes from the same folder.
+ */
+export function folderRootSync(dir: string): string {
+  const here = real(dir);
+  const main = mainRootSync(here);
+  return main ? real(main) : here;
 }
 
 /** The folder a board is recorded against when the gateway runs in `dir`. */
@@ -187,13 +205,31 @@ export async function recordBoardUse(
 export function forgetBoardUse(code: string, env: Env = process.env): number {
   const gone = code.trim().toUpperCase();
   if (!gone) return 0;
+  return dropEntries((b) => b.code.toUpperCase() === gone, env);
+}
+
+/**
+ * Unlink a board from `dir`: drop the entries for `code` that make it one of
+ * this folder's boards (as `boardsForFolder` matches them), and nothing else.
+ * The same board linked to another folder stays linked there. The pane's `L`
+ * in the board list. Returns how many entries went. Throws on I/O errors.
+ */
+export function unlinkBoard(code: string, dir: string, env: Env = process.env): number {
+  const gone = code.trim().toUpperCase();
+  if (!gone) return 0;
+  const mine = ofFolder(dir);
+  return dropEntries((b) => b.code.toUpperCase() === gone && mine(b), env);
+}
+
+/** Drop every entry `drop` names, with the same re-read and rename as `recordBoardUse`. A missing or malformed file is left as it is. */
+function dropEntries(drop: (b: FolderBoard) => boolean, env: Env): number {
   const file = foldersPath(env);
   for (let attempt = 0; attempt < 3; attempt++) {
     const before = readText(file);
     if (before === undefined) return 0;
     const doc = parse(before);
     if (!doc) return 0; // malformed: never clobber it
-    const kept = doc.boards.filter((b) => b.code.toUpperCase() !== gone);
+    const kept = doc.boards.filter((b) => !drop(b));
     if (kept.length === doc.boards.length) return 0;
     const tmp = `${file}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
     fs.writeFileSync(tmp, `${JSON.stringify({ boards: kept }, null, 2)}\n`, { flag: "wx" });
