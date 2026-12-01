@@ -1042,24 +1042,38 @@ approved or claimed work, and no way back from the pane.
 
 ## Alerts
 
-Each new state is compared with the one before. Three things ring:
+Each new state is compared with the one before. Six things ring:
 
 - a new open question (an agent's landing, or a `tandem-mcp check`, parked
   with it);
 - a new rule fire with verdict `deny` (one of your rules refused a landing, or
   a check);
-- a claim that has just gone stalled.
+- a claim that has just gone stalled;
+- a plan: an epic that is proposed now and was not on the read before;
+- a ticket outside a proposed epic that is proposed now and was not before. A
+  ticket under a proposed epic rings with its epic, never on its own, so an
+  epic proposed with four tickets is one alert;
+- a ticket that has just moved to failed.
 
-The first read is not an alert, and nothing you do yourself is one. A new
-state with any of these rings the bell once, however many there are, and sends a
-desktop notification (OSC 9) per ticket, or per repo and branch for a check: 3
-at most, the last one counting the rest. A check's question reads `Tandem: shop
-on main wants a new dependency and a new secret.`; a refused check names what it
-refused, never a landing: `Tandem: shop on main: commit refused by your rule
-factory-sdk.` (`uncommitted work` for a working-tree check, `range
-main..feature` for a range). Each starts `Tandem:`, has control characters removed and is cut to 120
-characters. Ghostty, iTerm2, WezTerm and kitty show OSC 9. What rang is marked
-`new` on screen until you have seen it: a key press clears the marks on rows,
+The first read is not an alert, nor is the first read of a board you switch to
+(`b`) or of one coming back from offline, and nothing you do yourself is one:
+approving or rejecting moves nothing to proposed or failed. The board's three
+are found from the same comparison that marks its rows (`boardChanges`), so
+they cost no request. A new state with any of these rings the bell once,
+however many there are, and sends a desktop notification (OSC 9) per ticket, or
+per repo and branch for a check: 3 at most, the last one counting the rest. A
+check's question reads `Tandem: shop on main wants a new dependency and a new
+secret.`; a refused check names what it refused, never a landing: `Tandem: shop
+on main: commit refused by your rule factory-sdk.` (`uncommitted work` for a
+working-tree check, `range main..feature` for a range). A plan reads `Tandem:
+plan "Billing" waits on you, 4 tickets.`, a ticket `Tandem: TDM-53 "Send
+receipts" waits on you.` (several at once are one line: `Tandem: 2 tickets wait
+on you: TDM-53 and TDM-54.`), a failure `Tandem: TDM-52 failed.` Each starts
+`Tandem:`, has control characters removed and is cut to 120 characters.
+Ghostty, iTerm2, WezTerm and kitty show OSC 9. What rang is marked `new` on
+screen until you have seen it: the plan's and the ticket's rows under Waiting
+on you, and a proposed or failed ticket's row on the Board (against the right
+edge, once its state word has settled). A key press clears the marks on rows,
 and a card's mark clears when you press a key while that card is on screen.
 
 In tmux the notification is wrapped for passthrough and only gets through with

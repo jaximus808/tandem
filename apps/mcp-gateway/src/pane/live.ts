@@ -609,6 +609,18 @@ export function changeMarker(before: string | undefined, state: string): string 
 }
 
 /**
+ * Two reads of the same board, both with its tickets: what the board half of
+ * `next` says against `previous` is news. False for a first read (`previous`
+ * null), one after the board was offline or still being read (just switched
+ * to), and across a switch to another board.
+ */
+export function sameBoardRead(previous: PaneState | null, next: PaneState): previous is PaneState {
+  if (!previous) return false;
+  const sameBoard = (previous.canvas?.code ?? previous.code) === (next.canvas?.code ?? next.code);
+  return sameBoard && !previous.offline && !previous.reading && !!previous.tickets && !next.offline && !next.reading && !!next.tickets;
+}
+
+/**
  * The tickets whose state changed from one read of the board to the next, with
  * the marker each takes: `claimed`, `landed`, `failed`, `refused` (rejected),
  * `approved`, `released` (a claim let go), `sent back` (reworked), `proposed`
@@ -619,9 +631,7 @@ export function changeMarker(before: string | undefined, state: string): string 
 export function boardChanges(previous: PaneState | null, next: PaneState): BoardChange[] {
   if (!previous) return [];
   const out: BoardChange[] = [];
-  const sameBoard = (previous.canvas?.code ?? previous.code) === (next.canvas?.code ?? next.code);
-  const hadBoard = sameBoard && !previous.offline && !previous.reading && !!previous.tickets && !next.offline && !next.reading && !!next.tickets;
-  if (hadBoard) {
+  if (sameBoardRead(previous, next)) {
     const all = (s: PaneState) => [...(s.tickets?.epics.flatMap((e) => e.tickets) ?? []), ...(s.tickets?.loose ?? [])];
     const before = new Map(all(previous).map((t) => [t.id, t.state]));
     for (const t of all(next)) {

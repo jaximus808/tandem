@@ -699,12 +699,14 @@ function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint, lev
   // The approval rows below the card are what j/k select in this section.
   const rows = approvalRows(state);
   const selected = focused ? clamp(opts.selected ?? 0, 0, Math.max(0, rows.length - 1)) : -1;
+  // A plan or ticket that rang (Alerts) is marked `new` until a key is pressed.
+  const freshRow = (id: string) => (opts.fresh?.board.includes(id) ? `${paint("magenta", "new")}  ` : "");
   rows.forEach((r, i) => {
     const mark = rowMark(i === selected, paint);
     if (r.kind === "epic") {
-      lines.push(fit(`${mark}${paint("dim", "epic")}  ${r.title || r.id}${r.proposed ? paint("dim", `  ${plural(r.proposed, "task")}`) : ""}`, width));
+      lines.push(fit(`${mark}${paint("dim", "epic")}  ${freshRow(r.id)}${r.title || r.id}${r.proposed ? paint("dim", `  ${plural(r.proposed, "task")}`) : ""}`, width));
     } else if (r.kind === "ticket") {
-      lines.push(fit(`${mark}${paint("dim", "task")}  ${paint("bold", r.ref)}  ${r.title}`, width));
+      lines.push(fit(`${mark}${paint("dim", "task")}  ${freshRow(r.id)}${paint("bold", r.ref)}  ${r.title}`, width));
     } else {
       lines.push(fit(`${mark}${paint("dim", "task")}  ${plural(r.count, "task")} outside an epic`, width));
     }
@@ -1607,7 +1609,7 @@ type TicketCols = { ref: number; state: number };
  * line of its result, dim. When the title would have too little room beside
  * the ref and state, it goes on the lines under them.
  */
-function ticketLines(t: PaneTicketRow, selected: boolean, cols: TicketCols, width: number, paint: Paint, flash?: BoardFlash): string[] {
+function ticketLines(t: PaneTicketRow, selected: boolean, cols: TicketCols, width: number, paint: Paint, flash?: BoardFlash, fresh = false): string[] {
   const st = clean(t.state) || "?";
   // Marked: the ref and title in the new state's colour, the marker word against the right edge.
   const tone = flash ? flashTone(flash) : undefined;
@@ -1657,6 +1659,8 @@ function ticketLines(t: PaneTicketRow, selected: boolean, cols: TicketCols, widt
   }
   // The marker on the first line, so the row keeps its height and nothing under it moves.
   if (flash && tone) lines[0] = spread(lines[0], paint(tone, clean(flash.marker)), width);
+  // Once the marker has settled, a row that rang (a failed or proposed ticket) says `new` there until a key is pressed.
+  else if (fresh) lines[0] = spread(lines[0], paint("magenta", "new"), width);
   return lines.map((l) => fit(l, width));
 }
 
@@ -1866,7 +1870,7 @@ function boardSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
     }
     const flash = flashOf(opts, r.ticket.id, now);
     if (flash && opts.layout) opts.layout.fleetTick = true;
-    blocks.push({ lines: ticketLines(r.ticket, focused && i === at, cols, width, paint, flash), row: i });
+    blocks.push({ lines: ticketLines(r.ticket, focused && i === at, cols, width, paint, flash, !!opts.fresh?.board.includes(r.ticket.id)), row: i });
   });
   lines.push(...windowBlocks(blocks, at, maxLines - lines.length, width, paint));
   return lines;

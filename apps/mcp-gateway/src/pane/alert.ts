@@ -2,12 +2,16 @@
  * The pane going off: what changed between two reads that the owner should
  * hear about, and the bytes that tell him while he is looking at another pane.
  *
- * Three things are an alert: an open question that was not there before (an
+ * Six things are an alert: an open question that was not there before (an
  * agent's landing or a `tandem-mcp check` parked with it), a rule fire with
  * verdict `deny` that was not there before (one of his rules refused a landing,
- * or a check: a commit, uncommitted work, a range), and a claim that has just
- * gone stalled. The first read of a run is none of them, and nothing the owner
- * does himself is one: answering a question only removes it from the list.
+ * or a check: a commit, uncommitted work, a range), a claim that has just
+ * gone stalled, a plan (an epic) that has just been proposed, a ticket outside
+ * a proposed epic that has just been proposed, and a ticket that has just
+ * failed. The first read of a run (or of a board just switched to) is none of
+ * them, and nothing the owner does himself is one: answering a question only
+ * removes it from the list, and approving or rejecting moves nothing to
+ * proposed or failed.
  *
  * Everything here is pure. The live screen (index.ts) calls `alertsFor` on each
  * reload, writes `alertBytes` (one bell, and one OSC 9 notification per ticket)
@@ -15,7 +19,8 @@
  * `--once` and `--line` never come here.
  */
 import { cardKey, cardWants, fit, questionCards } from "./render.js";
-import { fireKey, type PaneState, type PaneWorkingRow } from "./state.js";
+import { boardChanges, sameBoardRead } from "./live.js";
+import { fireKey, type PaneState, type PaneTicketRow, type PaneWorkingRow } from "./state.js";
 import { checkSubject, fromWords, gateSubject, type DecisionQuestion, type RuleFire } from "../vcs.js";
 
 type Env = Record<string, string | undefined>;
@@ -28,7 +33,12 @@ type Env = Record<string, string | undefined>;
 export type PaneAlert =
   | { kind: "question"; taskId: string; ref: string; question: DecisionQuestion }
   | { kind: "refused"; taskId: string; ref: string; fire: RuleFire }
-  | { kind: "stalled"; taskId: string; ref: string; row: PaneWorkingRow };
+  | { kind: "stalled"; taskId: string; ref: string; row: PaneWorkingRow }
+  /** A plan waiting on the owner: `taskId` is the epic's id, `ref` its title. */
+  | { kind: "plan"; taskId: string; ref: string; tickets: number }
+  /** A ticket outside a proposed epic waiting on the owner's approval. */
+  | { kind: "proposed"; taskId: string; ref: string; title: string }
+  | { kind: "failed"; taskId: string; ref: string; title: string };
 
 /** The ticket, else (a ticketless check) the branch. */
 const refOf = (t: { taskId?: string; ticketId?: string; branch?: string }) => gateSubject(t);
@@ -69,6 +79,38 @@ export function alertsFor(previous: PaneState | null, next: PaneState): PaneAler
     for (const r of next.working) {
       if (r.stalled && wasStalled.get(r.taskId) !== true) out.push({ kind: "stalled", taskId: r.taskId, ref: refOf(r), row: r });
     }
+  }
+
+  out.push(...boardAlerts(previous, next));
+  return out;
+}
+
+/**
+ * What changed on the board that waits on the owner or went wrong: a plan that
+ * was not proposed on the previous read, a ticket outside a proposed epic that
+ * was not (`boardChanges` marks it `proposed`), and a ticket that moved to
+ * failed. A ticket under a proposed epic rings with its epic, never on its own.
+ * Only between two reads of the same board (`sameBoardRead`).
+ */
+function boardAlerts(previous: PaneState, next: PaneState): PaneAlert[] {
+  if (!sameBoardRead(previous, next)) return [];
+  const out: PaneAlert[] = [];
+  const wasProposed = new Set(previous.tickets.epics.filter((e) => e.state === "proposed").map((e) => e.id));
+  const planIds = new Set<string>();
+  for (const e of next.tickets.epics) {
+    if (e.state !== "proposed") continue;
+    planIds.add(e.id);
+    if (!wasProposed.has(e.id)) out.push({ kind: "plan", taskId: e.id, ref: e.title || e.id.slice(0, 8), tickets: e.tickets.length });
+  }
+  const rows = new Map<string, { row: PaneTicketRow; inPlan: boolean }>();
+  for (const e of next.tickets.epics) for (const t of e.tickets) rows.set(t.id, { row: t, inPlan: planIds.has(e.id) });
+  for (const t of next.tickets.loose) rows.set(t.id, { row: t, inPlan: false });
+  for (const c of boardChanges(previous, next)) {
+    const hit = rows.get(c.taskId);
+    if (!hit) continue;
+    const ref = refOf({ taskId: c.taskId, ticketId: c.ticketId });
+    if (c.marker === "proposed" && !hit.inPlan) out.push({ kind: "proposed", taskId: c.taskId, ref, title: hit.row.title });
+    if (c.marker === "failed") out.push({ kind: "failed", taskId: c.taskId, ref, title: hit.row.title });
   }
   return out;
 }
@@ -123,8 +165,20 @@ export function notifications(alerts: PaneAlert[]): string[] {
   }
 
   for (const a of alerts) {
+    if (a.kind === "plan") lines.push(`plan "${a.ref}" waits on you${a.tickets ? `, ${a.tickets} ${a.tickets === 1 ? "ticket" : "tickets"}` : ""}.`);
+  }
+
+  // Several loose proposals at once are one line, so a burst of task_propose does not drown the rest.
+  const proposed = alerts.flatMap((a) => (a.kind === "proposed" ? [a] : []));
+  if (proposed.length === 1) lines.push(`${proposed[0].ref}${proposed[0].title ? ` "${proposed[0].title}"` : ""} waits on you.`);
+  else if (proposed.length > 1) lines.push(`${proposed.length} tickets wait on you: ${listJoin(proposed.map((a) => a.ref))}.`);
+
+  for (const a of alerts) {
     if (a.kind === "stalled") lines.push(`${a.ref} ${a.row.title ? `${a.row.title} ` : ""}stalled: no report from ${a.row.holder}.`);
   }
+
+  const failed = alerts.flatMap((a) => (a.kind === "failed" ? [a.ref] : []));
+  if (failed.length) lines.push(`${listJoin(failed)} failed.`);
 
   const kept = lines.length > NOTIFY_MAX_COUNT ? [...lines.slice(0, NOTIFY_MAX_COUNT - 1), `${lines.length - NOTIFY_MAX_COUNT + 1} more things need you.`] : lines;
   return kept.map((l) => notificationText(`Tandem: ${l}`));
@@ -163,10 +217,15 @@ export function alertBytes(alerts: PaneAlert[], opts: AlertOutputOptions): strin
 
 // ── the marks on screen ─────────────────────────────────────────────────────
 
-/** What the screen marks "new": cards by ticket, working rows by task, fires by `fireKey`. */
-export type PaneMarks = { cards: string[]; working: string[]; fires: string[] };
+/**
+ * What the screen marks "new": cards by ticket, working rows by task, fires by
+ * `fireKey`, and board rows (a plan's row and a proposed ticket's row under
+ * Waiting on you, a proposed or failed ticket's row on the Board) by epic or
+ * ticket id.
+ */
+export type PaneMarks = { cards: string[]; working: string[]; fires: string[]; board: string[] };
 
-export const NO_MARKS: PaneMarks = { cards: [], working: [], fires: [] };
+export const NO_MARKS: PaneMarks = { cards: [], working: [], fires: [], board: [] };
 
 const add = (xs: string[], more: string[]) => [...new Set([...xs, ...more])];
 
@@ -177,6 +236,7 @@ export function markAlerts(marks: PaneMarks, alerts: PaneAlert[]): PaneMarks {
     cards: add(marks.cards, alerts.flatMap((a) => (a.kind === "question" ? [a.taskId] : []))),
     working: add(marks.working, alerts.flatMap((a) => (a.kind === "stalled" ? [a.taskId] : []))),
     fires: add(marks.fires, alerts.flatMap((a) => (a.kind === "refused" ? [fireKey(a.fire)] : []))),
+    board: add(marks.board, alerts.flatMap((a) => (a.kind === "plan" || a.kind === "proposed" || a.kind === "failed" ? [a.taskId] : []))),
   };
 }
 
@@ -186,6 +246,6 @@ export function markAlerts(marks: PaneMarks, alerts: PaneAlert[]): PaneMarks {
  * new cards keep their mark until he has had them on screen.
  */
 export function seenOnKey(marks: PaneMarks, cardOnScreen: string | undefined): PaneMarks {
-  if (!marks.cards.length && !marks.working.length && !marks.fires.length) return marks;
-  return { cards: marks.cards.filter((c) => c !== cardOnScreen), working: [], fires: [] };
+  if (!marks.cards.length && !marks.working.length && !marks.fires.length && !marks.board.length) return marks;
+  return { cards: marks.cards.filter((c) => c !== cardOnScreen), working: [], fires: [], board: [] };
 }

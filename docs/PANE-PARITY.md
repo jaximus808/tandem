@@ -40,7 +40,7 @@ websocket state instead, the REST read the pane can use is named too.
 | List boards and open one, join by code (MyCanvases, CanvasLauncher) | Switches projects | Yes: `b`, Enter switches. Being built: this folder's board by itself (TDM-40 to TDM-42) | GET `/api/me/canvases` |
 | Create a board (CanvasLauncher) | Starts a project | No | POST `/api/canvases` |
 | Rename a board (CanvasNameEditor) | Names it | No | PATCH `/api/canvases/{code}/name` |
-| Bell, log of agent changes, mute (NotificationBell) | Hears that something happened | Partly: bell and OSC 9 for a new question, a deny, a stalled claim; `--quiet` mutes. No ring for a new plan or a failed ticket. Being built: activity strip (TDM-46) | Websocket `activity` |
+| Bell, log of agent changes, mute (NotificationBell) | Hears that something happened | Partly: bell and OSC 9 for a new question, a deny, a stalled claim, a new plan, a new proposed ticket outside a plan, a failed ticket; `--quiet` mutes. Activity strip in the header. No log of past alerts | Websocket `activity` |
 | Live GitHub status per link (TaskLinks) | Sees merged, open, checks failing | Partly: ticket in full lists the links, no status | GET `/api/canvas/github/status?url=` |
 
 Of 33 rows, 6 are in the pane, 6 partly, 1 is being built (TDM-44), and 20

@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { alertBytes, alertsFor, markAlerts, NO_MARKS, notifications, NOTIFY_MAX, seenOnKey, type PaneAlert } from "../src/pane/alert.js";
 import { parsePaneArgs } from "../src/pane/index.js";
 import { renderPane } from "../src/pane/render.js";
-import type { PaneState, PaneWorkingRow } from "../src/pane/state.js";
+import type { PaneEpicTickets, PaneState, PaneTicketRow, PaneWorkingRow } from "../src/pane/state.js";
 import type { DecisionQuestion, RuleFire } from "../src/vcs.js";
 
 const NOW = "2026-11-29T12:00:00Z";
@@ -179,11 +179,11 @@ test("new things are marked on screen: a card until it has been on screen, rows 
 
   // A key on card 1 (TDM-7): the rows are seen, the TDM-9 card is not yet.
   const keyed = seenOnKey(marks, "task-TDM-7");
-  assert.deepEqual(keyed, { cards: ["task-TDM-9"], working: [], fires: [] });
+  assert.deepEqual(keyed, { cards: ["task-TDM-9"], working: [], fires: [], board: [] });
   assert.doesNotMatch(screen(0, keyed), /\bnew +(stalled|refused)/);
   assert.match(screen(0, keyed), /1 of 2 +\+1 new +TDM-7/);
   // Flipped to TDM-9 and pressed a key there: nothing is new any more.
-  assert.deepEqual(seenOnKey(keyed, "task-TDM-9"), { cards: [], working: [], fires: [] });
+  assert.deepEqual(seenOnKey(keyed, "task-TDM-9"), { cards: [], working: [], fires: [], board: [] });
   const seen = screen(1, seenOnKey(keyed, "task-TDM-9"));
   assert.match(seen, /2 of 2 +TDM-9/);
   assert.doesNotMatch(seen, /\+\d+ new|\bnew +(stalled|refused)/);
@@ -215,4 +215,90 @@ test("a check's new question rings with its repo and branch; a refused check say
   ]);
   assert.deepEqual(notifications(alertsFor(paneAlertState(), paneAlertState({ fires: [fires[2]] }))), ["Tandem: shop on main: range main..feature refused by your rule factory-sdk."]);
   assert.deepEqual(notifications(alertsFor(paneAlertState(), paneAlertState({ fires: [fires[3]] }))), ["Tandem: TDM-3 landing refused by your rule factory-sdk in shop."]);
+});
+
+// ── the board: a plan or a ticket waiting on the owner, a ticket that failed ──
+
+const row = (n: number, state: string, epicId?: string): PaneTicketRow => ({
+  id: `t-${n}`, ticketId: `TDM-${n}`, title: `Ticket ${n}`, state, hasCheck: false, ...(epicId ? { epicId } : {}),
+});
+const epic = (id: string, title: string, state: string, tickets: PaneTicketRow[]): PaneEpicTickets => ({ id, title, state, tickets });
+/** A board read: its epics (with their tickets) and loose tickets, and the rows Waiting on you lists, as the read derives them. */
+function boardState(epics: PaneEpicTickets[], loose: PaneTicketRow[] = [], code = "SHOPCODE"): PaneState {
+  const plans = new Set(epics.filter((e) => e.state === "proposed").map((e) => e.id));
+  const all = [...epics.flatMap((e) => e.tickets), ...loose];
+  const waiting = all.filter((t) => t.state === "proposed" && !plans.has(t.epicId ?? ""));
+  return paneAlertState({
+    canvas: { name: "Shop", code, url: "" },
+    code,
+    epics: epics.map((e) => ({ id: e.id, title: e.title, state: e.state, counts: {}, drained: false })),
+    tickets: { epics, loose },
+    waitingOnYou: { questions: [], proposedEpics: plans.size, proposedTasks: all.filter((t) => t.state === "proposed").length, proposedTickets: waiting.map((t) => ({ id: t.id, ticketId: t.ticketId, title: t.title })) },
+  });
+}
+
+const shipped = epic("e-ship", "Search", "approved", [row(40, "done", "e-ship"), row(41, "executing", "e-ship")]);
+const billingPlan = epic("e-bill", "Billing", "proposed", [50, 51, 52, 53].map((n) => row(n, "proposed", "e-bill")));
+
+test("a plan proposed with four tickets is one alert, named by its epic, not five", () => {
+  const before = boardState([shipped]);
+  const after = boardState([shipped, billingPlan]);
+  const events = alertsFor(before, after);
+  assert.deepEqual(events.map((e) => [e.kind, e.taskId]), [["plan", "e-bill"]]);
+  assert.deepEqual(notifications(events), ['Tandem: plan "Billing" waits on you, 4 tickets.']);
+  assert.equal(alertBytes(events, NO_TMUX), '\x07\x1b]9;Tandem: plan "Billing" waits on you, 4 tickets.\x07', "one bell, one notification");
+  assert.deepEqual(alertsFor(after, after), [], "still proposed is not news");
+});
+
+test("a ticket proposed outside a proposed epic rings on its own; one under the plan does not", () => {
+  const before = boardState([shipped, billingPlan], [row(60, "done")]);
+  // A loose ticket, and one more added to the plan already waiting.
+  const after = boardState([shipped, { ...billingPlan, tickets: [...billingPlan.tickets, row(54, "proposed", "e-bill")] }], [row(60, "done"), row(61, "proposed")]);
+  const events = alertsFor(before, after);
+  assert.deepEqual(events.map((e) => [e.kind, e.ref]), [["proposed", "TDM-61"]]);
+  assert.deepEqual(notifications(events), ['Tandem: TDM-61 "Ticket 61" waits on you.']);
+
+  const two = alertsFor(before, boardState([shipped, billingPlan], [row(60, "done"), row(61, "proposed"), row(62, "proposed")]));
+  assert.deepEqual(notifications(two), ["Tandem: 2 tickets wait on you: TDM-61 and TDM-62."], "several at once: one line");
+});
+
+test("a ticket that moved to failed rings; one already failed does not", () => {
+  const before = boardState([shipped]);
+  const after = boardState([{ ...shipped, tickets: [row(40, "done", "e-ship"), row(41, "failed", "e-ship")] }]);
+  const events = alertsFor(before, after);
+  assert.deepEqual(events.map((e) => [e.kind, e.ref]), [["failed", "TDM-41"]]);
+  assert.deepEqual(notifications(events), ["Tandem: TDM-41 failed."]);
+  assert.deepEqual(alertsFor(after, after), []);
+});
+
+test("a first read, a board switch and the owner's own approve or reject ring nothing", () => {
+  const plan = boardState([shipped, billingPlan], [row(61, "proposed")]);
+  assert.deepEqual(alertsFor(null, plan), [], "first read");
+  assert.deepEqual(alertsFor(boardState([], [], "OTHERCOD"), plan), [], "another board before");
+  assert.deepEqual(alertsFor({ ...boardState([]), reading: true }, plan), [], "a board just switched to, still reading");
+  assert.deepEqual(alertsFor({ ...boardState([]), offline: true }, plan), [], "the board coming back");
+
+  // Approving the plan and the loose ticket.
+  const approved = boardState([shipped, { ...billingPlan, state: "approved", tickets: billingPlan.tickets.map((t) => ({ ...t, state: "approved" })) }], [row(61, "approved")]);
+  assert.deepEqual(alertsFor(plan, approved), []);
+  // Rejecting the plan: its tickets stay proposed and now wait on their own, which is not news.
+  const rejected = boardState([shipped, { ...billingPlan, state: "rejected" }], [row(61, "rejected")]);
+  assert.deepEqual(alertsFor(plan, rejected), []);
+});
+
+test("what rang is marked new on its rows until a key is pressed", () => {
+  const before = boardState([shipped]);
+  const after = boardState([{ ...shipped, tickets: [row(40, "done", "e-ship"), row(41, "failed", "e-ship"), row(42, "approved", "e-ship")] }, billingPlan], [row(61, "proposed")]);
+  const marks = markAlerts(NO_MARKS, alertsFor(before, after));
+  assert.deepEqual([...marks.board].sort(), ["e-bill", "t-41", "t-61"]);
+  const waiting = renderPane(after, { width: 80, color: false, now: NOW, fresh: marks }).join("\n");
+  assert.match(waiting, /epic {2}new {2}Billing/);
+  assert.match(waiting, /task {2}new {2}TDM-61/);
+  const board = renderPane(after, { width: 80, color: false, now: NOW, fresh: marks, section: "board" }).join("\n");
+  assert.match(board, /TDM-41 +● failed +Ticket 41 +new\n/);
+  assert.match(board, /TDM-61 +● proposed +Ticket 61 +new\n/);
+  assert.match(board, /TDM-42 +● approved +Ticket 42\n/, "a row that did not ring is not marked");
+  const seen = seenOnKey(marks, undefined);
+  assert.deepEqual(seen.board, []);
+  assert.doesNotMatch(renderPane(after, { width: 80, color: false, now: NOW, fresh: seen }).join("\n"), /\bnew\b/);
 });
