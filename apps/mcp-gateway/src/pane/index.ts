@@ -100,6 +100,7 @@ import {
   askSaveNote,
   withDocList,
   withDocTab,
+  withSettings,
   withState,
   type PaneIntent,
   type PaneKey,
@@ -129,6 +130,7 @@ import { startWatch, type WatchData, type Watcher } from "./watch.js";
 import { spawn } from "node:child_process";
 import { describeNoteEdit, describeSavedNote, docsHint, editNote, keptSentence, loadDocList, loadDocTab, renderDocs, saveNoteFromPane, saveNoteQuestion, shellEditor, type NoteToEdit } from "./docs.js";
 import { composePromptLine, composeQuestion, createTaskFromPane, describeCreated } from "./compose.js";
+import { loadSettings, renderSettings, settingsHint } from "./settings.js";
 import {
   boardChanges,
   createBoardFlashes,
@@ -278,6 +280,9 @@ export function paneHelp(): string {
     `one (j/k scroll, g top, G end), esc goes back. They are read only while open.\n` +
     `e in a tab opens the selected note (its line marked ›) in $VISUAL, $EDITOR\n` +
     `or vi; a changed note is saved after a y, unless it changed on the server.\n` +
+    `s shows the board's settings: its approval policy, the gate record (with\n` +
+    `the server's caveat) and how many webhooks it has. Read once when opened;\n` +
+    `j/k scroll, esc goes back.\n` +
     `Board lists your own todos first (tasks for you, not the agents), then every\n` +
     `epic and its tickets; finished epics fold to one line saying when each\n` +
     `drained and what it delivered. The heading names the oldest open ticket.\n` +
@@ -483,12 +488,13 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number, at?: n
 const OWNER_CALL_WORD = { approve: "an approval", reject: "a rejection", move: "a move", batch: "a batch", create: "a new task", edit: "a note's save" } as const;
 
 /** The browse hint. The answer keys are listed on the question card itself. On a narrow screen `q quit` goes first. */
-const KEY_HINT = "j/k move · tab section · i details · b boards · d docs · q quit";
+const KEY_HINT = "j/k move · tab section · i details · b boards · d docs · s settings · q quit";
 /** The browse hint; with `M move` after `i details` when the selected row is a ticket the server allows a move on, and `w watch` on a Fleet card. */
 const keyHint = (width: number, ui?: PaneUi) => {
   let hint = ui && movable(ui) ? KEY_HINT.replace("i details", "i details · M move") : KEY_HINT;
   if (ui && ui.section === "working" && ui.fleet[ui.selected]) hint = hint.replace(" · b boards", " · w watch · b boards");
-  return visibleWidth(hint) > width ? hint.replace(" · q quit", "") : hint;
+  if (visibleWidth(hint) > width) hint = hint.replace(" · q quit", "");
+  return visibleWidth(hint) > width ? hint.replace(" · s settings", "") : hint;
 };
 /** `M` has a move to offer here: a ticket is selected and its state has one. */
 const movable = (ui: PaneUi) => {
@@ -804,6 +810,9 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
   } else if (ui.docs && !ui.boards) {
     const hint = docsHint(docsViewOf(ui)!, width);
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(hint, width, color) : fit(dim(hint), width)];
+  } else if (ui.settings && !ui.boards) {
+    const hint = settingsHint(ui.settings, width);
+    footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(hint, width, color) : fit(dim(hint), width)];
   } else if (ui.watch && !ui.boards) {
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(WATCH_HINT, width, color) : fit(dim(WATCH_HINT), width)];
   } else if (ui.boards) {
@@ -871,6 +880,16 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     if (height < 3) return ui.mode === "browse" ? renderDocs(state, docs, { ...shared, height }).slice(0, height) : footer.slice(-height);
     const h = height - footer.length;
     const body = renderDocs(state, docs, { ...shared, height: h });
+    while (body.length < h) body.push("");
+    return [...body.slice(0, h), ...footer];
+  }
+  // The settings take the whole screen above the footer.
+  const settings = !ui.boards ? ui.settings : undefined;
+  if (settings) {
+    const shared = { width, color, ...(opts.frames ? { frames: true } : {}), ...(opts.feed ? { feed: opts.feed } : {}), ...(opts.layout ? { layout: opts.layout } : {}) };
+    if (height < 3) return ui.mode === "browse" ? renderSettings(state, settings, { ...shared, height }).slice(0, height) : footer.slice(-height);
+    const h = height - footer.length;
+    const body = renderSettings(state, settings, { ...shared, height: h });
     while (body.length < h) body.push("");
     return [...body.slice(0, h), ...footer];
   }
@@ -1054,6 +1073,8 @@ function runLive(opts: LiveOptions): Promise<number> {
   let shownNoteId: string | undefined;
   /** Counts the reads of the documents' list: only the newest one's answer is shown. */
   let docListReads = 0;
+  /** Bumped by each settings read and by a switch: an answer for an older one is dropped. */
+  let settingsReads = 0;
   /** The debounced re-read of the open document tab after a board read. */
   let docTimer: ReturnType<typeof setTimeout> | undefined;
   /** A switch is on its way (connecting): a second one waits for it. */
@@ -1181,6 +1202,8 @@ function runLive(opts: LiveOptions): Promise<number> {
     shownNoteId = layout.docNoteId;
     // The same for a document scrolled past its last note (G, or j at the end).
     if (ui.docs?.open && layout.docScrollMax !== undefined && ui.docs.open.scroll > layout.docScrollMax) ui = { ...ui, docs: { ...ui.docs, open: { ...ui.docs.open, scroll: layout.docScrollMax } } };
+    // The same for the settings scrolled past their last line.
+    if (ui.settings && layout.settingsScrollMax !== undefined && ui.settings.scroll > layout.settingsScrollMax) ui = { ...ui, settings: { ...ui.settings, scroll: layout.settingsScrollMax } };
     // The same for a session scrolled back past its oldest line.
     if (ui.watch && layout.watchScrollMax !== undefined && ui.watch.scroll > layout.watchScrollMax) ui = { ...ui, watch: { ...ui.watch, scroll: layout.watchScrollMax } };
     writeFrame(lines);
@@ -1378,6 +1401,7 @@ function runLive(opts: LiveOptions): Promise<number> {
         if (docTimer) clearTimeout(docTimer);
         rereadTimer = planTimer = docTimer = undefined;
         docListReads++;
+        settingsReads++;
         notice = fromFolder ? `Opened ${board.canvas?.name || name}: a board was just made for this folder.` : `Switched to ${board.canvas?.name || name}, for this run.`;
         // The new board's first read is history, as at start.
         fleetLog.reset();
@@ -1459,6 +1483,21 @@ function runLive(opts: LiveOptions): Promise<number> {
         }
         case "doc": {
           readDoc(intent.id);
+          return;
+        }
+        case "settings": {
+          // Read once, now: the policy, the gate record, the webhooks. Nothing about them is read on a board read.
+          const n = ++settingsReads;
+          const code = state?.canvas?.code || state?.code;
+          if (!code) {
+            ui = withSettings(ui, { none: "No board is open here: settings belong to a board. b lists the boards." });
+            return;
+          }
+          void loadSettings({ apiUrl: opts.apiUrl, code, get: docGet }).then((read) => {
+            if (ended || n !== settingsReads || !ui.settings) return;
+            ui = withSettings(ui, read);
+            draw();
+          });
           return;
         }
         case "editNote": {

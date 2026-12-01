@@ -122,7 +122,7 @@ export function safeMarkdown(s: string): string {
 }
 
 /** Words wrapped to `width`; a word longer than the line is broken inside it, so nothing is lost. */
-function wrapText(text: string, width: number): string[] {
+export function wrapText(text: string, width: number): string[] {
   const w = Math.max(1, width);
   const out: string[] = [];
   let line = "";

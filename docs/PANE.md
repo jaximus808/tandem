@@ -11,7 +11,7 @@ questions (as rules), the undo of the last one, a rule you retire or bring back
 from Your rules, and, in local mode, an approval, a rejection or a move of a
 ticket, a task you add, or a document's note you edit, once you confirm it.
 Watching an agent's session (`w`, below) writes nothing either, nor does
-reading the board's documents (`d`, below).
+reading the board's documents (`d`, below) or its settings (`s`, below).
 Listing and filtering your rules writes nothing, and so does the Board: reading
 tickets, opening one in full and filtering them change nothing on the server.
 Switching to another board (`b`, below) writes nothing either, on the server or
@@ -278,6 +278,7 @@ Browse:
 | `/` | In Your rules or on the Board: filter the list (prompt mode). On the Board an open ticket closes first. Elsewhere it does nothing. |
 | `b` | List the boards on this server, over the whole screen, from any section (Switching boards, below). |
 | `d` | List the board's documents, over the whole screen, from any section (Documents, below). |
+| `s` | Show the board's settings, over the whole screen, from any section (Settings, below). |
 | `N` (capital) | On the Board: add a task, after its title, its body and a `y` or `h` (Adding a task, below). Elsewhere it does nothing. |
 | `w` | In the Fleet: open the selected agent's Claude Code session in the Fleet's place (Watching an agent, below). Elsewhere it does nothing. |
 | `i` | Show the selected row (or the card) in full. Again to hide it. In Your rules, the selected rule is already in full under the list; `i` gives it its roomiest layout, the list shrinking to a few rows around it. On the Board: on a ticket, open it in full in place of the list; on a proposed epic's heading, open its plan; on any other epic heading, fold or unfold it; with a ticket open, back to the list. Under Waiting on you, on a proposed epic's row: open its plan. In a plan: open the selected ticket in full; again, back to the plan. In the Fleet: open the ticket the selected card holds, in full on the Board (Esc there goes back to the Board's list); on a card that holds nothing, nothing. |
@@ -366,6 +367,16 @@ Documents (after `d`). These are the only keys while they are open:
 | `e` | In a tab: edit the selected note in your own editor (Editing a note, below). |
 | Esc | In a tab: back to the list, on the same tab. In the list: close it. |
 | `d` | Close the documents, from the list or a tab. |
+| `q` | Quit. |
+| Anything else | Nothing. No answer, approve, reject or move key acts while they are open. |
+
+Settings (after `s`). These are the only keys while they are open:
+
+| Key | What it does |
+|---|---|
+| `j` / `k`, down / up | Scroll a line. The approval policy stays on screen; the rest scrolls under it. |
+| `g`, Home / `G` (capital), End | To the top / to the end. |
+| Esc, `s` | Close them. Everything under them is as it was. |
 | `q` | Quit. |
 | Anything else | Nothing. No answer, approve, reject or move key acts while they are open. |
 
@@ -572,6 +583,65 @@ with the temp file's path; the board page for the owner cookie; then `PATCH
 cookie, without the agent marker. A step that refuses makes no later request,
 and every refusal names the temp file. The file is removed once the server
 says it is saved, and only then; the tab is read again.
+
+## Settings
+
+`s` shows the board's settings over the whole screen above the footer, from
+any section: its approval policy in one sentence, the gate record, and how many
+webhooks it has. The policy stays at the top; on a short screen the rest
+scrolls under it.
+
+```text
+ Tandem  Shop · SHOPCODE              ● live  2 waiting · 1 working · 1 stalled
+
+▸ Settings  Shop · SHOPCODE · line 1 of 24
+  Approval policy  epic
+  Approve an epic once; its tasks flow without per-task approval.
+
+  Gate record  last 30 days
+  23.5%: 4 of 17 decided tickets were rejected or rewritten before an agent
+  built them.
+  all time 18% · 6 rejected · 3 amended · 50 decided · 2 rejections undone · 1
+  sent back after the work
+
+  This is a diagnostic, not a target. The thesis behind the board puts the
+  break-even near 10% ...
+
+  How this is counted:
+  - Denominator: tasks the gate has ruled on ...
+
+  Webhooks  2 webhooks · 1 failed delivery
+  A failed delivery is one the server gave up on after its retries. Webhooks
+  are added and fixed on the web page.
+j/k scroll · esc back · q quit
+```
+
+The gate record is the share of the proposed work that was rejected or
+rewritten before an agent built it, over the last 30 days, then all time. It is
+a diagnostic, not a target: the figure is plain text, with no colour and no
+bar, and it is always printed with the server's caveat and its definition of
+each count, word for word. A gate answer that comes without its caveat is not
+shown. A failed delivery is one the server gave up on after its retries (its
+`dead` state); at 50 the count says `50 or more`. Webhooks are added, changed
+and retried on the web page.
+
+What it costs: nothing until `s` is pressed, and nothing on a board read. When
+the view opens it makes these reads, once, at the same time:
+
+- `GET /api/canvases/<code>`, the board's meta, for its policy. The route takes
+  no credential, and none is sent;
+- `GET /api/canvas/gate?days=30` with the canvas token, as the board is read;
+- the webhooks as the owner, in local mode only, twice over (once for each
+  list): `GET /api/config` (it must say `local: true`), the board page for the
+  owner cookie, then `GET /api/canvases/<code>/webhooks` or `GET
+  /api/canvases/<code>/webhooks/deliveries?status=dead&limit=50` with that
+  cookie alone. Those routes take the session cookie and nothing else.
+
+That is eight requests in all. They are not made again while the view is open:
+close it and press `s` to read them again. A read that fails says so on its
+own line (`Could not read the webhooks: the server is not in local mode: ...`)
+and the others still show. With no board on screen nothing is read and the
+view says so. A private board answers the policy read with `canvas not found`.
 
 ## Board
 
@@ -1684,6 +1754,6 @@ reads the board (a few local HTTP calls).
   bell, the notification, both `--open` paths (tmux and Ghostty), the
   session-start hook in Claude Code and Codex, approving, rejecting, moving, adding a task and editing a note in a real editor against a real
   server, the Board and its ticket view against a real board, the plan view
-  against a real board, the board list and switching against a real server, the documents against a real board, the Fleet against a real fleet, watching an agent's session against a real server, and the live updates (the folder watch and the websocket against a
+  against a real board, the board list and switching against a real server, the documents and the settings against a real board, the Fleet against a real fleet, watching an agent's session against a real server, and the live updates (the folder watch and the websocket against a
   real server) have been tested only by scripts and unit tests with fakes.
   Nobody has run them at a real terminal yet.

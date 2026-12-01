@@ -116,6 +116,7 @@ import { fleetPicks, type FleetPick } from "./fleet.js";
 import type { WatchAgent } from "./watch.js";
 import { MOVE_NOTE_MAX, movesFor, type MoveOption, type MoveTarget } from "./move.js";
 import { REJECT_REASON_MAX, type RejectTarget } from "./reject.js";
+import type { SettingsRead, SettingsView } from "./settings.js";
 import {
   approvalRows,
   boardModel,
@@ -270,6 +271,8 @@ export type PaneUi = {
   docs?: DocsView;
   /** What `edit` mode asks to save: a note changed in the owner's editor. */
   noteEdit?: NoteDraft;
+  /** The board's settings, open over the whole screen (`s`); absent: closed. */
+  settings?: SettingsView;
 };
 
 /** Something the screen must do, beyond drawing the new ui. */
@@ -310,7 +313,9 @@ export type PaneIntent =
   /** Do not save it: the footer says where its text is kept (any other key). */
   | { type: "keepNote"; draft: NoteDraft }
   /** Add this task, for agents or as the owner's todo (the owner pressed N, typed it, then y or h). */
-  | { type: "create"; draft: TaskDraft; assignee: TaskAssignee };
+  | { type: "create"; draft: TaskDraft; assignee: TaskAssignee }
+  /** Read the board's settings: they were just opened (`s`). */
+  | { type: "settings" };
 
 /** A key as `node:readline`'s keypress event reports it. */
 export type PaneKey = { name?: string; sequence?: string; ctrl?: boolean; meta?: boolean; shift?: boolean };
@@ -1108,6 +1113,42 @@ const filterBoards: Binding = (ui) => {
   return { ui: { ...open, prompt: { ...open.prompt!, text: ui.boards.filter ?? "" } } };
 };
 
+// ── the settings ──
+
+/** `s`: open the board's settings over the screen, and ask the screen to read them. What was open under them stays as it was. */
+const openSettings: Binding = (ui) => ({ ui: { ...ui, settings: { scroll: 0 } }, intent: { type: "settings" } });
+
+/** Esc or `s` in the settings: close them. Nothing under them changed. */
+const closeSettings: Binding = (ui) => {
+  const { settings: _closed, ...rest } = ui;
+  return { ui: rest };
+};
+
+/** j/k, g and G in the settings: the screen keeps the scroll within the view (layout.settingsScrollMax). */
+const scrollSettings = (to: (scroll: number) => number): Binding => (ui) =>
+  ui.settings ? { ui: { ...ui, settings: { ...ui.settings, scroll: Math.max(0, to(ui.settings.scroll)) } } } : { ui };
+
+/** The settings with what reading them returned (or why nothing was read), if they are still open. */
+export function withSettings(ui: PaneUi, read: SettingsRead | { none: string }): PaneUi {
+  if (!ui.settings) return ui;
+  return { ...ui, settings: "none" in read ? { ...ui.settings, none: read.none } : { ...ui.settings, read } };
+}
+
+/** The settings' keys: while they are open in browse mode, the only ones. */
+export const SETTINGS_KEYS: Record<string, Binding> = {
+  j: scrollSettings((s) => s + 1),
+  down: scrollSettings((s) => s + 1),
+  k: scrollSettings((s) => s - 1),
+  up: scrollSettings((s) => s - 1),
+  g: scrollSettings(() => 0),
+  home: scrollSettings(() => 0),
+  G: scrollSettings(() => Number.MAX_SAFE_INTEGER),
+  end: scrollSettings(() => Number.MAX_SAFE_INTEGER),
+  escape: closeSettings,
+  s: closeSettings,
+  q: quit,
+};
+
 // ── the documents ──
 
 /** The documents' list filter right now: the prompt's text while it is being typed, else the one kept. */
@@ -1291,6 +1332,7 @@ export function switchedUi(ui: PaneUi): PaneUi {
     ...(asking ? { mode: "browse" as const, prompt: undefined } : {}),
     boards: undefined,
     docs: undefined,
+    settings: undefined,
     approving: undefined,
     rejecting: undefined,
     moving: undefined,
@@ -1450,6 +1492,7 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     b: openBoards,
     w: openWatch,
     d: openDocs,
+    s: openSettings,
     N: askCompose,
     ...NUMBER_KEYS,
   },
@@ -1509,8 +1552,9 @@ const shiftedLetter = (key: PaneKey): string | undefined =>
 export function reduceKey(ui: PaneUi, key: PaneKey): KeyResult {
   const name = keyName(key);
   const upper = shiftedLetter(key);
-  // The board list, the documents, or a session open over the Fleet, has its own table and no fallback.
-  const over = ui.mode === "browse" ? (ui.boards ? BOARD_LIST_KEYS : ui.docs ? (ui.docs.open ? DOC_KEYS : DOC_LIST_KEYS) : ui.watch ? WATCH_KEYS : undefined) : undefined;
+  // The board list, the documents, the settings, or a session open over the Fleet, has its own table and no fallback.
+  const over =
+    ui.mode === "browse" ? (ui.boards ? BOARD_LIST_KEYS : ui.docs ? (ui.docs.open ? DOC_KEYS : DOC_LIST_KEYS) : ui.settings ? SETTINGS_KEYS : ui.watch ? WATCH_KEYS : undefined) : undefined;
   const table = over ?? KEYMAPS[ui.mode];
   const fallback = over ? undefined : FALLBACK[ui.mode];
   const binding = ANY_MODE[name] ?? (upper ? table[upper] : undefined) ?? table[name] ?? fallback;

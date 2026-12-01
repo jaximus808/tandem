@@ -126,6 +126,8 @@ export type PaneLayout = {
   docScrollMax?: number;
   /** With a document tab open: the selected note, the one `e` edits. */
   docNoteId?: string;
+  /** With the settings open (`s`): the largest scroll that still moves the view. */
+  settingsScrollMax?: number;
 };
 
 // ── width and color ─────────────────────────────────────────────────────────

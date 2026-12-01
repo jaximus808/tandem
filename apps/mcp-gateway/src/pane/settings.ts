@@ -1,0 +1,312 @@
+/**
+ * The board's settings, over the whole screen (`s`): the approval policy, the
+ * gate record and how many webhooks the board has.
+ *
+ * THE READS. Made once, when the view opens, and never on a board read:
+ *
+ *   - `GET /api/canvases/{code}`: the board's meta, for its approval policy.
+ *     The route takes no credential (a local board is public); none is sent.
+ *   - `GET /api/canvas/gate?days=30` through the gateway, with the canvas
+ *     token: the gate record and the server's caveat and definition, which
+ *     ship with the numbers.
+ *   - as the owner (approve.ts `ownerGet`: a fresh `/api/config` that must say
+ *     local mode, the board page for the cookie, then the read with the cookie
+ *     alone): `GET /api/canvases/{code}/webhooks` and
+ *     `GET /api/canvases/{code}/webhooks/deliveries?status=dead&limit=50`.
+ *     Those routes take the session cookie and nothing else.
+ *
+ * A read that fails says so on its own line; the others still show.
+ *
+ * THE GATE RECORD is a diagnostic, never a target (apps/web GateRecord.tsx):
+ * the figure is drawn plain, no colour and no bar, and never without the
+ * server's caveat and definition. A gate answer that carries no caveat is not
+ * shown at all.
+ */
+import { ownerGet, plain, request, serverReason } from "./approve.js";
+import { docLine, wrapText } from "./docs.js";
+import { heading, plural, screenHead } from "./render.js";
+import type { PaneState } from "./state.js";
+import { fit, painter, type Color, type Paint } from "./theme.js";
+
+/** The four approval policies, in the order the web lists them. */
+export const POLICIES = ["strict", "epic", "auto", "peer"] as const;
+export type ApprovalPolicy = (typeof POLICIES)[number];
+
+export const isPolicy = (s: unknown): s is ApprovalPolicy => typeof s === "string" && (POLICIES as readonly string[]).includes(s);
+
+/** The policy in one sentence, as the web's Settings says it (apps/web/src/lib/provenance.ts approvalPolicySentence). */
+export function policySentence(p: ApprovalPolicy): string {
+  switch (p) {
+    case "strict":
+      return "Every agent-proposed task waits for your approval.";
+    case "auto":
+      return "Agent tasks are ready immediately: no approval gate.";
+    case "peer":
+      return "Agent tasks wait for approval, but another agent can give it, not just you.";
+    case "epic":
+      return "Approve an epic once; its tasks flow without per-task approval.";
+  }
+}
+
+export type PolicyRead = { ok: true; policy: ApprovalPolicy } | { ok: false; why: string };
+
+/** One population's counts, as `GET /api/canvas/gate` sends them. */
+export type GateTally = {
+  decided: number;
+  pending: number;
+  rejected: number;
+  amended: number;
+  intervened: number;
+  ratePct: number;
+  hasRate: boolean;
+  ungatedAuto: number;
+  rejectionsUndone: number;
+  postWorkBounces: number;
+};
+
+export type GateRead = { ok: true; windowDays: number; window: GateTally; allTime: GateTally; caveat: string; definition: string[] } | { ok: false; why: string };
+
+/** How many webhooks the board has, and how many deliveries the server gave up on (`dead`), at most DEAD_LIMIT counted. */
+export type WebhooksRead = { ok: true; webhooks: number; dead: number } | { ok: false; why: string };
+
+export type SettingsRead = { policy: PolicyRead; gate: GateRead; webhooks: WebhooksRead };
+
+/** The settings as the live screen holds them (keys.ts `ui.settings`). */
+export type SettingsView = {
+  /** What reading them returned; absent while they are being read. */
+  read?: SettingsRead;
+  /** The first line of the body shown. */
+  scroll: number;
+  /** Why nothing was read (no board on screen). */
+  none?: string;
+};
+
+/** The gate record's window, in days: the web's. */
+export const GATE_DAYS = 30;
+/** The most failed deliveries counted: the web's page. At this many, the count says "or more". */
+export const DEAD_LIMIT = 50;
+
+type Obj = Record<string, unknown>;
+const obj = (v: unknown): Obj => (v && typeof v === "object" && !Array.isArray(v) ? (v as Obj) : {});
+const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+
+/** Why a gateway read failed, in the server's words. */
+function whyOf(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  const m = /^GET \S+ failed: (\d+) (.*)$/s.exec(raw);
+  if (!m) return plain(raw);
+  let said = m[2];
+  try {
+    const body = obj(JSON.parse(m[2]));
+    said = typeof body.error === "string" ? body.error : said;
+  } catch {
+    /* not JSON */
+  }
+  return plain(`${m[1]} ${said}`);
+}
+
+/**
+ * The board's approval policy, read now: `GET /api/canvases/{code}`, with no
+ * credential. A board with no policy stored is on `epic`, the server's default.
+ */
+export async function readPolicy(apiUrl: string, code: string, timeoutMs = 5000): Promise<PolicyRead> {
+  const base = apiUrl.replace(/\/$/, "");
+  let res: Response;
+  try {
+    res = await request(`${base}/api/canvases/${encodeURIComponent(code)}`, { headers: { Accept: "application/json" } }, timeoutMs);
+  } catch {
+    return { ok: false, why: "the server did not answer" };
+  }
+  if (!res.ok) return { ok: false, why: `the server said: ${await serverReason(res)}` };
+  let body: Obj;
+  try {
+    body = obj(await res.json());
+  } catch {
+    return { ok: false, why: "the server's answer was not the board" };
+  }
+  const p = body.approvalPolicy;
+  if (p === undefined || p === "") return { ok: true, policy: "epic" };
+  return isPolicy(p) ? { ok: true, policy: p } : { ok: false, why: `the server named a policy the pane does not know ("${plain(String(p))}")` };
+}
+
+const tally = (v: unknown): GateTally => {
+  const t = obj(v);
+  return {
+    decided: num(t.decided),
+    pending: num(t.pending),
+    rejected: num(t.rejected),
+    amended: num(t.amended),
+    intervened: num(t.intervened),
+    ratePct: num(t.ratePct),
+    hasRate: t.hasRate === true,
+    ungatedAuto: num(t.ungatedAuto),
+    rejectionsUndone: num(t.rejectionsUndone),
+    postWorkBounces: num(t.postWorkBounces),
+  };
+};
+
+/** `GET /api/canvas/gate?days=30` through the gateway. An answer without the caveat is refused: the figure never shows without it. */
+export async function readGate(get: (path: string) => Promise<unknown>): Promise<GateRead> {
+  let got: Obj;
+  try {
+    got = obj(await get(`/api/canvas/gate?days=${GATE_DAYS}`));
+  } catch (err) {
+    return { ok: false, why: whyOf(err) };
+  }
+  const caveat = typeof got.caveat === "string" ? docLine(got.caveat) : "";
+  if (!caveat) return { ok: false, why: "the server sent the figure without its caveat, so it is not shown" };
+  const definition = (Array.isArray(got.definition) ? got.definition : []).filter((d): d is string => typeof d === "string").map(docLine).filter(Boolean);
+  return { ok: true, windowDays: num(got.windowDays) || GATE_DAYS, window: tally(got.window), allTime: tally(got.allTime), caveat, definition };
+}
+
+const WEBHOOKS_ON_THE_WEB = "webhooks are on the web page";
+
+/** The webhooks and the dead deliveries, as the owner, in parallel. */
+export async function readWebhooks(apiUrl: string, code: string, timeoutMs?: number): Promise<WebhooksRead> {
+  const c = encodeURIComponent(code);
+  const opts = { apiUrl, page: `/c/${c}`, onTheWeb: WEBHOOKS_ON_THE_WEB, ...(timeoutMs ? { timeoutMs } : {}) };
+  const list = async (path: string, key: string): Promise<{ ok: true; n: number } | { ok: false; why: string }> => {
+    const call = await ownerGet(path, opts);
+    if (!call.ok) return { ok: false, why: call.refused };
+    if (!call.res.ok) return { ok: false, why: `the server said: ${await serverReason(call.res)}` };
+    try {
+      const rows = obj(await call.res.json())[key];
+      return Array.isArray(rows) ? { ok: true, n: rows.length } : { ok: false, why: "the server's answer was not a list" };
+    } catch {
+      return { ok: false, why: "the server's answer was not a list" };
+    }
+  };
+  const [hooks, dead] = await Promise.all([list(`/api/canvases/${c}/webhooks`, "webhooks"), list(`/api/canvases/${c}/webhooks/deliveries?status=dead&limit=${DEAD_LIMIT}`, "deliveries")]);
+  if (!hooks.ok) return { ok: false, why: hooks.why };
+  if (!dead.ok) return { ok: false, why: dead.why };
+  return { ok: true, webhooks: hooks.n, dead: dead.n };
+}
+
+/** Every read the view makes, at once. Never throws. */
+export async function loadSettings(opts: { apiUrl: string; code: string; get: (path: string) => Promise<unknown>; timeoutMs?: number }): Promise<SettingsRead> {
+  const [policy, gate, webhooks] = await Promise.all([
+    readPolicy(opts.apiUrl, opts.code, opts.timeoutMs).catch((): PolicyRead => ({ ok: false, why: "the server did not answer" })),
+    readGate(opts.get).catch((): GateRead => ({ ok: false, why: "the server did not answer" })),
+    readWebhooks(opts.apiUrl, opts.code, opts.timeoutMs).catch((): WebhooksRead => ({ ok: false, why: "the server did not answer" })),
+  ]);
+  return { policy, gate, webhooks };
+}
+
+// ── the view ────────────────────────────────────────────────────────────────
+
+/** "23.5", "20": the server's one decimal, without a trailing ".0". */
+const pct = (n: number) => `${Math.round(n * 10) / 10}`;
+
+/** The gate record as lines of plain words: the figure, the all-time line, the caveat, the definition. Never the figure alone. */
+export function gateLines(g: Extract<GateRead, { ok: true }>, width: number): string[] {
+  const w = Math.max(1, width);
+  const out: string[] = [];
+  const W = g.window;
+  if (W.hasRate) {
+    out.push(...wrapText(`${pct(W.ratePct)}%: ${W.intervened} of ${plural(W.decided, "decided ticket")} ${W.decided === 1 ? "was" : "were"} rejected or rewritten before an agent built ${W.intervened === 1 ? "it" : "them"}.`, w));
+  } else {
+    const waiting = W.pending ? ` ${plural(W.pending, "ticket is", "tickets are")} still in the gate.` : "";
+    out.push(...wrapText(`Nothing decided in the last ${g.windowDays} days: no rate to report yet.${waiting}`, w));
+  }
+  const A = g.allTime;
+  if (A.hasRate) {
+    const more = [
+      A.rejectionsUndone ? plural(A.rejectionsUndone, "rejection") + " undone" : "",
+      A.postWorkBounces ? `${A.postWorkBounces} sent back after the work` : "",
+      A.ungatedAuto ? `${A.ungatedAuto} ungated` : "",
+    ].filter(Boolean);
+    out.push(...wrapText(["all time " + `${pct(A.ratePct)}%`, `${A.rejected} rejected`, `${A.amended} amended`, `${A.decided} decided`, ...more].join(" · "), w));
+  }
+  out.push("", ...wrapText(g.caveat, w));
+  if (g.definition.length) {
+    out.push("", "How this is counted:");
+    for (const d of g.definition) out.push(...wrapText(d, Math.max(1, w - 2)).map((l, i) => `${i ? "  " : "- "}${l}`));
+  }
+  return out;
+}
+
+/** "2 webhooks · 1 failed delivery". */
+export function webhooksLine(r: Extract<WebhooksRead, { ok: true }>): string {
+  const dead = r.dead >= DEAD_LIMIT ? `${DEAD_LIMIT} or more failed deliveries` : plural(r.dead, "failed delivery", "failed deliveries");
+  return `${plural(r.webhooks, "webhook")} · ${dead}`;
+}
+
+const failed = (what: string, why: string) => `Could not read ${what}: ${why || "the server did not answer"}.`;
+
+/**
+ * The view's lines at `width`: `pinned`, the approval policy, stays on screen
+ * however far the rest is scrolled; `body` is the gate record and the webhooks.
+ */
+export function settingsBody(view: SettingsView, width: number, paint: Paint): { pinned: string[]; body: string[] } {
+  const inner = Math.max(1, width - 2);
+  const pinned: string[] = [];
+  const out: string[] = [];
+  let into = pinned;
+  const said = (lines: string[]) => into.push(...lines.map((l) => fit(l ? `  ${l}` : "", width)));
+  const label = (title: string, detail = "") => said([`${paint("bold", title)}${detail ? `  ${detail}` : ""}`]);
+  if (view.none) {
+    said(wrapText(view.none, inner).map((l) => paint("dim", l)));
+    return { pinned, body: out };
+  }
+  const read = view.read;
+  if (!read) {
+    said([paint("dim", "reading the settings…")]);
+    return { pinned, body: out };
+  }
+  const p = read.policy;
+  label("Approval policy", p.ok ? p.policy : "");
+  said(p.ok ? wrapText(policySentence(p.policy), inner) : wrapText(failed("the approval policy", p.why), inner).map((l) => paint("yellow", l)));
+  said([""]);
+  into = out;
+  const g = read.gate;
+  label("Gate record", g.ok ? `last ${g.windowDays} days` : "");
+  // Plain: no colour, no bar, the caveat and the definition with the figure.
+  said(g.ok ? gateLines(g, inner) : wrapText(failed("the gate record", g.why), inner).map((l) => paint("yellow", l)));
+  said([""]);
+  const h = read.webhooks;
+  label("Webhooks", h.ok ? webhooksLine(h) : "");
+  said(
+    h.ok
+      ? wrapText("A failed delivery is one the server gave up on after its retries. Webhooks are added and fixed on the web page.", inner).map((l) => paint("dim", l))
+      : wrapText(failed("the webhooks", h.why), inner).map((l) => paint("yellow", l))
+  );
+  return { pinned, body: out };
+}
+
+export type SettingsOptions = {
+  width: number;
+  /** Rows for the whole screen above the footer. Absent: as many as it needs. */
+  height?: number;
+  color?: Color;
+  feed?: "live" | "polling";
+  /** The live screen's header bar. */
+  frames?: boolean;
+  /** Filled in with the largest scroll that still moves the view. */
+  layout?: { settingsScrollMax?: number };
+};
+
+/** The settings over the whole screen above the footer: the header, the heading (the board, and where the view is when it scrolls), the body from `scroll`. */
+export function renderSettings(state: PaneState | null, view: SettingsView, opts: SettingsOptions): string[] {
+  const width = Math.floor(opts.width);
+  if (width <= 0) return [];
+  const paint = painter(opts.color);
+  const { pinned, body } = settingsBody(view, width, paint);
+  const h = opts.height === undefined ? undefined : Math.floor(opts.height);
+  const room = h === undefined ? body.length : Math.max(1, h - 3 - pinned.length);
+  const max = Math.max(0, body.length - room);
+  const scroll = Math.max(0, Math.min(max, Math.floor(view.scroll)));
+  if (opts.layout) opts.layout.settingsScrollMax = max;
+  const name = docLine(state?.canvas?.name);
+  const code = docLine(state?.canvas?.code ?? state?.code ?? "");
+  const where = max > 0 ? `line ${scroll + 1} of ${body.length}` : "";
+  const detail = [name, code, where].filter(Boolean).join(" · ");
+  const top = [screenHead(state, opts), "", fit(heading("Settings", detail, true, paint), width)];
+  return [...top, ...pinned, ...body.slice(scroll, scroll + room)].slice(0, h ?? Infinity);
+}
+
+/** The key hint under the view. `q quit` goes first on a narrow screen. */
+export function settingsHint(view: SettingsView, width = Infinity): string {
+  const parts = [...(view.read ? ["j/k scroll"] : []), "esc back", "q quit"];
+  const hint = parts.join(" · ");
+  return hint.length > width ? parts.filter((p) => p !== "q quit").join(" · ") : hint;
+}
