@@ -41,7 +41,11 @@ export type StatechartProblemCode =
   /** warning: `Statechart:` with no name after it. */
   | "unnamed"
   /** warning: more states or transitions than STATECHART_LIMITS. */
-  | "large";
+  | "large"
+  /** warning: a change removes a transition or renames a state the machine does not have. */
+  | "not_in_machine"
+  /** error: a change longer than CHANGE_LIMITS.lines; it is not applied. */
+  | "too_large";
 
 export interface StatechartProblem {
   level: StatechartLevel;
@@ -74,6 +78,20 @@ export interface Statechart {
   transitions: StatechartTransition[];
   /** Ordered by line. */
   problems: StatechartProblem[];
+  /** `remove: from -> to : event` lines, as a change to a machine. Absent when there are none. */
+  removals?: StatechartTransition[];
+  /** `rename: old -> new` lines, as a change to a machine. Absent when there are none. */
+  renames?: StatechartRename[];
+  /** The line of a `start:` that named a state the chart uses. Absent when the start is implied. */
+  startLine?: number;
+}
+
+/** One `rename: old -> new` line. */
+export interface StatechartRename {
+  from: string;
+  to: string;
+  /** 1-based line in the body. */
+  line: number;
 }
 
 /** Above either of these, a chart gets one `large` warning. */
@@ -175,6 +193,8 @@ type Row =
   | { kind: "start"; state: string }
   | { kind: "final"; state: string }
   | { kind: "transition"; from: string; fromFinal: boolean; to: string; toFinal: boolean; event: string; guard?: string }
+  | { kind: "remove"; from: string; to: string; event: string; guard?: string }
+  | { kind: "rename"; from: string; to: string }
   | { kind: "error"; why: string };
 
 /** A state as written, `[final]` taken off. */
@@ -196,6 +216,28 @@ function readRow(raw: string): Row {
     .replace(/\.$/, "")
     .trim();
   if (!text || text.startsWith("#") || text.startsWith("//")) return { kind: "skip" };
+  const remove = /^remove\s*:\s*(.*)$/i.exec(text);
+  if (remove) {
+    const t = transitionRow(remove[1]);
+    if (t.kind === "error") return { kind: "error", why: `in a remove line, ${t.why}` };
+    if (t.kind !== "transition") return { kind: "error", why: "remove takes one transition (remove: from -> to : event)" };
+    return { kind: "remove", from: t.from, to: t.to, event: t.event, ...(t.guard ? { guard: t.guard } : {}) };
+  }
+  const rename = /^rename\s*:\s*(.*)$/i.exec(text);
+  if (rename) {
+    const sides = rename[1].split(ARROW_ALL);
+    if (sides.length !== 2 || sides[1].includes(":")) return { kind: "error", why: "rename takes two states (rename: old -> new)" };
+    const from = stateOf(sides[0]);
+    if ("why" in from) return { kind: "error", why: from.why };
+    const to = stateOf(sides[1]);
+    if ("why" in to) return { kind: "error", why: to.why };
+    return { kind: "rename", from: from.name, to: to.name };
+  }
+  return transitionRow(text);
+}
+
+/** A line that is not a remove or rename: a transition, `start:`, a `[final]` line, or an error. */
+function transitionRow(text: string): Row {
   const parts = text.split(ARROW_ALL);
   if (parts.length === 1) {
     const start = /^start\s*:\s*(.*)$/i.exec(text);
@@ -245,6 +287,8 @@ function chartOf(block: Block): Statechart {
   const firstLine = new Map<string, number>();
   const final = new Set<string>();
   const transitions: StatechartTransition[] = [];
+  const removals: StatechartTransition[] = [];
+  const renames: StatechartRename[] = [];
   let named: { state: string; line: number } | undefined;
 
   const see = (state: string, line: number) => {
@@ -269,6 +313,10 @@ function chartOf(block: Block): Statechart {
     } else if (row.kind === "final") {
       see(row.state, line);
       final.add(row.state);
+    } else if (row.kind === "remove") {
+      removals.push({ from: row.from, to: row.to, event: row.event, ...(row.guard ? { guard: row.guard } : {}), line });
+    } else if (row.kind === "rename") {
+      renames.push({ from: row.from, to: row.to, line });
     } else {
       see(row.from, line);
       see(row.to, line);
@@ -291,94 +339,13 @@ function chartOf(block: Block): Statechart {
     }
   }
 
-  if (transitions.length === 0) {
+  if (transitions.length === 0 && removals.length === 0 && renames.length === 0) {
     problems.push({ level: "error", code: "empty", line: block.line, message: "no transitions under it (one per line, from -> to : event)" });
   }
 
-  // Case or spacing: one state split in two by a typo.
-  const bySquash = new Map<string, string>();
-  for (const s of states) {
-    const k = squash(s);
-    const seen = bySquash.get(k);
-    if (seen === undefined) bySquash.set(k, s);
-    else {
-      problems.push({
-        level: "warning",
-        code: "case_only",
-        line: firstLine.get(s)!,
-        message: `${quote(seen)} and ${quote(s)} differ only by case or spacing: one state or two?`,
-      });
-    }
-  }
-
-  const out = new Map<string, StatechartTransition[]>();
-  for (const t of transitions) out.set(t.from, [...(out.get(t.from) ?? []), t]);
-
-  // The same transition twice, and one event with two targets nothing tells apart.
-  const exact = new Map<string, number>();
-  const ambiguousSeen = new Set<string>();
-  for (const [i, t] of transitions.entries()) {
-    const key = JSON.stringify([t.from, t.event, t.guard ?? "", t.to]);
-    const first = exact.get(key);
-    if (first !== undefined) {
-      problems.push({
-        level: "warning",
-        code: "duplicate",
-        line: t.line,
-        message: `${quote(`${t.from} -> ${t.to} : ${t.event}${t.guard ? ` [${t.guard}]` : ""}`, 60)} is also on line ${first}`,
-      });
-      continue;
-    }
-    exact.set(key, t.line);
-    const group = JSON.stringify([t.from, t.event]);
-    if (ambiguousSeen.has(group)) continue;
-    const clash = transitions
-      .slice(0, i)
-      .find((u) => u.from === t.from && u.event === t.event && u.to !== t.to && (!u.guard || !t.guard || u.guard === t.guard));
-    if (clash) {
-      ambiguousSeen.add(group);
-      problems.push({
-        level: "warning",
-        code: "ambiguous",
-        line: t.line,
-        message: `${quote(t.event)} from ${quote(t.from)} goes to ${quote(clash.to)} (line ${clash.line}) and to ${quote(t.to)}, with no guard to choose`,
-      });
-    }
-  }
-
-  for (const s of states) {
-    const exits = out.get(s) ?? [];
-    if (final.has(s) && exits.length > 0) {
-      problems.push({
-        level: "warning",
-        code: "final_exit",
-        line: exits[0].line,
-        message: `${quote(s)} is marked [final] but ${quote(exits[0].event)} leads out of it`,
-      });
-    }
-    if (!final.has(s) && exits.length === 0) {
-      problems.push({
-        level: "warning",
-        code: "dead_end",
-        line: firstLine.get(s)!,
-        message: `${quote(s)} has no way out and is not marked [final]`,
-      });
-    }
-  }
-
-  if (start !== undefined) {
-    const reached = reachable(start, transitions);
-    for (const s of states) {
-      if (!reached.has(s)) {
-        problems.push({
-          level: "warning",
-          code: "unreachable",
-          line: firstLine.get(s)!,
-          message: `nothing leads to ${quote(s)} from the start state ${quote(start)}`,
-        });
-      }
-    }
-  }
+  problems.push(
+    ...structuralChecks({ states, final, transitions, start, lineOf: (s) => firstLine.get(s)!, at: (t) => `line ${t.line}` })
+  );
 
   if (states.length > STATECHART_LIMITS.states || transitions.length > STATECHART_LIMITS.transitions) {
     problems.push({
@@ -398,8 +365,129 @@ function chartOf(block: Block): Statechart {
     states,
     final: states.filter((s) => final.has(s)),
     transitions,
-    problems: problems.map((p, i) => ({ p, i })).sort((a, b) => a.p.line - b.p.line || a.i - b.i).map(({ p }) => p),
+    problems: problems
+      .map(({ level, code, line, message }, i) => ({ p: { level, code, line, message }, i }))
+      .sort((a, b) => a.p.line - b.p.line || a.i - b.i)
+      .map(({ p }) => p),
+    ...(removals.length ? { removals } : {}),
+    ...(renames.length ? { renames } : {}),
+    ...(named && start === named.state ? { startLine: named.line } : {}),
   };
+}
+
+/** A structural problem and what it is about: a state, or `[from, event]` as JSON for `ambiguous`. */
+interface CheckedProblem extends StatechartProblem {
+  subject: string;
+}
+
+/**
+ * The checks that look at a chart's shape: case-only names, duplicates,
+ * ambiguous events, final states with a way out, dead ends, unreachable
+ * states. Shared by a ticket's chart and a composed machine; `lineOf` and `at`
+ * say where a state or transition is written.
+ */
+function structuralChecks(c: {
+  states: string[];
+  final: Set<string>;
+  transitions: StatechartTransition[];
+  start: string | undefined;
+  lineOf: (state: string) => number;
+  at: (t: StatechartTransition) => string;
+}): CheckedProblem[] {
+  const { states, final, transitions, start, lineOf, at } = c;
+  const problems: CheckedProblem[] = [];
+
+  // Case or spacing: one state split in two by a typo.
+  const bySquash = new Map<string, string>();
+  for (const s of states) {
+    const k = squash(s);
+    const seen = bySquash.get(k);
+    if (seen === undefined) bySquash.set(k, s);
+    else {
+      problems.push({
+        level: "warning",
+        code: "case_only",
+        line: lineOf(s),
+        message: `${quote(seen)} and ${quote(s)} differ only by case or spacing: one state or two?`,
+        subject: s,
+      });
+    }
+  }
+
+  const out = new Map<string, StatechartTransition[]>();
+  for (const t of transitions) out.set(t.from, [...(out.get(t.from) ?? []), t]);
+
+  // The same transition twice, and one event with two targets nothing tells apart.
+  const exact = new Map<string, StatechartTransition>();
+  const ambiguousSeen = new Set<string>();
+  for (const [i, t] of transitions.entries()) {
+    const key = JSON.stringify([t.from, t.event, t.guard ?? "", t.to]);
+    const first = exact.get(key);
+    if (first !== undefined) {
+      problems.push({
+        level: "warning",
+        code: "duplicate",
+        line: t.line,
+        message: `${quote(`${t.from} -> ${t.to} : ${t.event}${t.guard ? ` [${t.guard}]` : ""}`, 60)} is also on ${at(first)}`,
+        subject: key,
+      });
+      continue;
+    }
+    exact.set(key, t);
+    const group = JSON.stringify([t.from, t.event]);
+    if (ambiguousSeen.has(group)) continue;
+    const clash = transitions
+      .slice(0, i)
+      .find((u) => u.from === t.from && u.event === t.event && u.to !== t.to && (!u.guard || !t.guard || u.guard === t.guard));
+    if (clash) {
+      ambiguousSeen.add(group);
+      problems.push({
+        level: "warning",
+        code: "ambiguous",
+        line: t.line,
+        message: `${quote(t.event)} from ${quote(t.from)} goes to ${quote(clash.to)} (${at(clash)}) and to ${quote(t.to)}, with no guard to choose`,
+        subject: group,
+      });
+    }
+  }
+
+  for (const s of states) {
+    const exits = out.get(s) ?? [];
+    if (final.has(s) && exits.length > 0) {
+      problems.push({
+        level: "warning",
+        code: "final_exit",
+        line: exits[0].line,
+        message: `${quote(s)} is marked [final] but ${quote(exits[0].event)} leads out of it`,
+        subject: s,
+      });
+    }
+    if (!final.has(s) && exits.length === 0) {
+      problems.push({
+        level: "warning",
+        code: "dead_end",
+        line: lineOf(s),
+        message: `${quote(s)} has no way out and is not marked [final]`,
+        subject: s,
+      });
+    }
+  }
+
+  if (start !== undefined) {
+    const reached = reachable(start, transitions);
+    for (const s of states) {
+      if (!reached.has(s)) {
+        problems.push({
+          level: "warning",
+          code: "unreachable",
+          line: lineOf(s),
+          message: `nothing leads to ${quote(s)} from the start state ${quote(start)}`,
+          subject: s,
+        });
+      }
+    }
+  }
+  return problems;
 }
 
 /** The states reached from `start`, following transitions, in the order a flow reads. */
@@ -731,4 +819,533 @@ export function renderStatechartDiff(diff: StatechartDiff, opts: StatechartRende
   if (diff.statesOnlyPlanned.length) row("- state", "missing", diff.statesOnlyPlanned.map(clean).join(", "));
   if (diff.statesOnlyBuilt.length) row("+ state", "added", diff.statesOnlyBuilt.map(clean).join(", "));
   return out;
+}
+
+// ── the app: machines in regions, a ticket's chart as a change ──────────────
+//
+// A chart's header addresses a machine: `Statechart: checkout / payment` is
+// machine `payment` in region `checkout`; a name with no slash is a machine in
+// the region `app`. A ticket's chart is a CHANGE to that machine: a plain line
+// adds the transition or keeps it, `remove: from -> to : event` takes one out,
+// `rename: old -> new` renames a state. Composing applies changes in order and
+// records, on every state and transition, which tickets added, changed,
+// renamed or removed it.
+
+/** Above either of these a composed machine gets one `large` warning. Per machine, not per ticket. */
+export const MACHINE_LIMITS = { states: 40, transitions: 100 } as const;
+
+/**
+ * A ticket's change: transitions, removals and renames together. Above this the
+ * change is not applied at all (`too_large`). A ticket's own chart still gets
+ * the `large` warning at STATECHART_LIMITS.
+ */
+export const CHANGE_LIMITS = { lines: 60 } as const;
+
+/** The region of a chart whose name has no slash. */
+export const DEFAULT_REGION = "app";
+
+export interface MachineAddress {
+  /** As first written, trimmed. */
+  region: string;
+  /** As first written, trimmed; empty for an unnamed chart. */
+  machine: string;
+  /** `region / machine`, for headers and messages. */
+  label: string;
+  /** Trimmed, spaces collapsed, case folded: what two addresses are compared by. */
+  key: string;
+}
+
+/** Where a chart's name points: `checkout / payment`, or `payment` in the region `app`. */
+export function machineAddress(name: string | undefined): MachineAddress {
+  const n = clean(name);
+  const at = n.indexOf("/");
+  let region = at >= 0 ? n.slice(0, at).trim() : "";
+  let machine = at >= 0 ? n.slice(at + 1).trim() : n;
+  if (!machine) {
+    machine = region;
+    region = "";
+  }
+  if (!region) region = DEFAULT_REGION;
+  return { region, machine, label: `${region} / ${machine || "(unnamed)"}`, key: `${fold(region)} / ${fold(machine)}` };
+}
+
+export type ChangeKind = "added" | "changed" | "renamed" | "removed";
+
+/** One ticket's hand on a state or a transition. */
+export interface ProvenanceMark {
+  /** The ticket ref, e.g. `TDM-12`. */
+  ref: string;
+  kind: ChangeKind;
+  /** The line in that ticket's chart (body or result), 0 when unknown. */
+  line: number;
+  /** For `changed`: where it went before (`-> idle [guard]`). For `renamed`: the old name. */
+  was?: string;
+}
+
+export interface AppTransition extends StatechartTransition {
+  /** Oldest first. Empty for a transition nobody has changed since the machine was read. */
+  marks: ProvenanceMark[];
+}
+
+/**
+ * One machine of the app. It is a Statechart (`name` is the label), so it can
+ * be drawn or diffed as one, plus its address and provenance.
+ */
+export interface AppMachine extends Statechart {
+  region: string;
+  machine: string;
+  key: string;
+  transitions: AppTransition[];
+  /** Marks per state, keyed by the state as shown. A removed state keeps its marks here. */
+  stateMarks: Record<string, ProvenanceMark[]>;
+  /** Transitions a change took out, with their marks (the last is `removed`). */
+  removed: AppTransition[];
+  /** States that went with their last transition, as shown. */
+  removedStates: string[];
+}
+
+/** A ticket's chart, to apply as a change. */
+export interface TicketChange {
+  ref: string;
+  chart: Statechart;
+}
+
+/** What one change did to one machine. Everything in it refers to the machine after the change. */
+export interface AppliedChange {
+  ref: string;
+  /** The machine the change addresses (its header). */
+  address: MachineAddress;
+  /** The change made the machine. */
+  created: boolean;
+  /** Too large to apply (`too_large`); `machine` is what it was. */
+  skipped: boolean;
+  /** The change left the machine with no transitions; composeApp drops it. */
+  emptied: boolean;
+  machine: AppMachine;
+  added: AppTransition[];
+  changed: { transition: AppTransition; was: { to: string; guard?: string } }[];
+  kept: AppTransition[];
+  removed: AppTransition[];
+  renamed: StatechartRename[];
+  addedStates: string[];
+  removedStates: string[];
+  /**
+   * What the change does to the app that its own chart cannot show: the
+   * structural problems it leaves in the machine (each at the line of its own
+   * chart that caused it), and removals or renames of what is not there.
+   */
+  problems: StatechartProblem[];
+  /** One line: `adds 2 states and 3 transitions to checkout / payment; changes sending -> failed : bounced`. */
+  summary: string;
+}
+
+/** One side of a collision. */
+export interface CollisionSide {
+  ref: string;
+  kind: "added" | "changed" | "removed";
+  to: string;
+  guard?: string;
+  /** Line in that ticket's chart. */
+  line: number;
+}
+
+/** Two tickets that disagree about one from and event of one machine. */
+export interface ChartCollision {
+  key: string;
+  machine: string;
+  from: string;
+  event: string;
+  /** `target`: they send it to different states or guards. `remove`: one removes what the other adds or changes. */
+  kind: "target" | "remove";
+  /** Applied first. */
+  a: CollisionSide;
+  /** Applied second. */
+  b: CollisionSide;
+  message: string;
+}
+
+export interface AppChart {
+  machines: AppMachine[];
+}
+
+export interface AppComposition {
+  /** Grouped by region in order of first appearance, then machines in order of first appearance. */
+  machines: AppMachine[];
+  /** One per change, in the order applied. */
+  applied: AppliedChange[];
+  collisions: ChartCollision[];
+}
+
+const emptyMachine = (a: MachineAddress, line: number): AppMachine => ({
+  name: a.label,
+  line,
+  states: [],
+  final: [],
+  transitions: [],
+  problems: [],
+  region: a.region,
+  machine: a.machine,
+  key: a.key,
+  stateMarks: {},
+  removed: [],
+  removedStates: [],
+});
+
+const cloneT = (t: AppTransition): AppTransition => ({ ...t, marks: [...t.marks] });
+
+function cloneMachine(m: AppMachine): AppMachine {
+  return {
+    ...m,
+    states: [...m.states],
+    final: [...m.final],
+    transitions: m.transitions.map(cloneT),
+    problems: [...m.problems],
+    stateMarks: Object.fromEntries(Object.entries(m.stateMarks).map(([k, v]) => [k, [...v]])),
+    removed: m.removed.map(cloneT),
+    removedStates: [...m.removedStates],
+  };
+}
+
+/** Problems of a machine as a whole: the structural checks and MACHINE_LIMITS, at line 0. */
+function machineChecks(m: Pick<AppMachine, "states" | "final" | "transitions" | "start" | "name">): CheckedProblem[] {
+  const at = (t: StatechartTransition) => {
+    const marks = (t as AppTransition).marks ?? [];
+    return marks.length ? `as ${marks[marks.length - 1].ref} has it` : "as the app has it";
+  };
+  const out = structuralChecks({ states: m.states, final: new Set(m.final), transitions: m.transitions, start: m.start, lineOf: () => 0, at });
+  if (m.states.length > MACHINE_LIMITS.states || m.transitions.length > MACHINE_LIMITS.transitions) {
+    out.push({
+      level: "warning",
+      code: "large",
+      line: 0,
+      message:
+        `${m.states.length} states and ${m.transitions.length} transitions: above ${MACHINE_LIMITS.states} states or ` +
+        `${MACHINE_LIMITS.transitions} transitions a machine is hard to read; split it into machines`,
+      subject: "",
+    });
+  }
+  return out.map((p) => ({ ...p, line: 0 }));
+}
+
+const stripSubject = ({ level, code, line, message }: StatechartProblem): StatechartProblem => ({ level, code, line, message });
+
+/** A plain chart (a stored machine) as a machine with no marks. Its problems are the machine checks, at line 0. */
+export function toMachine(chart: Statechart): AppMachine {
+  const a = machineAddress(chart.name);
+  const m: AppMachine = {
+    ...emptyMachine(a, chart.line),
+    ...(chart.start !== undefined ? { start: chart.start } : {}),
+    states: [...chart.states],
+    final: [...chart.final],
+    transitions: chart.transitions.map((t) => ({ ...t, marks: [] })),
+  };
+  m.problems = machineChecks(m).map(stripSubject);
+  return m;
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const arrowText = (t: Pick<StatechartTransition, "from" | "to" | "event" | "guard">) =>
+  `${t.from} -> ${t.to} : ${t.event}${t.guard ? ` [${t.guard}]` : ""}`;
+const wasText = (to: string, guard?: string) => `-> ${to}${guard ? ` [${guard}]` : ""}`;
+
+function summaryOf(c: AppliedChange): string {
+  const label = c.address.label;
+  if (c.skipped) return `does not change ${label}: the change is too large to apply`;
+  if (c.created) {
+    return `creates ${label} with ${plural(c.machine.states.length, "state")} and ${plural(c.machine.transitions.length, "transition")}`;
+  }
+  const parts: string[] = [];
+  const list = (verb: string, items: string[]) => {
+    if (!items.length) return;
+    const shown = items.slice(0, 3).join(", ");
+    parts.push(`${verb} ${shown}${items.length > 3 ? ` and ${items.length - 3} more` : ""}`);
+  };
+  if (c.added.length || c.addedStates.length) {
+    const what = [
+      ...(c.addedStates.length ? [plural(c.addedStates.length, "state")] : []),
+      ...(c.added.length ? [plural(c.added.length, "transition")] : []),
+    ].join(" and ");
+    parts.push(`adds ${what} to ${label}`);
+  }
+  list("changes", c.changed.map(({ transition }) => arrowText(transition)));
+  list("removes", c.removed.map(arrowText));
+  list("renames", c.renamed.map((r) => `${r.from} to ${r.to}`));
+  if (!parts.length) return `keeps ${label} as it is`;
+  if (!parts[0].startsWith("adds")) parts[0] = `${parts[0]} in ${label}`;
+  if (c.emptied) parts.push(`which leaves ${label} with no transitions`);
+  return parts.join("; ");
+}
+
+/**
+ * One ticket's chart applied to one machine (or to none, which creates it).
+ * Pure: `machine` is not touched; the answer carries a new one. Renames are
+ * applied first, then removals, then the transition lines, then `[final]` and
+ * `start:`. Names match their machine's after trimming and case folding; the
+ * machine's spelling is kept.
+ *
+ * A transition line finds its partner by from, event and guard; failing that,
+ * by from and event when one side has no guard. Same target and guard: kept.
+ * Otherwise: changed. No partner: added. A state a removal leaves with no
+ * transition goes with it.
+ */
+export function applyChange(machine: AppMachine | undefined, change: Statechart, ref: string): AppliedChange {
+  const address = machineAddress(change.name);
+  const created = !machine;
+  const m = machine ? cloneMachine(machine) : emptyMachine(address, change.line);
+  const result: AppliedChange = {
+    ref,
+    address,
+    created,
+    skipped: false,
+    emptied: false,
+    machine: m,
+    added: [],
+    changed: [],
+    kept: [],
+    removed: [],
+    renamed: [],
+    addedStates: [],
+    removedStates: [],
+    problems: [],
+    summary: "",
+  };
+  const removals = change.removals ?? [];
+  const renames = change.renames ?? [];
+  const size = change.transitions.length + removals.length + renames.length;
+  if (size > CHANGE_LIMITS.lines) {
+    result.skipped = true;
+    result.created = false;
+    if (machine) result.machine = machine;
+    result.problems.push({
+      level: "error",
+      code: "too_large",
+      line: change.line,
+      message: `${size} lines change ${quote(address.label, 60)}: above ${CHANGE_LIMITS.lines} a change is not applied; split the ticket`,
+    });
+    result.summary = summaryOf(result);
+    return result;
+  }
+
+  const before = machine ? machineChecks(machine) : [];
+  const find = (s: string) => m.states.find((x) => fold(x) === fold(s));
+  const mark = (state: string, p: ProvenanceMark) => (m.stateMarks[state] = [...(m.stateMarks[state] ?? []), p]);
+  const see = (s: string, line: number): string => {
+    const has = find(s);
+    if (has !== undefined) return has;
+    m.states.push(s);
+    result.addedStates.push(s);
+    mark(s, { ref, kind: "added", line });
+    return s;
+  };
+
+  for (const r of renames) {
+    const old = find(r.from);
+    if (old === undefined) {
+      result.problems.push({
+        level: "warning",
+        code: "not_in_machine",
+        line: r.line,
+        message: `renames ${quote(r.from)}, which ${quote(address.label, 60)} does not have`,
+      });
+      continue;
+    }
+    const into = find(r.to) ?? r.to;
+    const swap = (s: string) => (fold(s) === fold(old) ? into : s);
+    for (const t of m.transitions) {
+      t.from = swap(t.from);
+      t.to = swap(t.to);
+    }
+    if (m.start !== undefined) m.start = swap(m.start);
+    m.final = [...new Set(m.final.map(swap))];
+    m.states = [...new Set(m.states.map(swap))];
+    const moved = m.stateMarks[old] ?? [];
+    delete m.stateMarks[old];
+    m.stateMarks[into] = [...(m.stateMarks[into] ?? []), ...moved];
+    mark(into, { ref, kind: "renamed", line: r.line, was: old });
+    result.renamed.push({ from: old, to: into, line: r.line });
+  }
+
+  const orphans = new Set<string>();
+  for (const r of removals) {
+    const at = m.transitions.findIndex((t) => transitionKey(t) === transitionKey(r));
+    if (at < 0) {
+      result.problems.push({
+        level: "warning",
+        code: "not_in_machine",
+        line: r.line,
+        message: `removes ${quote(arrowText(r), 60)}, which ${quote(address.label, 60)} does not have`,
+      });
+      continue;
+    }
+    const [t] = m.transitions.splice(at, 1);
+    t.marks.push({ ref, kind: "removed", line: r.line });
+    m.removed.push(t);
+    result.removed.push(t);
+    orphans.add(t.from).add(t.to);
+  }
+
+  const paired = new Set<AppTransition>();
+  for (const c of change.transitions) {
+    const from = see(c.from, c.line);
+    const to = see(c.to, c.line);
+    const sameEvent = (t: AppTransition) => fold(t.from) === fold(from) && fold(t.event) === fold(c.event);
+    const event = m.transitions.find(sameEvent)?.event ?? c.event;
+    const group = m.transitions.filter((t) => sameEvent(t) && !paired.has(t));
+    const partner = group.find((t) => fold(t.guard) === fold(c.guard)) ?? group.find((t) => !t.guard || !c.guard);
+    if (!partner) {
+      const t: AppTransition = { from, to, event, ...(c.guard ? { guard: c.guard } : {}), line: c.line, marks: [{ ref, kind: "added", line: c.line }] };
+      m.transitions.push(t);
+      paired.add(t);
+      result.added.push(t);
+      continue;
+    }
+    paired.add(partner);
+    if (fold(partner.to) === fold(to) && fold(partner.guard) === fold(c.guard)) {
+      result.kept.push(partner);
+      continue;
+    }
+    const was = { to: partner.to, ...(partner.guard ? { guard: partner.guard } : {}) };
+    partner.to = to;
+    if (c.guard) partner.guard = c.guard;
+    else delete partner.guard;
+    partner.line = c.line;
+    partner.marks.push({ ref, kind: "changed", line: c.line, was: wasText(was.to, was.guard) });
+    result.changed.push({ transition: partner, was });
+    orphans.add(was.to);
+  }
+
+  for (const s of change.final) {
+    const state = see(s, change.line);
+    if (!m.final.some((x) => fold(x) === fold(state))) m.final.push(state);
+  }
+  if (change.start !== undefined && (created || change.startLine !== undefined)) m.start = find(change.start) ?? change.start;
+
+  // A state a removal or a change left with no transition at all goes with it.
+  for (const s of orphans) {
+    const state = find(s);
+    if (state === undefined) continue;
+    if (m.transitions.some((t) => fold(t.from) === fold(state) || fold(t.to) === fold(state))) continue;
+    m.states = m.states.filter((x) => x !== state);
+    m.final = m.final.filter((x) => x !== state);
+    m.removedStates.push(state);
+    result.removedStates.push(state);
+    mark(state, { ref, kind: "removed", line: removals.find((r) => fold(r.from) === fold(state) || fold(r.to) === fold(state))?.line ?? change.line });
+  }
+  if (m.start !== undefined && find(m.start) === undefined) {
+    const next = m.transitions[0]?.from;
+    if (next !== undefined) m.start = next;
+    else delete m.start;
+  }
+  if (m.start === undefined && m.transitions.length) m.start = m.transitions[0].from;
+  result.emptied = m.transitions.length === 0;
+  m.final = m.states.filter((s) => m.final.includes(s));
+
+  // The machine after the change, checked as a whole. What is new is this change's doing.
+  const after = machineChecks(m);
+  m.problems = after.map(stripSubject);
+  const old = new Set(before.map((p) => `${p.code}\u0000${fold(p.subject)}`));
+  for (const p of after) {
+    if (old.has(`${p.code}\u0000${fold(p.subject)}`)) continue;
+    result.problems.push({ level: p.level, code: p.code, line: lineFor(p, change), message: `in ${quote(address.label, 60)}, ${p.message}` });
+  }
+  result.problems.sort((a, b) => a.line - b.line);
+  result.summary = summaryOf(result);
+  return result;
+}
+
+/** The line of a change's own chart that a problem in the composed machine comes from. */
+function lineFor(p: CheckedProblem, change: Statechart): number {
+  const removals = change.removals ?? [];
+  const renames = change.renames ?? [];
+  if (p.code === "ambiguous") {
+    const [from, event] = JSON.parse(p.subject) as [string, string];
+    return change.transitions.find((t) => fold(t.from) === fold(from) && fold(t.event) === fold(event))?.line ?? change.line;
+  }
+  if (p.code === "large" || !p.subject) return change.line;
+  const s = fold(p.subject);
+  const touches = (t: { from: string; to: string }) => fold(t.from) === s || fold(t.to) === s;
+  const rem = removals.find(touches);
+  const tr = change.transitions.find(touches);
+  const rn = renames.find(touches);
+  const pick = p.code === "unreachable" ? rem ?? tr ?? removals[0] ?? rn : tr ?? rem ?? rn;
+  return pick?.line ?? change.line;
+}
+
+/**
+ * Changes applied in order on top of `base` (what is built). Returns the
+ * machines with every mark, what each change did, and the collisions: two
+ * changes that send the same from and event of one machine to different
+ * targets or guards, or one that removes what another adds or changes. Only
+ * changes in `changes` collide; changing what `base` holds is just a change.
+ */
+export function composeApp(base: AppChart | AppMachine[], changes: TicketChange[]): AppComposition {
+  const machines = new Map<string, AppMachine>();
+  for (const m of Array.isArray(base) ? base : base.machines) machines.set(m.key, m);
+  const applied: AppliedChange[] = [];
+  const collisions: ChartCollision[] = [];
+  const slots = new Map<string, (CollisionSide & { from: string; event: string })[]>();
+  const seenPairs = new Set<string>();
+
+  for (const { ref, chart } of changes) {
+    const address = machineAddress(chart.name);
+    const r = applyChange(machines.get(address.key), chart, ref);
+    applied.push(r);
+    if (r.skipped) continue;
+    if (r.emptied) machines.delete(address.key);
+    else machines.set(address.key, r.machine);
+
+    const touches: (CollisionSide & { from: string; event: string; was?: { to: string; guard?: string } })[] = [
+      ...r.added.map((t) => ({ ref, kind: "added" as const, from: t.from, event: t.event, to: t.to, guard: t.guard, line: t.line })),
+      ...r.changed.map(({ transition: t, was }) => ({ ref, kind: "changed" as const, from: t.from, event: t.event, to: t.to, guard: t.guard, line: t.line, was })),
+      ...r.removed.map((t) => ({ ref, kind: "removed" as const, from: t.from, event: t.event, to: t.to, guard: t.guard, line: t.marks[t.marks.length - 1].line })),
+    ];
+    for (const b of touches) {
+      const slot = JSON.stringify([address.key, fold(b.from), fold(b.event)]);
+      const prior = slots.get(slot) ?? [];
+      for (const a of prior) {
+        if (a.ref === b.ref) continue;
+        const same = (x: { to: string; guard?: string }, y: { to: string; guard?: string }) => fold(x.to) === fold(y.to) && fold(x.guard) === fold(y.guard);
+        let kind: ChartCollision["kind"] | undefined;
+        if (b.kind === "changed" && a.kind !== "removed" && b.was && same(a, b.was)) kind = "target";
+        else if (b.kind === "removed" && a.kind !== "removed" && same(a, b)) kind = "remove";
+        else if (b.kind !== "removed" && a.kind === "removed" && fold(a.guard) === fold(b.guard)) kind = "remove";
+        if (!kind) continue;
+        const pair = JSON.stringify([slot, a.ref, b.ref]);
+        if (seenPairs.has(pair)) continue;
+        seenPairs.add(pair);
+        const side = ({ ref: sref, kind: k, to, guard, line }: CollisionSide): CollisionSide => ({ ref: sref, kind: k, to, ...(guard ? { guard } : {}), line });
+        collisions.push({
+          key: address.key,
+          machine: r.machine.name,
+          from: b.from,
+          event: b.event,
+          kind,
+          a: side(a),
+          b: side(b),
+          message: collisionMessage(kind, r.machine.name, a, b),
+        });
+      }
+      slots.set(slot, [...prior, b]);
+    }
+  }
+
+  // Regions in order of first appearance, machines in order within each.
+  const regions: string[] = [];
+  for (const m of machines.values()) if (!regions.includes(fold(m.region))) regions.push(fold(m.region));
+  const ordered = regions.flatMap((r) => [...machines.values()].filter((m) => fold(m.region) === r));
+  return { machines: ordered, applied, collisions };
+}
+
+function collisionMessage(
+  kind: ChartCollision["kind"],
+  label: string,
+  a: CollisionSide & { from: string; event: string },
+  b: CollisionSide & { from: string; event: string }
+): string {
+  const target = (x: CollisionSide) => `${quote(x.to)}${x.guard ? ` [${x.guard}]` : ""}`;
+  if (kind === "target") {
+    return `in ${label}, ${a.ref} sends ${quote(a.event)} from ${quote(a.from)} to ${target(a)} and ${b.ref} sends it to ${target(b)}`;
+  }
+  if (b.kind === "removed") return `in ${label}, ${b.ref} removes ${arrowText(b)}, which ${a.ref} ${a.kind === "added" ? "adds" : "changes"}`;
+  return `in ${label}, ${b.ref} ${b.kind === "added" ? "adds" : "changes"} ${arrowText(b)}, where ${a.ref} removes ${arrowText(a)}`;
 }

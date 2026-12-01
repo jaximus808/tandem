@@ -244,3 +244,139 @@ test("planned and built charts pair by name, folded; one of each pairs whatever 
   assert.equal(builtVerdict(pairStatecharts([chart("login")], [])), "not_stated");
   assert.equal(builtVerdict(pairStatecharts([], [chart("login")])), undefined, "nothing planned, nothing to say");
 });
+
+// ── the app: machines in regions, a ticket's chart as a change ──────────────
+
+import { applyChange, composeApp, machineAddress, toMachine } from "../src/statechart.js";
+
+const payment = toMachine(
+  parseStatechart(
+    [
+      "Statechart: checkout / payment",
+      "  idle -> paying : pay",
+      "  idle -> cancelled [final] : cancel",
+      "  paying -> paid [final] : ok",
+      "  paying -> failed : declined",
+      "  failed -> idle : retry",
+    ].join("\n")
+  )!
+);
+const change = (lines: string[]) => parseStatechart(lines.join("\n"))!;
+const arrows = (ts: { from: string; event: string; to: string; guard?: string }[]) =>
+  ts.map((t) => `${t.from} -${t.event}${t.guard ? ` [${t.guard}]` : ""}-> ${t.to}`);
+
+test("a header with a region addresses a machine in it; no slash is the region app; names fold", () => {
+  assert.deepEqual(machineAddress("checkout / payment"), {
+    region: "checkout",
+    machine: "payment",
+    label: "checkout / payment",
+    key: "checkout / payment",
+  });
+  const plain = machineAddress(parseStatechart("Statechart: Share a note\n  a -> b [final] : go")!.name);
+  assert.deepEqual([plain.region, plain.machine, plain.key], ["app", "Share a note", "app / share a note"]);
+  assert.equal(machineAddress("  Checkout/  PAYMENT ").key, payment.key);
+  assert.equal(machineAddress("  Checkout/  PAYMENT ").label, "Checkout / PAYMENT", "the spelling as written");
+});
+
+test("remove: and rename: lines read as a change; a broken one is unreadable", () => {
+  const c = change(["Statechart: checkout / payment", "  remove: failed -> idle : retry", "  rename: paid -> settled", "  remove: a -> b"]);
+  assert.deepEqual(c.removals?.map((r) => [r.from, r.event, r.to, r.line]), [["failed", "retry", "idle", 2]]);
+  assert.deepEqual(c.renames, [{ from: "paid", to: "settled", line: 3 }]);
+  assert.deepEqual(c.transitions, []);
+  assert.deepEqual(c.problems.map((p) => `${p.line} ${p.code}`), ["4 unreadable"], "no `empty`: removing is a change");
+});
+
+test("a change that adds two transitions, changes one and removes one: the machine and every mark", () => {
+  const r = applyChange(
+    payment,
+    change([
+      "Statechart: Checkout / Payment", // 1
+      "  remove: failed -> idle : retry", // 2
+      "  paying -> idle : Declined", // 3 changed: declined now goes back to idle
+      "  paying -> review : flagged", // 4 added, with a new state
+      "  review -> paid : cleared", // 5 added
+    ]),
+    "TDM-5"
+  );
+  assert.equal(r.created, false);
+  assert.deepEqual(arrows(r.machine.transitions), [
+    "idle -pay-> paying",
+    "idle -cancel-> cancelled",
+    "paying -ok-> paid",
+    "paying -declined-> idle",
+    "paying -flagged-> review",
+    "review -cleared-> paid",
+  ]);
+  assert.deepEqual(r.machine.states, ["idle", "paying", "cancelled", "paid", "review"], "failed went with its last transition");
+  assert.deepEqual(r.machine.final, ["cancelled", "paid"]);
+  const marks = (t: { marks: { ref: string; kind: string; line: number; was?: string }[] }) => t.marks.map((m) => `${m.ref} ${m.kind} ${m.line}${m.was ? ` ${m.was}` : ""}`);
+  assert.deepEqual(r.machine.transitions.map(marks), [[], [], [], ["TDM-5 changed 3 -> failed"], ["TDM-5 added 4"], ["TDM-5 added 5"]]);
+  assert.deepEqual(arrows(r.removed), ["failed -retry-> idle"]);
+  assert.deepEqual(marks(r.machine.removed[0]), ["TDM-5 removed 2"]);
+  assert.deepEqual(r.machine.stateMarks, { review: [{ ref: "TDM-5", kind: "added", line: 4 }], failed: [{ ref: "TDM-5", kind: "removed", line: 2 }] });
+  assert.deepEqual([r.addedStates, r.removedStates], [["review"], ["failed"]]);
+  assert.deepEqual(r.problems, []);
+  assert.equal(
+    r.summary,
+    "adds 1 state and 2 transitions to Checkout / Payment; changes paying -> idle : declined; removes failed -> idle : retry"
+  );
+  assert.equal(payment.transitions.length, 5, "the machine passed in is not touched");
+});
+
+test("two changes that send the same from and event to different states: one collision naming both", () => {
+  const composed = composeApp({ machines: [payment] }, [
+    { ref: "TDM-6", chart: change(["Statechart: checkout / payment", "  paying -> idle : declined"]) },
+    { ref: "TDM-7", chart: change(["Statechart: checkout / payment", "  paying -> review : declined", "  review -> paid : ok"]) },
+    { ref: "TDM-8", chart: change(["Statechart: auth / session", "  out -> in : sign in", "  in -> out : sign out"]) },
+  ]);
+  assert.equal(composed.collisions.length, 1);
+  const [c] = composed.collisions;
+  assert.deepEqual([c.kind, c.a.ref, c.a.to, c.b.ref, c.b.to, c.from, c.event], ["target", "TDM-6", "idle", "TDM-7", "review", "paying", "declined"]);
+  assert.equal(c.message, 'in checkout / payment, TDM-6 sends "declined" from "paying" to "idle" and TDM-7 sends it to "review"');
+  assert.deepEqual(composed.machines.map((m) => m.name), ["checkout / payment", "auth / session"]);
+  assert.equal(composed.applied[2].created, true);
+  assert.equal(composed.applied[2].summary, "creates auth / session with 2 states and 2 transitions");
+  // The same line written by two tickets is no collision, and changing what is built is just a change.
+  const agree = composeApp([payment], [
+    { ref: "TDM-6", chart: change(["Statechart: checkout / payment", "  paying -> idle : declined"]) },
+    { ref: "TDM-9", chart: change(["Statechart: checkout / payment", "  paying -> idle : declined"]) },
+  ]);
+  assert.deepEqual(agree.collisions, []);
+  // Removing what another ticket adds is one too.
+  const removes = composeApp([payment], [
+    { ref: "TDM-6", chart: change(["Statechart: checkout / payment", "  paying -> review : flagged", "  review -> paid : ok"]) },
+    { ref: "TDM-7", chart: change(["Statechart: checkout / payment", "  remove: paying -> review : flagged"]) },
+  ]);
+  assert.deepEqual(removes.collisions.map((x) => [x.kind, x.a.ref, x.b.ref]), [["remove", "TDM-6", "TDM-7"]]);
+});
+
+test("the checks run on the machine after the change, at the line of the ticket's own chart", () => {
+  const orphan = applyChange(payment, change(["Statechart: checkout / payment", "  remove: idle -> paying : pay"]), "TDM-10");
+  assert.deepEqual(
+    orphan.problems.map((p) => `${p.line} ${p.code} ${p.message}`),
+    [
+      '2 unreachable in "checkout / payment", nothing leads to "paying" from the start state "idle"',
+      '2 unreachable in "checkout / payment", nothing leads to "paid" from the start state "idle"',
+      '2 unreachable in "checkout / payment", nothing leads to "failed" from the start state "idle"',
+    ]
+  );
+  const stuck = applyChange(payment, change(["Statechart: checkout / payment", "  paying -> review : flagged", "  paying -> stuck : hang"]), "TDM-11");
+  assert.deepEqual(stuck.problems.map((p) => `${p.line} ${p.code}`), ["2 dead_end", "3 dead_end"]);
+  // Only what the change caused: a machine's old problems are not the ticket's.
+  const quiet = applyChange(stuck.machine, change(["Statechart: checkout / payment", "  idle -> paying : pay"]), "TDM-12");
+  assert.deepEqual([quiet.problems, quiet.summary], [[], "keeps checkout / payment as it is"]);
+  const missing = applyChange(payment, change(["Statechart: checkout / payment", "  remove: idle -> gone : vanish", "  rename: nowhere -> somewhere"]), "TDM-13");
+  assert.deepEqual(missing.problems.map((p) => `${p.line} ${p.code}`), ["2 not_in_machine", "3 not_in_machine"]);
+});
+
+test("rename moves a state everywhere; a change over the limit is not applied", () => {
+  const r = applyChange(payment, change(["Statechart: checkout / payment", "  rename: Paid -> settled"]), "TDM-14");
+  assert.deepEqual(arrows(r.machine.transitions.slice(2, 3)), ["paying -ok-> settled"]);
+  assert.deepEqual(r.machine.final, ["cancelled", "settled"]);
+  assert.deepEqual(r.machine.stateMarks.settled, [{ ref: "TDM-14", kind: "renamed", line: 2, was: "paid" }]);
+  const huge = change(["Statechart: checkout / payment", ...Array.from({ length: 61 }, (_, i) => `  s${i} -> s${i + 1} : next`)]);
+  const big = applyChange(payment, huge, "TDM-15");
+  assert.equal(big.skipped, true);
+  assert.equal(big.machine, payment);
+  assert.deepEqual(big.problems.map((p) => `${p.line} ${p.level} ${p.code}`), ["1 error too_large"]);
+});

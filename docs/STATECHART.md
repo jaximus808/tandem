@@ -112,6 +112,8 @@ sentence and a blank line above the chart).
 | `to [final]` | After a state, anywhere it appears: the state is meant to have no way out. |
 | `<state> [final]` | On a line by itself: marks a state final without a transition. |
 | `start: <state>` | Names the start state. Without it, the start is the first transition's `from`. |
+| `remove: from -> to : event [guard]` | As a change to a machine: takes that transition out. |
+| `rename: old -> new` | As a change to a machine: renames a state everywhere it is used. |
 | `# ...` or `// ...` | A comment, skipped. |
 
 Also forgiven: indentation depth, a list marker (`- `) before a line, backticks
@@ -140,7 +142,7 @@ above is a problem with its line number, never skipped.
 | Problem | Level | When |
 |---|---|---|
 | `unreadable` | error | A line in the block is not a transition, `start:`, a `[final]` line or a comment. The message says what is wrong with it. |
-| `empty` | error | A block with no transitions. |
+| `empty` | error | A block with no transitions, removals or renames. |
 | `bad_start` | error | `start:` names a state no line uses. The first `from` is used instead. A second `start:` line is a warning; the first one counts. |
 | `unreachable` | warning | No path from the start state leads to the state. |
 | `dead_end` | warning | A state with no way out that is not marked `[final]`. |
@@ -151,6 +153,102 @@ above is a problem with its line number, never skipped.
 | `duplicate_name` | warning | Two charts in one body with the same name (case and spacing ignored). |
 | `unnamed` | warning | `Statechart:` with nothing after it. |
 | `large` | warning | More than 12 states or more than 30 transitions. One problem on the header line: split the chart. It is still read. |
+
+Two more come only from applying a chart to a machine (next section):
+`not_in_machine` (warning, a removal or rename of something the machine does
+not have) and `too_large` (error, a change of more than 60 lines, not applied).
+
+## Machines in an app, and a ticket's chart as a change
+
+A chart's name is an address. `Statechart: checkout / payment` is the machine
+`payment` in the region `checkout`. A name with no slash is a machine in the
+region `app`. Region and machine names are compared trimmed, spaces collapsed
+and case folded; the first spelling seen is the one shown.
+
+A ticket's chart is a change to that machine, not a whole new chart:
+
+| Line | Does |
+|---|---|
+| `from -> to : event` | Adds the transition, or keeps it when the machine has it. |
+| `remove: from -> to : event` | Takes the transition out. A state left with no transition goes with it. |
+| `rename: old -> new` | Renames the state everywhere. |
+| `start: <state>` | Moves the start state. |
+| `<state> [final]` | Marks the state final. |
+
+A chart for a machine the app does not have yet creates it. A chart written
+before this (a whole small chart of plain lines) is still valid: it means "this
+machine has these transitions".
+
+Inside the machine, state, event and guard names match after trimming and case
+folding, and the machine keeps its own spelling. A transition line finds its
+partner by from, event and guard, or by from and event when one of the two has
+no guard. Same target and guard: kept. Anything else: changed. No partner:
+added. Renames are applied first, then removals, then the transition lines.
+
+Worked example. The app has this machine:
+
+```text
+Statechart: checkout / payment
+  idle -> paying : pay
+  idle -> cancelled [final] : cancel
+  paying -> paid [final] : ok
+  paying -> failed : declined
+  failed -> idle : retry
+```
+
+TDM-5's chart:
+
+```text
+Statechart: Checkout / Payment
+  remove: failed -> idle : retry
+  paying -> idle : declined
+  paying -> review : flagged
+  review -> paid : cleared
+```
+
+The machine after it, with what each line records:
+
+```text
+Statechart: checkout / payment
+  idle -> paying : pay
+  idle -> cancelled [final] : cancel
+  paying -> paid [final] : ok
+  paying -> idle : declined        TDM-5 changed (was -> failed)
+  paying -> review : flagged       TDM-5 added
+  review -> paid : cleared         TDM-5 added
+removed: failed -> idle : retry    TDM-5 removed
+states: review added, failed removed (it lost its last transition)
+```
+
+and the one-line account: `adds 1 state and 2 transitions to Checkout /
+Payment; changes paying -> idle : declined; removes failed -> idle : retry`.
+
+### Checked against the app
+
+The structural checks above run on the machine after the change, and only what
+the change caused is reported, at the line of the ticket's own chart that
+caused it. Removing `idle -> paying : pay` from the machine above reports
+`nothing leads to "paying" from the start state "idle"` at the remove line.
+A dead end the change adds is reported at the line that adds it.
+
+### Collisions
+
+Changes applied in order collide when two tickets send the same from and event
+of one machine to different targets or guards, or when one removes what another
+adds or changes. Each collision names both tickets, the from and the event.
+Two tickets writing the same line agree, and changing what is already built is
+just a change.
+
+### Limits
+
+| Limit | Value | What happens above it |
+|---|---|---|
+| A ticket's chart (`STATECHART_LIMITS`) | 12 states, 30 transitions | `large` warning on the ticket's chart, as before. |
+| A ticket's change (`CHANGE_LIMITS`) | 60 lines (transitions, removals and renames together) | `too_large` error; the change is not applied, so one ticket cannot rewrite a machine. |
+| A machine of the app (`MACHINE_LIMITS`) | 40 states, 100 transitions | `large` warning on the machine: split it into machines. |
+
+Not covered: a rename collides with nothing (two tickets renaming one state
+are applied in order), and a change cannot unmark a final state.
 
 ## Plan against built
 
@@ -289,7 +387,12 @@ problem, the answer is exactly what it was without this.
 | `builtAsPlanned(diff)` | True when nothing differs. |
 | `pairStatecharts(planned, built)` | `{ pairs, extra }`: each planned chart with its built partner and their diff, or neither; the built charts with no partner. |
 | `builtVerdict(pairing)` | `"same"`, `"differs"`, `"not_stated"`, or `undefined` when nothing was planned. |
-| `STATECHART_LIMITS` | `{ states: 12, transitions: 30 }`, the `large` thresholds. |
+| `STATECHART_LIMITS` | `{ states: 12, transitions: 30 }`, the `large` thresholds for a ticket's chart. |
+| `machineAddress(name)` | `{ region, machine, label, key }` for a chart's name. |
+| `toMachine(chart)` | A plain chart as an `AppMachine`: a `Statechart` plus `region`, `machine`, `key`, `marks` on each transition, `stateMarks`, `removed`, `removedStates`. |
+| `applyChange(machine, change, ref)` | One change applied: the new machine, what was `added`, `changed`, `kept`, `removed`, `renamed`, the states added and removed, the `problems` it causes in the machine, and a one-line `summary`. The machine passed in is not touched. |
+| `composeApp(base, changes)` | Changes `{ ref, chart }[]` applied in order on top of `base`: `{ machines, applied, collisions }`. |
+| `MACHINE_LIMITS`, `CHANGE_LIMITS` | `{ states: 40, transitions: 100 }` and `{ lines: 60 }`. |
 
 A chart's `problems` are on the chart, ordered by line, each
 `{ level, code, line, message }`. Every rendered line fits `width` in visible
