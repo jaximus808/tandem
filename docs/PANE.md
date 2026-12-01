@@ -174,6 +174,9 @@ The board's documents (`d`) are read only while they are open: the list of
 tabs once when it opens, a tab's notes once when it opens and once more after
 each board read while it stays open (300 ms after the board goes quiet), and
 nothing added to a board read (Documents, below).
+The board list (`b`) is read once when it opens, with the ticket counts of up
+to 8 boards linked to a folder, two requests each, and nothing while it is
+closed (Switching boards, below).
 When the live screen first has a board on screen (at start, after a switch),
 it reads that board's approval policy once, `GET /api/canvases/<code>` with no
 credential, for the offer under Waiting on you. It is not read again on a board
@@ -566,31 +569,77 @@ Home's keys are the only ones while it is open:
 
 `b` lists the boards on the server the pane reads, over the whole screen above
 the footer, from any section. It reads the list when it opens, showing
-`reading the boards…` until the answer is in. Each board is two lines: its name
-and its code, then what it is to the pane (`on screen`, `this folder's board`,
-the one `.mcp.json` names or one linked to this folder) and when anything on it
-last changed. The board on screen comes first, then the most recently changed.
-When boards are recorded for this folder, `a` narrows the list to those, the
-most recently used first, and `a` again shows every board. The server gives no counts
-in that list, so none are shown, and the pane makes no request per board to
-find them. The last line says a switch is for this run and `L` links a board.
+`reading the boards…` until the answer is in. The boards come in groups, each
+under a heading rule with its count; a group with no board is left out:
+
+1. `This folder`: the boards linked to the folder the pane is in (and the one
+   `.mcp.json` names), with the folder in the heading;
+2. one group per other folder that has boards linked to it, the most recently
+   used folder first, headed by the folder (`~/coding-project/agentcanvas`).
+   This comes from `folders.json`, with no request;
+3. the boards linked to no folder, by when anything on them last changed:
+   `This week`, `This month`, `Older`. `Older` starts folded to its heading
+   (`Older  9 boards`), unless the board on screen is in it or it is the only
+   group.
+
+Each board shows once, in the first group that has it, as one line: its name
+(`on screen` after the board on screen), then dim columns lined up down the
+list: a small bar of its tickets by state with done out of total, how many
+tickets wait on you (in the accent, only when not zero), how many agents are
+working (only when not zero), when it last changed (`changed 3h`, or `3h` when
+the screen is narrow), and its code. The boards in the age groups have no bar,
+just the name, the time and the code. A name longer than 40 columns is cut; on
+a screen too narrow for the name and the columns, the columns go on a second
+line under their place. With no board open, the header names the folder the
+pane is in (`Tandem  ~/code/shop  no board open`). At 80 by 24, with 26 boards:
 
 ```text
- Tandem  Garden planner · GARD1234  this folder                ● live
+ Tandem  ~/code/shop  no board open
 
-▸ Boards  4 boards on this server
-› Garden planner                                      GARD1234
-    on screen · this folder's board · changed 1d ago
-  Kitchen remodel                                     KITC3456
-    changed 30m ago
-  Bird survey                                         BIRD5678
-    changed 3h ago
-  Tax return 2026                                     TAXE9012
-    changed 9d ago
+▸ Boards  26 boards on this server
+── This folder  ~/code/shop  3 boards ──────────────────────────────────────────
+› Shop                   ██████▓▓▒░  7/12  2 waiting  2 working  13m  SHOP1234
+  Shop launch checklist  ██████████   5/5                        40m  SHOPDOCS
+  shop bugs              ··········                               1d  SHOPBUGS
+── ~/coding-project/agentcanvas  3 boards ──────────────────────────────────────
+  tandem planning        ███████▓▒░ 30/41  6 waiting  1 working  25m  TEGLQFXR
+  pane worker batch      ██▓▒▒▒▒▒▒▒   2/9             1 working   1h  627PH24R
+  landing site           not read                                 1d  LANDING1
+── ~/garden  1 board ───────────────────────────────────────────────────────────
+  Garden planner         no tickets                               3d  GARD1234
+── This week  7 boards ─────────────────────────────────────────────────────────
+  test board                                                      2m  TEST0001
+  test board 2                                                    5m  TEST0002
+  test board 3                                                    9m  TEST0003
+  demo clone prep                                                 5h  DEMO0001
+  Japan trip                                                      2d  TRIP2026
+  finances                                                        4d  FINANCES
+  ↓ 7 more
 
   A switch lasts this run. L links a board to this folder.
-j/k move · enter switch · / filter · L link · N new · R rename · D delete
+j/k move · enter switch · / filter · a this folder only · L link · esc back
 ```
+
+The selection moves over the boards and the group headings as one list, and
+starts on the board on screen (else the first board). Enter or `i` on a
+heading folds the group or opens it. `/` filters every group by name, code or
+folder as you type, leaves out the groups it empties and opens `Older`. When
+boards are linked to this folder, `a` shows only `This folder`, and `a` again
+every group. The last line says a switch is for this run and `L` links a
+board.
+
+The server's list (`GET /api/me/canvases`) has each board's name, code and
+times, and no counts. So the counts cost two requests per board: a canvas
+handshake of its own (`POST /api/mcp/auth` with its code; the board on screen
+is not touched) and its agent tickets (`GET
+/api/canvas/actions?type=task&assignee=agent`). They are read only for the
+boards linked to a folder (This folder first, then the other folders'), 8 at
+most, all at once, once when the list is read; a dotted bar shows until each
+answers, and `not read` where one could not be read (private, gone). A board
+already counted is not read again while the list is open; a rename or a
+delete reads the list again, and only a count that failed is read again. Nothing is read on a timer, and
+nothing at all while the list is closed. At most 16 requests, then, besides
+the list's own three.
 
 On a narrow screen the hint drops `q quit`, then `D delete`, `R rename`, `N new`
 and `L link`; the keys still work.
@@ -616,10 +665,11 @@ The list's keys are the only ones while it is open:
 
 | Key | What it does |
 |---|---|
-| `j` / `k`, down / up | Move over the boards. |
-| `/` | Filter by name or code as you type (prompt mode, as for the other filters: Enter keeps it, Esc clears it). |
-| `a` | This folder's boards only, or every board. Only when boards are recorded for this folder. |
-| Enter | Switch to the selected board; the list closes. On the board already on screen: just close the list. In a folder with no board linked (and no `.mcp.json` code) it asks first (Linking a board to a folder, below). |
+| `j` / `k`, down / up | Move over the boards and the group headings. |
+| `/` | Filter by name, code or folder as you type (prompt mode, as for the other filters: Enter keeps it, Esc clears it). |
+| `a` | This folder's boards only, or every board. Only when boards are linked to this folder. |
+| `i` | On a group heading: fold the group, or open it. On a board, nothing. |
+| Enter | On a group heading: fold it or open it. On a board: switch to it; the list closes. On the board already on screen: just close the list. In a folder with no board linked (and no `.mcp.json` code) it asks first (Linking a board to a folder, below). |
 | `L` (capital) | Link the selected board to this folder, or unlink it when it already is, after a `y` (board mode). |
 | `N` (capital) | Make a board: its name (prompt mode, 100 characters), Enter, then `y` for approve by exception or `e` for epic (board mode). Only when the list was read. |
 | `R` (capital) | Rename the selected board: the prompt holds its name, Enter, then `y` (board mode). |

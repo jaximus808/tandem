@@ -35,7 +35,7 @@
  */
 import { forgetBoardUse, recordBoardUse } from "../folders.js";
 import { ownerDelete, ownerPatch, ownerPost, plain, request, serverReason, type ApproveOptions } from "./approve.js";
-import { plural } from "./render.js";
+import { boardListGroups, plural, type BoardListView, type BoardStatsRead } from "./render.js";
 import { EXCEPTION_NAME, EXCEPTION_SENTENCE, setPolicyFromPane, type ApprovalPolicy } from "./settings.js";
 
 type Env = Record<string, string | undefined>;
@@ -250,6 +250,57 @@ export async function loadBoardContents(code: string, deps: { apiUrl: string; to
   } catch (err) {
     return { ok: false, why: plain(err instanceof Error ? err.message : String(err)) };
   }
+}
+
+/**
+ * A board's agent tickets counted for the board list, read now with a token of
+ * its own (no switch): one `POST /api/mcp/auth` and one
+ * `GET /api/canvas/actions?type=task&assignee=agent`, the list board_status
+ * counts. Per state, done, waiting on the owner (proposed) and the agents
+ * working (distinct holders of executing tickets). Never throws: a board that
+ * cannot be read is `{ ok: false }`.
+ */
+export async function loadBoardStats(code: string, deps: { apiUrl: string; token: BoardToken; timeoutMs?: number }): Promise<BoardStatsRead> {
+  const base = deps.apiUrl.replace(/\/$/, "");
+  try {
+    const token = await deps.token(code);
+    const res = await request(`${base}/api/canvas/actions?type=task&assignee=agent`, { headers: { Accept: "application/json", Authorization: `Bearer ${token}` } }, deps.timeoutMs ?? 5000);
+    if (!res.ok) return { ok: false };
+    const rows = obj(await res.json()).actions;
+    if (!Array.isArray(rows)) return { ok: false };
+    const states: Record<string, number> = {};
+    const holders = new Set<string>();
+    for (const raw of rows.map(obj)) {
+      const state = str(raw.state) || "?";
+      states[state] = (states[state] ?? 0) + 1;
+      if (state === "executing") holders.add(plain(str(raw.claimedBy)) || str(raw.id));
+    }
+    return { ok: true, total: rows.length, done: states.done ?? 0, states, waiting: states.proposed ?? 0, working: holders.size };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/** At most this many boards get their counts read when the list opens. */
+export const BOARD_STATS_MAX = 8;
+
+/**
+ * The boards whose counts the list reads when it opens: those linked to a
+ * folder (This folder, then the other folders' groups, in the list's order,
+ * whatever the filter or `a`), not counted already while it was open (a
+ * failed one is tried again), BOARD_STATS_MAX at most. The boards linked to no
+ * folder are never counted.
+ */
+export function boardsToCount(view: BoardListView): string[] {
+  if (!view.read?.ok) return [];
+  return boardListGroups({ ...view, filter: undefined, scope: "all" })
+    .filter((g) => g.kind !== "age")
+    .flatMap((g) => g.rows.map((r) => r.entry.code.toUpperCase()))
+    .filter((c) => {
+      const had = view.stats?.[c];
+      return !had || ("ok" in had && !had.ok);
+    })
+    .slice(0, BOARD_STATS_MAX);
 }
 
 /** "12 tickets, 3 epics and 4 documents". */

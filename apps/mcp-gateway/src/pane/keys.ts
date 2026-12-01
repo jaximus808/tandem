@@ -77,7 +77,10 @@
  * other filters), Enter on another board sends the `switch` intent and closes
  * the list, Enter on the board on screen just closes it, and Esc closes it,
  * leaving everything as it was. `a` shows only this folder's boards, or every
- * board again. Every other key does nothing there: no answer,
+ * board again. The boards come in groups (render.ts boardListGroups): j and k
+ * move over the boards and the group headings as one list, and Enter or `i` on
+ * a heading folds or opens it. `L` links the selected board to this folder or
+ * unlinks it, after a `y`. Every other key does nothing there: no answer,
  * approve or reject key can act on what is not on screen. After a switch the
  * screen calls `switchedUi`, which drops everything tied to the old board.
  *
@@ -148,9 +151,14 @@ import {
   type BoardModel,
   type BoardRow,
   type BoardView,
+  boardListAt,
+  boardListItemKey,
+  boardListItems,
   boardListRows,
+  type BoardListItem,
   type BoardListRow,
   type BoardListView,
+  type BoardStatsRead,
   type PaneSection,
 } from "./render.js";
 import { filterRules, ruleList, ruleTarget, type RuleRow, type RuleTarget } from "./rules.js";
@@ -1303,25 +1311,37 @@ export function boardListViewOf(ui: PaneUi): BoardListView | undefined {
   return { ...rest, ...(filter ? { filter } : {}) };
 }
 
-/** The board list's rows as they show now. */
+/** The board list's boards as they show now, in every group (folded ones too). */
 export function shownBoardListRows(ui: PaneUi): BoardListRow[] {
   const view = boardListViewOf(ui);
   return view ? boardListRows(view) : [];
 }
 
-/** The board list's selected row. */
-export function selectedBoardListRow(ui: PaneUi): BoardListRow | undefined {
-  const rows = shownBoardListRows(ui);
-  return rows.find((r) => r.entry.code === ui.boards?.selected) ?? rows[0];
+/** The rows the selection moves over now: group headings and the boards of open groups. */
+export function shownBoardListItems(ui: PaneUi): BoardListItem[] {
+  const view = boardListViewOf(ui);
+  return view ? boardListItems(view) : [];
 }
 
-/** The list's selection on a row that is shown: the same board, else the first. */
+/** The selected row of the board list: a board or a group heading. */
+export function selectedBoardListItem(ui: PaneUi): BoardListItem | undefined {
+  const view = boardListViewOf(ui);
+  if (!view) return undefined;
+  const items = boardListItems(view);
+  return items[boardListAt(view, items)];
+}
+
+/** The board list's selected board; none on a group heading. */
+export function selectedBoardListRow(ui: PaneUi): BoardListRow | undefined {
+  const it = selectedBoardListItem(ui);
+  return it?.kind === "board" ? it.row : undefined;
+}
+
+/** The list's selection on a row that is shown: the same one, else (boardListAt) the board on screen or the first board. */
 function syncBoardList(ui: PaneUi): PaneUi {
   if (!ui.boards) return ui;
-  const rows = shownBoardListRows(ui);
-  const kept = rows.some((r) => r.entry.code === ui.boards!.selected);
-  const selected = kept ? ui.boards.selected : rows[0]?.entry.code;
-  return { ...ui, boards: { ...ui.boards, selected } };
+  const it = selectedBoardListItem(ui);
+  return { ...ui, boards: { ...ui.boards, selected: it ? boardListItemKey(it) : undefined } };
 }
 
 /** `b`: open the board list over the screen, and ask the screen to read it. What was open under it stays as it was. */
@@ -1335,15 +1355,17 @@ const openBoards: Binding = (ui) => ({ ui: { ...ui, boards: {} }, intent: { type
 export function withBoardList(
   ui: PaneUi,
   read: PaneBoardList,
-  marks: { current?: string; folder?: string; folderCodes?: string[]; scope?: "folder" | "all"; folderName?: string } = {}
+  marks: { current?: string; folder?: string; folderCodes?: string[]; scope?: "folder" | "all"; folderName?: string; links?: BoardListView["links"]; readAt?: number } = {}
 ): PaneUi {
   if (!ui.boards) return ui;
   const boards: BoardListView = {
     ...ui.boards,
     read,
+    readAt: marks.readAt ?? ui.boards.readAt ?? Date.now(),
     ...(marks.current ? { current: marks.current } : {}),
     ...(marks.folder ? { folder: marks.folder } : {}),
     ...(marks.folderName ? { folderName: marks.folderName } : {}),
+    ...(marks.links ? { links: marks.links } : {}),
     ...(marks.folderCodes?.length ? { folderCodes: marks.folderCodes } : {}),
     ...(marks.scope ? { scope: marks.scope } : {}),
   };
@@ -1355,7 +1377,7 @@ export function withBoardList(
  * it), with no `boards` intent. The live pane starts at home instead
  * (`startAtHome`).
  */
-export function startInBoardList(ui: PaneUi, read: PaneBoardList, marks: { folderCodes?: string[]; scope?: "folder" | "all" }): PaneUi {
+export function startInBoardList(ui: PaneUi, read: PaneBoardList, marks: { folderCodes?: string[]; scope?: "folder" | "all"; readAt?: number }): PaneUi {
   return withBoardList({ ...ui, boards: {} }, read, marks);
 }
 
@@ -1366,14 +1388,33 @@ const toggleScope: Binding = (ui, key) => {
   return { ui: syncBoardList({ ...ui, boards: { ...ui.boards, scope } }) };
 };
 
-/** j/k in the board list. */
+/** j/k in the board list: over the group headings and the boards of open groups as one list. */
 const moveInList = (by: number): Binding => (ui) => {
-  const rows = shownBoardListRows(ui);
-  if (!ui.boards || !rows.length) return { ui };
-  const i = Math.max(0, rows.findIndex((r) => r.entry.code === ui.boards!.selected));
-  const to = rows[Math.max(0, Math.min(rows.length - 1, i + by))];
-  return { ui: { ...ui, boards: { ...ui.boards, selected: to.entry.code } } };
+  const view = boardListViewOf(ui);
+  const items = view ? boardListItems(view) : [];
+  if (!ui.boards || !view || !items.length) return { ui };
+  const to = items[Math.max(0, Math.min(items.length - 1, boardListAt(view, items) + by))];
+  return { ui: { ...ui, boards: { ...ui.boards, selected: boardListItemKey(to) } } };
 };
+
+/** Enter or `i` on a group heading: fold it, or open it, the selection staying on it. */
+function toggleGroup(ui: PaneUi, it: Extract<BoardListItem, { kind: "group" }>): KeyResult {
+  if (!ui.boards) return { ui };
+  const folds = { ...ui.boards.folds, [it.group.key]: !it.group.folded };
+  return { ui: { ...ui, boards: { ...ui.boards, folds, selected: boardListItemKey(it) } } };
+}
+
+/** `i` in the board list: on a group heading, fold or open it. On a board, nothing. */
+const listInfo: Binding = (ui) => {
+  const it = selectedBoardListItem(ui);
+  return it?.kind === "group" ? toggleGroup(ui, it) : { ui };
+};
+
+/** The board list with the counts read for one board (or `reading` for several), while it is open. */
+export function withBoardStats(ui: PaneUi, stats: Record<string, BoardStatsRead>): PaneUi {
+  if (!ui.boards) return ui;
+  return { ...ui, boards: { ...ui.boards, stats: { ...ui.boards.stats, ...Object.fromEntries(Object.entries(stats).map(([c, s]) => [c.toUpperCase(), s])) } } };
+}
 
 /** Esc (or `b` again): close the list. Nothing under it changed. */
 const closeBoards: Binding = (ui) => ({ ui: withoutBoards(ui) });
@@ -1436,7 +1477,9 @@ export const folderUnlinked = (view: BoardListView | undefined): boolean => !!vi
  * (`board` mode, `open`): `l` links it and opens it, Enter or `o` opens it.
  */
 const switchToSelected: Binding = (ui) => {
-  const row = selectedBoardListRow(ui);
+  const it = selectedBoardListItem(ui);
+  if (it?.kind === "group") return toggleGroup(ui, it);
+  const row = it?.row;
   if (!row) return { ui };
   const closed = withoutBoards(ui);
   if (row.here) return { ui: closed };
@@ -1461,15 +1504,16 @@ const openAsked = (link: boolean): Binding => (ui) => {
 
 /**
  * The board list with this folder's links as folders.json has them now (after
- * `L`): which boards are linked here. With none left here, the list shows
- * every board.
+ * `L`): which boards are linked here, and every folder's links (the other
+ * folders' groups). With none left here, the list shows every board.
  */
-export function withBoardLinks(ui: PaneUi, folderCodes: string[]): PaneUi {
+export function withBoardLinks(ui: PaneUi, folderCodes: string[], links?: BoardListView["links"]): PaneUi {
   if (!ui.boards) return ui;
-  const { folderCodes: _was, ...rest } = ui.boards;
+  const { folderCodes: _was, links: _links, ...rest } = ui.boards;
   const boards: BoardListView = {
     ...rest,
     ...(folderCodes.length ? { folderCodes } : {}),
+    ...(links ?? _links ? { links: links ?? _links } : {}),
     ...(!folderCodes.length && rest.scope === "folder" ? { scope: "all" as const } : {}),
   };
   return syncBoardList({ ...ui, boards });
@@ -1724,6 +1768,7 @@ export const BOARD_LIST_KEYS: Record<string, Binding> = {
   return: switchToSelected,
   enter: switchToSelected,
   "/": filterBoards,
+  i: listInfo,
   a: toggleScope,
   N: askNewBoard,
   R: askRename,

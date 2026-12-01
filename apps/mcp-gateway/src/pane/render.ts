@@ -24,7 +24,7 @@ import { watchDetail, watchLines, type WatchData } from "./watch.js";
 import { heldRules, matchWords, previewAnswer, ruleScope, rulesNear, type AnswerPreview, type HeldTicket } from "./answer.js";
 import { filterRules, ruleConsequence, ruleList, SUGGESTIONS_SHOWN, type RuleRow } from "./rules.js";
 import { suggestionMatches, type Suggestion } from "../suggest.js";
-import { BOX_INSET, ELLIPSIS, FRAME_CHARS, STATE_TONE, box, dot, dropColumns, fit, joinColumns, painter, rule, spread, stateChip, visibleWidth, type Color, type Paint, type Tone } from "./theme.js";
+import { BOX_INSET, ELLIPSIS, FRAME_CHARS, STATE_TONE, box, dot, dropColumns, fit, joinColumns, padTo, painter, rule, spread, stateChip, visibleWidth, type Color, type Paint, type Tone } from "./theme.js";
 import {
   checkNotOnOwnLine,
   doneWhenOf,
@@ -3369,62 +3369,172 @@ function planSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLin
 
 // ── the board list ──────────────────────────────────────────────────────────
 
+/** A board linked to a folder (folders.json): the folder, short (`~/code/shop`), and when it was last used from there. */
+export type BoardLink = { folder: string; code: string; lastUsed: string };
+
+/** A board's tickets, counted for the list: how many, done, per state, waiting on the owner (proposed), and agents working (distinct holders). */
+export type BoardStats = { total: number; done: number; states: Record<string, number>; waiting: number; working: number };
+
+/** A board's counts as the list holds them: being read, read, or not readable (private, gone, the server did not answer). */
+export type BoardStatsRead = { reading: true } | ({ ok: true } & BoardStats) | { ok: false };
+
 /** The board list as the live screen holds it (keys.ts `ui.boards`). */
 export type BoardListView = {
   /** What reading the list returned; absent while it is being read. */
   read?: PaneBoardList;
-  /** The board on screen, by code: marked, and listed first. */
+  /** The board on screen, by code: marked, and selected when the list opens. */
   current?: string;
-  /** The board recorded for this folder (`.mcp.json`), by code: marked. */
+  /** The board recorded for this folder (`.mcp.json`), by code: in the This folder group. */
   folder?: string;
-  /** The boards linked to this folder (folders.json), by code, newest first: marked. */
+  /** The boards linked to this folder (folders.json), by code, newest first: the This folder group. */
   folderCodes?: string[];
-  /** The folder boards are linked to from here, short (`~/code/shop`): what `L` and the link question name. */
+  /** The folder boards are linked to from here, short (`~/code/shop`): the This folder heading, and what `L` and the link question name. */
   folderName?: string;
-  /** `folder`: only `folderCodes`, newest first (`a` widens it). Absent or `all`: every board. */
+  /** Every folder's links (folders.json): one group per other folder. */
+  links?: BoardLink[];
+  /** When the list was read (ms): the age groups are counted from it. Absent: now. */
+  readAt?: number;
+  /** `folder`: only the This folder group (`a` widens it). Absent or `all`: every group. */
   scope?: "folder" | "all";
-  /** The selected board, by code. */
+  /** The selected row: a board by code, or a group heading by `group:<key>`. */
   selected?: string;
-  /** Text the list is filtered by (name or code). Absent or empty: every board. */
+  /** Text the list is filtered by (name, code or folder). Absent or empty: every board. */
   filter?: string;
+  /** Groups folded (true) or unfolded (false) by hand, by key. Absent: `older` folded, the rest open. */
+  folds?: Record<string, boolean>;
+  /** Ticket counts per board, by code, for the boards linked to a folder (index.ts reads them when the list opens). */
+  stats?: Record<string, BoardStatsRead>;
 };
 
-/** One board in the list, with its marks. */
+/** One board in the list, with its marks: on screen, linked to this folder. */
 export type BoardListRow = { entry: PaneBoardEntry; here: boolean; folder: boolean };
+
+/** A group of the list: this folder's boards, another folder's, or the boards linked to no folder by age. */
+export type BoardListGroup = {
+  /** `here`, `dir:<folder>`, `week`, `month` or `older`. */
+  key: string;
+  kind: "here" | "dir" | "age";
+  title: string;
+  /** Dim words after the title: the folder, for This folder. */
+  detail?: string;
+  rows: BoardListRow[];
+  folded: boolean;
+};
+
+/** One row the selection moves over: a group's heading, or a board in an open group. */
+export type BoardListItem = { kind: "group"; group: BoardListGroup } | { kind: "board"; row: BoardListRow; group: BoardListGroup };
+
+/** The selection's key for an item: a board's code, or `group:<key>`. */
+export const boardListItemKey = (it: BoardListItem): string => (it.kind === "group" ? `group:${it.group.key}` : it.row.entry.code);
 
 const sameCode = (a: string | undefined, b: string | undefined) => !!a && !!b && a.toUpperCase() === b.toUpperCase();
 
-/** The board's name or code holds `filter`, ignoring case. */
-export function boardListMatches(e: PaneBoardEntry, filter: string | undefined): boolean {
+/** The board's name or code, or the folder it is grouped under, holds `filter`, ignoring case. */
+export function boardListMatches(e: PaneBoardEntry, filter: string | undefined, folder?: string): boolean {
   const f = clean(filter).toLowerCase();
-  return !f || [clean(e.name), clean(e.code)].some((x) => x.toLowerCase().includes(f));
+  return !f || [clean(e.name), clean(e.code), clean(folder)].some((x) => x.toLowerCase().includes(f));
+}
+
+const DAY_MS = 86_400_000;
+/** The age groups of the boards linked to no folder: changed within 7 days, within 30, or before (or never said). */
+const AGE_GROUPS: readonly { key: string; title: string; within: number }[] = [
+  { key: "week", title: "This week", within: 7 * DAY_MS },
+  { key: "month", title: "This month", within: 30 * DAY_MS },
+  { key: "older", title: "Older", within: Infinity },
+];
+
+/** Folded unless unfolded by hand: `older`. */
+const FOLDED_AT_FIRST = new Set(["older"]);
+
+/**
+ * The list's groups, in order, empty ones left out: This folder (the boards
+ * linked here, and the `.mcp.json` board), then one per other folder with
+ * boards linked (the most recently used folder first), then the boards linked
+ * to no folder by when they last changed (This week, This month, Older). Each
+ * board shows once, in the first group that has it. The filter keeps the
+ * boards whose name, code or folder holds it, and opens every group; `scope`
+ * `folder` keeps only This folder. Nothing while the list is being read or
+ * offers nothing.
+ */
+export function boardListGroups(view: BoardListView): BoardListGroup[] {
+  if (!view.read?.ok) return [];
+  const byCode = new Map(view.read.boards.map((e) => [e.code.toUpperCase(), e]));
+  const placed = new Set<string>();
+  const hereCodes = [...(view.folder ? [view.folder] : []), ...(view.folderCodes ?? [])].map((c) => c.toUpperCase());
+  const row = (entry: PaneBoardEntry): BoardListRow => ({ entry, here: sameCode(entry.code, view.current), folder: hereCodes.includes(entry.code.toUpperCase()) });
+  const take = (codes: string[]): PaneBoardEntry[] => {
+    const out: PaneBoardEntry[] = [];
+    for (const c of codes) {
+      const e = byCode.get(c);
+      if (!e || placed.has(c)) continue;
+      placed.add(c);
+      out.push(e);
+    }
+    return out;
+  };
+  const filtering = !!clean(view.filter);
+  const group = (key: string, kind: BoardListGroup["kind"], title: string, entries: PaneBoardEntry[], folder: string | undefined, detail?: string): BoardListGroup => {
+    const rows = entries.filter((e) => boardListMatches(e, view.filter, folder)).map(row);
+    return { key, kind, title, ...(detail ? { detail } : {}), rows, folded: !filtering && (view.folds?.[key] ?? false) };
+  };
+  const groups: BoardListGroup[] = [group("here", "here", "This folder", take(hereCodes), view.folderName, view.folderName)];
+  if (!folderScoped(view)) {
+    // Other folders: each folder's links newest first, the folders by their newest link.
+    const byFolder = new Map<string, BoardLink[]>();
+    for (const l of [...(view.links ?? [])].sort((a, b) => (a.lastUsed < b.lastUsed ? 1 : a.lastUsed > b.lastUsed ? -1 : 0))) {
+      if (!l.folder || l.folder === view.folderName) continue;
+      byFolder.set(l.folder, [...(byFolder.get(l.folder) ?? []), l]);
+    }
+    for (const [folder, links] of byFolder) groups.push(group(`dir:${folder}`, "dir", folder, take(links.map((l) => l.code.toUpperCase())), folder));
+    // The rest by when they last changed, the most recent first.
+    const now = view.readAt ?? Date.now();
+    const time = (e: PaneBoardEntry) => (e.updatedAt ? Date.parse(e.updatedAt) : NaN);
+    const rest = view.read.boards
+      .filter((e) => !placed.has(e.code.toUpperCase()))
+      .sort((a, b) => {
+        const ta = time(a);
+        const tb = time(b);
+        if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return tb - ta;
+        if (Number.isFinite(ta) !== Number.isFinite(tb)) return Number.isFinite(ta) ? -1 : 1;
+        return clean(a.name).localeCompare(clean(b.name)) || a.code.localeCompare(b.code);
+      });
+    let from = 0;
+    for (const age of AGE_GROUPS) {
+      let to = from;
+      while (to < rest.length && Number.isFinite(time(rest[to])) && now - time(rest[to]) < age.within) to++;
+      if (age.within === Infinity) to = rest.length;
+      groups.push(group(age.key, "age", age.title, rest.slice(from, to), undefined));
+      from = to;
+    }
+  }
+  const shown = groups.filter((g) => g.rows.length);
+  // Older starts folded, unless the board on screen is in it or nothing else shows.
+  for (const g of shown)
+    if (FOLDED_AT_FIRST.has(g.key) && view.folds?.[g.key] === undefined && !filtering)
+      g.folded = !g.rows.some((r) => r.here) && shown.some((o) => o !== g && o.rows.length);
+  return shown;
+}
+
+/** The rows the selection moves over: each group's heading, then its boards unless it is folded. */
+export function boardListItems(view: BoardListView): BoardListItem[] {
+  return boardListGroups(view).flatMap((group): BoardListItem[] => [{ kind: "group", group }, ...(group.folded ? [] : group.rows.map((row): BoardListItem => ({ kind: "board", row, group })))]);
+}
+
+/** Every board the list shows, in its order, folded groups included: what the filter and `a` leave. */
+export function boardListRows(view: BoardListView): BoardListRow[] {
+  return boardListGroups(view).flatMap((g) => g.rows);
 }
 
 /**
- * The boards as the list shows them: the board on screen first, then the most
- * recently changed (the server's time), then by name; the filter keeps the
- * boards whose name or code holds it. Nothing while the list is being read or
- * offers nothing.
+ * Where the selection is among `items`: the selected row while it shows, else
+ * the board on screen, else the first board, else the first heading. A board
+ * in a folded group is selected by its group's heading.
  */
-export function boardListRows(view: BoardListView): BoardListRow[] {
-  if (!view.read?.ok) return [];
-  const used = (view.folderCodes ?? []).map((c) => c.toUpperCase());
-  const usedAt = (e: PaneBoardEntry) => used.indexOf(e.code.toUpperCase());
-  const onlyFolder = folderScoped(view);
-  const rows = view.read.boards
-    .filter((e) => boardListMatches(e, view.filter) && (!onlyFolder || usedAt(e) >= 0))
-    .map((entry) => ({ entry, here: sameCode(entry.code, view.current), folder: sameCode(entry.code, view.folder) || usedAt(entry) >= 0 }));
-  const time = (e: PaneBoardEntry) => (e.updatedAt ? Date.parse(e.updatedAt) : NaN);
-  return rows.sort((a, b) => {
-    if (a.here !== b.here) return a.here ? -1 : 1;
-    // This folder's boards only: the most recently used from it first.
-    if (onlyFolder) return usedAt(a.entry) - usedAt(b.entry);
-    const ta = time(a.entry);
-    const tb = time(b.entry);
-    if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return tb - ta;
-    if (Number.isFinite(ta) !== Number.isFinite(tb)) return Number.isFinite(ta) ? -1 : 1;
-    return clean(a.entry.name).localeCompare(clean(b.entry.name)) || a.entry.code.localeCompare(b.entry.code);
-  });
+export function boardListAt(view: BoardListView, items: BoardListItem[] = boardListItems(view)): number {
+  const find = (key: string | undefined) => (key ? items.findIndex((it) => boardListItemKey(it) === key) : -1);
+  const inFolded = (code: string | undefined) => (code ? items.findIndex((it) => it.kind === "group" && it.group.folded && it.group.rows.some((r) => sameCode(r.entry.code, code))) : -1);
+  for (const i of [find(view.selected), inFolded(view.selected), find(view.current?.toUpperCase()), items.findIndex((it) => it.kind === "board")]) if (i >= 0) return i;
+  return 0;
 }
 
 /** The list shows only this folder's boards. */
@@ -3451,12 +3561,19 @@ export type BoardListOptions = {
   feed?: "live" | "polling";
   /** The live screen's header bar (renderPane `frames`). */
   frames?: boolean;
+  /** With no board open: the folder the pane runs in, for the header instead of `no canvas for this folder`. */
+  folder?: string;
 };
 
 /** The first line of a view over the whole screen (the board list, the documents): the header bar on the live screen, else the header line. */
-export function screenHead(state: PaneState | null, opts: { width: number; color?: Color; frames?: boolean; feed?: "live" | "polling" }): string {
+export function screenHead(state: PaneState | null, opts: { width: number; color?: Color; frames?: boolean; feed?: "live" | "polling"; folder?: string }): string {
   const width = Math.floor(opts.width);
   const paint = painter(opts.color);
+  // No board open (none picked yet, or the one on screen was deleted): the folder the pane is in.
+  if (opts.folder !== undefined && !(state?.canvas?.code || state?.code)) {
+    const left = `${opts.frames ? " " : ""}${paint("bold", "Tandem")}  ${paint("mid", clean(opts.folder) || "this folder")}  ${paint("dim", "no board open")}`;
+    return fit(left, width);
+  }
   return state && opts.frames && width >= FRAMES_MIN_WIDTH
     ? headerBar(state, { width, color: opts.color, ...(opts.feed ? { feed: opts.feed } : {}) })
     : state
@@ -3464,13 +3581,38 @@ export function screenHead(state: PaneState | null, opts: { width: number; color
       : fit(`${paint("bold", "Tandem")}  ${paint("dim", "reading the board…")}`, width);
 }
 
+/** The board list's name column is at most this wide: a longer name is cut. */
+const NAME_COLUMN_MAX = 40;
+
+/** "3h", "12m", "2d", "now": how long ago, short, for the list's `changed` column. */
+const changedAgo = (at: string, now: number) => {
+  const a = ago(at, now);
+  return a === "just now" ? "now" : a.replace(/ ago$/, "");
+};
+
+/** A group's heading: a rule with its title, the folder (This folder), and how many boards; a folded one says so. */
+function groupHeading(g: BoardListGroup, o: { width: number; selected: boolean; paint: Paint }): string {
+  const { paint } = o;
+  const count = plural(g.rows.length, "board");
+  const title = `${paint(o.selected ? "accent" : "bold", g.title)}${g.detail ? `  ${paint("dim", g.detail)}` : ""}  ${paint("dim", count)}`;
+  const right = g.folded ? paint("dim", o.selected ? "enter opens" : "folded") : undefined;
+  return rule(title, { width: o.width, focused: o.selected, paint, ...(right ? { right } : {}) });
+}
+
 /**
  * The board list, over the whole screen above the footer: the pane's header
- * (the board on screen), the list's heading, two lines per board (its name and
- * code; then what it is to the pane, and when it last changed), scrolled to
- * keep the selected one in view, and BOARD_LIST_NOTE as the last line.
- * While it is read: "reading the boards…". Where the server does not list
- * boards to the pane: why, and nothing to pick.
+ * (the board on screen, or with none open the folder the pane is in), the
+ * list's heading, then the groups (boardListGroups), each a heading rule with
+ * its count, then one line per board: its name, then in aligned dim columns
+ * the ticket bar with done of total, how many tickets wait on the owner (in
+ * the accent), how many agents are working, when it last changed, and its
+ * code against the right edge. The counts show for the boards linked to a
+ * folder once they are read (`view.stats`); a dotted bar while they are read;
+ * the age groups show none. A name too long for its column on a narrow screen
+ * puts the counts on a second line. Scrolled to keep the selected row in
+ * view, and BOARD_LIST_NOTE as the last line. While it is read: "reading the
+ * boards…". Where the server does not list boards to the pane: why, and
+ * nothing to pick.
  */
 export function renderBoardList(state: PaneState | null, view: BoardListView, opts: BoardListOptions): string[] {
   const width = Math.floor(opts.width);
@@ -3480,11 +3622,12 @@ export function renderBoardList(state: PaneState | null, view: BoardListView, op
   // Said only where there is something to switch to.
   const note = view.read && !view.read.ok ? [] : wrapWords(BOARD_LIST_NOTE, Math.max(1, width - 2), 2).map((l) => fit(`  ${paint("dim", l)}`, width));
   const filter = clean(view.filter);
-  const rows = boardListRows(view);
+  const items = boardListItems(view);
   const onlyFolder = folderScoped(view);
+  const shownBoards = boardListRows(view).length;
   const all = !view.read?.ok ? 0 : onlyFolder ? boardListRows({ ...view, filter: undefined }).length : view.read.boards.length;
-  const where = onlyFolder ? "used from this folder" : "on this server";
-  const detail = !view.read ? "" : !view.read.ok ? "" : filter ? `${rows.length} of ${all} match "${filter}"` : `${plural(all, "board")} ${where}`;
+  const where = onlyFolder ? "linked to this folder" : "on this server";
+  const detail = !view.read ? "" : !view.read.ok ? "" : filter ? `${shownBoards} of ${all} match "${filter}"` : `${plural(all, "board")} ${where}`;
   const top = [head, "", fit(heading("Boards", detail, true, paint), width)];
   const body: string[] = [];
   let blocks: { lines: string[]; row: number }[] = [];
@@ -3496,19 +3639,70 @@ export function renderBoardList(state: PaneState | null, view: BoardListView, op
     const line = view.read.onTheWeb ? said : `Could not read the boards: ${why || "the server did not answer"}.`;
     body.push(...wrapWords(line, Math.max(1, width - 2), 4).map((l) => fit(`  ${l}`, width)));
   } else if (!all) body.push(fit(`  ${paint("dim", "No boards on this server yet.")}`, width));
-  else if (!rows.length) body.push(fit(`  ${paint("dim", `No board matches "${filter}". Esc closes the list.`)}`, width));
+  else if (!items.length) body.push(fit(`  ${paint("dim", `No board matches "${filter}". Esc closes the list.`)}`, width));
   else {
     const now = toMs(opts.now ?? state?.readAt);
-    const sel = rows.findIndex((r) => r.entry.code === view.selected);
-    at = sel < 0 ? 0 : sel;
-    blocks = rows.map((r, i) => {
-      const code = clean(r.entry.code);
-      const mark = rowMark(i === at, paint);
-      const room = Math.max(1, width - 2 - code.length - 2);
-      const name = fit(clean(r.entry.name) || "(no name)", room);
-      const first = `${mark}${i === at ? paint("bold", name) : name}${" ".repeat(Math.max(2, width - 2 - visibleWidth(name) - code.length))}${paint("dim", code)}`;
-      const marks = [r.here ? "on screen" : "", r.folder ? "this folder's board" : "", r.entry.updatedAt && Number.isFinite(now) ? `changed ${ago(r.entry.updatedAt, now)}` : ""].filter(Boolean);
-      return { lines: [fit(first, width), ...(marks.length ? [fit(`    ${paint("dim", marks.join(" · "))}`, width)] : [])], row: i };
+    at = boardListAt(view, items);
+    const stat = (code: string) => view.stats?.[code.toUpperCase()];
+    const boards = items.flatMap((it) => (it.kind === "board" ? [it.row] : []));
+    const reads = boards.map((r) => stat(r.entry.code)).filter((s): s is BoardStatsRead => !!s);
+    const oks = reads.filter((s): s is { ok: true } & BoardStats => "ok" in s && s.ok);
+    // The columns, each as wide as its widest cell; one nobody fills takes no room.
+    const figW = Math.max(0, ...oks.map((s) => `${s.done}/${s.total}`.length));
+    const statW = reads.length ? BAR_CELLS + (figW ? 1 + figW : 0) : 0;
+    const waitW = Math.max(0, ...oks.filter((s) => s.waiting).map((s) => `${s.waiting} waiting`.length));
+    const workW = Math.max(0, ...oks.filter((s) => s.working).map((s) => `${s.working} working`.length));
+    const codeW = Math.max(0, ...boards.map((r) => clean(r.entry.code).length));
+    const cols = [statW, waitW, workW].filter((w) => w > 0);
+    const midW = cols.reduce((s, w) => s + 2 + w, 0);
+    const screenMark = (r: BoardListRow) => (r.here ? "  on screen" : "");
+    const longest = Math.max(12, ...boards.map((r) => visibleWidth(clean(r.entry.name) || "(no name)") + screenMark(r).length));
+    // When anything changed, `changed 3h`; where that leaves a name column under 20, `3h`.
+    const ageText = (r: BoardListRow, long: boolean) => (r.entry.updatedAt && Number.isFinite(now) ? `${long ? "changed " : ""}${changedAgo(r.entry.updatedAt, now)}` : "");
+    const ageWidth = (long: boolean) => Math.max(0, ...boards.map((r) => ageText(r, long).length));
+    const roomFor = (long: boolean) => width - 2 - midW - (ageWidth(long) ? 2 + ageWidth(long) : 0) - 2 - codeW;
+    const long = roomFor(true) >= Math.min(20, longest);
+    const ageW = ageWidth(long);
+    // The name column: as wide as the longest name, 40 at most, and what the screen leaves.
+    const nameW = Math.min(longest, NAME_COLUMN_MAX, roomFor(long));
+    /** The counts' cells for a board, each padded to its column ("" when no column shows). */
+    const facts = (r: BoardListRow): string => {
+      const s = stat(r.entry.code);
+      const cell = (text: string, w: number) => (w ? `  ${padTo(text, w)}` : "");
+      const ok = s && "ok" in s && s.ok ? s : undefined;
+      const figure = (o: BoardStats) => (figW ? ` ${paint(o.total && o.done === o.total ? "green" : "dim", `${o.done}/${o.total}`.padStart(figW))}` : "");
+      const bar = ok
+        ? ok.total
+          ? `${barSegments(Object.entries(ok.states).flatMap(([state, n]) => Array.from({ length: n }, () => ({ state }))))
+              .map((seg) => paint(Object.hasOwn(STATE_STYLE, seg.state) ? STATE_STYLE[seg.state] : "dim", seg.block.repeat(seg.cells)))
+              .join("")}${figure(ok)}`
+          : paint("dim", "no tickets")
+        : s && "reading" in s
+          ? paint("frame", "·".repeat(BAR_CELLS))
+          : s
+            ? paint("dim", "not read")
+            : "";
+      const age = ageW ? `  ${paint("dim", ageText(r, long).padStart(ageW))}` : "";
+      return cell(bar, statW) + cell(ok?.waiting ? paint("accent", `${ok.waiting} waiting`) : "", waitW) + cell(ok?.working ? paint("mid", `${ok.working} working`) : "", workW) + age;
+    };
+    // The code is the last column, right after the others: a row reads as one line of a table at any width.
+    const code = (r: BoardListRow) => `  ${paint("dim", clean(r.entry.code))}`;
+    blocks = items.map((it, i) => {
+      const selected = i === at;
+      if (it.kind === "group") return { lines: [groupHeading(it.group, { width, selected, paint })], row: i };
+      const r = it.row;
+      const mark = rowMark(selected, paint);
+      const name = clean(r.entry.name) || "(no name)";
+      const screen = r.here ? paint("dim", screenMark(r)) : "";
+      const styled = (n: string) => (selected ? paint("bold", n) : n);
+      // A name too long for its column: cut, while the column is roomy; on a narrow screen, the counts go on a second line under their columns.
+      if (visibleWidth(name) + visibleWidth(screen) <= nameW || nameW >= 20) {
+        const cell = padTo(`${styled(fit(name, Math.max(1, nameW - visibleWidth(screen))))}${screen}`, Math.max(1, nameW));
+        return { lines: [fit(`${mark}${cell}${facts(r)}${code(r)}`, width)], row: i };
+      }
+      const first = spread(`${mark}${styled(name)}${screen}`, code(r).trimStart(), width);
+      const second = fit(`  ${" ".repeat(Math.max(0, nameW))}${facts(r)}`, width);
+      return { lines: [first, ...(second.trim() ? [second] : [])], row: i };
     });
   }
   const h = opts.height === undefined ? undefined : Math.floor(opts.height);

@@ -79,7 +79,7 @@ import path from "node:path";
 import readline from "node:readline";
 
 import { answerRefusals } from "../decisions-cli.js";
-import { folderRootSync, foldersPath, recordBoardUse, unlinkBoard } from "../folders.js";
+import { folderRootSync, foldersPath, readFolders, recordBoardUse, unlinkBoard } from "../folders.js";
 import { Gateway } from "../gateway.js";
 import { DEFAULT_API_URL, VERSION } from "../server.js";
 import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, type PaneMarks } from "./alert.js";
@@ -127,6 +127,7 @@ import {
   withHomeBoards,
   withBoardLinks,
   withBoardList,
+  withBoardStats,
   askSaveNote,
   withDocList,
   withDocTab,
@@ -182,7 +183,9 @@ import {
   describeRenamed,
   executingRefusal,
   forgetDeletedBoard,
+  boardsToCount,
   loadBoardContents,
+  loadBoardStats,
   recordCreatedBoard,
   renameBoardFromPane,
   renameBoardQuestion,
@@ -370,8 +373,13 @@ export function paneHelp(): string {
     `work too. With none linked it leads with l (link a board to this folder)\n` +
     `and n (a new board for it). H opens it from the board, esc or H closes it.\n` +
     `--no-splash skips its reveal, not the screen.\n` +
-    `b lists the boards on this server (local mode only): j/k move, / filters by\n` +
-    `name or code, enter switches the pane to one, esc goes back. A switch lasts\n` +
+    `b lists the boards on this server (local mode only), grouped: this folder's,\n` +
+    `each other folder's, then the rest by age (Older folded). The boards linked\n` +
+    `to a folder show a bar of their tickets, done of total, what waits on you\n` +
+    `and the agents working (two requests a board, 8 boards at most, read once\n` +
+    `when the list opens). j/k move over boards and headings, enter or i on a\n` +
+    `heading folds it, / filters by name, code or folder, enter switches the\n` +
+    `pane to a board, esc goes back. A switch lasts\n` +
     `for this run. L links the selected board to this folder (or unlinks it),\n` +
     `after a y: tdm started here opens it. In a folder with no board linked,\n` +
     `enter asks first: l links it and opens it, enter or o opens it this once.\n` +
@@ -1055,6 +1063,8 @@ export type FrameOptions = {
   watch?: WatchData;
   /** What home's bottom line says, and since when its reveal runs; absent: the version and nothing else. */
   home?: { info: HomeInfo; revealMs?: number };
+  /** With no board open: the folder the pane is in, short, for the board list's header. */
+  folder?: string;
 };
 
 /** What the live screen holds for an open plan. */
@@ -1238,7 +1248,7 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     const framed = opts.frames ? { frames: true } : {};
     if (height < 3) return ui.mode === "browse" ? renderBoardList(state, list, { width, height, color, ...framed }).slice(0, height) : footer.slice(-height);
     const h = height - footer.length;
-    const body = renderBoardList(state, list, { width, height: h, color, ...framed, ...(opts.feed ? { feed: opts.feed } : {}), ...(opts.now !== undefined ? { now: opts.now } : {}) });
+    const body = renderBoardList(state, list, { width, height: h, color, ...framed, ...(opts.feed ? { feed: opts.feed } : {}), ...(opts.now !== undefined ? { now: opts.now } : {}), ...(opts.folder !== undefined ? { folder: opts.folder } : {}) });
     while (body.length < h) body.push("");
     return [...body.slice(0, h), ...footer];
   }
@@ -1594,6 +1604,8 @@ function runLive(opts: LiveOptions): Promise<number> {
       flashes: boardFlashes.current(Date.now()),
       layout,
       ...(ui.home ? { home: { info: homeInfo(), ...(revealMs !== undefined ? { revealMs } : {}) } } : {}),
+      // No board open: the board list's header names the folder the pane is in.
+      ...(boardCode === undefined || boardGone ? { folder: shortFolder(opts.cwd) } : {}),
     });
     // A spinner on screen, a line or a row settling: one more frame soon, 8 a second at most. Else the
     // activity strip's next bucket, while it shows anything. Nothing moving: no timer.
@@ -1836,6 +1848,29 @@ function runLive(opts: LiveOptions): Promise<number> {
      * Home's list, the board list's marks and `folderCodes` follow at once.
      * Returns the footer line. Never throws.
      */
+    /** Every folder's links (folders.json), each folder short, for the board list's groups. Read on each list open: a local file, no request. */
+    const folderLinks = () => readFolders(opts.env).map((b) => ({ folder: shortFolder(b.root), code: b.code.toUpperCase(), lastUsed: b.lastUsed }));
+
+    /**
+     * The ticket counts for the boards linked to a folder (boards.ts
+     * boardsToCount: 8 at most): two requests each (a handshake of its own,
+     * then its agent tickets), all at once, once when the list is read; a
+     * board already counted while the list was open is not read again. Each
+     * answer fills its row; an answer for a list closed or read again since is
+     * dropped. Never on a timer.
+     */
+    const readListStats = (n: number) => {
+      const codes = ui.boards ? boardsToCount(ui.boards) : [];
+      if (!codes.length) return;
+      ui = withBoardStats(ui, Object.fromEntries(codes.map((c) => [c, { reading: true as const }])));
+      for (const code of codes)
+        void loadBoardStats(code, { apiUrl: opts.apiUrl, token: boardToken }).then((read) => {
+          if (ended || n !== listReads || !ui.boards) return;
+          ui = withBoardStats(ui, { [code]: read });
+          draw();
+        });
+    };
+
     const linkHere = async (code: string, name: string, link: boolean): Promise<string> => {
       const CODE = code.toUpperCase();
       const label = name || CODE;
@@ -1851,7 +1886,7 @@ function runLive(opts: LiveOptions): Promise<number> {
       folderCodes = link ? [CODE, ...rest] : rest;
       const others = (ui.homeBoards ?? []).filter((b) => b.code !== CODE);
       ui = withHomeBoards(ui, link ? [{ code: CODE, name }, ...others] : others);
-      ui = withBoardLinks(ui, folderCodes);
+      ui = withBoardLinks(ui, folderCodes, folderLinks());
       return link ? describeLinked(label, linkFolder, folderCodes.length) : describeUnlinked(label, linkFolder);
     };
 
@@ -1968,8 +2003,9 @@ function runLive(opts: LiveOptions): Promise<number> {
             if (ended || n !== listReads) return;
             listServer = read.ok ? "live" : read.onTheWeb ? "not local" : "offline";
             if (!ui.boards) return;
-            ui = withBoardList(ui, read, { current: state?.canvas?.code || state?.code || boardCode, folder: folderCode, folderCodes, folderName: linkFolder });
+            ui = withBoardList(ui, read, { current: state?.canvas?.code || state?.code || boardCode, folder: folderCode, folderCodes, folderName: linkFolder, links: folderLinks(), readAt: Date.now() });
             draw();
+            readListStats(n);
           });
           return;
         }

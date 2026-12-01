@@ -17,7 +17,7 @@ import path from "node:path";
 import { alertsFor } from "../src/pane/alert.js";
 import { Gateway } from "../src/gateway.js";
 import { renderFrame, runPane } from "../src/pane/index.js";
-import { askDeleteBoard, BOARD_LIST_KEYS, deletedBoardUi, HOME_KEYS, initialUi, reduceKey, startAtHome, startInBoardList, switchedUi, withBoardList, withHomeBoards, withState, type PaneKey, type PaneUi } from "../src/pane/keys.js";
+import { askDeleteBoard, BOARD_LIST_KEYS, deletedBoardUi, HOME_KEYS, initialUi, reduceKey, startAtHome, startInBoardList, switchedUi, withBoardList, withBoardStats, withHomeBoards, withState, type PaneKey, type PaneUi } from "../src/pane/keys.js";
 import { renderPane, visibleWidth } from "../src/pane/render.js";
 import { createPaneFeed, paneSocketUrl, type PaneSocket, type PaneTimers } from "../src/pane/live.js";
 import { connectForSwitch, loadBoardList, mergePaneState, resolvePaneStart, type PaneBoard, type PaneBoardList, type PaneLocal, type PaneStart, type PaneState } from "../src/pane/state.js";
@@ -30,7 +30,9 @@ import {
   describeRenamed,
   executingRefusal,
   forgetDeletedBoard,
+  boardsToCount,
   loadBoardContents,
+  loadBoardStats,
   recordCreatedBoard,
   renameBoardFromPane,
   switchToCreated,
@@ -138,9 +140,10 @@ test("b reads the board list as the local owner and renders each board's name an
     for (const width of [62, 100, 50]) {
       const lines = frame(state, ui, width);
       const text = lines.join("\n");
-      assert.match(text, /Garden planner +GARD1234/);
-      assert.match(text, /Bird survey +BIRD5678/);
-      assert.match(text, /on screen · this folder's board/);
+      // One line a board: its name, when it changed, its code; the .mcp.json board under This folder, the one on screen marked.
+      assert.match(text, /Garden planner {2}on screen +changed \S+ {2}GARD1234/);
+      assert.match(text, /Bird survey +changed \S+ {2}BIRD5678/);
+      assert.match(text, /── This folder {2}1 board ─/);
       assert.ok(!/[\x00-\x08\x0b-\x1f\x7f]/.test(text), "no control character from a board name reaches the terminal");
       assert.ok(lines.every((l) => [...l].length <= width), `no line over ${width}`);
       // The board on screen first, though the other changed more recently.
@@ -281,7 +284,8 @@ test("Enter on the second board switches: the next read uses its code, the heade
     let ui = withState(initialUi(), before);
     // This folder has a board linked, so Enter switches without asking whether to link the other.
     ui = withBoardList(reduceKey(ui, k("b")).ui, { ok: true, boards: [{ code: "GARD1234", name: "Garden planner" }, { code: "BIRD5678", name: "Bird survey" }] }, { current: "GARD1234", folderCodes: ["GARD1234"] });
-    const enter = reduceKey(press(ui, k("j")), k("return"));
+    // j reaches the next group's heading (folded: the other board changed long ago), Enter opens it, j the board.
+    const enter = reduceKey(press(ui, k("j"), k("return"), k("j")), k("return"));
     assert.deepEqual(enter.intent, { type: "switch", code: "BIRD5678", name: "Bird survey" });
 
     // A board that is gone: nothing changes, and the footer says why.
@@ -374,7 +378,7 @@ test("with no code the pane starts on this folder's one board, a list of its sev
   let ui = startInBoardList(initialUi(), several.read, { folderCodes: several.folderBoards.map((b) => b.code), scope: several.scope });
   const state = mergePaneState({ ...local, questions: [] }, { ...board("X", "X"), canvas: null, code: null, codeSource: { kind: "none" }, epics: [], tickets: { epics: [], loose: [] }, proposedEpics: 0, proposedTasks: 0 });
   let text = frame(state, ui, 80).join("\n");
-  assert.match(text, /Boards {2}2 boards used from this folder/);
+  assert.match(text, /Boards {2}2 boards linked to this folder/);
   assert.ok(text.indexOf("BBBB2222") < text.indexOf("AAAA1111"), "the most recently used first");
   assert.doesNotMatch(text, /CCCC3333/);
   assert.match(text, /a all boards/);
@@ -490,8 +494,7 @@ test("L links the selected board to this folder or unlinks it, after a y; Enter 
   const L = { name: "l", sequence: "L", shift: true };
   // Nothing linked here: the folder's name is what the questions name.
   const open = withBoardList(reduceKey(withState(initialUi(), state), k("b")).ui, read, { current: "GARD1234", folderName: "~/code/shop" });
-  const bird = press(open, k("j"));
-  assert.equal(bird.boards?.selected, "BIRD5678");
+  const bird = { ...open, boards: { ...open.boards!, selected: "BIRD5678" } };
 
   const linking = reduceKey(bird, L).ui;
   assert.equal(linking.mode, "board");
@@ -541,6 +544,95 @@ test("home with no board linked to this folder leads with linking one: l lists e
   assert.deepEqual(reduceKey(home, k("n")).ui.prompt?.purpose, { kind: "boardName" });
   // With a board linked, the menu is as before: l does nothing.
   assert.equal(reduceKey(startAtHome(initialUi(), [{ code: "SHOP1111", name: "Shop" }]), k("l")).intent, undefined);
+});
+
+test("the list reads as groups: this folder, each other folder (newest used first), then the rest by age with Older folded; i or Enter folds a heading, / and a narrow it", () => {
+  const NOW = Date.parse("2026-12-01T12:00:00Z");
+  const at = (days: number) => new Date(NOW - days * 86_400_000).toISOString();
+  const read: PaneBoardList = {
+    ok: true,
+    boards: [
+      { code: "SHOP0001", name: "Shop", updatedAt: at(0.1) },
+      { code: "TEST0001", name: "test board", updatedAt: at(0.01) },
+      { code: "TAND0001", name: "tandem planning", updatedAt: at(0.5) },
+      { code: "GARD0001", name: "Garden planner", updatedAt: at(3) },
+      { code: "KITC0001", name: "Kitchen remodel", updatedAt: at(12) },
+      { code: "OLDB0001", name: "hackathon", updatedAt: at(60) },
+    ],
+  };
+  const links = [
+    { folder: "~/garden", code: "GARD0001", lastUsed: at(3) },
+    { folder: "~/coding-project/agentcanvas", code: "TAND0001", lastUsed: at(0.5) },
+    { folder: "~/code/shop", code: "SHOP0001", lastUsed: at(0.1) },
+  ];
+  const ui = withBoardList(reduceKey(initialUi(), k("b")).ui, read, { folderCodes: ["SHOP0001"], folderName: "~/code/shop", links, readAt: NOW });
+  const text = (u: PaneUi, width = 100) => renderFrame(null, u, { width, height: 30, color: false, now: NOW, folder: "~/code/shop" }).join("\n");
+  const shown = text(ui);
+  const order = ["This folder  ~/code/shop  1 board", "~/coding-project/agentcanvas  1 board", "~/garden  1 board", "This week  1 board", "This month  1 board", "Older  1 board"].map((h) => shown.indexOf(`── ${h} `));
+  assert.ok(order.every((i, n) => i > 0 && (n === 0 || i > order[n - 1])), `groups in order:\n${shown}`);
+  assert.match(shown, /^Tandem {2}~\/code\/shop {2}no board open$/m, "the header names the folder when no board is open");
+  assert.match(shown, /── Older {2}1 board ─+ folded ──/);
+  assert.doesNotMatch(shown, /hackathon/, "Older starts folded");
+  assert.equal(ui.boards?.selected, "SHOP0001", "the selection starts on this folder's board");
+
+  // j moves over headings and boards as one list; Enter (or i) on a heading opens or folds it.
+  const keys = (u: PaneUi, n: number) => press(u, ...Array.from({ length: n }, () => k("j")));
+  const onOlder = keys(ui, 20);
+  assert.equal(onOlder.boards?.selected, "group:older");
+  assert.match(text(reduceKey(onOlder, k("return")).ui), /hackathon +changed 60d {2}OLDB0001/);
+  assert.match(text(reduceKey(onOlder, k("i")).ui), /hackathon/);
+  assert.equal(reduceKey(onOlder, k("return")).intent, undefined, "a heading is not a board to switch to");
+  const folded = reduceKey(press(ui, k("k")), k("i")).ui;
+  assert.equal(folded.boards?.selected, "group:here");
+  assert.doesNotMatch(text(folded), /Shop +changed/, "This folder folded");
+
+  // / narrows every group by name, code or folder, hides the empty ones, and opens Older.
+  const filtered = press(ui, k("/", "/"), ..."agentc".split("").map((c) => k(c)));
+  assert.match(text(filtered), /1 of 6 match "agentc"/);
+  assert.match(text(filtered), /tandem planning/);
+  assert.doesNotMatch(text(filtered), /This folder|Older|Shop/);
+  assert.match(text(press(ui, k("/", "/"), ..."hack".split("").map((c) => k(c)))), /── Older {2}1 board ─+\n.*hackathon/);
+  // a: this folder's group alone.
+  const only = text(press(ui, k("a")));
+  assert.match(only, /1 board linked to this folder/);
+  assert.doesNotMatch(only, /tandem planning|~\/garden|This week/);
+});
+
+test("the counts of a board linked to a folder: one read after its handshake, 8 boards at most, a quiet placeholder until they answer", async () => {
+  // Which boards: those linked to a folder, in the list's order, 8 at most, none counted twice; never one linked to no folder.
+  const many: PaneBoardList = { ok: true, boards: Array.from({ length: 12 }, (_, i) => ({ code: `LINK000${i}`.slice(-8), name: `b${i}` })) };
+  const linksOf = many.ok ? many.boards.slice(0, 10).map((b, i) => ({ folder: i < 2 ? "~/code/shop" : "~/elsewhere", code: b.code, lastUsed: "2026-11-30T00:00:00Z" })) : [];
+  const view = { read: many, folderCodes: ["LINK0000", "LINK0001"], folderName: "~/code/shop", links: linksOf };
+  assert.deepEqual(boardsToCount(view), ["LINK0000", "LINK0001", "LINK0002", "LINK0003", "LINK0004", "LINK0005", "LINK0006", "LINK0007"]);
+  assert.deepEqual(boardsToCount({ ...view, stats: { LINK0000: { reading: true }, LINK0001: { ok: false } } }).slice(0, 2), ["LINK0001", "LINK0002"]);
+
+  const srv = await fakeServer((s) => {
+    if (s.method === "GET" && s.path === "/api/canvas/actions?type=task&assignee=agent" && s.headers.authorization === "Bearer jwt-shop")
+      return json({ actions: [
+        { id: "t1", state: "done" }, { id: "t2", state: "done" }, { id: "t3", state: "executing", claimedBy: "agent-a" },
+        { id: "t4", state: "executing", claimedBy: "agent-a" }, { id: "t5", state: "executing", claimedBy: "agent-b" }, { id: "t6", state: "proposed" },
+      ] });
+    return undefined;
+  });
+  try {
+    const token = async (code: string) => (code === "SHOP0001" ? "jwt-shop" : Promise.reject(new Error("Auth failed (403)")));
+    const stats = await loadBoardStats("SHOP0001", { apiUrl: srv.apiUrl, token });
+    assert.deepEqual(stats, { ok: true, total: 6, done: 2, states: { done: 2, executing: 3, proposed: 1 }, waiting: 1, working: 2 });
+    assert.deepEqual(srv.paths(), ["GET /api/canvas/actions?type=task&assignee=agent"], "the one read after the handshake");
+    assert.deepEqual(await loadBoardStats("PRIV0001", { apiUrl: srv.apiUrl, token }), { ok: false });
+
+    const read: PaneBoardList = { ok: true, boards: [{ code: "SHOP0001", name: "Shop" }, { code: "TEST0001", name: "test board", updatedAt: "2026-11-30T12:00:00Z" }] };
+    let ui = withBoardList(reduceKey(initialUi(), k("b")).ui, read, { folderCodes: ["SHOP0001"], folderName: "~/code/shop", readAt: Date.parse("2026-12-01T12:00:00Z") });
+    const text = () => renderFrame(null, ui, { width: 100, height: 12, color: false, now: Date.parse("2026-12-01T12:00:00Z") }).join("\n");
+    ui = withBoardStats(ui, { SHOP0001: { reading: true } });
+    assert.match(text(), /Shop +·{10} +SHOP0001/);
+    ui = withBoardStats(ui, { SHOP0001: stats });
+    assert.match(text(), /Shop +[█▓▒░]{10} 2\/6 {2}1 waiting {2}2 working +SHOP0001/);
+    assert.match(text(), /test board {2}\s+changed 1d {2}TEST0001/, "a board linked to no folder shows no counts");
+    assert.doesNotMatch(text(), /test board +[█▓▒░·]/);
+  } finally {
+    await srv.close();
+  }
 });
 
 test("N in the list makes a board as the owner: POST /api/canvases with the name and the cookie, then the switch to the code it returns", async () => {
