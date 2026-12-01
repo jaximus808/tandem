@@ -76,6 +76,17 @@ The live screen is drawn in frames:
 `--once`, `--line` and a run without a terminal print flat text with no colour,
 the same as before frames.
 
+When the live screen starts it shows a splash until its first read is in:
+the Tandem mark and wordmark, the version (`tandem-mcp 3.2.0`) and one dim line
+saying what it reads (`reading SHOPCODE at 127.0.0.1:7891`). The lines come in
+one by one over at most 600 ms. The first read ends it at once, even mid-way, so
+it never holds the board back; once it is all shown it waits for that read with
+no timer running. Any key skips it and does nothing else; Ctrl-C still quits.
+On a screen smaller than 80 by 24 it is one line, `○╱●  Tandem  3.2.0`, over
+the reading line. It is never shown for `--once`, `--line` or without a
+terminal, and `--no-splash` or `TANDEM_PANE_SPLASH=0` turns it off. With
+`NO_COLOR` it shows without colour.
+
 Colour depth comes from the environment: truecolor when `COLORTERM` is
 `truecolor` or `24bit`, 256 colours when `TERM` contains `256color`, else the 16
 basic colours. `NO_COLOR` (or `TERM=dumb`) turns colour off; the frames stay,
@@ -190,6 +201,7 @@ command it runs has a short timeout (1 second in all for tmux, 1.5 for Ghostty).
 | `--once` | Print one plain snapshot and exit. Works without a terminal. It has every block of the card but no key hints, since no key works there. |
 | `--line` | Print one summary line and exit, for a status bar. |
 | `--quiet` | No bell and no desktop notification. New things are still marked. |
+| `--no-splash` | Start on the board, without the splash (How it looks, below). `TANDEM_PANE_SPLASH=0` does the same. |
 | `--open` | Open the pane beside this terminal, then exit. `--code`, `--quiet` and `--interval` carry over. Not with `--once` or `--line`. |
 
 `--line` prints something like `2 waiting on you · 3 working · 1 stalled`, or

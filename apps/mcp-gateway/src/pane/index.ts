@@ -71,7 +71,7 @@ import readline from "node:readline";
 
 import { answerRefusals } from "../decisions-cli.js";
 import { Gateway } from "../gateway.js";
-import { DEFAULT_API_URL } from "../server.js";
+import { DEFAULT_API_URL, VERSION } from "../server.js";
 import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, type PaneMarks } from "./alert.js";
 import { applyAnswer, describeOutcome, describeUndo, undoAnswer, type AnswerOutcome } from "./answer.js";
 import { approveFromPane, approveQuestion, describeApproval } from "./approve.js";
@@ -115,6 +115,7 @@ import {
 import { fromWords } from "../vcs.js";
 import { changeRule, describeRuleChange, ruleQuestion, ruleQuestionKeys } from "./rules.js";
 import { colorDepth, keyCaps, type Color } from "./theme.js";
+import { renderSplash, splashConnecting, splashHoldMs, splashLineCount, splashWanted } from "./splash.js";
 import { runPaneOpen, selfCommand, spawnExec } from "./open.js";
 import {
   createPaneFeed,
@@ -173,6 +174,8 @@ export type PaneArgs = {
   /** Open the pane beside this terminal (tmux, Ghostty) instead of here. */
   open: boolean;
   help: boolean;
+  /** `--no-splash`: the live screen starts on the board, with no splash. Absent: the splash shows. */
+  noSplash?: true;
 };
 
 type FlagSpec = {
@@ -204,6 +207,7 @@ const FLAGS: Record<string, FlagSpec> = {
   "--once": { help: "Print one plain snapshot and exit. Works without a terminal.", set: (a) => (a.once = true) },
   "--line": { help: "Print one summary line and exit, for a status bar.", set: (a) => (a.line = true) },
   "--quiet": { help: "No bell and no desktop notification. New things are still marked.", set: (a) => (a.quiet = true) },
+  "--no-splash": { help: "Start on the board, without the Tandem splash. So does TANDEM_PANE_SPLASH=0.", set: (a) => (a.noSplash = true) },
   "--open": {
     help: "Open the pane beside this terminal (tmux, or Ghostty on macOS), then exit.",
     set: (a) => (a.open = true),
@@ -690,6 +694,8 @@ export type LiveOptions = {
   /** The folder watcher and the socket. Defaults: `fs.watch`, and the runtime's WebSocket (none before Node 22). */
   watch?: WatchFactory | null;
   socket?: SocketFactory | null;
+  /** Show the splash (splash.ts) until the first read is in. Default false. */
+  splash?: boolean;
 };
 
 const SIGNAL_EXIT: Partial<Record<NodeJS.Signals, number>> = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 };
@@ -747,6 +753,16 @@ function runLive(opts: LiveOptions): Promise<number> {
   let listReads = 0;
   /** A switch is on its way (connecting): a second one waits for it. */
   let switching = false;
+  /** The splash, while it holds the screen: when it started, and the timer of its next reveal step. */
+  let splash: { at: number; timer?: ReturnType<typeof setTimeout> } | undefined = opts.splash ? { at: Date.now() } : undefined;
+  const splashLine = splashConnecting(opts.apiUrl, start?.kind === "board" ? { kind: "board", code: start.code } : start ? { kind: start.kind } : undefined, opts.code);
+  /** The splash ends: the first read is in, a key skipped it, or the pane quits. Its timer goes with it. */
+  const endSplash = () => {
+    if (!splash) return;
+    if (splash.timer) clearTimeout(splash.timer);
+    splash = undefined;
+    lastFrame = "";
+  };
 
   // Anything else written to stderr while the screen is up (a runtime warning,
   // say) would land on top of it: hold it, and print it after leaving.
@@ -784,8 +800,40 @@ function runLive(opts: LiveOptions): Promise<number> {
     }
   };
 
+  /** One frame on the screen, written only when it changed. */
+  const writeFrame = (lines: string[]) => {
+    const frame = lines.map((l, i) => `${CSI}${i + 1};1H${l}${CSI}0m${CSI}K`).join("");
+    if (frame === lastFrame) return;
+    lastFrame = frame;
+    stdout.write(SYNC_ON + frame + SYNC_OFF);
+  };
+
+  /** The splash's frame, then the next step of its reveal; it ends the moment the first read is in. */
+  const drawSplash = (): boolean => {
+    if (!splash) return false;
+    const width = stdout.columns || 80;
+    const height = stdout.rows || 24;
+    const elapsedMs = Date.now() - splash.at;
+    const hold = splashHoldMs({ elapsedMs, firstRead: state !== null, lines: splashLineCount({ width, height }) });
+    if (hold === 0) {
+      endSplash();
+      return false;
+    }
+    writeFrame(renderSplash({ width, height, color, version: VERSION, connecting: splashLine, elapsedMs }));
+    if (splash.timer) clearTimeout(splash.timer);
+    // No timer once it is all revealed: the first read (or a key) ends it.
+    splash.timer = Number.isFinite(hold)
+      ? setTimeout(() => {
+          if (splash) splash.timer = undefined;
+          draw();
+        }, hold)
+      : undefined;
+    return true;
+  };
+
   const draw = () => {
     if (ended) return;
+    if (drawSplash()) return;
     const layout: PaneLayout = {};
     const lines = renderFrame(state, ui, {
       width: stdout.columns || 80,
@@ -803,10 +851,7 @@ function runLive(opts: LiveOptions): Promise<number> {
     });
     // j past the end of an open ticket drew its last line: keep the scroll there, so k scrolls back at once.
     if (layout.ticketScrollMax !== undefined && ui.boardScroll > layout.ticketScrollMax) ui = { ...ui, boardScroll: layout.ticketScrollMax };
-    const frame = lines.map((l, i) => `${CSI}${i + 1};1H${l}${CSI}0m${CSI}K`).join("");
-    if (frame === lastFrame) return;
-    lastFrame = frame;
-    stdout.write(SYNC_ON + frame + SYNC_OFF);
+    writeFrame(lines);
   };
 
   /**
@@ -864,6 +909,7 @@ function runLive(opts: LiveOptions): Promise<number> {
     const finish = (code: number) => {
       if (ended) return;
       ended = true;
+      endSplash();
       if (rereadTimer) clearTimeout(rereadTimer);
       if (planTimer) clearTimeout(planTimer);
       feed.stop();
@@ -1134,6 +1180,14 @@ function runLive(opts: LiveOptions): Promise<number> {
 
     function onKey(_str: string | undefined, key: PaneKey | undefined) {
       if (!key) return;
+      // Any key skips the splash and does nothing else, except Ctrl-C, which still quits.
+      if (splash) {
+        endSplash();
+        if (!(key.ctrl && key.name === "c")) {
+          draw();
+          return;
+        }
+      }
       notice = undefined;
       // A key means the owner is here: what he could see is no longer new.
       marks = seenOnKey(marks, ui.cards[ui.card]?.taskId);
@@ -1237,5 +1291,6 @@ export async function runPane(argv: string[], env: Env = process.env, cwd: strin
     return 0;
   }
   const start = await resolvePaneStart({ code: args.code, cwd, env, connect: (code) => gateway.connectWithCode(code), listBoards: () => loadBoardList({ apiUrl }) });
-  return runLive({ env, cwd, code: args.code, intervalMs: args.interval * 1000, quiet: args.quiet, gateway, apiUrl, start });
+  const splash = splashWanted({ env, terminal, once: args.once, line: args.line, ...(args.noSplash ? { noSplash: true } : {}) });
+  return runLive({ env, cwd, code: args.code, intervalMs: args.interval * 1000, quiet: args.quiet, gateway, apiUrl, start, splash });
 }

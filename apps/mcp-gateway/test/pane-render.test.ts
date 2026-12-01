@@ -6,11 +6,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import type { Rule } from "../src/decisions.js";
-import { renderFrame } from "../src/pane/index.js";
+import { parsePaneArgs, renderFrame } from "../src/pane/index.js";
 import { initialUi, reduceKey, withState } from "../src/pane/keys.js";
 import { firstSentence, questionCards, renderLine, renderPane, renderRuleView, renderTicketView } from "../src/pane/render.js";
 import { builtOf, paneRulesOf, type PaneState, type PaneTicket, type PaneTicketRow, type PaneWorkingRow } from "../src/pane/state.js";
 import { box, colorDepth, joinColumns, keyCaps, painter, rule, toneCode } from "../src/pane/theme.js";
+import { renderSplash, SPLASH_REVEAL_MS, splashConnecting, splashHoldMs, splashLineCount, splashRevealed, splashSize, splashWanted } from "../src/pane/splash.js";
 import type { DecisionQuestion, RuleFire } from "../src/vcs.js";
 
 const NOW = "2026-11-29T12:00:00Z";
@@ -817,4 +818,62 @@ test("--once is as before: no escape codes, the same words, no frame", () => {
   const once140 = renderPane(paneRenderBoard(), { width: 140, color: false, keys: false, now: NOW });
   assert.deepEqual(once140, once80.map((l) => (l.startsWith("  TDM-11") ? "  TDM-11  worker-checkout  12m  Work for TDM-11 · wired the webhook handler, writing tests" : l)));
   assert.ok(!once140.join("\n").includes("\x1b"));
+});
+
+// ── the splash ──
+
+test("splash: the large art fits 80x24 and 140x40, the one-line wordmark fits 40 columns, every line within the width", () => {
+  const at = (width: number, height: number, color: false | "truecolor" = false) =>
+    renderSplash({ width, height, color, version: "3.2.0", connecting: "reading SHOPCODE at 127.0.0.1:7891" });
+  for (const [width, height] of [
+    [80, 24],
+    [140, 40],
+  ]) {
+    assert.equal(splashSize(width, height), "large");
+    for (const color of [false, "truecolor"] as const) {
+      const lines = at(width, height, color);
+      assert.equal(lines.length, height);
+      for (const l of lines) assert.ok(visible(l) <= width, `too wide (${visible(l)}): ${JSON.stringify(l)}`);
+    }
+    const text = at(width, height).join("\n");
+    assert.match(text, /▀▀█▀▀ {2}▄▀▀▀▄ {2}█▄ {2}█/, "the wordmark");
+    assert.match(text, /tandem-mcp 3\.2\.0\n +reading SHOPCODE at 127\.0\.0\.1:7891/);
+  }
+  assert.equal(splashSize(79, 40), "small");
+  assert.equal(splashSize(140, 23), "small");
+  const small = at(40, 12);
+  assert.equal(small.length, 12);
+  for (const l of small) assert.ok(visible(l) <= 40, JSON.stringify(l));
+  assert.deepEqual(small.filter(Boolean).map((l) => l.trim()), ["○╱●  Tandem  3.2.0", "reading SHOPCODE at 127.0.0.1:7891"]);
+  assert.ok(!at(80, 24).join("").includes("\x1b"), "no colour: no escapes, the art all the same");
+  assert.ok(at(80, 24, "truecolor").join("").includes("\x1b[38;2;224;149;111m▗▄▄▄▄"), "the agent's bead in its lane colour");
+});
+
+test("splash: revealed line by line within 600 ms, and it holds the screen for nothing once the first read is in", () => {
+  const lines = 21;
+  assert.equal(splashRevealed(lines, 0), 1);
+  assert.equal(splashRevealed(lines, 300), 11);
+  assert.equal(splashRevealed(lines, SPLASH_REVEAL_MS), lines);
+  const opts = { width: 80, height: 24, version: "3.2.0", connecting: "x" };
+  assert.equal(renderSplash({ ...opts, elapsedMs: 0 }).filter(Boolean).length, 1, "a line not revealed is blank");
+  assert.equal(splashLineCount(opts), renderSplash(opts).filter(Boolean).length + 2, "every line counted, the two blank ones too");
+  // The first read ends it at once, mid-reveal or not; so does a key.
+  for (const elapsedMs of [0, 200, 900]) assert.equal(splashHoldMs({ elapsedMs, firstRead: true, lines }), 0);
+  assert.equal(splashHoldMs({ elapsedMs: 100, firstRead: false, skipped: true, lines }), 0);
+  const step = splashHoldMs({ elapsedMs: 100, firstRead: false, lines });
+  assert.ok(step > 0 && step <= SPLASH_REVEAL_MS / lines + 1, `the next line's step: ${step}`);
+  assert.equal(splashHoldMs({ elapsedMs: SPLASH_REVEAL_MS, firstRead: false, lines }), Infinity, "all revealed: no timer, the read ends it");
+});
+
+test("splash: only on a terminal, never for --once or --line, off with --no-splash or TANDEM_PANE_SPLASH=0", () => {
+  assert.equal(splashWanted({ env: {}, terminal: true }), true);
+  assert.equal(splashWanted({ env: { NO_COLOR: "1" }, terminal: true }), true, "NO_COLOR keeps it, without colour");
+  assert.equal(splashWanted({ env: {}, terminal: false }), false, "not a terminal");
+  assert.equal(splashWanted({ env: {}, terminal: true, once: true }), false);
+  assert.equal(splashWanted({ env: {}, terminal: true, line: true }), false);
+  assert.equal(splashWanted({ env: {}, terminal: true, noSplash: parsePaneArgs(["--no-splash"]).noSplash }), false);
+  assert.equal(splashWanted({ env: { TANDEM_PANE_SPLASH: "0" }, terminal: true }), false);
+  assert.equal(parsePaneArgs([]).noSplash, undefined);
+  assert.equal(splashConnecting("http://127.0.0.1:7891/", { kind: "board", code: "SHOPCODE" }), "reading SHOPCODE at 127.0.0.1:7891");
+  assert.equal(splashConnecting("http://127.0.0.1:7891", { kind: "list" }), "listing the boards at 127.0.0.1:7891");
 });
