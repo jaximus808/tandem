@@ -21,6 +21,14 @@
  * writes the questions file and the fires file a few milliseconds apart is one
  * read, one applied state and, in alertsFor, one transition.
  *
+ * The boards used from each folder (folders.json, which the gateway rewrites on
+ * every connect) are followed too: an event for that file, and each safety or
+ * fallback read of the local files, calls `onFolders` (debounced), and never
+ * reads the local files or the board. `folderFollower` tells whether the
+ * rewrite added a board for this folder: a cheap stat first, then
+ * `boardsForFolder` only when the file changed. `followFolderBoards` decides:
+ * a pane with no board switches to the new one; a pane on a board gets a note.
+ *
  * Switching boards (`switchBoard`) replaces the board half at once with the new
  * board's placeholder, closes the old board's socket, drops any read of the old
  * board still on its way, and reads the new one; the folder watcher and the
@@ -33,6 +41,8 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { decisionsPath } from "../decisions.js";
+import { boardsForFolder, foldersPath, type FolderBoard } from "../folders.js";
+import { plain } from "./approve.js";
 import { firesPath, questionsPath } from "../vcs.js";
 import { mergePaneState, type PaneBoard, type PaneLocal, type PaneState } from "./state.js";
 
@@ -82,6 +92,10 @@ export type PaneFeedOptions = {
   /** The folder the local files live in, and their names: events for other names are ignored. */
   watchDir: string;
   watchFiles: string[];
+  /** folders.json's name in `watchDir`: an event for it calls `onFolders`, not a local read. */
+  foldersFile?: string;
+  /** folders.json may have changed: debounced after its event, and on each safety or fallback read. Reads nothing by itself. */
+  onFolders?: () => void;
   /** Null or absent: no watching, the local half is read on `intervalMs`. */
   watch?: WatchFactory | null;
   /** Null or absent: no socket (a runtime without WebSocket), the board is read on `intervalMs`. */
@@ -215,6 +229,7 @@ export function createPaneFeed(o: PaneFeedOptions): PaneFeed {
   let word: FeedWord = "polling";
 
   let localSoon: unknown;
+  let foldersSoon: unknown;
   let localTimer: unknown;
   let boardSoon: unknown;
   let boardTimer: unknown;
@@ -251,7 +266,10 @@ export function createPaneFeed(o: PaneFeedOptions): PaneFeed {
       const w = o.watch(
         o.watchDir,
         (file) => {
-          if (watcher === w && (file === null || files.has(path.basename(file)))) reloadLocal();
+          if (watcher !== w) return;
+          const name = file === null ? null : path.basename(file);
+          if (name === null || name === o.foldersFile) foldersChanged();
+          if (name === null || files.has(name)) reloadLocal();
         },
         () => {
           if (watcher !== w) return;
@@ -272,6 +290,7 @@ export function createPaneFeed(o: PaneFeedOptions): PaneFeed {
       localTimer = undefined;
       startWatching();
       readLocalNow();
+      foldersChanged();
     }, watcher ? safetyMs : o.intervalMs);
   };
   const readLocalNow = () => {
@@ -289,6 +308,14 @@ export function createPaneFeed(o: PaneFeedOptions): PaneFeed {
   function reloadLocal() {
     if (stopped || localSoon !== undefined) return;
     localSoon = t.setTimeout(readLocalNow, debounceMs);
+  }
+  /** folders.json may have changed: tell the screen once, after the debounce. */
+  function foldersChanged() {
+    if (stopped || !o.onFolders || foldersSoon !== undefined) return;
+    foldersSoon = t.setTimeout(() => {
+      foldersSoon = undefined;
+      if (!stopped) o.onFolders?.();
+    }, debounceMs);
   }
 
   // ── the board half ──
@@ -448,8 +475,8 @@ export function createPaneFeed(o: PaneFeedOptions): PaneFeed {
     stop() {
       if (stopped) return;
       stopped = true;
-      for (const h of [localSoon, localTimer, boardSoon, boardTimer, reconnectTimer, tickTimer]) clear(h);
-      localSoon = localTimer = boardSoon = boardTimer = reconnectTimer = tickTimer = undefined;
+      for (const h of [localSoon, foldersSoon, localTimer, boardSoon, boardTimer, reconnectTimer, tickTimer]) clear(h);
+      localSoon = foldersSoon = localTimer = boardSoon = boardTimer = reconnectTimer = tickTimer = undefined;
       dropWatcher();
       if (socket) detach(socket);
       socket = null;
@@ -484,5 +511,68 @@ export function createPaneFeed(o: PaneFeedOptions): PaneFeed {
     },
     feed: () => word,
     watching: () => watcher !== null,
+  };
+}
+
+// ── a board made for this folder while the pane runs ──────────────────────
+
+/** folders.json's folder and name, for the feed: followed by the watcher only when it is the local files' folder. */
+export function paneFoldersTarget(env: Env): { dir: string; file: string } {
+  const file = foldersPath(env);
+  return { dir: path.dirname(file), file: path.basename(file) };
+}
+
+/**
+ * New boards recorded for `cwd` since the last look. `check` stats folders.json
+ * first and reads it (`boardsForFolder`, one git call) only when it was
+ * rewritten; a rewrite that adds no board for this folder (a `lastUsed` bump,
+ * another folder's entry) returns nothing. `known`: the boards already seen,
+ * by code.
+ */
+export function folderFollower(o: { cwd: string; env: Env; known: string[]; boardsFor?: (dir: string, env: Env) => FolderBoard[] }): { check(): FolderBoard[] } {
+  const file = foldersPath(o.env);
+  const boardsFor = o.boardsFor ?? boardsForFolder;
+  const seen = new Set(o.known.map((c) => c.toUpperCase()));
+  let last: string | undefined;
+  const stamp = () => {
+    try {
+      const st = fs.statSync(file);
+      return `${st.ino}:${st.mtimeMs}:${st.size}`;
+    } catch {
+      return "none";
+    }
+  };
+  return {
+    check() {
+      const now = stamp();
+      if (now === last) return [];
+      last = now;
+      const fresh = boardsFor(o.cwd, o.env).filter((b) => !seen.has(b.code.toUpperCase()));
+      for (const b of fresh) seen.add(b.code.toUpperCase());
+      return fresh;
+    },
+  };
+}
+
+/**
+ * What a new board for this folder does to the pane: with no board on screen
+ * (`following`), switch to the newest; on a board the owner chose (or the one
+ * this folder already had), a one-line note and nothing moves. The board on
+ * screen is never news.
+ */
+export function followFolderBoards(o: {
+  check: () => FolderBoard[];
+  following: () => boolean;
+  current: () => string | undefined;
+  switchTo: (board: FolderBoard) => void;
+  note: (text: string) => void;
+}): () => void {
+  return () => {
+    const current = o.current()?.toUpperCase();
+    const fresh = o.check().filter((b) => b.code.toUpperCase() !== current);
+    if (!fresh.length) return;
+    const newest = fresh[0];
+    if (o.following()) o.switchTo(newest);
+    else o.note(`New board for this folder: ${plain(newest.name) || newest.code} (${plain(newest.code)}). b opens it.`);
   };
 }

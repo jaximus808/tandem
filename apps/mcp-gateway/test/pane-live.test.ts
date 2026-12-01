@@ -1,7 +1,8 @@
 /**
  * `tandem-mcp pane`: the live feed (pane/live.ts). Every watcher, socket and
  * timer is a fake driven by hand: no real sleeps, no server, nothing on
- * :7891. The one test that writes files points TANDEM_DECISIONS at a temp dir.
+ * :7891. The tests that write files point TANDEM_DECISIONS or TANDEM_DATA_DIR
+ * at a temp dir.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -16,6 +17,8 @@ import { initialUi, reduceKey, withState, type PaneUi } from "../src/pane/keys.j
 import {
   boardChanged,
   createPaneFeed,
+  folderFollower,
+  followFolderBoards,
   paneSocketUrl,
   runtimeSocket,
   withoutQuestions,
@@ -23,7 +26,7 @@ import {
   type PaneSocket,
   type PaneTimers,
 } from "../src/pane/live.js";
-import { loadPaneLocal, type PaneBoard, type PaneLocal, type PaneState } from "../src/pane/state.js";
+import { loadPaneLocal, switchedBoard, type PaneBoard, type PaneLocal, type PaneState } from "../src/pane/state.js";
 import { writeQuestions, type DecisionQuestion } from "../src/vcs.js";
 
 /** Virtual time: timers run only when `advance` reaches them, in order. */
@@ -386,4 +389,117 @@ test("no frame and no help says reload, and the header names the feed", () => {
   const head = (feed: "live" | "polling") => renderFrame(state, ui, { width: 100, height: 30, color: false, feed })[0];
   assert.equal(head("live"), "Tandem  Live board · LIVE1234  live");
   assert.equal(head("polling"), "Tandem  Live board · LIVE1234  polling");
+});
+
+// ── a board made for this folder while the pane runs (folders.json) ──
+
+/** A temp data dir and project folder; `record` rewrites folders.json the way the gateway does (by rename). */
+function liveFolders() {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tandem-pane-follow-")));
+  const cwd = path.join(root, "project");
+  const env = { TANDEM_DATA_DIR: path.join(root, "data") };
+  fs.mkdirSync(env.TANDEM_DATA_DIR, { recursive: true });
+  fs.mkdirSync(cwd);
+  const record = (boards: { root: string; code: string; name: string; lastUsed: string }[]) => {
+    const file = path.join(env.TANDEM_DATA_DIR, "folders.json");
+    fs.writeFileSync(`${file}.tmp`, JSON.stringify({ boards }));
+    fs.renameSync(`${file}.tmp`, file);
+  };
+  return { root, cwd, env, record };
+}
+
+test("a board recorded for this folder switches a pane with no board; a rewrite with nothing new for this folder reads nothing and draws nothing", async () => {
+  const { root, cwd, env, record } = liveFolders();
+  const watch = liveWatch();
+  let code: string | null = null;
+  const switched: string[] = [];
+  const follower = folderFollower({ cwd, env, known: [] });
+  const { clock, counts, states, feed } = liveFeed({
+    watch: watch.factory,
+    socket: null,
+    readBoard: async () => (counts.board++, code ? switchedBoard({ name: "Made here", code, url: "" }) : { ...liveBoard(), canvas: null, code: null, codeSource: { kind: "none" } }),
+    foldersFile: "folders.json",
+    onFolders: followFolderBoards({
+      check: follower.check,
+      following: () => code === null,
+      current: () => code ?? undefined,
+      switchTo: (b) => {
+        switched.push(b.code);
+        code = b.code;
+        feed.switchBoard(switchedBoard({ name: b.name, code: b.code, url: "" }));
+      },
+      note: () => assert.fail("a pane with no board switches, it is not told"),
+    }),
+  });
+  feed.start();
+  await clock.settle();
+  const before = { ...counts, states: states.length };
+
+  // Another folder's board, then a lastUsed bump: nothing for this folder.
+  record([{ root: path.join(root, "elsewhere"), code: "ELSE0000", name: "Elsewhere", lastUsed: "2026-11-30T12:00:00Z" }]);
+  watch.emit("folders.json");
+  await clock.advance(100);
+  record([{ root: path.join(root, "elsewhere"), code: "ELSE0000", name: "Elsewhere", lastUsed: "2026-11-30T12:05:00Z" }]);
+  watch.emit("folders.json");
+  await clock.advance(100);
+  assert.deepEqual(switched, []);
+  assert.deepEqual({ ...counts, states: states.length }, before, "no local read, no board read, no new state");
+
+  // The agent beside the pane creates a board here.
+  record([
+    { root: cwd, code: "MADE0001", name: "Made here", lastUsed: "2026-11-30T12:06:00Z" },
+    { root: path.join(root, "elsewhere"), code: "ELSE0000", name: "Elsewhere", lastUsed: "2026-11-30T12:05:00Z" },
+  ]);
+  watch.emit("folders.json");
+  await clock.advance(100);
+  assert.deepEqual(switched, ["MADE0001"]);
+  assert.equal(states.at(-1)?.canvas?.code, "MADE0001", "the pane is on the new board");
+  assert.equal(counts.local, before.local, "the local files are not read again");
+
+  // Every later connect bumps lastUsed: no new board for this folder, so nothing is read and nothing drawn.
+  const after = { ...counts, states: states.length };
+  record([{ root: cwd, code: "MADE0001", name: "Made here", lastUsed: "2026-11-30T12:09:00Z" }]);
+  watch.emit("folders.json");
+  await clock.advance(100);
+  assert.deepEqual(switched, ["MADE0001"]);
+  assert.deepEqual({ ...counts, states: states.length }, after);
+  feed.stop();
+});
+
+test("a pane on a board the owner chose is not moved: it gets a one-line note naming the new board and b", async () => {
+  const { cwd, env, record } = liveFolders();
+  const watch = liveWatch();
+  const notes: string[] = [];
+  const follower = folderFollower({ cwd, env, known: [] });
+  const { clock, states, feed } = liveFeed({
+    watch: watch.factory,
+    socket: null,
+    foldersFile: "folders.json",
+    onFolders: followFolderBoards({
+      check: follower.check,
+      following: () => false,
+      current: () => "LIVE1234",
+      switchTo: () => assert.fail("a chosen board is never moved"),
+      note: (text) => notes.push(text),
+    }),
+  });
+  feed.start();
+  await clock.settle();
+  // The board on screen recorded for this folder is not news; a new one is.
+  record([{ root: cwd, code: "LIVE1234", name: "Live board", lastUsed: "2026-11-30T12:00:00Z" }]);
+  watch.emit("folders.json");
+  await clock.advance(100);
+  assert.deepEqual(notes, []);
+  record([
+    { root: cwd, code: "MADE0001", name: "Made\x1b here", lastUsed: "2026-11-30T12:01:00Z" },
+    { root: cwd, code: "LIVE1234", name: "Live board", lastUsed: "2026-11-30T12:00:00Z" },
+  ]);
+  watch.emit("folders.json");
+  await clock.advance(100);
+  assert.deepEqual(notes, ["New board for this folder: Made here (MADE0001). b opens it."]);
+  assert.equal(states.at(-1)?.canvas?.code, "LIVE1234");
+  const ui = withState(initialUi(), states.at(-1)!);
+  const lines = renderFrame(states.at(-1)!, ui, { width: 80, height: 24, color: false, notice: notes[0] });
+  assert.ok(lines.includes("New board for this folder: Made here (MADE0001). b opens it."), "the note is one footer line at 80 columns");
+  feed.stop();
 });

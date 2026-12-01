@@ -64,6 +64,7 @@ The pane changes the moment something happens. There is no reload key.
 | What | How it follows it |
 |---|---|
 | The local files (rules, questions, rule fires) | The folder that holds them is watched (`fs.watch`), since they are replaced by rename. A change is read 100 ms after the first event, so a landing that writes the questions file and the fires file a few milliseconds apart is one read and rings once. A safety read runs every 15 seconds. If the folder does not exist yet (it appears with the first rule or question) or watching fails, they are read every `--interval` seconds, and each time the pane tries to watch again. |
+| A board made for this folder (`folders.json`) | The gateway rewrites the file on every connect and create, in the same data folder, so the same watch sees it (and the 15-second safety read, when `TANDEM_DECISIONS` puts the decision files elsewhere). A rewrite is read 100 ms after its event, and only when the file changed on disk; a rewrite that adds no board for this folder reads nothing else and redraws nothing. A new board for this folder (below) switches a pane with no board to it, or adds a footer note on a pane that has one. |
 | The board, socket up (`live`) | The pane opens the server's websocket the way the web board does, `ws://<server>/ws?code=<CODE>`, and only listens: it sends nothing. A `state` push (every change to the canvas sends one) or a lifecycle `activity` fact (claimed, completed, approved and so on) reads the board 100 ms later. The bare `activity` read pulse is ignored, since the pane's own reads cause it. A safety read runs every 15 seconds. |
 | The board, socket down (`polling`) | Read every 2 seconds, and the socket is retried after 1 second, then 2, 4 and so on up to 30, with some jitter. It is retried at once when the server comes back from offline. On open the board is read once, through the gateway, which renews its canvas token when it must. |
 | The board, no `WebSocket` in the runtime (Node before 22) | Read every `--interval` seconds (`polling`). |
@@ -99,6 +100,15 @@ and the footer says why. When the server does not answer, that board opens
 anyway and reads as offline until the server is back. When the list cannot be
 read (the server is down or not in local mode), several boards open the most
 recently used one, and none gives the screen with no board.
+
+While the pane runs, a board recorded for this folder that it has not seen (an
+agent beside it ran `canvas_create`, or connected to a board from here for the
+first time) is followed only by a pane with no board: one on the no-board
+screen, or in the list it opened by itself. It switches to the new board the
+way a pick from the list does, and the header says `this folder`. A pane on a
+board (`--code`, `.mcp.json`, this folder's board, or one picked) is never
+moved: the footer says `New board for this folder: <name> (<CODE>). b opens
+it.` Nothing is written either way.
 
 `--once` and `--line` never open the list: several boards give the most
 recently used one (`--once` says so under the header), none gives the screen

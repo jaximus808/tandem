@@ -115,7 +115,20 @@ import {
 import { fromWords } from "../vcs.js";
 import { changeRule, describeRuleChange, ruleQuestion, ruleQuestionKeys } from "./rules.js";
 import { runPaneOpen, selfCommand, spawnExec } from "./open.js";
-import { createPaneFeed, fsWatch, paneSocketUrl, paneWatchTarget, runtimeSocket, withoutQuestions, type FeedWord, type SocketFactory, type WatchFactory } from "./live.js";
+import {
+  createPaneFeed,
+  folderFollower,
+  followFolderBoards,
+  fsWatch,
+  paneFoldersTarget,
+  paneSocketUrl,
+  paneWatchTarget,
+  runtimeSocket,
+  withoutQuestions,
+  type FeedWord,
+  type SocketFactory,
+  type WatchFactory,
+} from "./live.js";
 import {
   connectForSwitch,
   findCanvasCode,
@@ -687,7 +700,7 @@ function runLive(opts: LiveOptions): Promise<number> {
   const blocked = answerRefusals();
   const start = opts.start;
   /** The boards used from this folder (folders.json), newest first: marked in the board list, which `a` narrows to them. */
-  const folderCodes = (start?.folderBoards ?? []).map((b) => b.code.toUpperCase());
+  let folderCodes = (start?.folderBoards ?? []).map((b) => b.code.toUpperCase());
   let ui: PaneUi = initialUi({ answerBlocked: blocked.length ? blocked.join(", and ") : undefined });
   // No board passed and none or several for this folder: the pane opens in the board list.
   if (start?.kind === "list") ui = startInBoardList(ui, start.read, { folderCodes, scope: start.scope });
@@ -870,6 +883,43 @@ function runLive(opts: LiveOptions): Promise<number> {
         },
       };
     };
+    /**
+     * Switch the pane to `code`: picked in the board list, or (`fromFolder`) a
+     * board just recorded for this folder while the pane had none.
+     */
+    const switchTo = (code: string, label: string | undefined, fromFolder = false) => {
+      const name = label || code;
+      if (ownerCall || switching) {
+        notice = ownerCall ? `Not switched: ${ownerCall === "approve" ? "an approval" : "a rejection"} is on its way. Switch once it has landed.` : "A switch is already on its way.";
+        return;
+      }
+      switching = true;
+      notice = `Switching to ${name}…`;
+      void connectForSwitch(opts.gateway, code).then((out) => {
+        switching = false;
+        if (ended) return;
+        if (!out.ok) {
+          // Still on the board it was on: the gateway did not change, and neither did the screen.
+          notice = `Not switched to ${name}: ${out.why}.`;
+          draw();
+          return;
+        }
+        // Everything tied to the old board goes; the local half stays as it is, unread.
+        const board = fromFolder ? { ...out.board, codeSource: { kind: "folder" as const, of: folderCodes.length } } : out.board;
+        boardCode = board.code ?? code;
+        boardSource = board.codeSource;
+        ui = switchedUi(ui);
+        opened = undefined;
+        plan = undefined;
+        approvedAt = 0;
+        if (rereadTimer) clearTimeout(rereadTimer);
+        if (planTimer) clearTimeout(planTimer);
+        rereadTimer = planTimer = undefined;
+        notice = fromFolder ? `Opened ${board.canvas?.name || name}: a board was just made for this folder.` : `Switched to ${board.canvas?.name || name}, for this run.`;
+        feed.switchBoard(board);
+      });
+    };
+
     const busyNotice = (what: "approve" | "reject") => (what === "approve" ? "An approval is already on its way." : "A rejection is already on its way.");
 
     /** What the screen does for an intent from the reducer. */
@@ -928,35 +978,7 @@ function runLive(opts: LiveOptions): Promise<number> {
           return;
         }
         case "switch": {
-          const name = intent.name || intent.code;
-          if (ownerCall || switching) {
-            notice = ownerCall ? `Not switched: ${ownerCall === "approve" ? "an approval" : "a rejection"} is on its way. Switch once it has landed.` : "A switch is already on its way.";
-            return;
-          }
-          switching = true;
-          notice = `Switching to ${name}…`;
-          void connectForSwitch(opts.gateway, intent.code).then((out) => {
-            switching = false;
-            if (ended) return;
-            if (!out.ok) {
-              // Still on the board it was on: the gateway did not change, and neither did the screen.
-              notice = `Not switched to ${name}: ${out.why}.`;
-              draw();
-              return;
-            }
-            // Everything tied to the old board goes; the local half stays as it is, unread.
-            boardCode = out.board.code ?? intent.code;
-            boardSource = out.board.codeSource;
-            ui = switchedUi(ui);
-            opened = undefined;
-            plan = undefined;
-            approvedAt = 0;
-            if (rereadTimer) clearTimeout(rereadTimer);
-            if (planTimer) clearTimeout(planTimer);
-            rereadTimer = planTimer = undefined;
-            notice = `Switched to ${out.board.canvas?.name || name}, for this run.`;
-            feed.switchBoard(out.board);
-          });
+          switchTo(intent.code, intent.name);
           return;
         }
         case "approve": {
@@ -1059,6 +1081,25 @@ function runLive(opts: LiveOptions): Promise<number> {
       if (bytes && !ended) stdout.write(bytes);
     };
 
+    // A board recorded for this folder while the pane runs: followed with no board on screen, a note otherwise.
+    const follower = folderFollower({ cwd: opts.cwd, env: opts.env, known: folderCodes });
+    const onFolders = followFolderBoards({
+      check: () => {
+        const fresh = follower.check();
+        folderCodes = [...fresh.map((b) => b.code.toUpperCase()), ...folderCodes];
+        return fresh;
+      },
+      // No board: nothing passed, nothing picked, no .mcp.json code (the auto-opened list included).
+      following: () => boardCode === undefined && !state?.code,
+      current: () => state?.canvas?.code || state?.code || boardCode,
+      switchTo: (b) => switchTo(b.code, b.name, true),
+      note: (text) => {
+        notice = text;
+        draw();
+      },
+    });
+    const folders = paneFoldersTarget(opts.env);
+
     // The local files and the board, each reloaded on its own trigger (pane/live.ts).
     const target = paneWatchTarget(opts.env);
     const feed = createPaneFeed({
@@ -1073,6 +1114,9 @@ function runLive(opts: LiveOptions): Promise<number> {
       onTick: () => draw(),
       watchDir: target.dir,
       watchFiles: target.files,
+      // folders.json shares the data dir with the decision files unless TANDEM_DECISIONS moves them: then the safety read covers it.
+      ...(folders.dir === target.dir ? { foldersFile: folders.file } : {}),
+      onFolders,
       watch: opts.watch === undefined ? fsWatch : opts.watch,
       socket: opts.socket === undefined ? runtimeSocket() : opts.socket,
       socketUrl: (code) => paneSocketUrl(opts.apiUrl, code),
