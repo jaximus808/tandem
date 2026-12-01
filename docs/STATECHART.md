@@ -454,7 +454,7 @@ In the terminal pane (PANE.md), drawn by `renderStatechart`:
 
 | Where | What |
 |---|---|
-| A plan, under its header | The epic's own chart, labelled `HOW IT WILL BEHAVE`, after the epic's first paragraph and before `DECISIONS IN THIS PLAN`. |
+| A plan, under its header | `HOW IT WILL BEHAVE`: the machines the plan's tickets change, drawn as diagrams with each ticket's number on what it touches, then the epic's own chart. After the epic's first paragraph and before the decisions. |
 | A plan, under each ticket | The ticket's chart under its done condition and check, at the entry's indent. A chart with an error puts `chart error` in yellow on the ticket's line. |
 | A plan's header | How many tickets carry a chart, and how many chart problems the plan has. |
 | A ticket in full | A `STATECHART` block after the body. The block's lines also stay in the body text. |
