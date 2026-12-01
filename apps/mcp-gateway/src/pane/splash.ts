@@ -25,31 +25,31 @@ export const SPLASH_LARGE = { width: 80, height: 24 } as const;
 // side, so the large mark is only `█` and spaces: 24 columns by 12 rows.
 const MARK = [
   "                ████████",
-  "  ████████████  ████████",
-  "  ██            ████████",
-  "  ██            ████████",
+  "        ██████  ████████",
+  "      ██        ████████",
+  "    ██          ████████",
   "  ██          ██        ",
   "  ██        ██      ██  ",
   "  ██      ██        ██  ",
   "        ██          ██  ",
-  "████████            ██  ",
-  "██    ██            ██  ",
-  "██    ██  ████████████  ",
+  "████████          ██    ",
+  "██    ██        ██      ",
+  "██    ██  ██████        ",
   "████████                ",
 ];
 /** The mark's colour, one letter a cell: `t` the teal, `o` the agent's orange, `w` the ring's white, `.` nothing. One flat colour a part. */
 const MARK_FG = [
   "................oooooooo",
-  "..tttttttttttt..oooooooo",
-  "..tt............oooooooo",
-  "..tt............oooooooo",
+  "........tttttt..oooooooo",
+  "......tt........oooooooo",
+  "....tt..........oooooooo",
   "..tt..........tt........",
   "..tt........tt......tt..",
   "..tt......tt........tt..",
   "........tt..........tt..",
-  "wwwwwwww............tt..",
-  "ww....ww............tt..",
-  "ww....ww..tttttttttttt..",
+  "wwwwwwww..........tt....",
+  "ww....ww........tt......",
+  "ww....ww..tttttt........",
   "wwwwwwww................",
 ];
 
@@ -57,20 +57,20 @@ const MARK_FG = [
 // to stand beside the wordmark. The beads fill whole cells, so no cell holds
 // two colours.
 const MINI_MARK = [
-  " ▄▄▄▄▄▄ ████",
-  " █      ████",
+  "    ▄▄▄ ████",
+  "  ▄▀    ████",
   " █    ▄▀  ▄ ",
   " ▀  ▄▀    █ ",
-  "█▀▀█      █ ",
-  "█▄▄█ ▀▀▀▀▀▀ ",
+  "█▀▀█    ▄▀  ",
+  "█▄▄█ ▀▀▀    ",
 ];
 const MINI_MARK_FG = [
-  ".tttttt.oooo",
-  ".t......oooo",
+  "....ttt.oooo",
+  "..tt....oooo",
   ".t....tt..t.",
   ".t..tt....t.",
-  "wwww......t.",
-  "wwww.tttttt.",
+  "wwww....tt..",
+  "wwww.ttt....",
 ];
 
 /**
