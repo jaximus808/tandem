@@ -308,7 +308,7 @@ test("taller entries still scroll ticket by ticket: the first ticket shows the p
   const all = renderPlanView(state, view(1), { width: 62 }).body;
   const ui = { ...withState(initialUi(), state), section: "board" as const, plan: { epicId: "e-share", from: "board" as const, selected: 0 } };
   for (const selected of [0, 1, 2]) {
-    const lines = renderFrame(state, { ...ui, plan: { ...ui.plan, selected } }, { width: 62, height: 40, color: false, plan: view(selected) });
+    const lines = renderFrame(state, { ...ui, plan: { ...ui.plan, selected } }, { width: 62, height: 44, color: false, plan: view(selected) });
     const box = lines.filter((l) => /^ {2}[┌│└]/.test(l)).map((l) => l.replace(/^ {2}[┌│└] ?/, ""));
     const up = Number(/↑ (\d+) more line/.exec(box[0])?.[1] ?? 0);
     const downAt = box.findIndex((l) => /↓ \d+ more line/.test(l));
@@ -331,4 +331,39 @@ test("a Check: that does not start its line is no check, and the plan and the ti
   assert.match(text, /2 {2}TDM-42 {2}Invoice list Done when the list shows every invoice\. check pnpm --filter web test/, "a check on its own line is unchanged");
   const full = renderTicketView(undefined, read.tickets["t-43"], { width: 62, color: false }).join("\n").replace(/\n {2}[│└] +/g, " ");
   assert.match(full, /CHECK no check: a Check: must start its own line, so the gate will not run this one/);
+});
+
+// ── the ticket-quality contract in the plan ──
+
+test("the plan names what each ticket touches and its quality warnings, counts them in its heading, and a clean plan shows none; every line fits", () => {
+  const big = {
+    n: 44,
+    title: "Invoices and refunds",
+    body: "Add invoices to apps/billing/src/invoices.ts and refunds to apps/web/src/Refunds.tsx, plus apps/api/src/refund.go.\nDone when a refund shows on its invoice.\nCheck: `pnpm --filter billing test`",
+  };
+  const rows = [...TICKETS, big].map((t) => planRow(t.n, t.title, t.body));
+  const read = planRead();
+  read.tickets["t-44"] = { ok: true, id: "t-44", ticketId: "TDM-44", title: big.title, state: "proposed", body: big.body, check: "pnpm --filter billing test", progress: [], links: [] };
+  for (const width of [80, 140]) {
+    const lines = renderPane(planState(rows), { width, section: "board", plan: { epicId: "e-bill", read, decisions: { hits: [] } } });
+    for (const l of lines) assert.ok(visible(l) <= width, `over ${width}: ${l}`);
+    const text = lines.join("\n").replace(/\n {2}│ +/g, " ");
+    // The heading: the packages the plan names, and how many tickets carry each warning.
+    assert.match(text, /4 tickets touches apps\/api, apps\/billing, apps\/web 1 names no surface · 1 no done condition · 1 bigger than one sitting/);
+    // Each ticket: what it touches (2, then +N), its warnings; the check command is not counted as a surface.
+    assert.match(text, /TDM-41 {2}Summarise invoices Done when an invoice shows its summary\. check pnpm --filter billing test touches apps\/billing\n/);
+    assert.match(text, /TDM-43 {2}Tidy the billing page no done condition no check names no surface\n/, "no done condition is said once, by the done line");
+    assert.match(text, /TDM-44 {2}Invoices and refunds Done when .* touches apps\/billing\/src\/invoices\.ts,? apps\/web\/src\/Refunds\.tsx \+1 bigger than one sitting/);
+    // Warnings never stand in the way of A.
+    assert.match(text, /A approves the plan, after a y/);
+  }
+  // A clean plan: no warning, and one line that says so.
+  const clean = TICKETS.slice(0, 2);
+  const cleanRead = planRead();
+  delete cleanRead.tickets["t-43"];
+  const text = renderPane(planState(clean.map((t) => planRow(t.n, t.title, t.body))), { width: 80, section: "board", plan: { epicId: "e-bill", read: cleanRead, decisions: { hits: [] } } }).join("\n");
+  assert.match(text, /Every ticket names a surface and states a done condition\./);
+  assert.doesNotMatch(text, /names no surface|bigger than one sitting|no done condition/);
+  // Before the bodies are read the plan says nothing about them.
+  assert.doesNotMatch(renderPane(planState(), { width: 80, section: "board", plan: { epicId: "e-bill" } }).join("\n"), /touches|names no surface|Every ticket names/);
 });

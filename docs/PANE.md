@@ -551,11 +551,11 @@ so you review the plan in one look and approve it once.
 
 | Block | What is in it |
 |---|---|
-| Plan | The epic's title, who proposed it and how long ago, how many tickets, how many of them carry a statechart and how many chart problems the plan has (in yellow), and how many need their own approval. A part with nothing to count is left out. |
+| Plan | The epic's title, who proposed it and how long ago, how many tickets, how many of them carry a statechart and how many chart problems the plan has (in yellow), and how many need their own approval. A part with nothing to count is left out. Once the bodies are read: the packages the whole plan names (`touches apps/api, apps/web`, or `touches no package by name`), and how many tickets carry each ticket-quality warning, in yellow (`1 names no surface · 1 bigger than one sitting`), or `Every ticket names a surface and states a done condition.` |
 | First paragraph | The epic's body up to its first blank line. |
 | How it will behave | Only when the epic's own body carries a statechart: the chart of the whole flow, drawn, with its problems under it. It comes before the decisions, since it is the block read first. |
 | Decisions in this plan | Every hit of your rules in the plan's text: the epic's and each ticket's title and body, read by the same check `epic_propose` runs (DECISIONS.md, Proposal-time matching). Denies first, then asks. Each names the ticket, the verdict in its colour (deny bold red), what was found and the line it was found in, and your rule's sentence in quotes. With no hit (or no rules file): one line saying no rule of yours is touched, and one dim line saying this only reads the words in the tickets, and the gate checks the real change when it lands or is committed. A rules file that cannot be read is said here. |
-| Tickets | Numbered, in ticket order: the ref and title, then `◆ DENY` or `◆ ASK` when the ticket has a hit above, `chart error` in yellow when its statechart has an error, `needs its own approval` when it does; the `Done when` sentence, or `no done condition` in yellow; the check command, or `no check` in yellow (when the body has a backticked `Check:` that does not start its line, `no check: a Check: must start its own line, so the gate will not run this one`); its statechart drawn, with its problems, at the entry's indent. |
+| Tickets | Numbered, in ticket order: the ref and title, then `◆ DENY` or `◆ ASK` when the ticket has a hit above, `chart error` in yellow when its statechart has an error, `needs its own approval` when it does; the `Done when` sentence, or `no done condition` in yellow; the check command, or `no check` in yellow (when the body has a backticked `Check:` that does not start its line, `no check: a Check: must start its own line, so the gate will not run this one`); once its body is read, what it touches (the first 2 surfaces it names, then `+N`; its check command is not counted again) and its ticket-quality warnings in yellow (`names no surface`, `bigger than one sitting`, `context pasted, not linked`, `context repeated`; `no done condition` is said once, by the line above); its statechart drawn, with its problems, at the entry's indent. |
 | If you approve | Said before you press `A`: how many tickets go to agents now, how many still wait for their own approval, and which tickets with a deny hit will be refused when they land unless they are changed. Then the keys. |
 
 The list shows at once from what the board read holds (titles, done
@@ -568,6 +568,16 @@ come from one read of the epic and one of each ticket, all at once (above), and
 then your rules run over them. While the plan is open the bodies are read again
 (300 ms after the board goes quiet), and when your rules change the decisions
 are worked out again from the bodies already held, with no request.
+
+The surfaces and warnings come from the ticket-quality contract
+(`@agentcanvas/shared/ticket-quality`, `reviewPlan`), the same code
+`epic_propose` and the web board's plan review run, over every ticket of the
+epic whose body is read. The context rules use the `linkedIds` the ticket and
+epic reads already carry, so they cost no request. The `Done when` line is the
+pane's own reading (a line that starts with `Done when`); the heading's `no
+done condition` count is the contract's, which also accepts phrases such as
+`passes` or `returns` anywhere in the body, so the two can differ. Warnings are
+advice: they never stop `A`.
 
 `j` and `k` move over the tickets, and a long plan scrolls with the selection
 (`↑ N more lines`, `↓ N more lines`), cut between entries; what `A` will do

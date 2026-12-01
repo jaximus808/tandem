@@ -21,7 +21,7 @@ websocket state instead, the REST read the pane can use is named too.
 | Linked context and edit history (TicketView) | Reads the notes a ticket points at, sees changes after approval | No: the read returns `linked` and `payload.audit`, the pane drops them | GET `/api/canvas/actions/{id}` |
 | New task: title, body, agent or human, epic (TaskComposer) | Adds work without asking an agent to propose it | No | POST `/api/canvas/actions` |
 | A proposed epic read as a plan (ProposedEpicReview) | Reviews a batch at once | Yes: `i` on a proposed epic opens its plan | Derived from websocket state |
-| Plan digest: surfaces touched, quality warnings (ProposedEpicReview) | Spots vague or oversized tickets | Partly: the plan flags a missing done condition or check, not surfaces or the other warnings | Derived (shared `ticketQuality`) |
+| Plan digest: surfaces touched, quality warnings (ProposedEpicReview) | Spots vague or oversized tickets | Yes: the plan's heading names the packages and counts each warning; each ticket lists 2 surfaces then `+N` and its warnings | Derived (shared `ticketQuality`) |
 | Finished epics in order, when each drained (EpicTimeline) | Sees what the project shipped | Partly: Board folds a finished epic to one line with done out of total. No date, no epic summary | Derived from websocket state |
 | Done share, tickets by state, per-epic progress (SummaryPanel, CompletionStats) | "Where does this stand" | Partly: Board heading counts done and stalled, each epic counts its states. Being built: bars (TDM-45) | Derived from websocket state |
 | Oldest open tickets (StaleTasksSection) | Finds what has sat longest | No | Derived from websocket state |

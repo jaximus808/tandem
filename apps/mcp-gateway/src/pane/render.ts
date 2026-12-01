@@ -12,6 +12,8 @@
  */
 import path from "node:path";
 
+import { reviewPlan, WARNING_LABEL, WARNING_ORDER, type PlanReview, type TicketReview } from "@agentcanvas/shared/ticket-quality";
+
 import { strongestVerdict, type Rule, type Verdict } from "../decisions.js";
 import { pairStatecharts, parseStatecharts, renderStatechart, renderStatechartDiff, type Statechart, type StatechartPairing } from "../statechart.js";
 import { checkSubject, fromWords, gateSubject, type DecisionQuestion, type GateFrom, type RuleFire } from "../vcs.js";
@@ -2194,6 +2196,8 @@ type PlanTicketCtx = {
   paint: Paint;
   /** ANSI colour on: what `renderStatechart` is told. */
   color: boolean;
+  /** What the ticket-quality contract reads in it (its surfaces, its warnings); absent until its body is read. */
+  review?: TicketReview;
 };
 
 /** The head: the mark, the number, the ref and the title, wrapped; a ticket with a hit gets the hit's glyph at the end. */
@@ -2247,6 +2251,39 @@ function planTicketCheck(c: PlanTicketCtx): string[] {
   return c.wrap(`${c.paint("dim", "check")} ${clean(check)}`, c.indent, PLAN_CHECK_LINES, undefined, 6);
 }
 
+/** How many surfaces a ticket's entry names before it counts the rest, as the web's card does. */
+const PLAN_SURFACES_SHOWN = 2;
+
+/**
+ * What the ticket-quality contract reads in it, once its body is in: the
+ * surfaces it names (2, then `+N`), and its warnings in the warning colour.
+ * `no done condition` is left to the done line above, which already says it,
+ * and the check command to the check line.
+ */
+function planTicketReview(c: PlanTicketCtx): string[] {
+  const r = c.review;
+  if (!r) return [];
+  const out: string[] = [];
+  // The check command is on the line above: not counted again as something it touches.
+  const check = c.read?.ok ? c.read.check : c.t.check;
+  const surfaces = r.surfaces.filter((x) => x !== check);
+  if (surfaces.length) {
+    const shown = surfaces.slice(0, PLAN_SURFACES_SHOWN).map(clean);
+    const more = surfaces.length - PLAN_SURFACES_SHOWN;
+    const tail = more > 0 ? ` ${c.paint("dim", `+${more}`)}` : "";
+    const label = `${c.paint("dim", "touches")} `;
+    const room = Math.max(1, c.width - c.indent);
+    const one = `${label}${shown.join(", ")}${tail}`;
+    // On one line when they fit; else one surface a line under the label, a long path cut at the edge.
+    const lines = visibleWidth(one) <= room ? [one] : shown.map((x, i) => `${i ? " ".repeat(8) : label}${x}${i === shown.length - 1 ? tail : ""}`);
+    out.push(...lines.map((l) => `${" ".repeat(c.indent)}${fit(l, room)}`));
+  }
+  const saysNoDone = !(c.read?.ok ? doneWhenOf(c.read.body) : c.t.doneWhen);
+  const words = WARNING_ORDER.filter((code) => r.warnings.some((w) => w.code === code) && !(code === "no_done_condition" && saysNoDone)).map((code) => WARNING_LABEL[code]);
+  if (words.length) out.push(...c.wrap(words.join(" · "), c.indent, 2, "yellow"));
+  return out;
+}
+
 /** Its statecharts, drawn with their problems; before the body is read, one dim line saying they are coming. */
 function planTicketChart(c: PlanTicketCtx): string[] {
   if (c.read?.ok) return chartLines(chartsOf(c.read), c.indent, c.width, c.color);
@@ -2259,7 +2296,47 @@ function planTicketChart(c: PlanTicketCtx): string[] {
  * its lines (none to leave it out); a new block under each ticket is a new
  * part here, and the list around it does not change.
  */
-const PLAN_TICKET_PARTS: ((c: PlanTicketCtx) => string[])[] = [planTicketHead, planTicketUnread, planTicketDone, planTicketCheck, planTicketChart];
+const PLAN_TICKET_PARTS: ((c: PlanTicketCtx) => string[])[] = [planTicketHead, planTicketUnread, planTicketDone, planTicketCheck, planTicketReview, planTicketChart];
+
+/** The last review worked out, by the read it came from: a frame redrawn with the same read does not run the rules again. */
+let lastReview: { read: PlanRead; ids: string; review: PlanReview } | undefined;
+
+/**
+ * The plan read by the ticket-quality contract (`reviewPlan`, the code
+ * epic_propose and the web's plan review run), over every ticket of the epic
+ * whose body is read, in plan order. Undefined until the bodies are in.
+ */
+function planReviewOf(tickets: PaneTicketRow[], read: PlanRead | undefined): PlanReview | undefined {
+  if (!read) return undefined;
+  const ids = tickets.map((t) => t.id).join(",");
+  if (lastReview?.read === read && lastReview.ids === ids) return lastReview.review;
+  const batch = tickets.flatMap((t) => {
+    const r = read.tickets[t.id];
+    return r?.ok ? [{ id: t.id, title: r.title, body: r.body, linked: !!r.linksContext }] : [];
+  });
+  const review = reviewPlan(batch, !!(read.epic.ok && read.epic.linksContext));
+  lastReview = { read, ids, review };
+  return review;
+}
+
+/**
+ * The plan's heading lines from its review: the packages the whole plan names,
+ * and how many tickets carry each kind of warning (the warning colour), or that
+ * every ticket names a surface and states a done condition. None before the
+ * bodies are read.
+ */
+function planReviewLines(review: PlanReview | undefined, wrap: PlanTicketCtx["wrap"], paint: Paint, width: number): string[] {
+  if (!review || !review.total) return [];
+  const touches = review.packages.length
+    ? `${paint("dim", "touches")} ${review.packages.map(clean).join(", ")}`
+    : paint("dim", "touches no package by name");
+  const codes = WARNING_ORDER.filter((c) => (review.counts.get(c) ?? 0) > 0);
+  // Each kind kept whole on its line, as the Board's counts are.
+  const warnings = codes.length
+    ? flow(codes.map((c) => paint("yellow", `${review.counts.get(c)} ${WARNING_LABEL[c]}`)), paint("dim", " · "), width).slice(0, 3)
+    : wrap("Every ticket names a surface and states a done condition.", 0, 2, "dim");
+  return [...wrap(touches, 0, 2, undefined, 8), ...warnings];
+}
 
 /** The decisions block: one entry per hit, denies first; or the one-line form when no rule is touched. */
 function planDecisionLines(
@@ -2435,10 +2512,13 @@ export function renderPlanView(
     .filter(Boolean)
     .join(paint("dim", " · "));
   const state1 = clean(epic.state) || "?";
+  // The ticket-quality contract over the bodies read: what the plan touches and what it warns about.
+  const review = planReviewOf(tickets, read);
   blocks.push([
     ...lead(`${paint("bold", "PLAN")}  `, `${paint("bold", title)}${state1 !== "proposed" ? ` ${paint("dim", "·")} ${paintState(paint, state1)}` : ""}`, 0, 3),
     ...(who ? wrap(who, 0, 2, "dim") : []),
     ...wrap(counts, 0, 2),
+    ...planReviewLines(review, wrap, paint, inner),
   ]);
 
   // 2. The first paragraph of the epic's body.
@@ -2483,6 +2563,7 @@ export function renderPlanView(
       lead,
       paint,
       color,
+      ...(review?.byId.get(t.id) ? { review: review.byId.get(t.id) } : {}),
     };
     const entry = PLAN_TICKET_PARTS.flatMap((part) => part(ctx));
     if (i > 0) tlist.push("");

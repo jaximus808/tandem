@@ -341,6 +341,8 @@ export type PaneTicket = {
   proposedBy?: string;
   /** Who approved it: "human", "policy:epic", an agent. */
   approvedBy?: string;
+  /** Its `linkedIds` name at least one note or item: the ticket-quality contract's "context linked" fact. */
+  linksContext?: true;
 };
 
 /** A ticket that could not be read: the view shows `error`. */
@@ -783,7 +785,7 @@ type TicketAnswer = {
     proposedBy?: string;
     authoredBy?: string;
     approvedBy?: string;
-    payload?: { progress?: unknown; links?: unknown };
+    payload?: { progress?: unknown; links?: unknown; linkedIds?: unknown };
   };
   epic?: { id?: string; title?: string };
   review?: { outcome?: string; reason?: string; by?: string; at?: string };
@@ -842,8 +844,12 @@ export async function loadTicket(gateway: Gateway, id: string): Promise<PaneTick
     ...(a.payload?.requiresApproval === true ? { requiresApproval: true as const } : {}),
     ...(proposedBy ? { proposedBy } : {}),
     ...(approvedBy ? { approvedBy } : {}),
+    ...(linksContext(a.payload?.linkedIds) ? { linksContext: true as const } : {}),
   };
 }
+
+/** A payload's `linkedIds` names at least one thing. */
+const linksContext = (ids: unknown) => Array.isArray(ids) && ids.length > 0;
 
 // ── a plan: a proposed epic read whole ──────────────────────────────────────
 //
@@ -856,7 +862,7 @@ export async function loadTicket(gateway: Gateway, id: string): Promise<PaneTick
 
 /** The epic itself, read whole. */
 export type PlanEpicRead =
-  | { ok: true; id: string; title: string; state: string; body: string; proposedBy?: string; createdAt?: string }
+  | { ok: true; id: string; title: string; state: string; body: string; proposedBy?: string; createdAt?: string; /** The epic's own `linkedIds` name something: context linked once for every ticket. */ linksContext?: true }
   | { ok: false; id: string; error: string };
 
 /** What opening a plan reads: the epic, and each ticket by id. */
@@ -889,7 +895,7 @@ export type PlanText = { epic?: { title?: string; body?: string }; tickets: { id
 export async function loadPlan(gateway: Gateway, epicId: string, ticketIds: string[]): Promise<PlanRead> {
   const readEpic = async (): Promise<PlanEpicRead> => {
     try {
-      const got = (await gateway.get(`/api/canvas/actions/${encodeURIComponent(epicId)}`)) as { action?: EpicListRow & { state?: string; type?: string } };
+      const got = (await gateway.get(`/api/canvas/actions/${encodeURIComponent(epicId)}`)) as { action?: EpicListRow & { state?: string; type?: string; payload?: { linkedIds?: unknown } } };
       const a = got?.action;
       if (!a || typeof a.id !== "string") return { ok: false, id: epicId, error: "The server answered with no epic." };
       const proposedBy = text(a.authoredBy) ?? text(a.proposedBy);
@@ -902,6 +908,7 @@ export async function loadPlan(gateway: Gateway, epicId: string, ticketIds: stri
         body: a.payload?.body ?? "",
         ...(proposedBy ? { proposedBy } : {}),
         ...(createdAt ? { createdAt } : {}),
+        ...(linksContext(a.payload?.linkedIds) ? { linksContext: true as const } : {}),
       };
     } catch (err) {
       return { ok: false, id: epicId, error: (err as Error).message };
