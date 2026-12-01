@@ -98,10 +98,19 @@
  * its own table (WATCH_KEYS) is the only one: k scrolls back, j forward, `G`
  * jumps to the latest and follows it again, Esc (or `w`) closes it, back on
  * the same card. A board switch closes it.
+ *
+ * Adding a task is `N` (capital) on the Board: the prompt for its title
+ * (purpose `title`; empty submits nothing), then for its body on one line
+ * (purpose `body`; empty is allowed), then it asks (`compose` mode), saying
+ * what will be added and where: `y` sends the `create` intent for agents, `h`
+ * as the owner's own todo, any other key cancels. When the Board's selection
+ * is on or inside an approved epic, the task goes under it. Esc at any step
+ * cancels and nothing is sent.
  */
 import type { Answer } from "../decisions-cli.js";
 import { answerSentence, verdictOfWords } from "./answer.js";
 import type { ApproveTarget, BatchTicket } from "./approve.js";
+import { TASK_BODY_MAX, TASK_TITLE_MAX, type TaskAssignee, type TaskDraft } from "./compose.js";
 import { fleetPicks, type FleetPick } from "./fleet.js";
 import type { WatchAgent } from "./watch.js";
 import { MOVE_NOTE_MAX, movesFor, type MoveOption, type MoveTarget } from "./move.js";
@@ -137,7 +146,7 @@ import type { PaneBoardList, PaneState, PaneTicketRow } from "./state.js";
  * whether to reject it with the reason just typed (`reject`), or asking
  * whether to retire or bring back the selected rule (`rule`).
  */
-export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "reject" | "rule" | "move" | "batch";
+export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "reject" | "rule" | "move" | "batch" | "compose";
 
 /**
  * What a submitted prompt becomes. A new use of the prompt is a new kind here and a case in `submitPrompt`.
@@ -152,14 +161,18 @@ export type PromptPurpose =
   | { kind: "filter" }
   | { kind: "reason"; target: RejectTarget }
   | { kind: "batchReason"; tickets: BatchTicket[] }
-  | { kind: "note"; target: MoveTarget; move: MoveOption };
+  | { kind: "note"; target: MoveTarget; move: MoveOption }
+  /** A new task's title, then its body (`N` on the Board); the epic it goes under, when any. */
+  | { kind: "title"; epic?: TaskDraft["epic"] }
+  | { kind: "body"; title: string; epic?: TaskDraft["epic"] };
 
 /** A one-line text prompt: printable keys type, backspace deletes, enter submits, escape cancels. */
 export type PanePrompt = { label: string; text: string; purpose: PromptPurpose };
 
 /** The longest text the prompt takes; a reason to reject or a move's note may be longer. */
 export const PROMPT_MAX = 200;
-const promptMax = (p: PromptPurpose) => (p.kind === "reason" || p.kind === "batchReason" ? REJECT_REASON_MAX : p.kind === "note" ? MOVE_NOTE_MAX : PROMPT_MAX);
+const promptMax = (p: PromptPurpose) =>
+  p.kind === "reason" || p.kind === "batchReason" ? REJECT_REASON_MAX : p.kind === "note" ? MOVE_NOTE_MAX : p.kind === "title" ? TASK_TITLE_MAX : p.kind === "body" ? TASK_BODY_MAX : PROMPT_MAX;
 
 /** What `batch` mode asks: approve the picked tickets, or reject them with one reason. */
 export type PaneBatch = { verb: "approve" | "reject"; tickets: BatchTicket[]; reason?: string };
@@ -249,6 +262,8 @@ export type PaneUi = {
   fleetKey?: string;
   /** An agent's session open over the Fleet; absent: none. */
   watch?: PaneWatch;
+  /** What `compose` mode asks to add. */
+  composing?: TaskDraft;
 };
 
 /** Something the screen must do, beyond drawing the new ui. */
@@ -277,7 +292,9 @@ export type PaneIntent =
   /** Switch the pane to this board (Enter on it in the board list). */
   | { type: "switch"; code: string; name: string }
   /** Start reading this agent's session: it was just opened over the Fleet. */
-  | { type: "watch"; agent: WatchAgent };
+  | { type: "watch"; agent: WatchAgent }
+  /** Add this task, for agents or as the owner's todo (the owner pressed N, typed it, then y or h). */
+  | { type: "create"; draft: TaskDraft; assignee: TaskAssignee };
 
 /** A key as `node:readline`'s keypress event reports it. */
 export type PaneKey = { name?: string; sequence?: string; ctrl?: boolean; meta?: boolean; shift?: boolean };
@@ -907,6 +924,38 @@ const confirmMove: Binding = (ui) => {
 /** Any other key in `move` mode: nothing is moved. */
 const cancelMove: Binding = (ui) => ({ ui: endMove(ui) });
 
+// ── a new task ──
+
+/**
+ * The approved epic a new task goes under: the one the Board's selection is on
+ * or inside (the ticket open in full counts). None for a loose ticket, or an
+ * epic in any other state.
+ */
+export function composeEpic(ui: PaneUi): TaskDraft["epic"] {
+  if (ui.section !== "board" || planOpen(ui)) return undefined;
+  const row = ui.boardOpen ? undefined : selectedBoardRow(ui);
+  const open = ui.boardOpen ? [...ui.board.epics.flatMap((e) => e.tickets), ...ui.board.loose].find((t) => t.id === ui.boardOpen) : undefined;
+  const id = open ? open.epicId : row?.kind === "epic" ? row.id : row?.epicId;
+  const epic = id ? ui.board.epics.find((e) => e.id === id) : undefined;
+  return epic && epic.state === "approved" ? { id: epic.id, title: epic.title } : undefined;
+}
+
+/** `N` on the Board: the prompt for the new task's title. Elsewhere, or with a plan open: nothing. */
+const askCompose: Binding = (ui) => {
+  if (ui.section !== "board" || planOpen(ui)) return { ui };
+  const epic = composeEpic(ui);
+  return { ui: openPrompt(ui, "Title", { kind: "title", ...(epic ? { epic } : {}) }) };
+};
+
+const endCompose = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", composing: undefined });
+
+/** `y` or `h` in `compose` mode: the create intent, for agents or as the owner's todo. */
+const confirmCompose = (assignee: TaskAssignee): Binding => (ui) =>
+  ui.composing ? { ui: endCompose(ui), intent: { type: "create", draft: ui.composing, assignee } } : { ui: endCompose(ui) };
+
+/** Any other key in `compose` mode: nothing is added. */
+const cancelCompose: Binding = (ui) => ({ ui: endCompose(ui) });
+
 // ── your rules ──
 
 /** `x` in "Your rules": ask whether to retire the selected active rule, or bring back the selected retired one. */
@@ -1085,7 +1134,8 @@ export function switchedUi(ui: PaneUi): PaneUi {
     ui.mode === "reject" ||
     ui.mode === "move" ||
     ui.mode === "batch" ||
-    (ui.mode === "prompt" && (p === "reason" || p === "note" || p === "batchReason" || (p === "filter" && (ui.section === "board" || !!ui.boards))));
+    ui.mode === "compose" ||
+    (ui.mode === "prompt" && (p === "reason" || p === "note" || p === "batchReason" || p === "title" || p === "body" || (p === "filter" && (ui.section === "board" || !!ui.boards))));
   // The rows of Waiting on you below the card, the Board and Working are the old board's: back to the top there.
   const local = ui.section === "rules" || ui.section === "recent";
   return {
@@ -1096,6 +1146,7 @@ export function switchedUi(ui: PaneUi): PaneUi {
     rejecting: undefined,
     moving: undefined,
     batch: undefined,
+    composing: undefined,
     marked: [],
     approvals: [],
     working: [],
@@ -1145,6 +1196,11 @@ function submitPrompt(ui: PaneUi): KeyResult {
     const { target, move } = p.purpose;
     return { ui: { ...toBrowse(ui), mode: "move", moving: { target, moves: movesFor(target), chosen: move, note: text } } };
   }
+  // A new task's body may be empty: Enter with none goes on. Nothing is sent yet: the footer asks, y or h.
+  if (p?.purpose.kind === "body") {
+    const { title, epic } = p.purpose;
+    return { ui: { ...toBrowse(ui), mode: "compose", composing: { title, body: text, ...(epic ? { epic } : {}) } } };
+  }
   if (!p || !text) return { ui };
   switch (p.purpose.kind) {
     case "use":
@@ -1160,6 +1216,10 @@ function submitPrompt(ui: PaneUi): KeyResult {
     case "batchReason":
       // The same, for every picked ticket, with the one reason.
       return { ui: { ...toBrowse(ui), mode: "batch", batch: { verb: "reject", tickets: p.purpose.tickets, reason: text } } };
+    case "title": {
+      const epic = p.purpose.epic;
+      return { ui: openPrompt(toBrowse(ui), "Body", { kind: "body", title: text, ...(epic ? { epic } : {}) }) };
+    }
   }
   return { ui };
 }
@@ -1236,6 +1296,7 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     "/": openFilter,
     b: openBoards,
     w: openWatch,
+    N: askCompose,
     ...NUMBER_KEYS,
   },
   prompt: {
@@ -1261,6 +1322,10 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
   batch: {
     y: confirmBatch,
   },
+  compose: {
+    y: confirmCompose("agent"),
+    h: confirmCompose("human"),
+  },
   move: {
     y: confirmMove,
     ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [String(n), pickMove(n)])),
@@ -1275,6 +1340,7 @@ const FALLBACK: Partial<Record<PaneMode, Binding>> = {
   rule: cancelRuleChange,
   move: cancelMove,
   batch: cancelBatch,
+  compose: cancelCompose,
 };
 
 /** "A" for a shifted letter key: looked up before the lowercase name, so `A` and `a` can differ. */

@@ -9,7 +9,7 @@ It is a viewer. It never starts the Tandem server: start that with
 `tandem-mcp up`. The only things it writes are your answers to decision
 questions (as rules), the undo of the last one, a rule you retire or bring back
 from Your rules, and, in local mode, an approval, a rejection or a move of a
-ticket you confirm.
+ticket, or a task you add, once you confirm it.
 Watching an agent's session (`w`, below) writes nothing either.
 Listing and filtering your rules writes nothing, and so does the Board: reading
 tickets, opening one in full and filtering them change nothing on the server.
@@ -267,6 +267,7 @@ Browse:
 | `M` (capital) | Move a ticket or an epic: the selected ticket row or epic heading on the Board (or the ticket open there in full), an open plan's epic or its ticket open in full, the selected Working row, or the ticket the selected Fleet card holds. It lists the moves the server allows from its state (move mode, below). Under Waiting on you, in Recent and in Your rules it does nothing. Lowercase `m` does nothing. |
 | `/` | In Your rules or on the Board: filter the list (prompt mode). On the Board an open ticket closes first. Elsewhere it does nothing. |
 | `b` | List the boards on this server, over the whole screen, from any section (Switching boards, below). |
+| `N` (capital) | On the Board: add a task, after its title, its body and a `y` or `h` (Adding a task, below). Elsewhere it does nothing. |
 | `w` | In the Fleet: open the selected agent's Claude Code session in the Fleet's place (Watching an agent, below). Elsewhere it does nothing. |
 | `i` | Show the selected row (or the card) in full. Again to hide it. In Your rules, the selected rule is already in full under the list; `i` gives it its roomiest layout, the list shrinking to a few rows around it. On the Board: on a ticket, open it in full in place of the list; on a proposed epic's heading, open its plan; on any other epic heading, fold or unfold it; with a ticket open, back to the list. Under Waiting on you, on a proposed epic's row: open its plan. In a plan: open the selected ticket in full; again, back to the plan. In the Fleet: open the ticket the selected card holds, in full on the Board (Esc there goes back to the Board's list); on a card that holds nothing, nothing. |
 | Esc | Under Waiting on you, with tickets picked: drop every pick. Else un-pick the picked line and hide the details. When neither is showing, in Your rules: clear the filter. So with `i` on and a filter kept, the first Esc closes `i` and the second brings every rule back. On the Board: close the open ticket, back on the same row; with none open, clear the filter. In a plan: close the ticket opened from it, back on the same ticket; then close the plan, back on the row it was opened from. |
@@ -278,13 +279,13 @@ section they do nothing, nor while a plan is open in Waiting on you (it takes
 the card's place), and a card drawn elsewhere shows no key letters and says to
 tab here to answer it; `u` works in every section.
 
-Prompt (typing an answer, the filter for Your rules or the Board, the reason to reject, or a move's note or reason):
+Prompt (typing an answer, the filter for Your rules or the Board, the reason to reject, a move's note or reason, or a new task's title and body):
 
 | Key | What it does |
 |---|---|
-| Any printable key | Types it. 200 characters at most, 500 for a reason or a note. The filter narrows the list as you type. |
+| Any printable key | Types it. 200 characters at most, 500 for a reason, a note or a new task's body. The filter narrows the list as you type. |
 | Backspace | Deletes the last character. |
-| Enter | Submits. Empty text submits nothing, and the prompt stays open. For the filter: keeps it (an empty one is no filter). For a reason: asks before anything is sent (reject mode). For a note, which is optional, even empty: asks before anything is sent (move mode). |
+| Enter | Submits. Empty text submits nothing, and the prompt stays open. For the filter: keeps it (an empty one is no filter). For a reason: asks before anything is sent (reject mode). For a note, which is optional, even empty: asks before anything is sent (move mode). For a new task's title: the prompt for its body. For its body, which is optional, even empty: asks before anything is sent (compose mode). |
 | Esc | Cancels. Nothing is written. For the filter: clears it. |
 
 Confirm (the typed answer did not say allow or refuse):
@@ -302,6 +303,14 @@ Batch (after `A`, or `X`, a reason and Enter, with tickets picked):
 |---|---|
 | `y` | Approves, or rejects with the reason, every picked ticket in one request. |
 | Any other key | Cancels. Nothing is sent, and the picks stay. |
+
+Compose (after `N`, a title and a body):
+
+| Key | What it does |
+|---|---|
+| `y` | Adds it for agents. |
+| `h` | Adds it as your own todo. |
+| Any other key | Cancels. Nothing is added. |
 
 Approve (after `A`):
 
@@ -1302,6 +1311,50 @@ that state, the refusal above it.
 The server's own fact over the websocket marks the row on the Board, as for a
 move made anywhere else.
 
+## Adding a task from the pane
+
+`N` on the Board adds a task without asking an agent to propose it, as the web
+board's composer does. It asks for the title (200 characters at most; an empty
+one does nothing and the prompt stays open), then the body on one line (500 at
+most; Enter with none goes on), then says what will be added:
+
+```text
+Add "Refunds from the admin page" under the epic "Billing"?
+Body: "With a reason field and a confirmation step before money moves."
+It is born approved. y: for agents, in the ready queue now, so an agent waiting
+on the queue takes it at once. h: your own todo, which no agent takes.
+y for agents · h your todo  · any other key cancels
+```
+
+`y` adds it for agents, `h` as your own todo, and any other key cancels. Esc at
+the title or the body cancels too. Nothing is sent before the last key.
+
+When the Board's selection is on an approved epic's heading or one of its
+tickets (or the ticket open in full is), the task goes under that epic and the
+question says so. Anywhere else, a proposed or finished epic included, it goes
+outside an epic.
+
+What the server does with it (`ProposeAction`): a task the owner adds is born
+approved, with the owner as its approver, and gets the next ticket number. An
+agent task is in the ready queue at once: an agent waiting on the queue
+(`queue_wait`) takes it the moment it lands, with no approval from you. A todo
+(`assignee: human`) is never offered to an agent.
+
+It takes approve's steps, in this order: the terminal check; a fresh
+`/api/config` that must say `local: true`; the canvas token; the board page for
+the owner cookie; then `POST /api/canvas/actions` with the web's body,
+`{"type": "task", "state": "approved", "proposedBy": "human", "payload":
+{"title": "...", "body": "...", "assignee": "agent", "epicId": "..."}}`, the
+canvas token and the cookie, without the agent marker (the server refuses a
+born-approved task from an agent). `body` is left out when empty, `epicId`
+outside an epic. The title and body are sent as typed, trimmed, with control
+characters replaced by a space. A step that refuses makes no later request.
+
+The footer then names it, with the ref the server gave it: `Added TDM-61
+"Refunds from the admin page" under "Billing" for agents: it is in the ready
+queue now.`, or `Added your todo TDM-62 "Call the bank". No agent takes it.`,
+or why it was not added. The board is read again.
+
 ## Alerts
 
 Each new state is compared with the one before. Six things ring:
@@ -1411,7 +1464,7 @@ reads the board (a few local HTTP calls).
 ## Limits
 
 - **The terminal check is an honesty rail, not a guarantee.** Answering, undo,
-  retiring or bringing back a rule, approving, rejecting and moving a ticket work only when stdin is a terminal and the process is not
+  retiring or bringing back a rule, approving, rejecting and moving a ticket, and adding a task work only when stdin is a terminal and the process is not
   inside a Claude Code session (`CLAUDECODE` or `CLAUDE_CODE_CHILD_SESSION`
   set). A process running as you can open its own terminal pane, type into one
   (`tmux send-keys`), or edit the rules file directly.
@@ -1427,6 +1480,7 @@ reads the board (a few local HTTP calls).
   terminals; a terminal set to draw East Asian ambiguous-width characters wide
   will push the right border out.
 - **A pasted newline submits a typed answer early**: the pane reads it as Enter.
+  A new task's body is one line for the same reason.
 - **Status line and hook paths go stale.** They name the program path at the
   time of `init --pane`. Run it again after moving Node or the package.
 - **A private canvas is not followed live.** The websocket is authorized by the
@@ -1452,7 +1506,7 @@ reads the board (a few local HTTP calls).
   page.
 - **Tested by script only.** As of this writing the live screen, the keys, the
   bell, the notification, both `--open` paths (tmux and Ghostty), the
-  session-start hook in Claude Code and Codex, approving, rejecting and moving against a real
+  session-start hook in Claude Code and Codex, approving, rejecting, moving and adding a task against a real
   server, the Board and its ticket view against a real board, the plan view
   against a real board, the board list and switching against a real server, the Fleet against a real fleet, watching an agent's session against a real server, and the live updates (the folder watch and the websocket against a
   real server) have been tested only by scripts and unit tests with fakes.

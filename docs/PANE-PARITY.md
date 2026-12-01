@@ -20,7 +20,7 @@ websocket state instead, the REST read the pane can use is named too.
 | Delete a ticket (TaskBoard) | Removes junk | No | DELETE `/api/canvas/actions/{id}` |
 | The whole ticket: body, check, result, progress, links, review, holder (TicketView) | Reads what was asked and what was done | Yes: `i` on a ticket on the Board (A ticket in full) | Web: websocket state. Pane: GET `/api/canvas/actions/{id}` |
 | Linked context and edit history (TicketView) | Reads the notes a ticket points at, sees changes after approval | Yes: the ticket in full shows LINKED and CHANGED blocks from the same read | GET `/api/canvas/actions/{id}` |
-| New task: title, body, agent or human, epic (TaskComposer) | Adds work without asking an agent to propose it | No | POST `/api/canvas/actions` |
+| New task: title, body, agent or human, epic (TaskComposer) | Adds work without asking an agent to propose it | Yes: `N` on the Board; the epic is the approved one selected. No linked notes | POST `/api/canvas/actions` |
 | A proposed epic read as a plan (ProposedEpicReview) | Reviews a batch at once | Yes: `i` on a proposed epic opens its plan | Derived from websocket state |
 | Plan digest: surfaces touched, quality warnings (ProposedEpicReview) | Spots vague or oversized tickets | Yes: the plan's heading names the packages and counts each warning; each ticket lists 2 surfaces then `+N` and its warnings | Derived (shared `ticketQuality`) |
 | Finished epics in order, when each drained (EpicTimeline) | Sees what the project shipped | Partly: Board folds a finished epic to one line with done out of total. No date, no epic summary | Derived from websocket state |
@@ -44,7 +44,7 @@ websocket state instead, the REST read the pane can use is named too.
 | Bell, log of agent changes, mute (NotificationBell) | Hears that something happened | Partly: bell and OSC 9 for a new question, a deny, a stalled claim, a new plan, a new proposed ticket outside a plan, a failed ticket; `--quiet` mutes. Activity strip in the header. No log of past alerts | Websocket `activity` |
 | Live GitHub status per link (TaskLinks) | Sees merged, open, checks failing | Partly: ticket in full lists the links, no status | GET `/api/canvas/github/status?url=` |
 
-Of 34 rows, 12 are in the pane, 5 partly, 1 is being built (TDM-44), and 16
+Of 34 rows, 13 are in the pane, 5 partly, 1 is being built (TDM-44), and 15
 have no pane equivalent today.
 
 Left out as browser only: landing and marketing pages, sign-in, account and

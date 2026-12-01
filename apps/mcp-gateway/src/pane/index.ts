@@ -122,6 +122,7 @@ import { createFleetLog, fleetEventOfMessage, FLEET_FRAME_MS, FLEET_SETTLE_MS, t
 import { renderSplash, splashConnecting, splashHoldMs, splashLineCount, splashWanted } from "./splash.js";
 import { runPaneOpen, selfCommand, spawnExec } from "./open.js";
 import { startWatch, type WatchData, type Watcher } from "./watch.js";
+import { composePromptLine, composeQuestion, createTaskFromPane, describeCreated } from "./compose.js";
 import {
   boardChanges,
   createBoardFlashes,
@@ -320,6 +321,12 @@ export function paneHelp(): string {
     `other key cancels. Proposed work has no move: approve or reject it. The\n` +
     `same checks as A.\n` +
     `\n` +
+    `N (capital) on the Board adds a task: its title, then its body on one line\n` +
+    `(enter with none goes on), then y adds it for agents (born approved, in the\n` +
+    `ready queue at once) or h as your own todo, which no agent takes; any other\n` +
+    `key cancels, and esc cancels at every step. With the selection on or in an\n` +
+    `approved epic, it goes under that epic. The same checks as A.\n` +
+    `\n` +
     `w on a Fleet card opens that agent's Claude Code session in the Fleet's\n` +
     `place: one line per step, newest at the bottom, following as it goes. k/j\n` +
     `scroll, G jumps to the latest, esc goes back to the card. It is read only\n` +
@@ -461,7 +468,7 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number, at?: n
 }
 
 /** What an owner call on its way is, in words. */
-const OWNER_CALL_WORD = { approve: "an approval", reject: "a rejection", move: "a move", batch: "a batch" } as const;
+const OWNER_CALL_WORD = { approve: "an approval", reject: "a rejection", move: "a move", batch: "a batch", create: "a new task" } as const;
 
 /** The browse hint. The answer keys are listed on the question card itself. On a narrow screen `q quit` goes first. */
 const KEY_HINT = "j/k move · tab section · i details · b boards · q quit";
@@ -501,11 +508,12 @@ export function boardHint(ui: PaneUi, width = Infinity): string {
         reject,
         moves,
         filtered ? "/ edit filter" : "/ filter",
+        "N add",
         filtered ? "esc all tickets" : "tab section",
         "q quit",
       ].filter(Boolean);
   let hint = parts.join(" · ");
-  for (const drop of ["q quit", "tab section"]) if (visibleWidth(hint) > width) hint = parts.filter((p) => p !== drop && (drop !== "tab section" || p !== "q quit")).join(" · ");
+  for (const drop of ["q quit", "tab section", "N add"]) if (visibleWidth(hint) > width) hint = parts.filter((p) => p !== drop && (drop !== "tab section" || p !== "q quit")).join(" · ");
   return hint;
 }
 
@@ -533,7 +541,16 @@ function promptLine(ui: PaneUi, width: number): string {
   const p = ui.prompt;
   if (!p) return "";
   const head = `${p.label}: `;
-  const tail = p.purpose.kind === "filter" ? "█  enter keeps it · esc clears it" : p.purpose.kind === "reason" || p.purpose.kind === "batchReason" || p.purpose.kind === "note" ? "█  enter, then y · esc cancels" : "█  enter answers · esc cancels";
+  const tail =
+    p.purpose.kind === "filter"
+      ? "█  enter keeps it · esc clears it"
+      : p.purpose.kind === "reason" || p.purpose.kind === "batchReason" || p.purpose.kind === "note"
+        ? "█  enter, then y · esc cancels"
+        : p.purpose.kind === "title"
+          ? "█  enter goes on · esc cancels"
+          : p.purpose.kind === "body"
+            ? "█  enter, then y or h · esc cancels"
+            : "█  enter answers · esc cancels";
   const room = Math.max(1, width - head.length - tail.length);
   const text = oneLine(p.text);
   return fit(head + (text.length > room ? `…${text.slice(-(room - 1))}` : text) + tail, width);
@@ -547,6 +564,19 @@ function confirmLines(ui: PaneUi, width: number, bold: (s: string) => string): s
   const said = wrap(`Your answer: "${oneLine(ui.prompt?.text)}"`, width);
   const shown = said.length > 2 ? [said[0], fit(`${said[1]} …`, width)] : said;
   return [...shown, fit(`${bold("Allow or refuse? y / n")}  · esc cancels`, width)];
+}
+
+/**
+ * The new-task footer: what will be added and where, its body in quotes, what
+ * each key makes of it, then the keys. Each part is capped and cut with an
+ * ellipsis; the last line is never cut.
+ */
+function composeLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
+  const keys = fit(`${bold("y for agents")} · ${bold("h your todo")}  · any other key cancels`, width);
+  if (!ui.composing) return [keys];
+  const cap = (lines: string[], n: number) => (lines.length > n ? [...lines.slice(0, n - 1), fit(`${lines[n - 1]} …`, width)] : lines);
+  const [question, body, meaning] = composeQuestion(ui.composing);
+  return [...cap(wrap(oneLine(question), width), 2), ...cap(wrap(oneLine(body), width), 3), ...cap(wrap(oneLine(meaning), width), 3), keys];
 }
 
 /** The approve footer: what `y` would approve, then the question. */
@@ -729,7 +759,12 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
             ? wrap(oneLine(notePromptLine(purpose.target, purpose.move)), width).slice(0, 3)
             : purpose?.kind === "batchReason"
               ? wrap(oneLine(batchReasonLine(purpose.tickets)), width).slice(0, 3)
-              : [];
+              : purpose?.kind === "title" || purpose?.kind === "body"
+                ? [
+                    ...(purpose.kind === "body" ? wrap(`Title: "${oneLine(purpose.title)}"`, width).slice(0, 2) : []),
+                    ...wrap(oneLine(composePromptLine(purpose, purpose.kind)), width).slice(0, 3),
+                  ]
+                : [];
     footer = [...above, promptLine(ui, width)];
   } else if (ui.mode === "confirm") {
     footer = confirmLines(ui, width, bold);
@@ -741,6 +776,8 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     footer = ruleChangeLines(ui, width, bold);
   } else if (ui.mode === "batch") {
     footer = batchLines(ui, width, height, bold);
+  } else if (ui.mode === "compose") {
+    footer = composeLines(ui, width, bold);
   } else if (ui.mode === "move") {
     // A refused move offers the moves again: its refusal stays above the list.
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), ...moveLines(ui, width, bold)];
@@ -894,8 +931,8 @@ function runLive(opts: LiveOptions): Promise<number> {
   /** What is marked "new" on screen, until the owner has seen it. */
   let marks: PaneMarks = NO_MARKS;
   let ended = false;
-  /** An approval, a rejection or a move is on its way: a second one waits for it. */
-  let ownerCall: "approve" | "reject" | "move" | "batch" | undefined;
+  /** An approval, a rejection, a move or a new task is on its way: a second one waits for it. */
+  let ownerCall: "approve" | "reject" | "move" | "batch" | "create" | undefined;
   /** The ticket open on the Board and what its last read returned (absent: the first read is on its way). */
   let opened: { id: string; read?: PaneTicket | PaneTicketError } | undefined;
   /** The debounced re-read of the open ticket after a board change. */
@@ -1198,7 +1235,7 @@ function runLive(opts: LiveOptions): Promise<number> {
       });
     };
 
-    const busyNotice = (what: "approve" | "reject" | "move" | "batch") => `${OWNER_CALL_WORD[what].replace(/^a/, "A")} is already on its way.`;
+    const busyNotice = (what: "approve" | "reject" | "move" | "batch" | "create") => `${OWNER_CALL_WORD[what].replace(/^a/, "A")} is already on its way.`;
 
     /** What the screen does for an intent from the reducer. */
     const handleIntent = (intent: PaneIntent) => {
@@ -1314,6 +1351,32 @@ function runLive(opts: LiveOptions): Promise<number> {
             })
             .catch(() => {
               notice = "Not rejected: reject it on the web page.";
+            })
+            .finally(() => {
+              ownerCall = undefined;
+              draw();
+              feed.reloadBoard();
+            });
+          return;
+        }
+        case "create": {
+          const code = state?.canvas?.code || state?.code;
+          if (switching) {
+            notice = "Not added: the pane is switching boards.";
+            return;
+          }
+          if (ownerCall || !code) {
+            notice = ownerCall ? busyNotice(ownerCall) : "Not added: no canvas is open here.";
+            return;
+          }
+          ownerCall = "create";
+          notice = "Adding…";
+          void createTaskFromPane(intent.draft, intent.assignee, ownerOptions(code))
+            .then((out) => {
+              notice = describeCreated(out);
+            })
+            .catch(() => {
+              notice = "Not added: add it on the web page.";
             })
             .finally(() => {
               ownerCall = undefined;
