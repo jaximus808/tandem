@@ -9,13 +9,13 @@
     "id": "1247991269",
     "subfolder": "apps/mcp-gateway"
   },
-  "version": "3.2.0",
+  "version": "3.3.0",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@jaximus/tandem-mcp",
-      "version": "3.2.0",
+      "version": "3.3.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
@@ -33,6 +33,12 @@
           "isRequired": false,
           "isSecret": false,
           "default": "http://127.0.0.1:7891"
+        },
+        {
+          "name": "TANDEM_VCS",
+          "description": "Ticket worktrees, landing and the decision gate. On by default; set to 0 to turn them off.",
+          "isRequired": false,
+          "isSecret": false
         },
         {
           "name": "TANDEM_TOKEN",

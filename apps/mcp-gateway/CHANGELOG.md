@@ -1,5 +1,138 @@
 # Changelog — @jaximus/tandem-mcp
 
+## 3.3.0 (2026-12-01)
+
+Gateway only. It runs against Tandem server v0.2.0; there is no new server
+release.
+
+### What changes when you upgrade, and how to turn it off
+
+Ticket worktrees, landing and the decision gate are now ON by default. When
+the gateway runs in a git repo that has at least one commit:
+
+- `task_claim` makes a git worktree for the ticket in `<repo>-tandem/`, beside
+  the repo, on a branch `tandem-wip/<ticket>`, and returns its path as
+  `workspace`. The agent is told to work there.
+- `task_complete` squashes that worktree into one commit on `tandem/<epic>`
+  (or `tandem/loose` for a ticket with no epic) and then completes the ticket.
+  Your checked-out branch is not touched. Merge or push `tandem/<epic>`
+  yourself.
+- `task_propose` and `epic_propose` hold back a ticket whose text names a new
+  dependency, datastore or secret env var, or trips one of your rules, for your
+  approval under every policy, including `auto`.
+- `queue_next` and `queue_wait` hold back a ticket whose `After:` line names a
+  ticket that is not done.
+
+Outside a git repo, in a bare repo, or in a repo with no commits, claim and
+complete answer exactly as in 3.2.0.
+
+To keep the 3.2.0 behaviour, set `TANDEM_VCS=0` (or `false`, `off`, `no`) in
+the gateway's environment. For Claude Code:
+
+```bash
+claude mcp remove --scope user tandem
+claude mcp add --scope user tandem -e TANDEM_VCS=0 -- npx -y @jaximus/tandem-mcp
+```
+
+### Ticket worktrees and landing (on unless `TANDEM_VCS=0`)
+
+- A claimed ticket gets its own worktree and branch. A worker already in a
+  linked worktree can pass it as `task_claim`'s new optional `workspace`
+  argument to have it adopted instead.
+- Completing a ticket commits what is left in the worktree, squashes it into
+  one commit on top of the epic's branch, runs the ticket's `Check:` command
+  (or `TANDEM_VCS_CHECK`), and moves the branch by compare-and-swap. An epic
+  reads as one commit per ticket with no merge commits.
+- A conflict, a failed check or a busy branch answers `completed: false` with a
+  `landing` block and says what to do. The ticket stays `executing`.
+- Settings: `TANDEM_VCS_REPO`, `TANDEM_VCS_WORKTREES`, `TANDEM_VCS_CHECK`,
+  `TANDEM_VCS_CHECK_TIMEOUT_MS`, `TANDEM_VCS_KEEP`. See `docs/VCS.md`.
+
+### Decision gate (on unless `TANDEM_VCS=0`)
+
+- Owner rules live in `~/.tandem/decisions.json`: `deny`, `ask` or `allow`,
+  each with a sentence and patterns. Three built-in detectors find a new
+  dependency, a new datastore and a new secret-shaped env var.
+- At landing, a `deny` refuses the ticket and an `ask` parks it with a question
+  for you. Your answer is saved as a rule, so it is asked once.
+- At proposal, the same rules and detectors read the ticket text. A ticket with
+  a reason is proposed with `requiresApproval: true`. Nothing is refused.
+- The claim answer lists your deny and ask rules for the repo as `_decisions`.
+- A rejection or a send-back can be turned into a rule, and the pane suggests
+  ask rules from what the repo already has.
+- New commands: `tandem-mcp decisions` (list and answer questions),
+  `tandem-mcp rule` (write a rule, checked against its example and replayed
+  over git history), `tandem-mcp rules` (list, `drop`, `restore`).
+- `tandem-mcp check` runs the gate over any diff with no ticket, board or
+  server: `--staged` (default), `--worktree`, or `<base>..<head>`. It needs no
+  flag. `tandem-mcp init --gate` installs a git pre-commit hook and a Claude
+  Code Stop hook that run it.
+- See `docs/DECISIONS.md`.
+
+### Ticket order (on unless `TANDEM_VCS=0`)
+
+- `After: TDM-41, TDM-42` in a ticket body keeps it out of the ready queue
+  until those tickets are done. A ticket whose predecessor failed, was
+  rejected, or sits in a cycle is reported as blocked. The propose answer warns
+  about `After:` lines it cannot keep.
+
+### Statecharts
+
+- A `Statechart:` block in a ticket body plans a state machine. Proposals with
+  a chart get `statechartWarnings` and, against the board's app chart, a note
+  of what changes and where tickets collide (on unless `TANDEM_VCS=0`).
+- The board keeps one app chart in an `App chart` document tab. A
+  `task_complete` whose result states a built chart updates it. This runs with
+  the flag on or off, and only for a result that carries a chart.
+- `task_get` on a ticket whose body carries a chart also returns the machine as
+  the app chart holds it (`appChart`). This runs with the flag on or off.
+- New command: `tandem-mcp chart` prints the app chart; `--check` exits 1 on a
+  stored machine with an error; `--html [FILE]` writes it as one HTML file.
+- See `docs/STATECHART.md`.
+
+### The terminal pane: `tandem-mcp pane` and `tdm`
+
+- `tandem-mcp pane` shows the board in a terminal, live: a title screen, the
+  boards on the server grouped by folder, Waiting on you, the Board, the Fleet,
+  Recent, Your rules, documents, settings and the app chart. `--once` prints
+  one snapshot and `--line` one summary line.
+- New short command `tdm`. Bare `tdm` opens the pane, `tdm <folder>` opens it
+  for that folder, and `tdm <subcommand>` is `tandem-mcp <subcommand>`.
+- In local mode the owner can act from the pane after a confirmation: approve
+  or reject one ticket or epic or several at once, move a ticket (release,
+  re-queue, finish, reopen), take back an approval or revive a rejection, add a
+  task, edit a document note in your editor (`$VISUAL` or `$EDITOR`), change the approval policy, and make,
+  rename or delete a board.
+- A proposed epic opens as one plan: the decisions in it first, the surfaces it
+  touches, quality warnings, and its `After:` order drawn as waves.
+- From a Fleet card, `w` watches one agent's Claude Code session.
+- Answering decision questions as cards, filtering and retiring rules.
+- Bell and OSC 9 notifications when a plan or ticket waits on you, a question
+  is parked, a rule refuses a landing, a ticket fails or a claim stalls.
+- `tandem-mcp init --pane` adds a SessionStart hook that opens the pane beside
+  the agent's session (tmux or Ghostty).
+- `docs/PANE-PARITY.md` lists what the web board does that the pane does not.
+
+### Folder record (always on)
+
+- After every successful `canvas_connect` or `canvas_create`, the gateway notes
+  the folder it runs in against the board's code in `~/.tandem/folders.json`
+  (`TANDEM_DATA_DIR`). It is not awaited, makes no network call, and never
+  fails the call. The pane uses it to open this folder's board.
+
+### Not yet verified
+
+These have only been exercised by the automated tests (719 passing), never in
+a real terminal or against a real server:
+
+- the interactive pane: its keys, layout and live redraw in a real terminal,
+  the title screen, and `init --pane` opening it beside a session;
+- the owner actions from the pane (approve, reject, move, add, policy, board
+  make, rename and delete);
+- the editor hand-off for document notes;
+- the app chart view in the pane and `tandem-mcp chart --html` in a browser;
+- ticket worktrees and landing with a real agent on a real board.
+
 ## 3.2.0 — 2026-10-28
 
 Pairs with Tandem server v0.2.0 (see the root [`CHANGELOG.md`](../../CHANGELOG.md)).

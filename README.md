@@ -155,6 +155,12 @@ Every session:
 5. `task_complete` with a `result` saying what was done and where — always
    include the commit hash(es) — plus `links` to the commit or PR.
 
+From gateway 3.3.0, in a git repo with a commit, the claim answer also carries
+a `workspace`: a git worktree for that ticket. The agent works and commits
+there, and `task_complete` squashes it into one commit on `tandem/<epic>`
+instead of leaving it in your checkout. `TANDEM_VCS=0` on the gateway turns
+this off. See [docs/VCS.md](docs/VCS.md).
+
 Planning from a spec: when asked to decompose SPEC.md (or any spec file)
 into work, use `epic_propose` — one epic per spec section, with that
 section's tasks passed in the SAME call via `tasks`, so the human approves

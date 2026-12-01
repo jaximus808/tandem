@@ -4,6 +4,18 @@ Releases of the `tandem` binary (version: `apps/api/VERSION`, tag `v<version>`).
 The MCP gateway (`@jaximus/tandem-mcp`) has its own log in
 [`apps/mcp-gateway/CHANGELOG.md`](apps/mcp-gateway/CHANGELOG.md).
 
+## No server release: gateway 3.3.0 (2026-12-01)
+
+`@jaximus/tandem-mcp` 3.3.0 changes only the gateway. The server stays at
+v0.2.0 and needs no restart or migration. Nothing in `apps/api`, `apps/web`,
+`internal/shared` or the schema changed.
+
+The gateway release turns on ticket worktrees, landing and the decision gate
+by default (`TANDEM_VCS=0` turns them off), and adds the terminal pane
+(`tandem-mcp pane`, `tdm`), statecharts and the app chart. See
+[`apps/mcp-gateway/CHANGELOG.md`](apps/mcp-gateway/CHANGELOG.md) for what
+changes on upgrade and what has not yet been verified outside the tests.
+
 ## v0.2.0 — 2026-10-28
 
 Paired gateway release: `@jaximus/tandem-mcp` 3.2.0.
