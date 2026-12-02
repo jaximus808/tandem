@@ -491,6 +491,24 @@ function boardEpicRow(e: EpicRollup) {
 }
 
 /**
+ * The ONE rule for naming an epic by `ref`: its id, else its whole title, else
+ * a piece of a title that only one epic has. Case is ignored. `several` is what
+ * a piece of title matched when it did not settle on one. Shared by
+ * board_status (`matchBoardEpic`) and agent_launch (`launchDeps`), so the two
+ * cannot disagree about which batch a name means.
+ */
+function pickEpic<T extends { id: string; title?: string }>(epics: T[], ref: string): { epic?: T; several: T[] } {
+  const needle = ref.trim().toLowerCase();
+  if (!needle) return { several: [] };
+  const byId = epics.find((e) => e.id.toLowerCase() === needle);
+  if (byId) return { epic: byId, several: [] };
+  const exact = epics.filter((e) => (e.title ?? "").trim().toLowerCase() === needle);
+  if (exact.length === 1) return { epic: exact[0], several: [] };
+  const partial = epics.filter((e) => (e.title ?? "").toLowerCase().includes(needle));
+  return partial.length === 1 ? { epic: partial[0], several: [] } : { several: partial };
+}
+
+/**
  * Resolve the `epic` argument — an id, or a title the caller half-remembers
  * ("E15", "the token diet one") — against the batches on this board.
  *
@@ -501,14 +519,9 @@ function matchBoardEpic(
   epics: EpicRollup[],
   ref: string
 ): { epic?: EpicRollup; problem?: string } {
-  const needle = ref.trim().toLowerCase();
-  if (!needle) return {};
-  const byId = epics.find((e) => e.id.toLowerCase() === needle);
-  if (byId) return { epic: byId };
-  const exact = epics.filter((e) => (e.title ?? "").trim().toLowerCase() === needle);
-  if (exact.length === 1) return { epic: exact[0] };
-  const partial = epics.filter((e) => (e.title ?? "").toLowerCase().includes(needle));
-  if (partial.length === 1) return { epic: partial[0] };
+  if (!ref.trim()) return {};
+  const { epic, several: partial } = pickEpic(epics, ref);
+  if (epic) return { epic };
   const names = (partial.length > 1 ? partial : epics)
     .slice(0, 12)
     .map((e) => `"${e.title}"`)
@@ -2346,7 +2359,9 @@ function tellHumanReminder(gateway: Gateway, epicId: string): string {
 /**
  * What agent_launch borrows from this file, so a launched worker gets the
  * handoff queue_next would have attached, checked the same way: the ref
- * forms, the parent check, the After: order and `buildHandoff` itself.
+ * forms, the parent check, the After: order and `buildHandoff` itself. For a
+ * child orchestrator: the epic named the way board_status names one, and the
+ * epic's queue as queue_next with that `epicId` reads it.
  */
 function launchDeps(gateway: Gateway): LaunchDeps {
   return {
@@ -2370,6 +2385,28 @@ function launchDeps(gateway: Gateway): LaunchDeps {
         true,
         repoHandoffSteps([ticket])?.get(ticket.id)
       ),
+    findEpic: async (ref: string) => {
+      const res = (await gateway.get("/api/canvas/actions?type=epic")) as {
+        actions?: Array<{ id: string; state: string; payload?: { title?: string } }>;
+      };
+      const all = (res.actions ?? []).map((e) => ({ id: e.id, title: (e.payload?.title ?? "").trim(), state: e.state }));
+      return { ...pickEpic(all, ref), all };
+    },
+    epicQueue: async (epicId: string) => {
+      const res = (await gateway.get(APPROVED_AGENT_TASKS)) as { actions?: LaunchTicket[] };
+      const approved = res.actions ?? [];
+      // After: lines hold a ticket back only with TANDEM_VCS, as in queue_next.
+      const q: OrderedQueue = vcsEnabled() ? await orderQueue(gateway, approved, epicId) : { ready: approved, held: [], blocked: [] };
+      return {
+        ready: q.ready.filter((t) => t.payload?.epicId === epicId),
+        ...(q.held.length ? { held: orderLines(q.held, "waitsOn") } : {}),
+        ...(q.blocked.length ? { blocked: orderLines(q.blocked, "blockedBy") } : {}),
+      };
+    },
+    epicTickets: async (epicId: string) => {
+      const res = (await gateway.get("/api/canvas/actions?type=task")) as { actions?: LaunchTicket[] };
+      return (res.actions ?? []).filter((t) => t.payload?.epicId === epicId);
+    },
   };
 }
 

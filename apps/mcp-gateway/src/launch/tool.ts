@@ -1,57 +1,92 @@
 /**
- * agent_launch: the tool an orchestrator calls to start one agent process as a
- * worker on one ready ticket.
+ * agent_launch: the tool an orchestrator calls to start one agent process, as a
+ * worker on one ready ticket (`task`) or as a child orchestrator on one
+ * approved epic (`epic`).
  *
  * This file is the tool's logic and its manifest entry. facade.ts holds only
  * the wiring: the name in FACADE_NAMES, the entry in the advertised list and a
- * dispatch case that calls `agentLaunch` with the four things it borrows from
- * the facade (`LaunchDeps`). They are passed in, not imported, because the
- * facade imports this file.
+ * dispatch case that calls `agentLaunch` with the things it borrows from the
+ * facade (`LaunchDeps`). They are passed in, not imported, because the facade
+ * imports this file.
  *
  * Launching is dispatching. The caller claims nothing and completes nothing.
- * The worker's prompt is the ticket's handoff, the same block queue_next
+ * A worker's prompt is the ticket's handoff, the same block queue_next
  * attaches to a ready ticket: the board code, the ticket and the caller's
- * agent id as `parentAgentId`. The caller's `session` handle is in none of it.
- * Nothing here reads the handle: the prompt is built from the handoff, the
- * child's Tandem MCP entry from harness.ts `PASSED_ENV`, and the child's
- * environment from this gateway's own, which never holds a handle.
+ * agent id as `parentAgentId`. A child orchestrator's prompt is harness.ts
+ * `orchestratorPrompt`: the board code, the epic's id and title and the
+ * caller's agent id, under which it connects as a planner. The caller's
+ * `session` handle is in neither. Nothing here reads the handle: the prompt is
+ * built from the handoff or the epic, the child's Tandem MCP entry from
+ * harness.ts `PASSED_ENV`, and the child's environment from this gateway's
+ * own, which never holds a handle.
  *
  * A call goes through these checks in order, and each one that fails answers
  * `{ launched: false, refusal, reason, _next }` (data, never a throw):
- *   launch_off       TANDEM_LAUNCH=0
- *   too_deep         this gateway belongs to a launched worker (spawn.ts `childDepthFor`)
+ *   launch_off       TANDEM_LAUNCH=0, or the HTTP gateway without TANDEM_LAUNCH=1
+ *   too_deep         this gateway belongs to a launched worker, or it belongs to a
+ *                    child orchestrator and the call is the `epic` form (spawn.ts `canStart`)
+ *   bad_target       both `task` and `epic` were given, or neither
  *   not_registered   the caller has no agent id on this board
+ * then for `task`:
  *   task_not_found   `task` names no task here
  *   human_ticket     the ticket is assigned to a human
  *   not_ready        the ticket is not approved, is claimed, or is held by an `After:` line
+ * and for `epic`:
+ *   epic_not_found     `epic` names no epic here, or more than one
+ *   epic_not_approved  the epic is proposed or rejected
+ *   nothing_ready      the epic has no ticket queue_next would hand to an agent now
+ * then for both:
  *   unknown_harness  no harness has that name
  *   and what spawn.ts `startProcess` refuses with (`LaunchRefusal`), unchanged:
- *   already_launched, at_limit, bad_model, bad_board_code, state_unavailable,
- *   spawn_failed (and too_deep and epic_already_launched).
+ *   already_launched, epic_already_launched, at_limit, bad_model,
+ *   bad_board_code, state_unavailable, spawn_failed (and too_deep).
+ *   `epic_already_launched` answers the `epic` form when a live orchestrator
+ *   holds that epic, and the `task` form when the ticket's epic has a live
+ *   orchestrator that is not the caller: one dispatcher per epic.
  * Anything else that goes wrong (the API is down, the token expired) throws
  * like in every other tool.
  *
- * Two later tickets plug in here. TDM-13 adds the `epic` form (a child
- * orchestrator): a second plan beside `workerPlan`, chosen in `agentLaunch`.
- * TDM-14 reads the ticket's `Agent:` line in `harnessForTicket`.
+ * One later ticket plugs in here: TDM-14 reads the ticket's `Agent:` line in
+ * `harnessForTicket`.
  */
 import type { Gateway } from "../gateway.js";
 import { folderRoot } from "../folders.js";
 import { selfCommand } from "../pane/open.js";
 import type { RawTaskAction, RawTool } from "../tools.js";
 import { launchDir } from "../workspace.js";
-import { harnessesPath, readHarnesses, workerPrompt, type Harness, type WorkerHandoff } from "./harness.js";
-import { canStart, launchDepth, launchLogPath, startProcess, type LaunchFor, type LaunchRefusal } from "./spawn.js";
+import { harnessesPath, orchestratorPrompt, readHarnesses, workerPrompt, type Harness, type WorkerHandoff } from "./harness.js";
+import { canStart, launchDepth, launchEpic, launchLogPath, startProcess, type LaunchFor, type LaunchRefusal } from "./spawn.js";
 
 type Env = Record<string, string | undefined>;
 type Args = Record<string, unknown>;
 
-/** The harness a worker runs in when neither the call nor (TDM-14) the ticket names one. */
+/** The harness a launched agent runs in when neither the call nor (TDM-14) the ticket names one. */
 export const DEFAULT_HARNESS = "claude";
 
-/** On unless TANDEM_LAUNCH is 0, false, off or no, like vcs.ts `vcsEnabled`. Off: not advertised, and a call answers `launch_off`. */
+/**
+ * What TANDEM_LAUNCH holds on the HTTP gateway when the owner set nothing
+ * (launch/http-surface.ts writes it before the facade is imported). It counts
+ * as off: an HTTP gateway serves clients on other machines, and a launch would
+ * start a process on the gateway's own host.
+ */
+const HTTP_SURFACE = "http";
+
+/** Why launching is off on this gateway, or undefined when it is on. */
+function launchOffReason(env: Env): string | undefined {
+  const flag = (env.TANDEM_LAUNCH ?? "").trim().toLowerCase();
+  if (flag === HTTP_SURFACE) {
+    return "Launching runs only from a local stdio gateway, and this is the HTTP gateway: a launch would start a process on its host. The host's owner turns it on with TANDEM_LAUNCH=1.";
+  }
+  return ["0", "false", "off", "no"].includes(flag) ? "Launching is turned off on this gateway (TANDEM_LAUNCH=0)." : undefined;
+}
+
+/**
+ * On unless TANDEM_LAUNCH is 0, false, off or no, like vcs.ts `vcsEnabled`. On
+ * the HTTP gateway it is on only when TANDEM_LAUNCH is set to something else
+ * (`HTTP_SURFACE`). Off: not advertised, and a call answers `launch_off`.
+ */
 export function launchEnabled(env: Env = process.env): boolean {
-  return !["0", "false", "off", "no"].includes((env.TANDEM_LAUNCH ?? "").trim().toLowerCase());
+  return launchOffReason(env) === undefined;
 }
 
 /**
@@ -61,19 +96,21 @@ export function launchEnabled(env: Env = process.env): boolean {
 export const AGENT_LAUNCH_TOOL: RawTool = {
   name: "agent_launch",
   description:
-    "Start one agent process as a worker on ONE ready ticket: pass `task`. The worker connects under you, " +
-    "claims the ticket and completes it itself, so never claim or complete it for the worker; board_status " +
-    "shows where it stands. You need a registered `session` (canvas_connect with a `role`), and the handle " +
-    "itself never reaches the worker. A refusal comes back as data, { launched: false, refusal, reason, _next }, " +
-    "not as an error.",
+    "Start one agent process: pass `task` for a worker on ONE ready ticket, or `epic` for a child orchestrator " +
+    "that dispatches ONE approved epic's tickets. It connects under you. A worker claims the ticket and " +
+    "completes it itself, so never claim or complete it for the worker, and leave a launched epic's tickets to " +
+    "its orchestrator; board_status shows where it stands. You need a registered `session` (canvas_connect with " +
+    "a `role`), and the handle never reaches the process. A refusal comes back as data, " +
+    "{ launched: false, refusal, reason, _next }, not as an error.",
   inputSchema: {
     type: "object" as const,
+    // No `required`: exactly one of `task` and `epic`, which a call checks (`bad_target`).
     properties: {
-      task: { type: "string", description: "The ticket: its ref ('TDM-12', '#12', '12') or uuid. It must be one queue_next lists as ready." },
+      task: { type: "string", description: "For a worker, the ticket: its ref ('TDM-12', '#12', '12') or uuid. It must be one queue_next lists as ready." },
+      epic: { type: "string", description: "For a child orchestrator, the epic: its id, or enough of its title to name it alone. Not together with `task`." },
       harness: { type: "string", description: "The agent CLI to run it in: 'claude' (the default), 'codex', or a name the owner defined. A name, never a command." },
       model: { type: "string", description: "Optional model name for that harness." },
     },
-    required: ["task"],
   },
 };
 
@@ -86,7 +123,10 @@ export type LaunchTicket = RawTaskAction & {
   payload?: RawTaskAction["payload"] & { body?: unknown };
 };
 
-/** The four things agent_launch borrows from facade.ts, so neither file copies the other's rules. */
+/** An epic as the board lists it. */
+export type LaunchEpic = { id: string; title: string; state: string };
+
+/** What agent_launch borrows from facade.ts, so neither file copies the other's rules. */
 export type LaunchDeps = {
   /** A ticket ref as written ("TDM-21", "tdm-21", "#21", "21") in its one form, or undefined when the text is not a ref (facade.ts `asTicketRef`). */
   ticketRef(text: string): string | undefined;
@@ -96,12 +136,38 @@ export type LaunchDeps = {
   heldBack(ticket: LaunchTicket): Promise<{ line: string; blocked: boolean } | undefined>;
   /** The handoff queue_next attaches to this ticket (facade.ts `buildHandoff`), with `parentAgentId` as its parent. */
   handoff(ticket: LaunchTicket, parentAgentId: string): WorkerHandoff;
+  /**
+   * The board's epics matched against `ref` the way board_status matches its
+   * `epic` (facade.ts `pickEpic`): the id, else the whole title, else a piece
+   * of a title only one epic has. `several` is the epics a piece of title
+   * matched when it matched more than one, and `all` is every epic here.
+   */
+  findEpic(ref: string): Promise<{ epic?: LaunchEpic; several: LaunchEpic[]; all: LaunchEpic[] }>;
+  /**
+   * What queue_next with this `epicId` lists now: the epic's approved tickets
+   * for an agent that no `After:` line keeps out. `held` and `blocked` are the
+   * lines for the ones kept out (facade.ts `orderQueue`), when there are any.
+   */
+  epicQueue(epicId: string): Promise<{ ready: LaunchTicket[]; held?: string; blocked?: string }>;
+  /** Every ticket of the epic, in any state and for any assignee. Read only to say why nothing is ready. */
+  epicTickets(epicId: string): Promise<LaunchTicket[]>;
 };
 
 // ── Answers ──────────────────────────────────────────────────────────────────
 
 /** Every `refusal` agent_launch answers with. Stable: an orchestrator may branch on them. */
-export type AgentLaunchRefusal = "launch_off" | "not_registered" | "task_not_found" | "human_ticket" | "not_ready" | "unknown_harness" | LaunchRefusal;
+export type AgentLaunchRefusal =
+  | "launch_off"
+  | "bad_target"
+  | "not_registered"
+  | "task_not_found"
+  | "human_ticket"
+  | "not_ready"
+  | "epic_not_found"
+  | "epic_not_approved"
+  | "nothing_ready"
+  | "unknown_harness"
+  | LaunchRefusal;
 
 export type AgentLaunchRefused = {
   launched: false;
@@ -121,9 +187,13 @@ export type AgentLaunchStarted = {
   pid: number | null;
   /** The file the process's stdout and stderr are appended to. */
   log: string;
+  /** For a worker. */
   ticketId?: string;
   /** Only for a task that has no ticket id. */
   taskId?: string;
+  /** For a child orchestrator: the epic it dispatches, as `epic` was resolved. */
+  epicId?: string;
+  epicTitle?: string;
   _next: string;
 };
 
@@ -137,7 +207,9 @@ const OWN_SUBAGENTS = "your harness's own subagents (give each one a ticket's `h
 const START_NEXT: Record<LaunchRefusal, string> = {
   too_deep: `Do not retry: nothing changes this process's depth. Do the work you were launched for, or dispatch with ${OWN_SUBAGENTS}.`,
   already_launched: "Do not launch this ticket again while that process is alive. board_status shows where the ticket stands.",
-  epic_already_launched: "Do not launch this epic again while that orchestrator is alive. board_status shows where its tickets stand.",
+  epic_already_launched:
+    "That orchestrator dispatches this epic's tickets. While it is alive, do not launch the epic again and do not launch, claim or work its tickets. " +
+    "board_status shows where they stand.",
   at_limit:
     "Wait for a launched worker to finish its ticket (board_status shows them move), then call agent_launch again. " +
     "The limit is the owner's (`maxProcesses` in harnesses.json): do not work around it.",
@@ -165,6 +237,12 @@ export function harnessForTicket(args: Args, _ticket: LaunchTicket): { harness: 
   return { harness: text(args.harness).toLowerCase() || DEFAULT_HARNESS, ...(model ? { model } : {}) };
 }
 
+/** The harness and model a child orchestrator runs in: the call's, else DEFAULT_HARNESS. An `Agent:` line is a ticket's, so no body is read for an epic. */
+function harnessForEpic(args: Args): { harness: string; model?: string } {
+  const model = text(args.model);
+  return { harness: text(args.harness).toLowerCase() || DEFAULT_HARNESS, ...(model ? { model } : {}) };
+}
+
 type FoundHarness = { name: string; harness: Harness; maxProcesses: number };
 
 /** The named harness, from the built-ins and the owner's file only, or the `unknown_harness` refusal that names the ones that exist. */
@@ -180,7 +258,7 @@ function findHarness(name: string, env: Env): FoundHarness | AgentLaunchRefused 
   );
 }
 
-// ── The worker's plan ────────────────────────────────────────────────────────
+// ── The two plans ────────────────────────────────────────────────────────────
 
 /** Everything `startProcess` needs that depends on what is launched, and the words of the success answer. */
 type LaunchPlan = {
@@ -188,8 +266,8 @@ type LaunchPlan = {
   prompt: string;
   found: FoundHarness;
   model?: string;
-  /** `ticketId`, or `taskId` for a task without one. */
-  ids: { ticketId: string } | { taskId: string };
+  /** For a worker `ticketId`, or `taskId` for a task without one. For a child orchestrator its epic. */
+  ids: { ticketId: string } | { taskId: string } | { epicId: string; epicTitle: string };
   /** The success answer's `_next`. */
   next: string;
 };
@@ -237,7 +315,6 @@ async function notReady(ticket: LaunchTicket, label: string, deps: LaunchDeps): 
  */
 async function workerPlan(gateway: Gateway, args: Args, parentAgentId: string, deps: LaunchDeps, env: Env): Promise<LaunchPlan | AgentLaunchRefused> {
   const given = text(args.task);
-  if (!given) throw new Error('`task` (string) is required: the ticket\'s ref (e.g. "TDM-21") or its uuid.');
   // The API resolves a ticket ref on this route, as it does for task_get. Text
   // that is neither a ref nor a uuid can name nothing, so it is not sent.
   const ref = deps.ticketRef(given) ?? (UUID.test(given) ? given : undefined);
@@ -266,8 +343,10 @@ async function workerPlan(gateway: Gateway, args: Args, parentAgentId: string, d
   const found = findHarness(choice.harness, env);
   if ("launched" in found) return found;
 
+  // The ticket's epic goes with the target: spawn.ts `canStart` refuses a ticket whose epic has a live orchestrator that is not this process.
+  const epicId = text(ticket.payload?.epicId);
   return {
-    target: { kind: "task", taskId: ticket.id, ...(ticket.ticketId ? { ticketId: ticket.ticketId } : {}) },
+    target: { kind: "task", taskId: ticket.id, ...(ticket.ticketId ? { ticketId: ticket.ticketId } : {}), ...(epicId ? { epicId } : {}) },
     prompt: workerPrompt(deps.handoff(ticket, parentAgentId)),
     found,
     ...(choice.model ? { model: choice.model } : {}),
@@ -279,6 +358,113 @@ async function workerPlan(gateway: Gateway, args: Args, parentAgentId: string, d
   };
 }
 
+const EPICS_LISTED = 8;
+
+const epicNames = (epics: LaunchEpic[]) =>
+  epics
+    .slice(0, EPICS_LISTED)
+    .map((e) => `${JSON.stringify(e.title)} (${e.id})`)
+    .join(", ") + (epics.length > EPICS_LISTED ? `, and ${epics.length - EPICS_LISTED} more` : "");
+
+const TERMINAL = ["done", "failed", "rejected"];
+
+/**
+ * The `nothing_ready` refusal for an epic whose queue is empty: what its
+ * tickets are waiting on, counted, and what the caller does about each kind.
+ */
+async function nothingReady(epic: LaunchEpic, queue: { held?: string; blocked?: string }, deps: LaunchDeps): Promise<AgentLaunchRefused> {
+  const label = `Epic ${JSON.stringify(epic.title)}`;
+  const tickets = await deps.epicTickets(epic.id);
+  if (tickets.length === 0) {
+    return refuse("nothing_ready", `${label} has no tickets.`, "There is nothing to dispatch. task_propose with this `epicId` adds tickets to it, and a human approves them.");
+  }
+  // Each ticket is counted once, by the first of these that fits it.
+  const open = tickets.filter((t) => !TERMINAL.includes(t.state));
+  const human = open.filter((t) => t.payload?.assignee === "human");
+  const agent = open.filter((t) => t.payload?.assignee !== "human");
+  const proposed = agent.filter((t) => t.state === "proposed");
+  const executing = agent.filter((t) => t.state === "executing");
+  const claimed = agent.filter((t) => t.state === "approved" && text(t.claimedBy));
+  const counted = [
+    ...TERMINAL.map((state) => [tickets.filter((t) => t.state === state).length, state] as const),
+    [executing.length, "executing"] as const,
+    [claimed.length, "approved but already claimed"] as const,
+    [proposed.length, "proposed"] as const,
+    [human.length, "assigned to a human"] as const,
+  ]
+    .filter(([n]) => n > 0)
+    .map(([n, what]) => `${n} ${what}`);
+  if (queue.held) counted.push(`held back by an After: line: ${queue.held}`);
+  if (queue.blocked) counted.push(`blocked by an After: line: ${queue.blocked}`);
+
+  const next: string[] = [];
+  if (executing.length || claimed.length || proposed.length || queue.held) {
+    next.push(`queue_wait with epicId "${epic.id}" returns when one of its tickets is ready. Launch the epic then, not before.`);
+  }
+  if (proposed.length) next.push("A proposed ticket waits for a human to approve it on the board.");
+  if (human.length) next.push("Leave a human's ticket to the human.");
+  if (queue.blocked) next.push("Waiting will not change a blocked ticket: report which ticket it is stuck on.");
+  if (!next.length) next.push("Every ticket of this epic is finished, so there is nothing to launch.");
+  const all = `${tickets.length} ticket${tickets.length === 1 ? "" : "s"}`;
+  return refuse("nothing_ready", `${label} has no ticket an agent can start now. Of its ${all}: ${counted.join("; ")}.`, next.join(" "));
+}
+
+/**
+ * The plan for a child orchestrator on one epic: resolve `epic`, check that it
+ * is approved and that queue_next would hand out at least one of its tickets,
+ * pick the harness and build the prompt. The orchestrator reads the queue
+ * itself, so no ticket is named in its prompt.
+ */
+async function orchestratorPlan(args: Args, code: string, parentAgentId: string, deps: LaunchDeps, env: Env): Promise<LaunchPlan | AgentLaunchRefused> {
+  const given = text(args.epic);
+  const { epic, several, all } = await deps.findEpic(given);
+  if (!epic) {
+    const ticket = deps.ticketRef(given);
+    return refuse(
+      "epic_not_found",
+      several.length > 1
+        ? `${JSON.stringify(given)} matches ${several.length} epics here: ${epicNames(several)}.`
+        : all.length === 0
+          ? "This board has no epics."
+          : `No epic here matches ${JSON.stringify(given)}. The epics on this board: ${epicNames(all)}.`,
+      "Call agent_launch again with one epic's id as `epic`, or enough of its title to name it alone." +
+        (ticket ? ` ${ticket} reads like a ticket: one ticket is launched with \`task\`.` : "")
+    );
+  }
+  const label = `Epic ${JSON.stringify(epic.title)}`;
+  if (epic.state !== "approved") {
+    return refuse(
+      "epic_not_approved",
+      `${label} is ${epic.state}, not approved.`,
+      epic.state === "proposed"
+        ? "A human approves an epic on the board: tell the user it is waiting on them. " +
+            `queue_wait with epicId "${epic.id}" returns when its tickets are ready: launch it then.`
+        : "Only an approved epic is launched, and approving an epic is a human's call on the board. Do not launch its tickets either."
+    );
+  }
+  const queue = await deps.epicQueue(epic.id);
+  // A ticket somebody already holds is in the list, and is not one a new worker can take.
+  if (!queue.ready.some((t) => !text(t.claimedBy))) return nothingReady(epic, queue, deps);
+
+  const choice = harnessForEpic(args);
+  const found = findHarness(choice.harness, env);
+  if ("launched" in found) return found;
+
+  return {
+    target: { kind: "epic", epicId: epic.id, ...(epic.title ? { title: epic.title } : {}) },
+    prompt: orchestratorPrompt({ code, epicId: epic.id, epicTitle: epic.title, parentAgentId }),
+    found,
+    ...(choice.model ? { model: choice.model } : {}),
+    ids: { epicId: epic.id, epicTitle: epic.title },
+    next:
+      `The child orchestrator runs on its own: it connects under you as a planner and dispatches the ready tickets of ${label} itself, ` +
+      "until the epic has nothing ready and nothing in flight. " +
+      "While it is alive, do NOT launch, claim or work tickets of this epic: agent_launch refuses them with `epic_already_launched`. " +
+      "board_status shows the epic's tickets move, and the process's output is in `log`. " +
+      "If the tickets stay approved and unclaimed, the process ended early: read `log` before you launch it again.",
+  };
+}
+
 // ── The call ─────────────────────────────────────────────────────────────────
 
 /**
@@ -287,26 +473,46 @@ async function workerPlan(gateway: Gateway, args: Args, parentAgentId: string, d
  * data dir and the launch folder are read from it, and the child inherits it.
  */
 export async function agentLaunch(gateway: Gateway, args: Args, deps: LaunchDeps, env: Env = process.env): Promise<AgentLaunchAnswer> {
-  if (!launchEnabled(env)) {
+  const off = launchOffReason(env);
+  if (off) return refuse("launch_off", off, `Do not retry. Dispatch with ${OWN_SUBAGENTS}, or tell the user that launching is off here.`);
+
+  // A process that is too deep is told before any read: a launched worker
+  // launches nothing whatever the target, and a child orchestrator launches no
+  // orchestrator. spawn.ts keeps the one depth comparison: with no launches and
+  // room for one, the depth is all this `canStart` can refuse for.
+  const wantsTask = text(args.task) !== "";
+  const wantsEpic = text(args.epic) !== "";
+  const depth = launchDepth(env);
+  const worker: LaunchFor = { kind: "task", taskId: "" };
+  const deep = canStart([], wantsEpic && !wantsTask ? { kind: "epic", epicId: "" } : worker, { maxProcesses: 1, depth });
+  if (!deep.ok) {
+    // Refused as an orchestrator's launcher and not as a worker's: this is a child orchestrator.
+    const workersOnly = wantsEpic && !wantsTask && canStart([], worker, { maxProcesses: 1, depth }).ok;
     return refuse(
-      "launch_off",
-      "Launching is turned off on this gateway (TANDEM_LAUNCH=0).",
-      `Do not retry. Dispatch with ${OWN_SUBAGENTS}, or tell the user that launching is off.`
+      deep.refusal,
+      deep.reason,
+      workersOnly
+        ? `Do not retry with \`epic\`: nothing changes this process's depth, and a child orchestrator launches workers only. Launch your own epic's ready tickets one at a time with \`task\`, or dispatch with ${OWN_SUBAGENTS}.`
+        : START_NEXT[deep.refusal]
     );
   }
 
-  // A process that is too deep launches nothing whatever the ticket, so it is
-  // told before any read. spawn.ts keeps the one depth comparison: with no
-  // launches and room for one, the depth is all this `canStart` can refuse for.
-  const depth = launchDepth(env);
-  const deep = canStart([], { kind: "task", taskId: "" }, { maxProcesses: 1, depth });
-  if (!deep.ok) return refuse(deep.refusal, deep.reason, START_NEXT[deep.refusal]);
+  if (wantsTask === wantsEpic) {
+    return refuse(
+      "bad_target",
+      wantsTask
+        ? "Both `task` and `epic` were given. One call starts one process: a worker on one ticket, or a child orchestrator on one epic."
+        : "Neither `task` nor `epic` was given, so there is nothing to launch.",
+      "Call agent_launch again with exactly one of them: `task` (a ready ticket's ref, e.g. \"TDM-21\", or its uuid) for a worker, " +
+        "or `epic` (an approved epic's id or title) for a child orchestrator."
+    );
+  }
 
   const REGISTER = 'Call canvas_connect with the board\'s code, role "planner" and a name, then call agent_launch again with the `session` it returns.';
   if (!gateway.isConnected()) return refuse("not_registered", "This session is not connected to a board.", REGISTER);
   const session = gateway.getSession();
   if (!session.agentId) {
-    return refuse("not_registered", "This session has no agent id, so a launched worker would have no agent to register under.", REGISTER);
+    return refuse("not_registered", "This session has no agent id, so a launched agent would have no agent to register under.", REGISTER);
   }
   const { parentAgentId } = await deps.verifyParent();
   if (!parentAgentId) {
@@ -317,9 +523,9 @@ export async function agentLaunch(gateway: Gateway, args: Args, deps: LaunchDeps
     );
   }
 
-  // TDM-13 PLUGS IN HERE: an `epic` argument takes a second plan (a child
-  // orchestrator's target, prompt and answer) in place of `workerPlan`.
-  const plan = await workerPlan(gateway, args, parentAgentId, deps, env);
+  const plan = wantsEpic
+    ? await orchestratorPlan(args, session.canvasCode, parentAgentId, deps, env)
+    : await workerPlan(gateway, args, parentAgentId, deps, env);
   if ("launched" in plan) return plan;
 
   const started = await startProcess({
@@ -335,6 +541,8 @@ export async function agentLaunch(gateway: Gateway, args: Args, deps: LaunchDeps
     parentAgentId,
     depth,
     maxProcesses: plan.found.maxProcesses,
+    // Set when this gateway is itself a child orchestrator's: it alone launches its epic's tickets.
+    orchestrates: launchEpic(env),
     // A copy: the process's exit is recorded later, in the data dir this launch was started with.
     env: { ...env },
   });

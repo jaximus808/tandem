@@ -29,8 +29,11 @@
  *   stopping -> exited    the process ended
  *
  * The limits (`canStart`): at most `maxProcesses` live processes on a board, no
- * launch from a process at depth 2, one live process per ticket and one live
- * child orchestrator per epic. A worker is started at depth 2 whoever launches
+ * launch from a process at depth 2, no child orchestrator from depth 1 (it
+ * would be at depth 2 and could dispatch nothing), one live process per ticket
+ * and one live child orchestrator per epic. While that orchestrator is alive
+ * it is the epic's one dispatcher: a worker for a ticket of the epic is started
+ * by it and by nobody else. A worker is started at depth 2 whoever launches
  * it, so a launched worker launches nothing (`childDepthFor`). They count every
  * gateway on the machine, because
  * a child orchestrator's gateway writes the same state.json. They stop runaway
@@ -82,8 +85,12 @@ const WRITE_ATTEMPTS = 5;
 
 // ── Rows ─────────────────────────────────────────────────────────────────────
 
-/** What a launched process is for: a worker on one ticket, or a child orchestrator on one epic. */
-export type LaunchFor = { kind: "task"; taskId: string; ticketId?: string } | { kind: "epic"; epicId: string; title?: string };
+/**
+ * What a launched process is for: a worker on one ticket, or a child
+ * orchestrator on one epic. A ticket's `epicId` is the epic it belongs to, when
+ * it has one: `canStart` reads it for the one-dispatcher-per-epic rule.
+ */
+export type LaunchFor = { kind: "task"; taskId: string; ticketId?: string; epicId?: string } | { kind: "epic"; epicId: string; title?: string };
 
 export type LaunchStatus = "starting" | "running" | "stopping" | "exited";
 
@@ -135,7 +142,8 @@ const isOptionalText = (v: unknown) => v === undefined || typeof v === "string";
 const isPid = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v > 1;
 
 const isFor = (v: unknown): v is LaunchFor =>
-  isObject(v) && ((v.kind === "task" && isText(v.taskId) && isOptionalText(v.ticketId)) || (v.kind === "epic" && isText(v.epicId) && isOptionalText(v.title)));
+  isObject(v) &&
+  ((v.kind === "task" && isText(v.taskId) && isOptionalText(v.ticketId) && isOptionalText(v.epicId)) || (v.kind === "epic" && isText(v.epicId) && isOptionalText(v.title)));
 
 const isRow = (v: unknown): v is LaunchRow =>
   isObject(v) &&
@@ -369,8 +377,8 @@ export function readLaunches(code: string, env: Env = process.env): Launch[] {
  * MAX_LAUNCH_DEPTH whatever its launcher's depth, so its gateway refuses every
  * launch with `too_deep`: a launched worker launches nothing. A child
  * orchestrator (one epic) gets its launcher's depth + 1, so the one the main
- * orchestrator starts is at depth 1 and can launch workers, and one started
- * from depth 1 is at depth 2 and cannot launch.
+ * orchestrator starts is at depth 1 and can launch workers. One started from
+ * depth 1 would be at depth 2 and could not launch, so `canStart` refuses it.
  */
 export function childDepthFor(target: LaunchFor, launcherDepth: number): number {
   return target.kind === "task" ? MAX_LAUNCH_DEPTH : launcherDepth + 1;
@@ -380,6 +388,15 @@ export function childDepthFor(target: LaunchFor, launcherDepth: number): number 
 export function launchDepth(env: Env = process.env): number {
   const n = Number(env.TANDEM_LAUNCH_DEPTH);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+/**
+ * The epic this process was launched to orchestrate, from `TANDEM_LAUNCH_EPIC`
+ * in its environment (`startProcess` sets it for a child orchestrator, beside
+ * its depth). undefined for the main orchestrator and for a worker.
+ */
+export function launchEpic(env: Env = process.env): string | undefined {
+  return env.TANDEM_LAUNCH_EPIC?.trim() || undefined;
 }
 
 /** Every reason a start is refused. Stable: agent_launch passes them on as its `refusal`. */
@@ -398,6 +415,8 @@ export type LaunchLimits = {
   maxProcesses: number;
   /** The depth of the process that wants to launch (`launchDepth()`). */
   depth: number;
+  /** The epic the process that wants to launch is the child orchestrator of (`launchEpic()`), when it is one. */
+  orchestrates?: string;
 };
 
 export type StartCheck =
@@ -408,7 +427,7 @@ export type StartCheck =
       refusal: LaunchRefusal;
       /** One plain sentence. */
       reason: string;
-      /** The live process that is in the way, for the two `already` refusals. */
+      /** The live process that is in the way, for the two `already` refusals. For a ticket refused with `epic_already_launched` it is the epic's orchestrator. */
       holder?: Launch;
     };
 
@@ -421,14 +440,21 @@ export type StartCheck =
 export function canStart(launches: readonly Launch[], target: LaunchFor, limits: LaunchLimits): StartCheck {
   // The one depth comparison. The main orchestrator is depth 0. A child
   // orchestrator it launches is depth 1 and may launch. A process at
-  // MAX_LAUNCH_DEPTH (2) launches nothing: that is every launched worker, and a
-  // child orchestrator started from depth 1 (`childDepthFor`). Written as "not
-  // less than" so a depth that is not a number refuses too.
-  if (!(limits.depth < MAX_LAUNCH_DEPTH)) {
+  // MAX_LAUNCH_DEPTH (2) launches nothing: that is every launched worker.
+  // What is compared is the depth of the process that will dispatch. For a
+  // ticket that is this process. For an epic it is the child orchestrator
+  // (`childDepthFor`), because an orchestrator at MAX_LAUNCH_DEPTH could launch
+  // no worker: so depth 1 may launch a worker and no orchestrator. Written as
+  // "not less than" so a depth that is not a number refuses too.
+  const dispatcherDepth = target.kind === "epic" ? childDepthFor(target, limits.depth) : limits.depth;
+  if (!(dispatcherDepth < MAX_LAUNCH_DEPTH)) {
     return {
       ok: false,
       refusal: "too_deep",
-      reason: `This process is at launch depth ${limits.depth}, and a process at depth ${MAX_LAUNCH_DEPTH} cannot launch another.`,
+      reason:
+        limits.depth < MAX_LAUNCH_DEPTH
+          ? `This process is at launch depth ${limits.depth}, so an orchestrator it launched would be at depth ${dispatcherDepth} and could launch no worker.`
+          : `This process is at launch depth ${limits.depth}, and a process at depth ${MAX_LAUNCH_DEPTH} cannot launch another.`,
     };
   }
   const live = launches.filter((l) => l.alive);
@@ -438,6 +464,23 @@ export function canStart(launches: readonly Launch[], target: LaunchFor, limits:
     return target.kind === "task"
       ? { ok: false, refusal: "already_launched", reason: `A launched process for this ticket is still alive: ${holder.name} (${pid}).`, holder }
       : { ok: false, refusal: "epic_already_launched", reason: `A launched orchestrator for this epic is still alive: ${holder.name} (${pid}).`, holder };
+  }
+  // One dispatcher per epic. While a child orchestrator is alive on the
+  // ticket's epic, only that orchestrator starts workers for the epic's
+  // tickets. It is known by the epic its own gateway was started with
+  // (`launchEpic`), so its launcher and every other gateway are refused.
+  if (target.kind === "task" && target.epicId && target.epicId !== limits.orchestrates) {
+    const { epicId } = target;
+    const orchestrator = live.find((l) => l.for.kind === "epic" && l.for.epicId === epicId);
+    if (orchestrator) {
+      const pid = orchestrator.pid === null ? "being started" : `pid ${orchestrator.pid}`;
+      return {
+        ok: false,
+        refusal: "epic_already_launched",
+        reason: `A launched orchestrator is alive on this ticket's epic and dispatches its tickets: ${orchestrator.name} (${pid}).`,
+        holder: orchestrator,
+      };
+    }
   }
   if (live.length >= limits.maxProcesses) {
     return {
@@ -473,6 +516,8 @@ export type StartInput = {
   depth: number;
   /** The owner's limit (`readHarnesses(env).maxProcesses`). */
   maxProcesses: number;
+  /** The epic this process is the child orchestrator of (`launchEpic()`), when it is one. Only it may start workers for that epic's tickets while it is alive. */
+  orchestrates?: string;
   /** This gateway's environment. The child gets it, with the launch values on top. */
   env?: Env;
 };
@@ -499,9 +544,10 @@ const message = (err: unknown) => (err instanceof Error ? err.message : String(e
  * state.json, start the process, then write the pid (`running`) or the reason
  * the spawn failed (`exited`). The child's stdout and stderr go to the launch's
  * log file. The child gets `TANDEM_LAUNCH_DEPTH` (`childDepthFor`: 2 for a
- * worker, this process's depth + 1 for a child orchestrator) and
- * `TANDEM_PARENT_AGENT_ID`, both in its Tandem MCP entry and in its own
- * environment.
+ * worker, this process's depth + 1 for a child orchestrator),
+ * `TANDEM_PARENT_AGENT_ID` and, when it is a child orchestrator,
+ * `TANDEM_LAUNCH_EPIC` (its epic's id), all in its Tandem MCP entry and in its
+ * own environment.
  *
  * The exit code is recorded only if this gateway is still running when the
  * process ends. Otherwise a later read finds the pid gone and marks the row
@@ -531,7 +577,11 @@ export async function startProcess(input: StartInput): Promise<StartResult> {
       cwd: input.cwd,
       self: input.self,
       env,
-      mcpEnv: { TANDEM_LAUNCH_DEPTH: String(childDepth), ...(parentAgentId ? { TANDEM_PARENT_AGENT_ID: parentAgentId } : {}) },
+      mcpEnv: {
+        TANDEM_LAUNCH_DEPTH: String(childDepth),
+        ...(target.kind === "epic" ? { TANDEM_LAUNCH_EPIC: target.epicId } : {}),
+        ...(parentAgentId ? { TANDEM_PARENT_AGENT_ID: parentAgentId } : {}),
+      },
     });
   } catch (err) {
     return { started: false, refusal: "spawn_failed", reason: `The command for harness ${JSON.stringify(input.harnessName)} could not be built: ${message(err)}` };
@@ -539,6 +589,8 @@ export async function startProcess(input: StartInput): Promise<StartResult> {
   const childEnv: Env = { ...env, ...spec.env };
   // Without a parent of its own, the child must not inherit the one this process was launched under.
   if (!parentAgentId) delete childEnv.TANDEM_PARENT_AGENT_ID;
+  // A worker orchestrates nothing, also when the orchestrator that launches it has an epic of its own.
+  if (target.kind !== "epic") delete childEnv.TANDEM_LAUNCH_EPIC;
 
   // Check and reserve in one write, so a start in progress counts against the limit.
   let row: LaunchRow | undefined;
@@ -546,7 +598,11 @@ export async function startProcess(input: StartInput): Promise<StartResult> {
   try {
     const written = updateState(code, env, (rows) => {
       row = undefined;
-      const check = canStart(rows.map(toLaunch), target, { maxProcesses: input.maxProcesses, depth: input.depth });
+      const check = canStart(rows.map(toLaunch), target, {
+        maxProcesses: input.maxProcesses,
+        depth: input.depth,
+        ...(input.orchestrates ? { orchestrates: input.orchestrates } : {}),
+      });
       refused = check.ok ? undefined : check;
       if (!check.ok) return null;
       row = {

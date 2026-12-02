@@ -356,18 +356,33 @@ const TELL_USER_RULE = "When a tool answer says to tell the user something, skip
 const numbered = (steps: string[]) => steps.map((step, i) => `${i + 1}. ${step}`).join("\n");
 const bullets = (rules: string[]) => rules.map((rule) => `- ${rule}`).join("\n");
 
-/** The prompt of a launched worker: the handoff's steps, in order and as written. */
+/**
+ * The handoff's step for a lost claim (facade.ts `buildHandoff`) sends a worker
+ * back to queue_next for a different ticket. That is right for a subagent its
+ * planner can hand any ticket to. A launched worker was started for one
+ * ticket, so it is given this step in that one's place.
+ */
+const LOST_CLAIM_STEP =
+  "If it comes back claimed:false, another session holds this ticket: stop here. Do not call queue_next and do not take a different task. " +
+  "Say who holds the claim (`claimedBy`) and end your turn.";
+
+const isLostClaimStep = (step: string) => /claimed:\s*false/i.test(step) && /queue_next/.test(step);
+
+/**
+ * The prompt of a launched worker: the handoff's steps, in order and as
+ * written, except the step for a lost claim (`LOST_CLAIM_STEP`).
+ */
 export function workerPrompt(handoff: WorkerHandoff): string {
   const ticket = handoff.ticketId ? `ticket ${handoff.ticketId}` : `task ${handoff.taskId}`;
   return [
     `You are a worker launched by a Tandem orchestrator. ${NO_USER}`,
     `Board ${handoff.canvasCode}, ${ticket}: "${handoff.title}".`,
-    `Steps:\n${numbered(handoff.steps)}`,
+    `Steps:\n${numbered(handoff.steps.map((step) => (isLostClaimStep(step) ? LOST_CLAIM_STEP : step)))}`,
     `Rules:\n${bullets([
       SESSION_RULE,
       TELL_USER_RULE,
       'If you hold the claim and cannot finish, call task_complete with status "failed" and say why in `error`. Nobody else will close the ticket for you.',
-      "Do this one ticket only. When it is complete or failed, end your turn.",
+      "Do this one ticket only, and never a different one. When it is complete or failed, or task_claim answered claimed:false, end your turn.",
     ])}`,
   ].join("\n\n");
 }

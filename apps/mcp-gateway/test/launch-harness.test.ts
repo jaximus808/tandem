@@ -400,6 +400,27 @@ test("the worker prompt says who it is first, then the handoff's steps as writte
   assert.ok(workerPrompt(noRef).includes(`task ${HANDOFF_TDM10.taskId}`));
 });
 
+test("the worker prompt: the handoff's step for a lost claim is given as stop, not as take another ticket (TDM-13)", () => {
+  // The step as facade.ts `buildHandoff` writes it, for a subagent its planner can hand any ticket to.
+  const lostClaim = "If it comes back claimed:false, another session got there first — call queue_next and take a different ready task. Never work a task you did not claim.";
+  const steps = [...HANDOFF_TDM10.steps.slice(0, 2), lostClaim, ...HANDOFF_TDM10.steps.slice(2)];
+  const text = workerPrompt({ ...HANDOFF_TDM10, steps });
+  assert.equal(text.includes("take a different ready task"), false);
+  assert.ok(
+    text.includes(
+      "3. If it comes back claimed:false, another session holds this ticket: stop here. Do not call queue_next and do not take a different task. " +
+        "Say who holds the claim (`claimedBy`) and end your turn.\n4. task_get for the full brief"
+    )
+  );
+  assert.ok(text.includes("- Do this one ticket only, and never a different one. When it is complete or failed, or task_claim answered claimed:false, end your turn."));
+  // The steps before and after it are the handoff's own, with their numbers.
+  assert.ok(text.includes(`2. ${HANDOFF_TDM10.steps[1]}`) && text.includes(`5. ${HANDOFF_TDM10.steps[3]}`));
+  // A step that only mentions queue_next, or only a lost claim, is left as written.
+  for (const other of ["Call queue_next when the batch drains.", "claimed:false means another session holds it."]) {
+    assert.ok(workerPrompt({ ...HANDOFF_TDM10, steps: [other] }).includes(`1. ${other}`));
+  }
+});
+
 test("the orchestrator prompt: planner under the parent, one epic, never claims, stops when its queue is empty", () => {
   const text = orchestratorPrompt({ code: "ABCD1234", epicId: "epic-9", epicTitle: "Launch agents", parentAgentId: "parent-agent-id" });
   assert.match(text.split("\n")[0], /^You are a child orchestrator launched by a Tandem orchestrator\. No user is in this session/);

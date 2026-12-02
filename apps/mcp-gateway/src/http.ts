@@ -15,6 +15,8 @@
  * `canvas_connect` tool — there is no shared/global canvas.
  */
 
+// First, before the facade is imported: agent_launch is off on this surface unless TANDEM_LAUNCH=1 (see the file).
+import "./launch/http-surface.js";
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";

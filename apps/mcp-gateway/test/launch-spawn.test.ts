@@ -67,13 +67,23 @@ const killTdm11 = (pid: number) => {
 
 type BoardTdm11 = { dir: string; env: Record<string, string | undefined>; pids: number[] };
 
-/** A temp data dir. When the test ends, every process still alive in its state.json (and every pid in `pids`) is killed. */
+/**
+ * A temp data dir. When the test ends, every process still alive in its
+ * state.json (and every pid in `pids`) is killed, and the dir is removed once
+ * this process has recorded the end of every process it started here: that
+ * write comes with the process's exit event, and one that came after the
+ * removal would make the dir again and leave it behind.
+ */
 function boardTdm11(t: TestContext): BoardTdm11 {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tandem-spawn-")));
   const board: BoardTdm11 = { dir, env: { TANDEM_DATA_DIR: dir, PATH: process.env.PATH }, pids: [] };
-  t.after(() => {
+  t.after(async () => {
     for (const launch of readLaunches(CODE_TDM11, board.env)) if (launch.alive && launch.pid) killTdm11(launch.pid);
     for (const pid of board.pids) killTdm11(pid);
+    // A row can read `exited` before that write (a read found the pid gone), so wait for the exit code or the signal, which only it sets.
+    const recorded = () =>
+      readLaunches(CODE_TDM11, board.env).every((l) => l.launcherPid !== process.pid || l.pid === null || l.signal !== undefined || l.exitCode !== null);
+    for (const end = Date.now() + 3000; !recorded() && Date.now() < end; ) await new Promise((resolve) => setTimeout(resolve, 10));
     fs.rmSync(dir, { recursive: true, force: true });
   });
   return board;

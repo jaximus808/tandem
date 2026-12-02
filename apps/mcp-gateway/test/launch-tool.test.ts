@@ -234,19 +234,19 @@ const readsTdm12 = (calls: CallTdm12[]) => calls.filter((c) => c.path !== "/api/
 
 // ── The manifest ─────────────────────────────────────────────────────────────
 
-test("agent_launch is advertised with a short description, takes `task` only for now, and is routed", () => {
+test("agent_launch is advertised with a short description, takes `task` or `epic`, and is routed", () => {
   const tool = FACADE_TOOLS.find((t) => t.name === "agent_launch");
   assert.ok(tool, "advertised on the default surface");
   assert.equal(manifestFor(false).at(-1)?.name, "agent_launch");
   assert.equal(tool.description, AGENT_LAUNCH_TOOL.description);
-  assert.ok(tool.description.length < 600, `description is ${tool.description.length} characters`);
+  assert.ok(tool.description.length < 650, `description is ${tool.description.length} characters`);
   const shortest = Math.min(...FACADE_TOOLS.filter((t) => t.name !== "agent_launch").map((t) => t.description.length));
   assert.ok(tool.description.length < shortest, "shorter than every other facade description");
   assert.match(tool.description, /claims the ticket and completes it itself/);
   assert.match(tool.description, /launched: false, refusal/);
-  assert.deepEqual(Object.keys(tool.inputSchema.properties ?? {}).sort(), ["harness", "model", "session", "task"]);
-  assert.deepEqual(tool.inputSchema.required, ["task"]);
-  assert.doesNotMatch(JSON.stringify(tool), /epic/i, "the epic form is not advertised before it exists");
+  // The `epic` form and its cases are in test/launch-epic.test.ts (TDM-13).
+  assert.deepEqual(Object.keys(tool.inputSchema.properties ?? {}).sort(), ["epic", "harness", "model", "session", "task"]);
+  assert.equal("required" in tool.inputSchema, false, "exactly one of `task` and `epic`, which the call checks");
   assert.equal(tool.annotations.readOnlyHint, false);
 });
 
@@ -547,10 +547,11 @@ test("the harness is the call's, else claude; the ticket's body is not read here
   assert.deepEqual(harnessForTicket({ model: "opus" }, ticket), { harness: "claude", model: "opus" });
 });
 
-test("`task` is required", async (t) => {
+test("a call with no `task` (and no `epic`) is refused with bad_target, not thrown", async (t) => {
   dirsTdm12(t);
   await withApiTdm12(async () => {
     const { gw, handle } = await plannerTdm12();
-    await assert.rejects(() => launchTdm12(gw, handle, { harness: "fake" }), /`task` \(string\) is required/);
+    const answer = refusedTdm12(await launchTdm12(gw, handle, { harness: "fake" }), "bad_target");
+    assert.match(answer.reason ?? "", /Neither `task` nor `epic` was given/);
   });
 });
