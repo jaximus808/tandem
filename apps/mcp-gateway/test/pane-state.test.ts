@@ -437,7 +437,8 @@ test("loadTicket reads one ticket in full, progress newest first; a failed read 
   assert.deepEqual([got.proposedBy, got.approvedBy, got.result], ["agent:planner", "human", undefined]);
 
   const failed = await loadTicket(ticketGateway(new Error("404 task_not_found")), "TDM-4");
-  assert.deepEqual(failed, { ok: false, id: "TDM-4", error: "404 task_not_found" });
+  // A 404 is a refusal: reading again answers the same, so the pane does not (reread.ts).
+  assert.deepEqual(failed, { ok: false, id: "TDM-4", error: "404 task_not_found", refused: true });
 });
 
 test("loadTicket keeps the notes and items it links and its edit history, newest first; a ticket with neither has neither", async () => {

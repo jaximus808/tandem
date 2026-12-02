@@ -298,6 +298,8 @@ export type PaneTicketRow = {
   checkNotOwnLine?: true;
   /** When it was created (ISO): how long an open ticket has been open, as the web's Oldest open counts it. */
   createdAt?: string;
+  /** When the server last wrote it (ISO): a claim, a progress note, an edit, a completion. What is open in full is read again only when this moves (reread.ts). */
+  updatedAt?: string;
   /** The refs its `After:` lines name (order.ts `parseAfter`), upper-cased; absent for none. The plan's FLOW draws them. */
   after?: string[];
   /**
@@ -393,7 +395,11 @@ export type PaneTicket = {
 };
 
 /** A ticket that could not be read: the view shows `error`. */
-export type PaneTicketError = { ok: false; id: string; error: string };
+/** `refused`: the server answered 401, 403 or 404, so the same read again answers the same (reread.ts does not repeat it). */
+export type PaneTicketError = { ok: false; id: string; error: string; refused?: true };
+
+/** A gateway error that says the server refused the read: the token ran out (401), no access (403), or no such ticket (404). */
+const REFUSED_READ = /expired \(401\)|failed: (?:401|403|404)\b|^(?:401|403|404)\b/;
 
 export type PaneWaiting = {
   /** Open decision questions, oldest first, as the questions file holds them. */
@@ -906,6 +912,7 @@ function ticketRowOf(t: TaskListRow & { id: string }, working: Map<string, PaneW
     ...(built ? { built } : {}),
     ...(check === undefined && checkNotOnOwnLine(t.payload?.body) ? { checkNotOwnLine: true as const } : {}),
     ...(text(t.createdAt) ? { createdAt: t.createdAt } : {}),
+    ...(text(t.updatedAt) ? { updatedAt: t.updatedAt } : {}),
     ...(after?.length ? { after } : {}),
     ...(chartText ? { chartText } : {}),
   };
@@ -1008,7 +1015,8 @@ export async function loadTicket(gateway: Gateway, id: string): Promise<PaneTick
   try {
     got = (await gateway.get(`/api/canvas/actions/${encodeURIComponent(id)}`)) as TicketAnswer;
   } catch (err) {
-    return { ok: false, id, error: (err as Error).message };
+    const error = (err as Error).message;
+    return { ok: false, id, error, ...(REFUSED_READ.test(error) ? { refused: true as const } : {}) };
   }
   const a = got?.action;
   if (!a || typeof a.id !== "string") return { ok: false, id, error: "The server answered with no ticket." };

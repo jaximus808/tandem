@@ -185,6 +185,7 @@ import { announcePane } from "./auto.js";
 import { startWatch, type WatchData, type Watcher } from "./watch.js";
 import { spawn } from "node:child_process";
 import { everyBoardTicket, boardModel } from "./render.js";
+import { createReread, planStamp, rereadWanted, ticketStamp } from "./reread.js";
 import {
   describeRepoSave,
   listRepos,
@@ -1853,7 +1854,6 @@ function runLive(opts: LiveOptions): Promise<number> {
   /** The ticket open on the Board and what its last read returned (absent: the first read is on its way). */
   let opened: { id: string; read?: PaneTicket | PaneTicketError } | undefined;
   /** The debounced re-read of the open ticket after a board change. */
-  let rereadTimer: ReturnType<typeof setTimeout> | undefined;
   /** The plan open in `ui.plan` and what the screen holds for it. */
   let plan: PlanData | undefined;
   /** What Behaviour holds for the plan it shows; its reads follow the plan from `draw` (assigned once `draw` exists). */
@@ -2107,6 +2107,13 @@ function runLive(opts: LiveOptions): Promise<number> {
       draw();
     });
   };
+  /** The open ticket read again after a board read that shows it was written (reread.ts): only while it is still the one open. */
+  const ticketReread = createReread({
+    read: (id) => {
+      if (opened?.id === id && openTicketId(ui) === id) readTicket(id);
+    },
+    delayMs: TICKET_REREAD_MS,
+  });
 
   /** The documents are read with the canvas token, as the board is: nothing to read with no board on screen. */
   const docGet = (path: string) => {
@@ -2284,7 +2291,7 @@ function runLive(opts: LiveOptions): Promise<number> {
       ended = true;
       endSplash();
       endHomeReveal();
-      if (rereadTimer) clearTimeout(rereadTimer);
+      ticketReread.stop();
       if (planTimer) clearTimeout(planTimer);
       if (docTimer) clearTimeout(docTimer);
       if (appTimer) clearTimeout(appTimer);
@@ -2317,8 +2324,9 @@ function runLive(opts: LiveOptions): Promise<number> {
       onKey,
       stopTimers: () => {
         endSplash();
-        for (const t of [fleetTimer, rereadTimer, planTimer, docTimer, appTimer, reposTimer]) if (t) clearTimeout(t);
-        fleetTimer = rereadTimer = planTimer = docTimer = appTimer = reposTimer = undefined;
+        for (const t of [fleetTimer, planTimer, docTimer, appTimer, reposTimer]) if (t) clearTimeout(t);
+        fleetTimer = planTimer = docTimer = appTimer = reposTimer = undefined;
+        ticketReread.stop();
       },
       ended: () => ended,
       redraw: () => {
@@ -2388,11 +2396,11 @@ function runLive(opts: LiveOptions): Promise<number> {
         opened = undefined;
         plan = undefined;
         approvedAt = 0;
-        if (rereadTimer) clearTimeout(rereadTimer);
+        ticketReread.stop();
         if (planTimer) clearTimeout(planTimer);
         if (docTimer) clearTimeout(docTimer);
         if (appTimer) clearTimeout(appTimer);
-        rereadTimer = planTimer = docTimer = appTimer = undefined;
+        planTimer = docTimer = appTimer = undefined;
         docListReads++;
         appReads++;
         settingsReads++;
@@ -2581,6 +2589,8 @@ function runLive(opts: LiveOptions): Promise<number> {
           const held = plan?.read?.tickets[intent.id];
           opened = { id: intent.id, ...(held?.ok ? { read: held } : {}) };
           readTicket(intent.id);
+          // That read is for what the board says now: the next board read saying the same does not make a second.
+          ticketReread.prime(intent.id, ticketStamp(state, intent.id));
           return;
         }
         case "plan": {
@@ -2821,11 +2831,11 @@ function runLive(opts: LiveOptions): Promise<number> {
                 syncWatch();
                 opened = undefined;
                 plan = undefined;
-                if (rereadTimer) clearTimeout(rereadTimer);
+                ticketReread.stop();
                 if (planTimer) clearTimeout(planTimer);
                 if (docTimer) clearTimeout(docTimer);
                 if (appTimer) clearTimeout(appTimer);
-                rereadTimer = planTimer = docTimer = appTimer = undefined;
+                planTimer = docTimer = appTimer = undefined;
                 docListReads++;
                 appReads++;
                 settingsReads++;
@@ -3280,11 +3290,13 @@ function runLive(opts: LiveOptions): Promise<number> {
       if (suspended) return;
       // The rules changed with a plan open: its decisions again, from the bodies held.
       if (plan?.read && plan.epicId === ui.plan?.epicId && rulesKey(next) !== planRulesKey) decide(plan.epicId);
-      // The board changed with a plan open: read it again, once the changes settle.
+      // A board read landed (the board half is a new object on every one, changed or not).
       const boardChanged = !prev || prev.tickets !== next.tickets;
       // The first board read after an approval from the plan: what the server says now is on screen.
       if (plan?.approved === "reading" && boardChanged && Date.parse(next.readAt) >= approvedAt) plan = { ...plan, approved: "read" };
-      if (plan && plan.epicId === ui.plan?.epicId && boardChanged) {
+      // The plan open changed on the board (its epic, or a ticket of it, was written): read it again, once the changes settle.
+      // Not on every board read: the safety read lands every 15 s, and a plan is its epic and every ticket of it (reread.ts).
+      if (plan && plan.epicId === ui.plan?.epicId && rereadWanted(planStamp(prev, plan.epicId), planStamp(next, plan.epicId))) {
         if (planTimer) clearTimeout(planTimer);
         const epicId = plan.epicId;
         planTimer = setTimeout(() => {
@@ -3324,14 +3336,12 @@ function runLive(opts: LiveOptions): Promise<number> {
           }
         }, TICKET_REREAD_MS);
       }
-      // The board changed with a ticket open: read it again, once the changes settle.
+      // The ticket open in full was written on the server since the last board read: read it again, once the changes
+      // settle. A finished ticket, one the board no longer has, and a board that could not be read are not read again (reread.ts).
+      // A read that failed for another reason than a refusal (the server was down) is tried again on the next board read that has the ticket.
       if (opened && opened.id === openTicketId(ui)) {
-        if (rereadTimer) clearTimeout(rereadTimer);
-        const id = opened.id;
-        rereadTimer = setTimeout(() => {
-          rereadTimer = undefined;
-          if (opened?.id === id && openTicketId(ui) === id) readTicket(id);
-        }, TICKET_REREAD_MS);
+        const retry = opened.read !== undefined && !opened.read.ok && !opened.read.refused;
+        ticketReread.refresh(opened.id, ticketStamp(next, opened.id), retry);
       }
       draw();
       const bytes = alertBytes(alerts, { quiet: opts.quiet, env: opts.env });

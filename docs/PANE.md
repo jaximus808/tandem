@@ -169,10 +169,17 @@ so they cost no request of their own. Every ticket on the board, grouped under
 its epic, and the proposed tickets you can approve come from that same list, so
 a board with many tickets costs no more to read than a small one. A single ticket's body,
 progress and review are read only when one is opened on the Board, one request
-each, and read again while it stays open each time the board changes (once the
-changes have been still for 300 ms). Opening a plan reads its epic and each of
-its tickets, one request each, all at once, and only for that one epic; it is
-read again the same way while it stays open. An agent's session (`w` on a Fleet
+each, and read again while it stays open each time the server writes that
+ticket (once the changes have been still for 300 ms). The board says when:
+every row carries the time its ticket was last written, and a board read that
+says the same of the open ticket asks nothing more. So a finished ticket left
+open costs no request however long the pane runs, a ticket the board no longer
+has is not asked for, and a read the server refused (401: the canvas token ran
+out; 403; 404) is not repeated. A read that failed because the server was down
+is tried again on the next board read. Opening a plan reads its epic and each
+of its tickets, one request each, all at once, and only for that one epic; it
+is read again while it stays open when the board shows its epic or one of its
+tickets was written, not on every board read. An agent's session (`w` on a Fleet
 card) is read only while it is open: one request every 1.5 seconds, none once
 it is closed, and nothing added to a board read (Watching an agent, below).
 The board's documents (`d`) are read only while they are open: the list of
