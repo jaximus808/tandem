@@ -1,5 +1,5 @@
-# Tandem — https://tandemcanvas.com
+# Tandem — https://tdmcli.dev
 User-agent: *
 Allow: /
 
-Sitemap: https://tandemcanvas.com/sitemap.xml
+Sitemap: https://tdmcli.dev/sitemap.xml

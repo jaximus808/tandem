@@ -1,4 +1,4 @@
-# tandem-next — tandemcanvas.com
+# tandem-next — tdmcli.dev
 
 The marketing site for Tandem: the landing page and `/docs`. A static Next.js export — no server,
 no API routes, no data fetching. The product itself runs on each user's machine

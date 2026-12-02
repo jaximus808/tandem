@@ -1,7 +1,7 @@
 /* Site-wide constants. Every link and command the page repeats lives here once,
    so a rename (package, repo, install command) is a one-line edit. */
 
-export const SITE_URL = "https://tandemcanvas.com";
+export const SITE_URL = "https://tdmcli.dev";
 
 export const REPO_URL = "https://github.com/jaximus808/tandem";
 export const RELEASES_URL = `${REPO_URL}/releases`;

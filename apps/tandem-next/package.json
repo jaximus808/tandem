@@ -2,7 +2,7 @@
   "name": "tandem-next",
   "version": "0.1.0",
   "private": true,
-  "description": "tandemcanvas.com — the Tandem marketing site: one static Next.js page, deployed on Vercel from this folder.",
+  "description": "tdmcli.dev — the Tandem marketing site: one static Next.js page, deployed on Vercel from this folder.",
   "scripts": {
     "dev": "next dev",
     "build": "next build",
