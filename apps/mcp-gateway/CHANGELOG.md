@@ -1,5 +1,24 @@
 # Changelog — @jaximus/tandem-mcp
 
+## 3.4.1 (2026-12-02)
+
+### Fixed
+
+- In Ghostty, the pane opened in whichever tab was in front, not beside the
+  session that asked. With several sessions open, one session's pane landed in
+  another session's tab. `pane --open` now finds the session's own terminal by
+  its tty and splits that one, and gives focus back to where you were. When it
+  cannot tell which terminal is the session's, it opens nothing and says why.
+  Run on Ghostty 1.4.0 with the session's tab in front; with another tab in
+  front it has not been watched.
+
+### Added
+
+- `/tdm` in Claude Code. `tandem-mcp init --pane` now also writes
+  `.claude/skills/tdm/SKILL.md`, a skill that opens the pane beside the
+  session again after you closed it with `q`. A `tdm` skill of your own is
+  kept. See `docs/PANE.md`, "Setup".
+
 ## 3.4.0 (2026-12-02)
 
 ### What changes when you upgrade, and how to turn it off
