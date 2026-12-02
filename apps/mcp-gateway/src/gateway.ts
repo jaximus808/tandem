@@ -8,7 +8,7 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
 import type { PaneHost } from "./pane/auto.js";
 import { recordApiCall } from "./trace.js";
@@ -35,6 +35,13 @@ export interface GatewayConfig {
   // server up; a true return means "now retry". index.ts wires it for the stdio
   // CLI when apiUrl is the local default; the HTTP sidecar leaves it unset.
   autoStart?: () => Promise<boolean>;
+  // Short session handles (TDM-35). The stdio gateway is one long-lived process
+  // serving one client, so it can hand the model `s_` + 12 random characters in
+  // place of the whole binding (about 800 characters, repeated on every call)
+  // and keep the binding itself in memory. The HTTP sidecar leaves this unset:
+  // there a call may land on a fresh Gateway, and only the long handle, which
+  // IS the session, survives that.
+  shortHandles?: boolean;
   // Where the request log goes: the "[tandem] GET ... -> 200 (12ms)" line per
   // request and the "Connected to canvas" line. Default: stderr, which the MCP
   // server and every other command rely on. `tandem-mcp pane` passes a no-op,
@@ -110,6 +117,17 @@ interface SessionEnvelope extends CanvasSession {
 
 const INVALID_HANDLE_MESSAGE =
   "Invalid session handle. Re-run `canvas_connect` (or `canvas_create`) to get a fresh one.";
+
+/** What marks a short handle. A long one is base64url of a JSON object, so it always starts `eyJ`. */
+export const SHORT_HANDLE_PREFIX = "s_";
+
+/** A short handle this process did not mint: the gateway restarted, or the handle is another process's. */
+export const UNKNOWN_SHORT_HANDLE_MESSAGE =
+  "This session handle is not known to this gateway process: the gateway restarted, or the handle came from another one. " +
+  "Call `canvas_connect` again with the canvas code (and the same `name` and `role`) to get a fresh one. A task you hold stays yours: claim it again under the same name.";
+
+/** Short handles one process keeps. Past it the oldest is forgotten, and answers as an unknown one. */
+const SHORT_HANDLES_MAX = 2000;
 
 /**
  * Every field a gateway has ever written into a handle. Used ONLY on the legacy
@@ -287,6 +305,12 @@ export class Gateway {
   // each dispatch. Takes precedence over config.userToken (the stdio env token),
   // so one shared gateway process still acts as whichever user made the call.
   private sessionUserToken?: string;
+
+  // Short handles (GatewayConfig.shortHandles): each maps to the long, signed
+  // form of the binding it stands for, so adopting one goes through the same
+  // parse and signature check as a long handle.
+  private bindingByShort = new Map<string, string>();
+  private shortByBinding = new Map<string, string>();
 
   constructor(config: GatewayConfig) {
     this.config = config;
@@ -481,11 +505,33 @@ export class Gateway {
    * (JWT included), so adopting it fully restores the binding on a fresh gateway.
    */
   exportSession(): string {
-    return serializeSession(this.getSession());
+    const long = serializeSession(this.getSession());
+    if (!this.config.shortHandles) return long;
+    // One short handle per distinct binding: the same binding answers with the
+    // handle it already has, and a binding that changed (an identity registered,
+    // a claim's fencing token) gets its own, so an older handle keeps meaning
+    // what it meant when it was handed out.
+    const known = this.shortByBinding.get(long);
+    if (known) return known;
+    const short = `${SHORT_HANDLE_PREFIX}${randomBytes(9).toString("base64url")}`;
+    this.shortByBinding.set(long, short);
+    this.bindingByShort.set(short, long);
+    if (this.bindingByShort.size > SHORT_HANDLES_MAX) {
+      const [oldest, binding] = this.bindingByShort.entries().next().value as [string, string];
+      this.bindingByShort.delete(oldest);
+      this.shortByBinding.delete(binding);
+    }
+    return short;
   }
 
-  /** Restore a binding from a handle produced by exportSession. */
+  /** Restore a binding from a handle produced by exportSession: a short one this process minted, or the long form. */
   adoptSession(handle: string): void {
+    if (handle.startsWith(SHORT_HANDLE_PREFIX)) {
+      const long = this.bindingByShort.get(handle);
+      if (!long) throw new Error(UNKNOWN_SHORT_HANDLE_MESSAGE);
+      this.session = parseSession(long);
+      return;
+    }
     this.session = parseSession(handle);
   }
 

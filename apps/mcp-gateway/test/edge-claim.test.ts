@@ -83,6 +83,9 @@ class FakeApi {
     });
   }
 
+  /** Progress notes posted, with the body each carried. */
+  notes: { id: string; body: any }[] = [];
+
   private claim(task: Task, agentName: string): Response {
     if (task.state === "executing") {
       const holder = task.claimedBy ?? "";
@@ -147,6 +150,14 @@ class FakeApi {
           ? this.claim(task, agentName)
           : this.finish(task, String(body?.state), agentName, body?.result);
       }
+    }
+    // A progress note: accepted from the task's holder, as the API does (the body names the reporter).
+    const status = path.match(/^\/api\/canvas\/[^/]+\/tasks\/([^/]+)\/status$/);
+    if (status && method === "POST") {
+      const task = this.tasks.get(status[1]);
+      if (!task) return this.json({ error: "not found" }, 404);
+      this.notes.push({ id: status[1], body });
+      return this.json({ ok: true });
     }
     throw new Error(`unexpected request: ${method} ${path}`);
   }
@@ -1060,4 +1071,89 @@ test("task_complete answers that it was recorded, the ticket's ref, state and li
     });
   }
   assert.ok(sizes.raw - sizes.lean >= LEAN_BODY.length + LEAN_RESULT.length, `lean ${sizes.lean}, raw ${sizes.raw}`);
+});
+
+// ── Short session handles (TDM-35) ──
+
+/** A gateway as the stdio server builds it: its answers carry a short handle. */
+function shortGateway(): Gateway {
+  return new Gateway({ apiUrl: "http://api.test", shortHandles: true });
+}
+
+const SHORT_HANDLE = /^s_[A-Za-z0-9_-]{12}$/;
+
+test("the stdio gateway's handle is s_ and 12 characters; connect, claim, progress and complete all run on short handles", async () => {
+  const api = new FakeApi([leanTask()]);
+  await api.run(async () => {
+    const gw = shortGateway();
+    const a = (await handleTool(gw, "canvas_connect", { code: CODE, role: "executor", name: "worker-a" })) as any;
+    assert.match(a.session, SHORT_HANDLE);
+    // What the same binding costs in the long form, on every call that carries it.
+    const long = (await connect({ role: "executor", name: "worker-a" })).res.session as string;
+    // (This fixture's token is a few characters; a real one makes the long form about 850.)
+    assert.ok(long.length > 200, `long ${long.length}`);
+    assert.equal(a.session.length, 14);
+
+    // A second identity connects on the same process: the binding last used here is now worker-b's.
+    const b = (await handleTool(gw, "canvas_connect", { code: CODE, role: "executor", name: "worker-b" })) as any;
+    assert.match(b.session, SHORT_HANDLE);
+    assert.notEqual(a.session, b.session);
+
+    // worker-a's short handle still means worker-a.
+    const won = (await handleFacadeTool(gw, "task_claim", { id: "task-1", session: a.session })) as any;
+    assert.equal(won.claimed, true);
+    assert.equal(api.tasks.get("task-1")?.claimedBy, "worker-a");
+    assert.match(won.session, SHORT_HANDLE);
+
+    const noted = (await handleFacadeTool(gw, "task_progress", { id: "task-1", note: "halfway", session: won.session })) as any;
+    assert.ok(!noted?.error, JSON.stringify(noted));
+    assert.equal(api.notes.length, 1);
+    assert.match(JSON.stringify(api.notes[0].body), /worker-a/, "reported as worker-a, from the short handle");
+    const done = (await handleFacadeTool(gw, "task_complete", { id: "task-1", result: LEAN_RESULT, session: won.session })) as any;
+    assert.equal(done.completed, true);
+    assert.equal(api.tasks.get("task-1")?.state, "done");
+    // The same binding answers with the handle it already has: no new one per call.
+    gw.adoptSession(a.session);
+    assert.equal(gw.exportSession(), a.session);
+    // A claim's fencing token changes the binding: it gets its own handle, and the older one keeps meaning what it meant.
+    gw.setClaimGeneration(3);
+    const fenced = gw.exportSession();
+    assert.match(fenced, SHORT_HANDLE);
+    assert.notEqual(fenced, a.session);
+    gw.adoptSession(a.session);
+    assert.equal(gw.claimGeneration(), undefined);
+    gw.adoptSession(fenced);
+    assert.equal(gw.claimGeneration(), 3);
+    assert.equal(gw.claimant(), "worker-a");
+  });
+});
+
+test("a long handle still works on a gateway that hands out short ones, and its answers go back to short", async () => {
+  const api = new FakeApi([leanTask()]);
+  await api.run(async () => {
+    const long = (await connect({ role: "executor", name: "worker-a" })).res.session as string;
+    assert.doesNotMatch(long, /^s_/);
+    const gw = shortGateway();
+    const won = (await handleFacadeTool(gw, "task_claim", { id: "task-1", session: long })) as any;
+    assert.equal(won.claimed, true);
+    assert.equal(api.tasks.get("task-1")?.claimedBy, "worker-a");
+    assert.match(won.session, SHORT_HANDLE);
+  });
+});
+
+test("a short handle this process did not mint is refused with the instruction to connect again; the sidecar's gateway never mints one", async () => {
+  const api = new FakeApi([leanTask()]);
+  await api.run(async () => {
+    const gw = shortGateway();
+    await handleTool(gw, "canvas_connect", { code: CODE, role: "executor", name: "worker-a" });
+    await assert.rejects(() => handleFacadeTool(gw, "task_claim", { id: "task-1", session: "s_AAAAAAAAAAAA" }) as Promise<unknown>, /not known to this gateway process[\s\S]*`canvas_connect` again/);
+    assert.equal(api.tasks.get("task-1")?.state, "approved", "nothing was claimed under the binding the process happened to hold");
+    // Another process's short handle is as unknown as a made-up one.
+    const other = (await handleTool(shortGateway(), "canvas_connect", { code: CODE, role: "executor", name: "worker-b" })) as any;
+    await assert.rejects(() => handleFacadeTool(gw, "task_claim", { id: "task-1", session: other.session }) as Promise<unknown>, /`canvas_connect` again/);
+    // Without the option (the HTTP sidecar): the long form, which is the whole session.
+    const sidecar = (await connect({ role: "executor", name: "worker-c" })).res.session as string;
+    assert.doesNotMatch(sidecar, /^s_/);
+    assert.equal(claimantFromHandle(sidecar), "worker-c");
+  });
 });

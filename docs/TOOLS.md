@@ -76,6 +76,24 @@ one:
 Switch to the newest handle you were given. `session` is omitted from the
 per-tool parameter lists below; assume it on all of them.
 
+**Two forms.** The stdio server (`npx @jaximus/tandem-mcp`, one process per
+client) answers with a short handle: `s_` and 12 random characters, 14 in all.
+The binding itself stays in that process, so the model carries 14 characters on
+each call where the long form is about 850. The hosted HTTP sidecar answers
+with the long form, which is the whole signed binding: there a call can land
+on a gateway that has never seen the session, and only a handle that *is* the
+session survives that.
+
+| handle | accepted by | when it is not known |
+| --- | --- | --- |
+| `s_…` (short) | the stdio process that handed it out | Refused: `This session handle is not known to this gateway process…`. The gateway restarted, or the handle is another process's. Call `canvas_connect` again with the code and the same `name` and `role`; a task you hold is claimed again under that name. |
+| `eyJ…` (long) | every gateway, the stdio one included | Refused as an invalid handle when its signature does not match. |
+
+A binding that changes (an identity registered, a claim's fencing token) gets
+its own short handle; the older one keeps meaning what it meant. A process
+keeps 2,000 of them and forgets the oldest past that. `TANDEM_LONG_HANDLES=1`
+makes the stdio server answer with the long form.
+
 ### 2. Task ids accept ticket refs
 
 Everywhere a task `id` is taken — `task_get`, `task_claim`, `task_progress`,
