@@ -4234,13 +4234,22 @@ type Piece =
   | { kind: "line"; line: string }
   | { kind: "head"; line: string }
   /** `fill`: framed, the box is drawn this many rows tall (a section that takes the screen reaches down to the ones shrunk under it). `footer`: set into its bottom border. */
-  | { kind: "section"; lines: string[]; focused: boolean; fill?: number; footer?: string };
+  | { kind: "section"; lines: string[]; focused: boolean; fill?: number; footer?: string; inner?: InnerHeads };
+
+/**
+ * A section that holds another one inside its box (the Board, with Behaviour
+ * under its list). `dividers`: the lines (by index) that are the inner
+ * sections' headings, drawn framed as divider rows. `mark`: the line that
+ * carries the focus mark in place of the box's title; -1, none does (the frame
+ * alone is in the focus colour).
+ */
+type InnerHeads = { dividers?: number[]; mark?: number };
 
 const GAP: Piece = { kind: "gap" };
 const asLine = (line: string): Piece => ({ kind: "line", line });
 const asHead = (line: string): Piece => ({ kind: "head", line });
-const asSection = (lines: string[], focused = false, fill?: number, footer?: string): Piece[] =>
-  lines.length ? [{ kind: "section", lines, focused, ...(fill !== undefined && Number.isFinite(fill) ? { fill } : {}), ...(footer ? { footer } : {}) }] : [];
+const asSection = (lines: string[], focused = false, fill?: number, footer?: string, inner?: InnerHeads): Piece[] =>
+  lines.length ? [{ kind: "section", lines, focused, ...(fill !== undefined && Number.isFinite(fill) ? { fill } : {}), ...(footer ? { footer } : {}), ...(inner ? { inner } : {}) }] : [];
 
 /** How to draw the pieces framed: the screen's width and the paint; absent, flat. */
 type Framing = { width: number; paint: Paint } | undefined;
@@ -4257,9 +4266,19 @@ function layPieces(pieces: Piece[], framing: Framing): string[] {
     if (p.kind === "gap") return [];
     if (p.kind === "line") return [p.line];
     if (p.kind === "head") return [rule(frameTitle(p.line, false, paint), { width, paint })];
-    const title = frameTitle(p.lines[0] ?? "", p.focused, paint);
+    const mark = p.inner?.mark ?? 0;
+    const title = frameTitle(p.lines[0] ?? "", p.focused && mark === 0, paint);
     if (p.lines.length <= 1) return [rule(title, { width, paint, focused: p.focused })];
-    return box(p.lines.slice(1), { width, title, focused: p.focused, paint, ...(p.footer ? { footer: p.footer } : {}), ...(p.fill !== undefined && p.fill > p.lines.length + 1 ? { height: p.fill } : {}) });
+    const dividers = Object.fromEntries((p.inner?.dividers ?? []).filter((i) => i > 0 && i < p.lines.length).map((i) => [i - 1, frameTitle(p.lines[i], p.focused && mark === i, paint)]));
+    return box(p.lines.slice(1), {
+      width,
+      title,
+      focused: p.focused,
+      paint,
+      ...(p.footer ? { footer: p.footer } : {}),
+      ...(p.fill !== undefined && p.fill > p.lines.length + 1 ? { height: p.fill } : {}),
+      ...(Object.keys(dividers).length ? { dividers } : {}),
+    });
   });
 }
 
@@ -4354,6 +4373,13 @@ function pickPlan(model: BoardModel, sel: BehaveSelection, charted: BoardEpic[])
   // The newest by when it was proposed; among those with no date, the one the board lists last.
   const open = charted.filter((e) => !e.drained && e.state !== "rejected");
   return open.reduce<BoardEpic | undefined>((best, e) => (!best || (e.createdAt ?? "") >= (best.createdAt ?? "") ? e : best), undefined);
+}
+
+/** One row for the plan Behaviour draws, inside the Board's box while Behaviour has the focus: its title, its state, its tickets' bar and count. */
+function behavePlanRow(epic: BoardEpic, width: number, paint: Paint): string {
+  const tail = `  ${paint(STATE_TONE[epic.state] ?? "dim", epic.state)}${epic.tickets.length ? `  ${progressFigure(epic.tickets, paint, true)}` : ""}`;
+  const title = clean(epic.title) || clean(epic.id).slice(0, 8);
+  return fit(`${" ".repeat(BOARD_LEAD)}${paint("bold", fit(title, Math.max(8, width - BOARD_LEAD - visibleWidth(tail))))}${tail}`, width);
 }
 
 /** The selection `opts` describes, for `behavePlan`. */
@@ -4592,9 +4618,14 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
   if (opts.section === "behave" && behave && !behave.bare) {
     // Behaviour takes the screen, over the whole width: the machine whole, the other sections their heading lines.
     // A machine taller than the room left scrolls (j/k), the heading staying; the last row then says how much is below.
-    const top = [...pre, GAP, asHead(waitingHeading), ...boardSummary(state, o, paint).slice(0, 1).map(asHead), GAP];
+    // Framed, it stays inside the Board's box, which keeps the focus colour: the Board's heading as the box's title,
+    // one row for the plan the machine belongs to, then Behaviour's heading as a divider row carrying the focus mark.
+    const boardHead = boardSummary(state, o, paint)[0];
+    const epic = framed && boardHead ? behavePlan(boardModel(state), behaveSelection(state, opts)) : undefined;
+    const inBoard = epic ? [boardHead, behavePlanRow(epic, o.width, paint)] : [];
+    const top = [...pre, GAP, asHead(waitingHeading), ...(inBoard.length || !boardHead ? [] : [asHead(boardHead)]), GAP];
     const below = [GAP, asHead(workHead), asHead(recentHeading(state, o, paint)), asHead(rulesHeading(state, false, paint, o.width))];
-    const rows = room(top, below);
+    const rows = room(top, below) - inBoard.length;
     const [head, ...body] = behave.lines;
     const fits = body.length <= rows - 1;
     const view = Math.max(1, rows - 2);
@@ -4603,7 +4634,9 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
     if (opts.layout) opts.layout.behaveScrollMax = max;
     const left = body.length - from - view;
     const shown = fits ? body : [...body.slice(from, from + view), fit(paint("dim", left > 0 ? `… ${plural(left, "more line")}${opts.keys === false ? "" : " · j/k scroll"}` : "the end · k scrolls back"), o.width)];
-    return cut(lay([...top, ...asSection([head, ...shown], true, Number.isFinite(rows) ? rows + boxRow : undefined), ...below]), h, width, paint);
+    const fill = Number.isFinite(rows) ? rows + inBoard.length + boxRow : undefined;
+    const inner = inBoard.length ? { dividers: [inBoard.length], mark: inBoard.length } : undefined;
+    return cut(lay([...top, ...asSection([...inBoard, head, ...shown], true, fill, undefined, inner), ...below]), h, width, paint);
   }
 
   const wide = framed && fleetFull && h !== undefined && width >= TWO_COLUMN_MIN && !planShown ? twoColumns(state, opts, paint, { pre, o, h, ...(behave ? { behave } : {}) }) : undefined;
@@ -4625,6 +4658,15 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
     // Board keeps its whole list or half its rows, and no ticket is open in full; else its heading line.
     const drawn = [GAP, ...behaveFull, ...heads([])];
     const free = room(top, heads([]));
+    if (framed && behave && !behave.bare && !opts.board?.open) {
+      // Framed, the machine is inside the Board's box, under the list: its heading is a divider row, and the one
+      // focus colour is around the plan selected and its machine. The same rule decides whether it fits.
+      const list = free - behave.lines.length;
+      if (list >= Math.min(boardSection(state, o, paint).length, Math.ceil(free / 2))) {
+        const board = boardSection(state, o, paint, list);
+        return cut(lay([...top, ...asSection([...board, ...behave.lines], true, free + boxRow, undefined, { dividers: [board.length] }), ...heads([])]), h, width, paint);
+      }
+    }
     const whole = !!behave && !opts.board?.open && room(top, drawn) >= Math.min(boardSection(state, o, paint).length, Math.ceil(free / 2));
     const below = whole ? drawn : heads(behaveHead);
     return cut(lay([...top, ...asSection(boardSection(state, o, paint, room(top, below)), true, room(top, below) + boxRow), ...below]), h, width, paint);
@@ -4876,7 +4918,8 @@ function twoColumns(state: PaneState, opts: RenderOptions, paint: Paint, at: { p
     // Whole only beside the card at its fullest, with the Fleet at least at its own size and, when the Board has
     // the focus, the Board keeping its whole list or half its rows. Your rules and Recent's spare rows give way
     // for it as they do for the card; the one row Recent needs does not.
-    const band = asSection(behave.lines);
+    // With the Board focused its frame takes the focus colour too (no mark: the mark is the Board's): the machine is the selected plan's.
+    const band = asSection(behave.lines, focus === "board" && !behave.bare, undefined, undefined, { mark: -1 });
     const waiting = waitingSection(state, lo, paint, 0);
     const fleetRows = cost(asSection(fleetSection(state, ro, paint).lines));
     for (const under of takes || !need ? bottoms : bottoms.slice(0, -1)) {

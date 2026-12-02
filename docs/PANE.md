@@ -2059,14 +2059,17 @@ no key.
 **Tab stops on it.** Behaviour is a section in the tab order, between the
 Board and the Fleet, whenever a machine is drawn there (the one line saying a
 plan has no machine is not a stop, and the arrows pass the section by: it has
-no rows). Focused, its heading carries the focus mark and it takes the screen
-over the whole width, two columns or not: the machine is drawn whole and the
-other sections are their heading lines.
+no rows). Tab moves the focus from the Board's list to the machine without
+leaving the Board's box: the box keeps the focus colour, its list gives way to
+one row for the plan the machine belongs to, the divider row carries the focus
+mark, and the machine is drawn whole. This takes the screen over the whole
+width, two columns or not, and the other sections are their heading lines.
 
 ```text
 ── Waiting on you ──────────────────────────────────────────────────────
-── Board  1 epic · 1/3 tickets done ────────────────────────────────────
-╭─ ▸ Behaviour  Share a note by email · machine 1 of 1 · 2/5 built ────╮
+╭─ Board  1 epic · 1/3 tickets done ───────────────────────────────────╮
+│     Share a note by email  approved  ████▓▓▓▒▒▒ 1/3                  │
+├─ ▸ Behaviour  Share a note by email · machine 1 of 1 · 2/5 built ────┤
 │ app / the send form  2/5 built · 2 being built                       │
 │ …the machine, its tickets' lines and the legend, whole…              │
 ╰──────────────────────────────────────────────────────────────────────╯
@@ -2141,9 +2144,32 @@ is the first to give way and never costs the card anything:
 | Room for the whole machine with the card at its fullest, the Fleet at its own size and one row of Recent. Your rules and the Board's summary shrink to their heading lines for it; Recent's other rows and the Fleet's spare rows go to it. | The machine, whole. |
 | Not that much room. | Its heading line, which still names the epic, the machine and the key; `m` still moves. |
 | Not even one spare row: the heading line would cost the card a block, the sections under it their rows, or another heading its place. | Not drawn. The screen is exactly what it is without the section. |
-| The Board has the focus. | Under the Board: the machine whole while the Board still shows its whole list or keeps half its rows, else the heading line. With a ticket open in full, the heading line. |
+| The Board has the focus. | Inside the Board's box, under its list (below): the machine whole while the Board still shows its whole list or keeps half its rows, else the heading line under the box. With a ticket open in full, the heading line. |
 | In one column, the Fleet, a session or Your rules has the screen. | Its heading line, with the other headings. (In two columns the Fleet takes only its own column, and the band is as above.) |
 | A plan is open. | Not drawn: the plan draws every machine. |
+
+**It belongs to the Board.** The machine drawn is the one of the plan selected
+on the Board, so with the Board focused the two share one box and one focus
+colour: the list, a divider row with Behaviour's heading, then the machine.
+
+```text
+╭─ ▸ Board  2 epics · 2/4 tickets done ────────────────────────────────╮
+│ › ▾ Share a note by email  approved  ████▓▓▓▒▒▒ 1/3                  │
+│     TDM-1  ● done       Open the form                                │
+│     TDM-2  ● executing  Send it  send-worker · 12m                   │
+│     TDM-3  ● approved   Retry a failure                              │
+├─ Behaviour  Share a note by email · machine 1 of 1 · 2/5 built ──────┤
+│ app / the send form  2/5 built · 2 being built                       │
+│ …the machine of the selected plan…                                   │
+╰──────────────────────────────────────────────────────────────────────╯
+```
+
+Move the selection to another epic and the machine under the divider is that
+epic's. In two columns the machine stays a band over the whole width (half a
+column would make most machines fall back to the list form); its frame takes
+the focus colour while the Board has the focus, with no mark of its own. With
+another section focused Behaviour is its own box or heading line, as the table
+says.
 
 A machine is never cut to fit: it is whole or it is its heading. In a narrow
 split a large machine is drawn as a list (`Drawn as a list: the diagram does

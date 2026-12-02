@@ -304,6 +304,12 @@ export type BoxOptions = {
   footer?: string;
   /** Rows, borders included: the content is cut or padded with empty rows to fit. Absent: as many as the content. */
   height?: number;
+  /**
+   * Content rows drawn as a divider across the box, by their index in `lines`,
+   * each with the title set into it as the top border's is: `├─ Behaviour ───┤`.
+   * The row's own text in `lines` is not drawn.
+   */
+  dividers?: Record<number, string>;
   /** The border takes the accent. */
   focused?: boolean;
   /** The border's tone, over `focused`. Default `frame`, or `accent` when focused. */
@@ -352,7 +358,11 @@ export function box(lines: string[], o: BoxOptions): string[] {
   const tone: Tone = o.tone ?? (o.focused ? "accent" : "frame");
   const edge = (s: string) => p(tone, s);
   const inner = width - BOX_INSET;
-  let body = lines.map((l) => `${edge(FRAME_CHARS.v)} ${padTo(fit(l, inner), inner)} ${edge(FRAME_CHARS.v)}`);
+  let body = lines.map((l, i) =>
+    o.dividers && Object.hasOwn(o.dividers, i)
+      ? edgeLine(`├${FRAME_CHARS.h}`, "┤", { width, title: o.dividers[i] }, edge)
+      : `${edge(FRAME_CHARS.v)} ${padTo(fit(l, inner), inner)} ${edge(FRAME_CHARS.v)}`
+  );
   if (o.height !== undefined) {
     const rows = Math.max(0, Math.floor(o.height) - 2);
     body = body.slice(0, rows);
