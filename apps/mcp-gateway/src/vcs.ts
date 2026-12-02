@@ -201,6 +201,10 @@ export type Workspace = {
   reused: boolean;
   /** The worker's own worktree, adopted at claim. Tandem never moves its branch or removes it. */
   adopted?: boolean;
+  /** Adopted because the gateway was started in it, not because it was passed. */
+  auto?: boolean;
+  /** A worktree that was passed (or the session started in) and not adopted, and why. A fresh one was made instead. */
+  notAdopted?: string;
   /** The repo's settings (repos.json) this ticket was claimed under. Absent when it has none. */
   settings?: RepoSettings;
 };
@@ -288,6 +292,30 @@ async function adoptableWorktree(repo: Repo, wanted: string): Promise<{ path: st
   return { path: root, ...(all[at].branch ? { branch: all[at].branch } : {}) };
 }
 
+/**
+ * The worktree the gateway was started in, when Tandem may adopt it for a
+ * ticket without being told: a linked worktree of this same repo (never the
+ * main checkout), on a branch of its own. Not when detached, not on the base
+ * line, and not on a Tandem branch (`tandem/...`, an epic's or a ticket's
+ * landing branch, or `tandem-wip/...`, a worktree Tandem made). Undefined
+ * otherwise. Two git calls.
+ */
+export async function launchWorktree(repo: Repo, launch: string, base?: string): Promise<{ path: string; branch: string } | undefined> {
+  const top = await git(launch, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"]);
+  if (top.code !== 0) return undefined;
+  const [root, common] = top.stdout.trim().split("\n").map((l) => real(l.trim()));
+  if (!root || !common || root === real(repo.mainRoot)) return undefined;
+  // The same repo: its common git dir is the main checkout's.
+  if (common !== real(path.join(repo.mainRoot, ".git"))) return undefined;
+  const head = await git(launch, ["symbolic-ref", "-q", "--short", "HEAD"]);
+  const branch = head.code === 0 ? head.stdout.trim() : "";
+  if (!branch || branch.startsWith("tandem/") || branch.startsWith(WIP_PREFIX) || branch === base) return undefined;
+  return { path: root, branch };
+}
+
+/** A `workspace` argument that asks for a fresh worktree: no adoption, not even of the launch folder. */
+export const FRESH_WORKSPACE = "new";
+
 export async function prepareWorkspace(input: {
   cwd: string;
   taskId: string;
@@ -296,6 +324,12 @@ export async function prepareWorkspace(input: {
   epicTitle?: string;
   /** A linked worktree the worker already works in. Adopted instead of making one. */
   workspace?: string;
+  /**
+   * The folder the gateway was started in. When no `workspace` is passed and
+   * it is a linked worktree of this repo on a branch of its own
+   * (`launchWorktree`), it is adopted. Omitted: never.
+   */
+  launch?: string;
   /** The ticket's title: the worktree's name under `name: title`. */
   title?: string;
   /** The repo's settings. Omitted: read from repos.json. Null: none. */
@@ -319,7 +353,9 @@ export async function prepareWorkspace(input: {
   const wtPath = path.join(worktreeRoot(repo, env), key.toUpperCase());
   // Each claim says afresh where its work is; an earlier claim's adoption does not carry over.
   await git(repo.cwd, ["config", "--local", "--unset", `tandem.${key}.workspace`]);
-  const wanted = input.workspace?.trim();
+  let wanted = input.workspace?.trim();
+  const auto = !wanted && input.launch ? await launchWorktree(repo, input.launch) : undefined;
+  if (auto) wanted = auto.path;
   const adopt = wanted ? await adoptableWorktree(repo, wanted) : undefined;
   const integration = await integrationBranch(repo, { id: input.epicId, title: input.epicTitle });
   if (adopt && adopt.branch === integration) {
@@ -338,6 +374,7 @@ export async function prepareWorkspace(input: {
       integrationBranch: integration,
       reused: false,
       adopted: true,
+      ...(auto ? { auto: true } : {}),
     };
   }
   if (fs.existsSync(path.join(wtPath, ".git"))) {
@@ -365,7 +402,7 @@ export async function prepareWorkspace(input: {
 async function prepareSettled(
   repo: Repo,
   s: RepoSettings,
-  input: { taskId: string; ticketId?: string; epicId?: string; epicTitle?: string; workspace?: string; title?: string; variant?: string },
+  input: { taskId: string; ticketId?: string; epicId?: string; epicTitle?: string; workspace?: string; launch?: string; title?: string; variant?: string },
   env: Env
 ): Promise<Workspace | null> {
   if (s.land === "off") return null;
@@ -386,7 +423,19 @@ async function prepareSettled(
 
   const prior = await ticketRecord(repo.cwd, key);
   if (prior.workspace) await git(repo.cwd, ["config", "--local", "--unset", `tandem.${key}.workspace`]);
-  const wanted = input.workspace?.trim();
+  let wanted = input.workspace?.trim();
+  const started = !wanted && input.launch ? await launchWorktree(repo, input.launch, s.base) : undefined;
+  let auto = false;
+  let notAdopted: string | undefined;
+  if (s.adopt === "never") {
+    // The owner's setting: never the worker's own worktree, passed or started in.
+    const which = wanted ?? started?.path;
+    if (which) notAdopted = `${which} was not adopted: adopt is never for ${where} (repos.json), so Tandem made a fresh worktree.`;
+    wanted = undefined;
+  } else if (started) {
+    wanted = started.path;
+    auto = true;
+  }
   const adopt = wanted ? await adoptableWorktree(repo, wanted) : undefined;
 
   // Names. Tandem's own folder with ticket names keeps today's names; a custom
@@ -454,15 +503,16 @@ async function prepareSettled(
   if (s.land === "ticket") await record("target", integration);
   if (adopt) {
     await record("workspace", adopt.path);
-    return { path: adopt.path, branch: adopt.branch ?? "HEAD", integrationBranch: integration, reused: false, adopted: true, settings: s };
+    return { path: adopt.path, branch: adopt.branch ?? "HEAD", integrationBranch: integration, reused: false, adopted: true, ...(auto ? { auto: true } : {}), settings: s };
   }
+  const told = notAdopted ? { notAdopted } : {};
 
   if (reuse) {
     if (!ours) {
       await record("worktree", wtPath);
       await record("wip", wip);
     }
-    return { path: wtPath, branch: wip, integrationBranch: integration, reused: true, settings: s };
+    return { path: wtPath, branch: wip, integrationBranch: integration, reused: true, ...told, settings: s };
   }
   fs.mkdirSync(folder, { recursive: true });
   // A leftover branch of this ticket (an expired claim's partial work) is picked up as-is.
@@ -478,7 +528,7 @@ async function prepareSettled(
   }
   await record("worktree", wtPath);
   await record("wip", wip);
-  return { path: wtPath, branch: wip, integrationBranch: integration, reused: false, settings: s };
+  return { path: wtPath, branch: wip, integrationBranch: integration, reused: false, ...told, settings: s };
 }
 
 // ── landing on complete ─────────────────────────────────────────────────────
@@ -1584,6 +1634,12 @@ const folderWorkspace = (env: Env): WorkspaceRepo[] => workspaceRepos(repoDir(en
 const readTask = (gateway: Gateway, id: string) =>
   gateway.get<TaskRead>(`/api/canvas/actions/${encodeURIComponent(id)}`);
 
+/** Added to the handoff's claim step unless TANDEM_VCS=0. */
+export const VCS_CLAIM_STEP =
+  "If you were started in a git worktree made for this work, pass its path as `workspace` " +
+  "(a list of paths, one per repo, for a ticket across several); pass `workspace: \"new\"` " +
+  "for a fresh worktree instead.";
+
 export const VCS_HANDOFF_STEP =
   "If your task_claim answer carries a `workspace`, it is a git worktree made for this ticket " +
   "alone: do ALL of your work there, using that path, and commit as often as you like. Do not " +
@@ -1603,12 +1659,29 @@ export const VCS_COMPLETE_STEP =
 
 /** task_claim's `workspace` argument, advertised unless TANDEM_VCS=0. */
 export const VCS_WORKSPACE_PROP = {
-  type: "string",
+  anyOf: [{ type: "string" }, { type: "array", items: { type: "string" } }],
   description:
     "Absolute path of a git worktree of this repo that you already work in (not the main " +
     "checkout). Tandem then lands this ticket from it instead of making a new worktree, and " +
-    "leaves it and its branch in place afterwards. Omit it to get a fresh worktree.",
+    "leaves it and its branch in place afterwards. For a ticket across several repos, a list " +
+    "of paths, one worktree per repo. Omitted: a worktree your session was started in is " +
+    "adopted, else a fresh one is made. \"new\": always a fresh one.",
 };
+
+/** The `workspace` argument as the claim reads it: paths, or `new`. Anything else is nothing. */
+export type WorkspaceArg = string | string[] | undefined;
+
+const wantedPaths = (w: WorkspaceArg): string[] =>
+  (Array.isArray(w) ? w : w ? [w] : []).map((p) => (typeof p === "string" ? p.trim() : "")).filter((p) => p && p !== FRESH_WORKSPACE);
+
+/** The one of `paths` that is a worktree of the repo at `mainRoot`, if any. */
+async function pathInRepo(paths: string[], mainRoot: string): Promise<string | undefined> {
+  for (const p of paths) {
+    const r = await findRepo(p);
+    if (r && real(r.mainRoot) === real(mainRoot)) return p;
+  }
+  return undefined;
+}
 
 /**
  * After a won claim: open (or adopt) the ticket's worktree, and show the
@@ -1619,14 +1692,25 @@ export const VCS_WORKSPACE_PROP = {
 export async function vcsAfterClaim(
   gateway: Gateway,
   id: string,
-  workspace?: string,
+  /** A path, a list of paths (one per repo), or `new`. Omitted: the launch folder, if it is a worktree to adopt. */
+  workspace?: WorkspaceArg,
   env: Env = process.env
 ): Promise<Record<string, unknown>> {
   // Checked before the board read, so a claim outside a usable repo costs one git call (and a
   // plain folder's scan) and nothing else.
-  const ws = (await workRepo(repoDir(env)))
-    ? await workspaceAfterClaim(gateway, id, workspace, env)
-    : await workspacesAfterClaim(gateway, id, env);
+  const here = await workRepo(repoDir(env));
+  const fresh = workspace === FRESH_WORKSPACE || (Array.isArray(workspace) && workspace.includes(FRESH_WORKSPACE));
+  const paths = wantedPaths(workspace);
+  const ws = here
+    ? await workspaceAfterClaim(
+        gateway,
+        id,
+        paths.length > 1 ? ((await pathInRepo(paths, here.mainRoot)) ?? paths[0]) : paths[0],
+        env,
+        // Nothing passed: the folder the gateway was started in may be the worker's worktree.
+        !paths.length && !fresh
+      )
+    : await workspacesAfterClaim(gateway, id, env, paths);
   if (!ws) return {};
   const several = ws.workspaces as RepoWorkspace[] | undefined;
   if (several) {
@@ -1695,7 +1779,9 @@ async function workspaceAfterClaim(
   gateway: Gateway,
   id: string,
   workspace: string | undefined,
-  env: Env
+  env: Env,
+  /** Adopt the launch folder when it is a worktree of this repo on a branch of its own. */
+  fromLaunch = false
 ): Promise<Record<string, unknown> | null> {
   try {
     const got = await readTask(gateway, id);
@@ -1708,6 +1794,7 @@ async function workspaceAfterClaim(
       epicTitle: got.epic?.title,
       title: got.action?.payload?.title,
       ...(workspace ? { workspace } : {}),
+      ...(fromLaunch ? { launch: repoDir(env) } : {}),
       env,
     });
     if (!ws) return null;
@@ -1736,6 +1823,16 @@ async function workspaceAfterClaim(
 /** The claim answer's `_workspace` for one worktree. */
 function workspaceNote(ws: Workspace): string {
   const line = settingsLine(ws);
+  if (ws.auto) {
+    return (
+      `Your session started in ${ws.path}, a worktree of this repo on branch ${ws.branch}, so ` +
+      `Tandem adopted it for this ticket instead of making a new one. Keep working there and ` +
+      `commit everything that belongs to the ticket; do not push or open a PR. task_complete ` +
+      `squashes it into one commit on ${ws.integrationBranch}. Tandem does not move your branch ` +
+      `or remove the worktree. Not meant for this ticket? task_claim with workspace "new" ` +
+      `makes a fresh worktree instead.${line}`
+    );
+  }
   if (ws.adopted) {
     return (
       `Tandem adopted your worktree ${ws.path} (branch ${ws.branch}) for this ticket. Keep ` +
@@ -1745,6 +1842,7 @@ function workspaceNote(ws: Workspace): string {
     );
   }
   return (
+    (ws.notAdopted ? `${ws.notAdopted} Bring over anything you already did there: commit it on its branch and \`git merge\` that branch here. ` : "") +
     `Work ONLY in ${ws.path} (branch ${ws.branch}). It is a git worktree made for this ticket` +
     `${ws.reused ? ", and it already holds earlier work on it" : ""}. Commit there freely; do ` +
     `not push or open a PR. task_complete squashes it into one commit on ${ws.integrationBranch}.${line}`
@@ -1780,6 +1878,7 @@ function repoNotes(ws: Workspace | null): string[] {
     ...(s?.gate === "off" ? ["gate: off"] : []),
     ...(s?.check === "none" ? ["check: none"] : s?.check && s.check !== "ticket" ? [`check: ${s.check}`] : []),
     ...(ws.adopted ? ["adopted"] : []),
+    ...(ws.notAdopted ? ["adopt: never"] : []),
   ];
 }
 
@@ -1790,7 +1889,7 @@ function repoNotes(ws: Workspace | null): string[] {
  * gets none, and the answer says to put `Repo:` on it. One repo's failure
  * leaves the others' worktrees in place and is named in its entry.
  */
-async function workspacesAfterClaim(gateway: Gateway, id: string, env: Env): Promise<Record<string, unknown> | null> {
+async function workspacesAfterClaim(gateway: Gateway, id: string, env: Env, paths: string[] = []): Promise<Record<string, unknown> | null> {
   const repos = folderWorkspace(env);
   if (!repos.length) return null;
   const got = await readTask(gateway, id);
@@ -1811,10 +1910,15 @@ async function workspacesAfterClaim(gateway: Gateway, id: string, env: Env): Pro
   const several = touched.length > 1;
   const entries: RepoWorkspace[] = [];
   const made: Workspace[] = [];
+  const used = new Set<string>();
   for (const t of touched) {
     const base = t.repo.branch === "HEAD" ? undefined : t.repo.branch;
+    // The worker's own worktree for this repo, if it passed one.
+    const own = await pathInRepo(paths, t.repo.mainRoot);
+    if (own) used.add(own);
     try {
       const ws = await prepareWorkspace({
+        ...(own ? { workspace: own } : {}),
         cwd: t.repo.root,
         taskId: got.action?.id ?? id,
         ticketId: got.action?.ticketId,
@@ -1855,7 +1959,9 @@ async function workspacesAfterClaim(gateway: Gateway, id: string, env: Env): Pro
   }
   const unmanaged = entries.filter((e) => !e.managed).map((e) => `${e.repo} is not managed by Tandem (land: off): work in ${e.mainRoot} as usual; nothing lands there.`);
   const failed = entries.filter((e) => e.error).map((e) => `${e.repo} has no worktree (${e.error}). Its part cannot land: tell the human.`);
-  const extra = [...unmanaged, ...failed].map((x) => ` ${x}`).join("");
+  const refusedAdopt = made.filter((w) => w.notAdopted).map((w) => `${w.notAdopted} Bring over anything you already did there.`);
+  const stray = paths.filter((p) => !used.has(p)).map((p) => `${p} is not a worktree of a repo this ticket touches, so it was not adopted.`);
+  const extra = [...unmanaged, ...failed, ...(made.length === 1 ? [] : refusedAdopt), ...stray].map((x) => ` ${x}`).join("");
   if (made.length === 1) {
     return { workspace: made[0], workspaces: entries, _workspace: `${workspaceNote(made[0])}${extra}`, ...chart };
   }

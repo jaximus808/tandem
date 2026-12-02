@@ -21,6 +21,7 @@ import {
   vcsEnabled,
 } from "../src/vcs.js";
 import type { Gateway } from "../src/gateway.js";
+import { writeRepoSettings } from "../src/reposettings.js";
 
 const sh = (cwd: string, ...args: string[]) =>
   execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -423,4 +424,84 @@ test("chart notes name the built chart's own problems by line of the result, and
   assert.equal(many.length, 6);
   assert.match(many[5].text, /^\+\d+ more$/);
   assert.deepEqual(chartNotes(undefined, broken), [], "no plan, nothing");
+});
+
+// ── a worker already in a worktree ──────────────────────────────────────────
+
+/** A board read for ticket TDM-1 of the test epic. */
+const oneTicket = {
+  get: async () => ({
+    action: { id: "task-1", ticketId: "TDM-1", state: "executing", claimedBy: "me", payload: { title: "Add b", body: "" } },
+    epic: { id: EPIC.epicId, title: EPIC.epicTitle },
+  }),
+  claimant: () => "me",
+} as unknown as Gateway;
+
+/** A repo and a worktree of it on its own branch, made the way an orchestrator makes one for a worker. */
+function repoWithOwnWorktree() {
+  const cwd = makeRepo();
+  const own = path.join(path.dirname(cwd), "worktrees", "add-b");
+  sh(cwd, "worktree", "add", "-q", "-b", "add-b", own);
+  return { cwd, own, tandemDir: path.join(path.dirname(cwd), "repo-tandem") };
+}
+
+test("a gateway started inside a linked worktree adopts it, makes no worktree, and leaves it and its branch after landing", async () => {
+  const { cwd, own, tandemDir } = repoWithOwnWorktree();
+  const env = { ...gateEnv(cwd), TANDEM_VCS_REPO: own };
+  const answer = await vcsAfterClaim(oneTicket, "task-1", undefined, env);
+  const ws = answer.workspace as { path: string; branch: string; adopted?: boolean; auto?: boolean };
+  assert.deepEqual([ws.path, ws.branch, ws.adopted, ws.auto], [own, "add-b", true, true]);
+  assert.match(String(answer._workspace), /^Your session started in .*add-b, a worktree of this repo on branch add-b, so Tandem adopted it/);
+  assert.match(String(answer._workspace), /task_claim with workspace "new" makes a fresh worktree instead\./);
+  assert.equal(fs.existsSync(tandemDir), false, "no Tandem worktree made");
+
+  fs.writeFileSync(path.join(own, "b.txt"), "b\n");
+  const dirty = await landTicket({ cwd: own, taskId: "task-1", ticketId: "TDM-1", title: "Add b", env });
+  assert.equal(dirty.status, "blocked");
+  assert.match((dirty as { reason: string }).reason, /uncommitted changes\. It is your own worktree, so Tandem does not commit there/);
+  sh(own, "add", "-A");
+  sh(own, "commit", "-q", "-m", "b");
+  const head = sh(own, "rev-parse", "HEAD");
+  assert.equal((await landTicket({ cwd: own, taskId: "task-1", ticketId: "TDM-1", title: "Add b", env })).status, "landed");
+  await removeWorkspace(own, { taskId: "task-1", ticketId: "TDM-1" }, env);
+  assert.equal(sh(cwd, "show", "tandem/clean-history:b.txt"), "b");
+  assert.equal(sh(own, "rev-parse", "add-b"), head, "its branch did not move");
+  assert.equal(sh(own, "symbolic-ref", "--short", "HEAD"), "add-b");
+  assert.equal(sh(own, "status", "--porcelain"), "", "nothing swept, reset or left behind");
+});
+
+test('workspace "new" makes a fresh worktree; a main checkout, a detached worktree or a Tandem branch adopts nothing', async () => {
+  const { cwd, own, tandemDir } = repoWithOwnWorktree();
+  const fresh = await vcsAfterClaim(oneTicket, "task-1", "new", { ...gateEnv(cwd), TANDEM_VCS_REPO: own });
+  assert.equal((fresh.workspace as { path: string }).path, path.join(tandemDir, "TDM-1"));
+  assert.equal((fresh.workspace as { adopted?: boolean }).adopted, undefined);
+
+  const main = await vcsAfterClaim(oneTicket, "task-1", undefined, { ...gateEnv(cwd), TANDEM_VCS_REPO: cwd });
+  assert.equal((main.workspace as { path: string }).path, path.join(tandemDir, "TDM-1"), "the main checkout is never adopted");
+
+  for (const [name, args] of [
+    ["detached", ["--detach"]],
+    ["on-epic", ["-b", "tandem/other-epic"]],
+  ] as const) {
+    const dir = path.join(path.dirname(cwd), "worktrees", name);
+    sh(cwd, "worktree", "add", "-q", ...args, dir);
+    const got = await vcsAfterClaim(oneTicket, "task-1", undefined, { ...gateEnv(cwd), TANDEM_VCS_REPO: dir });
+    assert.equal((got.workspace as { path: string }).path, path.join(tandemDir, "TDM-1"), `${name}: not adopted`);
+  }
+});
+
+test("adopt: never makes a fresh worktree even when passed a path, and says why", async () => {
+  const { cwd, own } = repoWithOwnWorktree();
+  const data = path.join(path.dirname(cwd), "data");
+  const env = { ...gateEnv(cwd), TANDEM_DATA_DIR: data, TANDEM_VCS_REPO: cwd };
+  writeRepoSettings(cwd, { adopt: "never" }, env);
+  const passed = await vcsAfterClaim(oneTicket, "task-1", own, env);
+  const ws = passed.workspace as { path: string; adopted?: boolean; notAdopted?: string };
+  assert.equal(ws.path, path.join(path.dirname(cwd), "repo-tandem", "TDM-1"));
+  assert.equal(ws.adopted, undefined);
+  assert.match(String(passed._workspace), /add-b was not adopted: adopt is never for repo \(repos\.json\), so Tandem made a fresh worktree\. Bring over anything/);
+
+  const started = await vcsAfterClaim(oneTicket, "task-1", undefined, { ...env, TANDEM_VCS_REPO: own });
+  assert.match(String(started._workspace), /add-b was not adopted: adopt is never for repo/);
+  assert.equal(sh(own, "symbolic-ref", "--short", "HEAD"), "add-b", "the worker's worktree is untouched");
 });

@@ -44,7 +44,7 @@ export function reposHelp(): string {
     `  check=ticket|none|<command>   the ticket's Check, no check, or this command instead\n` +
     `  checkTimeout=<seconds> the check's time limit\n` +
     `  gate=on|off            the decision gate in this repo\n` +
-    `  adopt=ask|never        reserved; not used yet\n` +
+    `  adopt=ask|never        use a worktree the worker passes or was started in, or never\n` +
     `\n` +
     `Settings live in ${repoSettingsPath()}, outside every repo.\n` +
     `Setting them only works from your own terminal.\n`

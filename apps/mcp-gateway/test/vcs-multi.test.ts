@@ -283,3 +283,42 @@ test("inside one repo nothing changes: a Repo: line naming another repo is ignor
     assert.deepEqual(tandemConfig(w.larp), []);
   });
 });
+
+test("a list of worktrees, one per repo: each is adopted in its repo, uncommitted work blocks the whole landing, and both stay after it", async () => {
+  const w = makeWorkspace();
+  const vrOwn = path.join(w.worktrees, "grip-vr");
+  sh(w.vr, "worktree", "add", "-q", "-b", "grip-vr", vrOwn);
+  await inWorkspace(w, async () => {
+    const gw = board("Repo: VRTeleop, LARP");
+    const stray = path.join(w.ws, "nowhere");
+    const answer = (await vcsAfterClaim(gw, "task-1", [vrOwn, stray], process.env)) as Record<string, unknown>;
+    const list = answer.workspaces as RepoWorkspace[];
+    assert.deepEqual(
+      list.map((e) => [e.repo, e.path, e.adopted ?? false, e.notes]),
+      [
+        ["VRTeleop", vrOwn, true, ["adopted"]],
+        ["LARP", path.join(w.ws, "LARP-tandem", "TDM-1"), false, []],
+      ]
+    );
+    assert.match(String(answer._workspace), /nowhere is not a worktree of a repo this ticket touches, so it was not adopted\./);
+
+    fs.writeFileSync(path.join(vrOwn, "grip.txt"), "vr\n");
+    fs.writeFileSync(path.join(list[1].path!, "grip.txt"), "larp\n");
+    const blocked = await complete(gw);
+    assert.equal(blocked.out.landing?.status, "blocked");
+    assert.equal((blocked.out.landing as { repo: string }).repo, "VRTeleop");
+    assert.match(String(blocked.out._landing), /In VRTeleop: .*grip-vr has uncommitted changes\. It is your own worktree/);
+    assert.equal(tip(w.larp, "tandem/teleop"), sh(w.larp, "rev-parse", "v1.2"), "LARP did not move");
+
+    sh(vrOwn, "add", "-A");
+    sh(vrOwn, "commit", "-q", "-m", "grip");
+    const head = sh(vrOwn, "rev-parse", "HEAD");
+    const { out } = await complete(gw);
+    assert.equal(out.completed, true);
+    assert.equal(sh(w.vr, "show", "tandem/teleop:grip.txt"), "vr");
+    assert.equal(sh(w.larp, "show", "tandem/teleop:grip.txt"), "larp");
+    assert.equal(sh(vrOwn, "rev-parse", "grip-vr"), head, "the adopted branch did not move");
+    assert.equal(sh(vrOwn, "status", "--porcelain"), "", "the adopted worktree is clean and still there");
+    assert.equal(fs.existsSync(list[1].path!), false, "Tandem's own LARP worktree was removed");
+  });
+});

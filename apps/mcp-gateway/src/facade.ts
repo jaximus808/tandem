@@ -55,6 +55,7 @@ import {
 } from "./appchart.js";
 import { orderGate, orderWarnings, parseAfter, type BlockedTask, type HeldTask, type OrderTask, type Predecessor } from "./order.js";
 import {
+  VCS_CLAIM_STEP,
   VCS_COMPLETE_STEP,
   VCS_HANDOFF_STEP,
   VCS_WORKSPACE_PROP,
@@ -1481,7 +1482,7 @@ function buildHandoff(
     parentAgentId: parentAgentId ?? null,
     steps: [
       `canvas_connect with code "${canvasCode}", role "executor", a name for yourself, and parentAgentId "${parent}" — one call, connects AND registers you under the planner that sent you.`,
-      `task_claim id "${taskId}"${ticketSuffix} — "${title}". Claim it yourself; the planner deliberately did not claim it for you.`,
+      `task_claim id "${taskId}"${ticketSuffix} — "${title}". Claim it yourself; the planner deliberately did not claim it for you.${vcs ? ` ${VCS_CLAIM_STEP}` : ""}`,
       `If it comes back claimed:false, another session got there first — call queue_next and take a different ready task. Never work a task you did not claim.`,
       `task_get id "${taskId}" for the full brief (linked notes and roadmap items), then do the work.`,
       // With ticket worktrees on (the default), a worker with a workspace shares
@@ -2910,7 +2911,13 @@ async function runFacadeTool(
         | Record<string, unknown>
         | undefined;
       if (!vcsEnabled() || claim?.claimed !== true) return claim;
-      const workspace = typeof args.workspace === "string" ? args.workspace : undefined;
+      // A path, a list of paths (one per repo), or "new".
+      const workspace =
+        typeof args.workspace === "string"
+          ? args.workspace
+          : Array.isArray(args.workspace)
+            ? args.workspace.filter((p): p is string => typeof p === "string")
+            : undefined;
       return { ...claim, ...(await vcsAfterClaim(gateway, id, workspace)) };
     }
 

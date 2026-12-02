@@ -59,6 +59,34 @@ stays `executing`, and `_landing` says what to do.
 A merge commit the agent makes to resolve a conflict never reaches the
 integration branch. The squash removes it.
 
+## A worktree the worker is already in
+
+Orchestrators often make a worktree per piece of work and start the worker in
+it. Tandem then lands from that worktree instead of making its own:
+
+- **Passed.** `task_claim` takes `workspace`: the absolute path of a linked
+  worktree of the repo (never the main checkout). For a ticket across several
+  repos it takes a list of paths, and each path is matched to the repo it is a
+  worktree of. A path that belongs to none of the ticket's repos is named in
+  `_workspace` and ignored. The handoff's claim step says to pass it.
+- **Started in.** With no `workspace`, when the gateway was started inside a
+  linked worktree of the repo (`TANDEM_VCS_REPO` or its working directory), the
+  claim adopts it and says so in `_workspace`, with `workspace.auto: true`. Not
+  when it is the main checkout, a detached `HEAD`, the repo's `base` branch, or
+  a Tandem branch (`tandem/...` or `tandem-wip/...`). This applies to a
+  session inside one repo; a plain folder of repos is never a worktree.
+- **Declined.** `workspace: "new"` always makes a fresh worktree.
+- **`adopt: never`** in the repo's settings: a fresh worktree is made even when
+  a path is passed or the session started in one, and `_workspace` says which
+  path was not adopted and why (`workspace.notAdopted`).
+
+An adopted worktree stays the worker's. Tandem never commits in it, never moves
+or resets its branch, and never removes it or its branch after landing; only
+Tandem's own record of it in git config is removed. Uncommitted changes there
+block the landing (`blocked`, in every repo of the ticket), with what to do:
+commit what belongs to the ticket, remove the rest, complete again. While the
+check runs, the worktree is shown the tree that would land and put back after.
+
 ## Names
 
 | Thing | Name |
@@ -216,7 +244,7 @@ repo:
 | `path`, `branch` | The worktree and its private branch. |
 | `integrationBranch` | Where the ticket lands in this repo: the epic's branch, or with `land: ticket` its own. |
 | `base` | The line the work builds on: the repo's `base` setting, else the branch checked out in its main checkout. |
-| `notes` | Short words for what is special here: `land: ticket`, `gate: off`, `check: none`, `adopted`, `not managed (land: off)`. |
+| `notes` | Short words for what is special here: `land: ticket`, `gate: off`, `check: none`, `adopted`, `adopt: never`, `not managed (land: off)`. |
 | `error` | No worktree could be made in this repo, and why. The others are kept. |
 
 With exactly one worktree the answer also carries `workspace` and the
@@ -314,7 +342,7 @@ Every setting is optional. A repo with none behaves as described above.
 | `check` | `ticket` (the ticket's `Check:`), `none`, or a command that replaces it | `ticket` |
 | `checkTimeout` | whole seconds | `TANDEM_VCS_CHECK_TIMEOUT_MS`, else 300 |
 | `gate` | `on` or `off`: the decision gate in this repo | `on` |
-| `adopt` | `ask` or `never`. Reserved: not read yet | `ask` |
+| `adopt` | `ask` (adopt a worktree the worker passes or was started in) or `never` (always a fresh one) | `ask` |
 
 Validation is strict. An unknown key or value is an error that names the repo
 and the key. A missing file is no settings.

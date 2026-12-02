@@ -56,7 +56,7 @@ export type RepoSettings = {
   checkTimeout?: number;
   /** The decision gate in this repo. Default `on`. */
   gate?: GateMode;
-  /** Reserved: whether a worktree the worker is already in may be adopted. Default `ask`. Not read yet. */
+  /** Whether a worktree the worker passes, or was started in, is adopted for its ticket. Default `ask`: yes. `never`: a fresh one is made. */
   adopt?: AdoptMode;
 };
 
@@ -370,8 +370,7 @@ export function settingsText(
     const value = isDefault ? defaultWords(k, repo, env) : String(settings![k]);
     const unit = k === "checkTimeout" ? "s" : "";
     const tag = isDefault ? "  (default)" : "";
-    const reserved = k === "adopt" ? "  (reserved, not used yet)" : "";
-    return `  ${k.padEnd(width)}  ${value}${unit}${tag}${reserved}`;
+    return `  ${k.padEnd(width)}  ${value}${unit}${tag}`;
   });
   return `${repo.name}  ${settingsKey(repo.mainRoot)}\n${lines.join("\n")}\n`;
 }
