@@ -1955,8 +1955,23 @@ one of its tickets). In order:
 3. Else the newest epic with work not finished.
 
 A selection on an epic with no chart picks nothing, so the next rule answers.
-When no epic is left that carries a chart and has open work, the section is
-not drawn; a finished one is drawn only while the selection is on it.
+When no epic is left that carries a chart and has open work, no machine is
+drawn; a finished one is drawn only while the selection is on it.
+
+**A plan with no state machine.** When the board has open work and none of its
+open epics carries a chart, the section is one heading line that says so, for
+the plan the three rules above pick among the open epics:
+
+```text
+── Behaviour  Deployments · no state machine in this plan ──
+```
+
+It is there so that a missing machine is not taken for a missing section: the
+plan's tickets were proposed with no `Statechart:` block (`epic_propose` tells
+the agent that proposed them, STATECHART.md). The line gives way as the
+heading line does (below), and on a screen under 20 rows it is left out. The
+plan itself says the same: `no state machine` in its counts and under `HOW IT
+WILL BEHAVE`. A board with no open epic shows nothing, as before.
 
 **Which machines, in what order.** The machines the plan's tickets change, in
 the plan's order, each on what is built (the `App chart` tab) with the plan's

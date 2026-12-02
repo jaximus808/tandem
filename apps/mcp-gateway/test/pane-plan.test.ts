@@ -384,7 +384,7 @@ test("the plan names what each ticket touches and its quality warnings, counts t
     };
     const text = at(0);
     // The heading: how many tickets carry each warning; what the plan touches is its own block.
-    assert.match(text, /4 tickets 1 names no surface · 1 no done condition · 1 bigger than one sitting/);
+    assert.match(text, /4 tickets · no state machine 1 names no surface · 1 no done condition · 1 bigger than one sitting/);
     assert.match(text, /TOUCHES {2}3 packages/);
     // Each ticket open: what it touches (2, then +N), its warnings; the check command is not counted as a surface.
     assert.match(text, /TDM-41 {2}Summarise invoices Done when an invoice shows its summary\. check pnpm --filter billing test touches apps\/billing\n/);

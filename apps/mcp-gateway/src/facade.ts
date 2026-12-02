@@ -2321,8 +2321,26 @@ async function proposalOrderAnswer(
 /** Problem lines a propose answer carries; the rest are counted. */
 const STATECHART_WARNINGS_SHOWN = 5;
 
-/** `who` names the ticket ("TDM-12") or "the epic"; `body` is the text it was proposed with. */
-function statechartAnswer(items: Array<{ who: string; body?: unknown }>): Record<string, unknown> {
+/**
+ * What a plan with no chart at all is told (epic_propose only, with the flag
+ * on or off: the pane draws a plan's machine from these blocks either way).
+ * One line, never a refusal: a plan that changes no behaviour needs none.
+ */
+export const NO_STATECHART_WARNING =
+  "No statechart in this plan: neither the epic nor a ticket carries a `Statechart:` block, so the owner's pane " +
+  "draws no state machine for it. If the plan changes how something behaves, task_amend the ticket that changes it " +
+  "and add `Statechart: region / machine`, then one `from -> to : event` line per transition. A plan that changes " +
+  "no behaviour needs none.";
+
+/**
+ * `who` names the ticket ("TDM-12") or "the epic"; `body` is the text it was
+ * proposed with. `plan`: the items are a whole plan (an epic and its tickets),
+ * so having no chart among them is said.
+ */
+function statechartAnswer(items: Array<{ who: string; body?: unknown }>, opts: { plan?: boolean } = {}): Record<string, unknown> {
+  if (opts.plan && !items.some((i) => typeof i.body === "string" && parseStatecharts(i.body).length > 0)) {
+    return { statechartWarnings: [NO_STATECHART_WARNING] };
+  }
   if (!vcsEnabled()) return {};
   const lines: string[] = [];
   for (const { who, body } of items) {
@@ -3938,10 +3956,11 @@ async function runFacadeTool(
         ...(warnings.length > 0
           ? { warnings, _warnings: ticketWarningsNote(warnings, many.length) }
           : {}),
-        ...statechartAnswer([
-          { who: "the epic", body: args.body },
-          ...many.map((t, i) => ({ who: chartWho(tasks[i], t.title), body: t.body })),
-        ]),
+        ...statechartAnswer(
+          [{ who: "the epic", body: args.body }, ...many.map((t, i) => ({ who: chartWho(tasks[i], t.title), body: t.body }))],
+          // An epic with no tickets yet is not a plan to judge: its tickets come with task_propose.
+          { plan: many.length > 0 }
+        ),
         url,
         ...(tellHuman ? { tellHuman } : {}),
         ...decided,
@@ -4507,6 +4526,8 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
       "the heavy context in notes/roadmap items referenced by `linkedIds` — task_get hydrates " +
       "those for whoever picks it up. For a whole plan, prefer epic_propose: it creates the epic " +
       "AND its tasks in one call, so the human approves once instead of task by task. " +
+      "A ticket that changes how something behaves says so as a `Statechart: region / machine` " +
+      "block with one `from -> to : event` line per transition, which the owner's pane draws. " +
       "The answer hands back `tellHuman` — a paste-ready line naming what is waiting, its ticket " +
       "range and the board URL. RELAY IT in your very next message before you wait on anything: " +
       "a gate nobody was told about is just a stall. " +
@@ -4722,6 +4743,10 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
       "an observable behaviour; (3) be ONE SITTING of work — if it needs three, it is its own " +
       "epic, so split it; (4) LINK heavy context with `linkedIds` instead of pasting the same " +
       "background into every body (task_get hydrates links for whoever picks the ticket up). " +
+      "A plan that changes how something BEHAVES carries a `Statechart: region / machine` block, " +
+      "one `from -> to : event` line per transition, in the epic body or in the tickets that change " +
+      "it. The owner's pane draws that machine and fills it in as tickets finish; without one he " +
+      "approves text. " +
       "The cheap, objective half of that is ENFORCED: a ticket with no real body, a ticket whose " +
       "title just restates the epic's, or an epic with exactly one ticket is REFUSED and nothing " +
       "is written — fix them all and call again. The rest comes back as non-blocking `warnings` " +

@@ -17,7 +17,7 @@ import type { Gateway } from "../src/gateway.js";
 import { planChartLines, planChartParts } from "../src/pane/appview.js";
 import { createBehaveReads, renderFrame, type BehaveData } from "../src/pane/index.js";
 import { behavePlanOf, initialUi, reduceKey, withState, type PaneUi } from "../src/pane/keys.js";
-import { behavePlan, boardModel, renderPane } from "../src/pane/render.js";
+import { BEHAVE_BARE_MIN_ROWS, behavePlan, boardModel, renderPane, unchartedPlan } from "../src/pane/render.js";
 import { ticketsOf, type PaneState } from "../src/pane/state.js";
 import type { DecisionQuestion } from "../src/vcs.js";
 
@@ -348,24 +348,45 @@ test("a decision card is never drawn smaller, and Waiting on you never moves, be
   assert.match(tall, /enter {2}YOUR WORDS[\s\S]*╭─ Behaviour[\s\S]*app \/ a launched process {2}not built yet/);
 });
 
-test("a board with no charts renders exactly as before, m does nothing and nothing is read", async () => {
+test("a board with no charts gets one heading line saying its plan has no state machine, and nothing else: m does nothing and nothing is read", async () => {
   for (const question of [false, true]) {
     const state = behaveMainState({ charts: false, question, share: "proposed" });
     assert.ok(state.tickets!.epics.every((e) => !e.charts && e.tickets.every((t) => !t.charts && !t.chartText)), "no chart on the board");
-    let ui = behaveMainUi(state);
+    // Esc first: with nothing but the proposed epic waiting its plan shows by itself, and a plan is drawn without Behaviour.
+    let ui = behaveMainPress(behaveMainUi(state), "escape");
     assert.equal(behavePlanOf(ui), undefined);
     assert.deepEqual(behaveMainPress(ui, "m"), ui);
     for (let section = 0; section < 5; section++) {
       for (const width of [50, 60, 80, 130]) {
         for (const height of [10, 24, 40, 60]) {
-          assert.deepEqual(behaveMainFrame(state, ui, width, height, {}), behaveMainFrame(state, ui, width, height, false), `${ui.section} at ${width}x${height}`);
-          assert.doesNotMatch(behaveMainFrame(state, ui, width, height, {}).join("\n"), /Behaviour|m machine/);
+          const lines = behaveMainFrame(state, ui, width, height, {});
+          const said = lines.filter((l) => /Behaviour/.test(l));
+          assert.doesNotMatch(lines.join("\n"), /m machine|machine \d+ of/, `${ui.section} at ${width}x${height}`);
+          if (height < BEHAVE_BARE_MIN_ROWS) {
+            // A short pane keeps its rows for the board: the line is left out and the frame is as without the option.
+            assert.deepEqual(lines, behaveMainFrame(state, ui, width, height, false), `${ui.section} at ${width}x${height}`);
+          } else {
+            // One line at most (it gives way as Behaviour's heading always has), and with room to spare it is there.
+            assert.ok(said.length <= 1, `one line at most, ${ui.section} at ${width}x${height}`);
+            if (said.length) assert.match(said[0], /Behaviour {2}.*no state machine in this plan/);
+            if (height >= 60) assert.equal(said.length, 1, `drawn with room to spare, ${ui.section} at ${width}x${height}`);
+          }
         }
       }
       ui = behaveMainPress(ui, "tab");
     }
-    assert.deepEqual(renderPane(state, { width: 70, behave: {} }), renderPane(state, { width: 70 }));
+    const plain = renderPane(state, { width: 70, behave: {} });
+    assert.equal(plain.filter((l) => /Behaviour/.test(l)).length, 1);
+    // The plan it names: the one the selection is on, else the one waiting on the owner.
+    assert.match(plain.find((l) => /Behaviour/.test(l))!, /Behaviour {2}Share a note by email · no state machine in this plan/);
+    assert.equal(unchartedPlan(boardModel(state), { section: "board", boardKey: "epic:be-launch" })?.id, "be-launch");
   }
+  // A board with no open epic says nothing, and so does one where an open epic carries a chart (that one is drawn, or the selection is elsewhere).
+  const finished = behaveMainState({ charts: false, share: "done", launch: { 14: "done", 15: "done", 16: "done", 17: "done" } });
+  const drained = { ...finished, epics: finished.epics.map((e) => ({ ...e, drained: true })), tickets: { ...finished.tickets!, epics: finished.tickets!.epics.map((e) => ({ ...e, drained: true })) } } as PaneState;
+  assert.equal(unchartedPlan(boardModel(drained)), undefined);
+  assert.doesNotMatch(renderPane(drained, { width: 70, behave: {} }).join("\n"), /Behaviour/);
+  assert.equal(unchartedPlan(boardModel(behaveMainState())), undefined);
   // A charted board without the option (a snapshot, an older caller) is drawn as before too.
   assert.doesNotMatch(renderPane(behaveMainState(), { width: 70 }).join("\n"), /Behaviour/);
 

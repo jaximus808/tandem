@@ -3115,9 +3115,11 @@ function planHeadBlock(c: PlanCtx, width: number): string[] {
   });
   const charted = tickets.filter((t, i) => (ticketCharts[i]?.length ?? t.charts ?? 0) > 0).length;
   const problems = chartProblems([...chartsOf(epicRead), ...ticketCharts.flatMap((x) => x ?? [])]);
+  // No chart on any ticket, nor on the epic (its own count is from the board row until it is read): said in the counts.
+  const epicCharts = epicRead ? chartsOf(epicRead).length : (epic.charts ?? 0);
   const counts = [
     plural(tickets.length, "ticket"),
-    charted ? `${charted} ${charted === 1 ? "carries" : "carry"} a chart` : "",
+    charted ? `${charted} ${charted === 1 ? "carries" : "carry"} a chart` : !epicCharts ? paint("dim", "no state machine") : "",
     problems ? paint("yellow", plural(problems, "chart problem")) : "",
     own ? paint("yellow", `${own} ${own === 1 ? "needs its" : "need their"} own approval`) : "",
   ]
@@ -4258,7 +4260,25 @@ const epicOfTicket = (model: BoardModel, ticketId: string): string | undefined =
  * finished. None: no such epic, and the section is not drawn.
  */
 export function behavePlan(model: BoardModel, sel: BehaveSelection = {}): BoardEpic | undefined {
-  const charted = model.epics.filter(epicCharted);
+  return pickPlan(model, sel, model.epics.filter(epicCharted));
+}
+
+/**
+ * The plan those same rules pick among the epics with work not finished, when
+ * none of them carries a chart: the plan the owner is looking at has no state
+ * machine, and the section says so in its heading line instead of not being
+ * there. None when an open epic does carry one (`behavePlan` draws it, or the
+ * selection is on a finished epic and nothing is drawn), and none on a board
+ * with no open epic.
+ */
+export function unchartedPlan(model: BoardModel, sel: BehaveSelection = {}): BoardEpic | undefined {
+  const open = model.epics.filter((e) => !e.drained && e.state !== "rejected");
+  if (!open.length || open.some(epicCharted)) return undefined;
+  return pickPlan(model, sel, open);
+}
+
+/** `behavePlan`'s rules over `charted`, the epics it may pick. */
+function pickPlan(model: BoardModel, sel: BehaveSelection, charted: BoardEpic[]): BoardEpic | undefined {
   if (!charted.length) return undefined;
   let on: string | undefined;
   if (sel.section === "board") {
@@ -4287,8 +4307,11 @@ function behaveSelection(state: PaneState, opts: RenderOptions): BehaveSelection
   return { section, ...(approval ? { approval } : {}) };
 }
 
-/** The section drawn: its heading line, and the heading with the one machine under it. */
-type BehaveSection = { head: string; lines: string[] };
+/** The section drawn: its heading line, and the heading with the one machine under it. `bare`: only the line saying the plan has no machine. */
+type BehaveSection = { head: string; lines: string[]; bare?: true };
+
+/** Under this many rows the line saying a plan has no machine is left out: a short pane keeps its rows for the board. */
+export const BEHAVE_BARE_MIN_ROWS = 20;
 
 /**
  * The section as last drawn for a plan's tickets (the array the board state
@@ -4309,8 +4332,18 @@ const behaveDrawn = new WeakMap<PaneTicketRow[], { key: string; appChart?: Store
  */
 function behaveSection(state: PaneState, opts: RenderOptions, paint: Paint): BehaveSection | undefined {
   if (!opts.behave) return undefined;
-  const epic = behavePlan(boardModel(state), behaveSelection(state, opts));
-  if (!epic) return undefined;
+  const model = boardModel(state);
+  const epic = behavePlan(model, behaveSelection(state, opts));
+  if (!epic) {
+    // No open plan carries a chart: one heading line saying so for the plan the selection is on, so a missing machine is not taken for a missing section.
+    const bare = unchartedPlan(model, behaveSelection(state, opts));
+    if (!bare) return undefined;
+    const tail = "no state machine in this plan";
+    const room = opts.width - 2 - BEHAVE_TITLE.length - 2 - 3 - visibleWidth(tail);
+    const title = clean(bare.title) || clean(bare.id).slice(0, 8);
+    const head = fit(heading(BEHAVE_TITLE, [room >= 2 ? fit(title, room) : "", tail].filter(Boolean).join(" · "), false, paint), opts.width);
+    return { head, lines: [head], bare: true };
+  }
   const { width } = opts;
   // In a frame the drawing starts at the frame's edge, as the Fleet's cards do: a diagram needs every column of a narrow split.
   const lead = opts.inset !== undefined ? 0 : 2;
@@ -4471,7 +4504,8 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
   // A plan open takes the whole width, two columns or not: the Fleet gives way to its heading while it is open.
   const planShown = !!opts.plan && (opts.section === "board" || (opts.section ?? "waiting") === "waiting");
   // Behaviour, one machine of one plan: not drawn over an open plan, which draws them all.
-  const behave = planShown ? undefined : behaveSection(state, o, paint);
+  const drawnBehave = planShown ? undefined : behaveSection(state, o, paint);
+  const behave = drawnBehave?.bare && h !== undefined && h < BEHAVE_BARE_MIN_ROWS ? undefined : drawnBehave;
   const behaveHead: Piece[] = behave ? [asHead(behave.head)] : [];
   const behaveFull: Piece[] = behave ? asSection(behave.lines) : [];
 

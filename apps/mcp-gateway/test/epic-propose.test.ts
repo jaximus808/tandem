@@ -397,3 +397,39 @@ test("the manifest says how a plan is held on an auto board", async () => {
   assert.match(props.requiresApproval.description, /WHOLE plan/);
   assert.match(tool.description, /never flag every ticket one by one/);
 });
+
+// ── launch/TDM-29: a plan with no statechart is told so ──
+
+test("an epic whose epic and tickets carry no chart answers with one statechartWarnings line; a chart on a ticket or the epic silences it", async () => {
+  const { NO_STATECHART_WARNING } = await import("../src/facade.js");
+  await withRecordedFetch(async () => {
+    const bare = (await handleFacadeTool(connectedGateway(), "epic_propose", { title: "Dark mode rollout", tasks: PLAN })) as Record<string, any>;
+    assert.deepEqual(bare.statechartWarnings, [NO_STATECHART_WARNING]);
+    assert.equal(bare.created, true, "a warning, never a refusal");
+
+    const chart = "\n\nStatechart: web / theme\n  light -> dark : toggle\n  dark -> light : toggle";
+    const onTicket = (await handleFacadeTool(connectedGateway(), "epic_propose", {
+      title: "Dark mode rollout",
+      tasks: [{ ...PLAN[0], body: PLAN[0].body + chart }, PLAN[1], PLAN[2]],
+    })) as Record<string, any>;
+    assert.equal("statechartWarnings" in onTicket, false);
+
+    const onEpic = (await handleFacadeTool(connectedGateway(), "epic_propose", { title: "Dark mode rollout", body: `Theme the app.${chart}`, tasks: PLAN })) as Record<string, any>;
+    assert.equal("statechartWarnings" in onEpic, false);
+
+    // An epic with no tickets yet is not a plan to judge, and task_propose is never told.
+    const empty = (await handleFacadeTool(connectedGateway(), "epic_propose", { title: "Dark mode rollout" })) as Record<string, any>;
+    assert.equal("statechartWarnings" in empty, false);
+    const one = (await handleFacadeTool(connectedGateway(), "task_propose", { title: "Fix the bell overlap", body: "apps/web/src/components/Header.tsx. Done when it renders." })) as Record<string, any>;
+    assert.equal("statechartWarnings" in one, false);
+  });
+});
+
+test("the propose tools say how a plan states its behaviour", async () => {
+  const { FACADE_TOOLS } = await import("../src/server.js");
+  for (const name of ["epic_propose", "task_propose"]) {
+    const tool = FACADE_TOOLS.find((t) => t.name === name)!;
+    assert.match(tool.description, /`Statechart: region \/ machine`/, name);
+    assert.match(tool.description, /`from -> to : event`/, name);
+  }
+});

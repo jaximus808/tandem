@@ -475,8 +475,23 @@ TDM-41, chart "retry", line 6 of the body (warning): nothing leads to "archived"
 
 The epic's own chart is named `the epic`. At most five lines, then `+N more`.
 The proposal is written all the same: a problem is never a refusal. No rules
-file is needed. With the flag off, with no chart, or with charts that have no
-problem, the answer is exactly what it was without this.
+file is needed. With the flag off, or with charts that have no problem, the
+answer is exactly what it was without this.
+
+A plan with no chart at all is told so, with the flag on or off. When
+`epic_propose` writes an epic and its tickets and neither the epic's body nor
+any ticket's carries a `Statechart:` block, `statechartWarnings` is one line:
+
+```text
+No statechart in this plan: neither the epic nor a ticket carries a `Statechart:` block, so the owner's pane draws no state machine for it. If the plan changes how something behaves, task_amend the ticket that changes it and add `Statechart: region / machine`, then one `from -> to : event` line per transition. A plan that changes no behaviour needs none.
+```
+
+It is a warning like the others: the plan is written, and a plan that changes
+no behaviour is right to carry none. `task_propose` and an `epic_propose` with
+no tickets are not told. The two tools' descriptions also say, in a sentence or
+two each (463 characters together), that a change in behaviour is stated as a
+`Statechart: region / machine` block with one `from -> to : event` line per
+transition; before that nothing an agent read named the format.
 
 ### Against the app chart
 
