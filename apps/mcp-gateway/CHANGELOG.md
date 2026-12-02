@@ -1,5 +1,29 @@
 # Changelog — @jaximus/tandem-mcp
 
+## Unreleased
+
+Gateway only. Git handling for a folder holding several repos, set per repo.
+With no settings a repo behaves exactly as in 3.3.0. Setup and limits:
+`docs/WORKSPACES.md`.
+
+- A workspace is the folder agents are launched from: one repo, or every repo
+  directly inside a plain folder. `tandem-mcp repos` lists them.
+- Per-repo settings in `repos.json` in the Tandem data dir: `base`,
+  `worktrees`, `name`, `land` (`epic`, `ticket`, `off`), `check`,
+  `checkTimeout`, `gate`, `adopt`. Set with `tandem-mcp repos set` or the
+  pane's Repos view (`v`), from a real terminal only.
+- A ticket names its repos with a `Repo:` line (or paths), and can give a
+  check per repo (`Check LARP:`). The claim makes a worktree in each; the
+  completion lands one commit in every repo or in none.
+- `task_claim` takes `workspace`: a worktree the worker is already in (or a
+  list, one per repo) is landed from instead of making one.
+- A board belongs to the folder it was used from and is found from any folder
+  below it, up to the workspace. There is nothing to link.
+- In a workspace folder the proposal check now reads each ticket in the repos
+  it names, so a rule scoped to one repo and the detectors apply at proposal.
+- `scripts/workspace-run.mjs`: an end-to-end run of all of this against a
+  throwaway server and two throwaway repos.
+
 ## 3.3.0 (2026-12-01)
 
 Gateway only. It runs against Tandem server v0.2.0; there is no new server

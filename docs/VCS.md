@@ -159,6 +159,8 @@ than 3.3.0, or the web board, sees every approved ticket as ready.
 
 ## Workspaces
 
+How to set up a folder of several repos, with the commands to type and an end-to-end run: [WORKSPACES.md](WORKSPACES.md).
+
 The workspace is the folder agents are launched from (`TANDEM_VCS_REPO`, else
 the gateway's working directory). It holds one repo or many:
 
