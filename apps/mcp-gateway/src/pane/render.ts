@@ -239,9 +239,9 @@ function looseProposedTasks(state: PaneState): number {
   return Math.max(0, state.waitingOnYou.proposedTasks - underEpics);
 }
 
-/** Things the owner has to act on: questions, held-back tickets, epics to approve, loose tasks to approve. */
+/** Things the owner has to act on: questions, held-back decisions (one per epic, or per ticket), epics to approve, loose tasks to approve. */
 function waitingCount(state: PaneState): number {
-  return state.waitingOnYou.questions.length + heldCount(state) + state.waitingOnYou.proposedEpics + looseProposedTasks(state);
+  return state.waitingOnYou.questions.length + heldEntries(state).length + state.waitingOnYou.proposedEpics + looseProposedTasks(state);
 }
 
 /** Proposed tickets that asked for their own approval: the proposal check held them back. */
@@ -263,6 +263,53 @@ export function heldTickets(state: PaneState): HeldTicket[] {
       ...(state.repoRoot ? { repo: state.repoRoot } : {}),
       ...(state.heldReasons?.[t.id] ? { reasons: state.heldReasons[t.id] } : {}),
     }));
+}
+
+/** The held-back tickets of one epic, as their one card shows them. */
+export type HeldGroup = {
+  epicId: string;
+  title: string;
+  /** The epic's state word, as the server sent it. */
+  state: string;
+  /** The first paragraph of the epic's body, when the board read has it. */
+  intro?: string;
+  tickets: HeldTicket[];
+};
+
+/** One held-back decision: a ticket by itself, or every held-back ticket of one epic. */
+export type HeldEntry = { kind: "ticket"; ticket: HeldTicket } | { kind: "epic"; group: HeldGroup };
+
+/**
+ * The held-back tickets as the decisions the owner makes: two or more under
+ * one epic on the board are ONE entry, answered by approving that epic (the
+ * server then releases every proposed ticket under it); any other is its own.
+ * In board order, a group where its first ticket is.
+ */
+export function heldEntries(state: PaneState): HeldEntry[] {
+  const listed = (state.waitingOnYou.proposedTickets ?? []).filter((t) => t.held);
+  if (!listed.length) return [];
+  const cards = new Map(heldTickets(state).map((t) => [t.id, t]));
+  const epics = new Map(state.epics.map((e) => [e.id, e]));
+  const under = new Map<string, HeldTicket[]>();
+  for (const t of listed) {
+    if (!t.epicId || !epics.has(t.epicId)) continue;
+    under.set(t.epicId, [...(under.get(t.epicId) ?? []), cards.get(t.id)!]);
+  }
+  const out: HeldEntry[] = [];
+  const done = new Set<string>();
+  for (const t of listed) {
+    const group = t.epicId ? under.get(t.epicId) : undefined;
+    if (!group || group.length < 2) {
+      out.push({ kind: "ticket", ticket: cards.get(t.id)! });
+      continue;
+    }
+    if (done.has(t.epicId!)) continue;
+    done.add(t.epicId!);
+    const e = epics.get(t.epicId!)!;
+    const intro = state.tickets?.epics.find((x) => x.id === e.id)?.intro;
+    out.push({ kind: "epic", group: { epicId: e.id, title: clean(e.title), state: clean(e.state), ...(intro ? { intro } : {}), tickets: group } });
+  }
+  return out;
 }
 
 // ── sections ────────────────────────────────────────────────────────────────
@@ -330,7 +377,7 @@ export const PANE_TICKETS_SHOWN = 8;
  * for loose tickets whose ids could not be read, and cannot.
  */
 export type ApprovalRow =
-  | { kind: "epic"; id: string; title: string; /** Its tickets still proposed. */ proposed: number }
+  | { kind: "epic"; id: string; title: string; /** Its tickets still proposed. */ proposed: number; /** Their refs, when the asker has them: the question then names them. */ refs?: string[] }
   | { kind: "ticket"; id: string; /** "TDM-7", or the id's start. */ ref: string; title: string }
   | { kind: "count"; count: number };
 
@@ -826,6 +873,83 @@ export function renderHeldCard(t: HeldTicket, opts: CardOptions & { at: number; 
   return body.map((l, i) => fit(`  ${paint("dim", i === 0 ? "┌ " : i === body.length - 1 ? "└ " : "│ ")}${l}`.trimEnd(), width));
 }
 
+/** Why one held-back ticket of a group waits, in a few words: what tripped, else that its proposer asked. */
+function heldWhy(t: HeldTicket, paint: Paint): string {
+  const reasons = t.reasons ?? [];
+  if (!reasons.length) return paint("dim", "its proposer asked");
+  const r = reasons[0];
+  const verdict = r.verdict === "deny" ? paint("deny", "deny") : paint("ask", "ask");
+  return `${verdict} ${trippedWords(r)}${reasons.length > 1 ? paint("dim", ` +${reasons.length - 1} more`) : ""}`;
+}
+
+/**
+ * The card for every held-back ticket of one epic: ONE decision. The heading
+ * (PLAN, which of the sequence, the epic), what the epic is for, each ticket
+ * with why it waits, then the one choice: y approves the epic, which releases
+ * them all. One ticket is approved or rejected by itself in the plan (`i`).
+ * `level` leaves lines out to fit, as the other cards.
+ */
+export function renderHeldGroupCard(g: HeldGroup, opts: CardOptions & { at: number; of: number }): string[] {
+  const { width } = opts;
+  const paint = painter(opts.color);
+  const keys = opts.keys !== false && !opts.elsewhere;
+  const level = clamp(opts.level ?? 0, 0, CARD_LEVELS - 1);
+  const inner = Math.max(1, width - 4);
+  const wrap = (text: string, indent: number, max = 12, style?: Style) =>
+    wrapWords(text, Math.max(1, inner - indent), max).map((l) => `${" ".repeat(indent)}${style ? paint(style, l) : l}`);
+  const label = (text: string, style: Style = "dim") => paint(style, text);
+  const n = g.tickets.length;
+  const fresh = g.tickets.some((t) => (opts.fresh ?? []).includes(t.id)) ? `${paint("magenta", "new")}  ` : "";
+  const blocks: string[][] = [];
+
+  // 1. The heading: the epic, not a ticket.
+  blocks.push([
+    `${paint("bold", "PLAN DECISION")} ${paint("cyan", `${opts.at + 1} of ${opts.of}`)}  ${fresh}${paint("bold", g.title || g.epicId.slice(0, 8))}`,
+    `${plural(n, "ticket")} held back before any work · the epic is ${g.state || "?"} · nothing is written yet`,
+  ]);
+
+  // 2. What the epic is for, in its own words.
+  if (g.intro && level < 4) {
+    const said = bodyExcerpt(g.intro, Math.max(1, inner - 2), level < 2 ? 6 : 2);
+    if (said.length) blocks.push([label("WHAT IT DOES"), ...said.map((l) => `  ${l}`)]);
+  }
+
+  // 3. Each ticket and why it waits. A short screen lists fewer and counts the rest.
+  const shown = level < 1 ? n : level < 3 ? Math.min(n, 8) : level < 5 ? Math.min(n, 3) : 0;
+  const refWidth = Math.max(0, ...g.tickets.map((t) => visibleWidth(t.ref)));
+  const lines = [label(`HELD BACK  ${plural(n, "ticket")}`)];
+  for (const t of g.tickets.slice(0, shown)) {
+    lines.push(fit(`  ${paint("bold", pad(t.ref, refWidth))}  ${t.title}`, inner));
+    if (level < 3) lines.push(fit(`  ${" ".repeat(refWidth)}  ${heldWhy(t, paint)}`, inner));
+  }
+  const refs = (list: HeldTicket[]) => listJoin(list.map((t) => t.ref));
+  if (shown < n) lines.push(`  ${paint("dim", shown ? `+${n - shown} more: ${refs(g.tickets.slice(shown))}` : refs(g.tickets))}`);
+  blocks.push(lines.map((l) => fit(l, inner)));
+
+  // 4. The one choice.
+  const key = (k: string) => (keys ? `${paint("bold", k)}  ` : "");
+  if (opts.answerBlocked && keys) {
+    blocks.push(wrap(`Answering is off here: ${clean(opts.answerBlocked)}. Answer from your own terminal, or on the board.`, 0, 3, "yellow"));
+  } else {
+    blocks.push([
+      `${key("y")}${label("APPROVE THE PLAN", "allow")}`,
+      ...(level < 3 ? wrap(`Approves the epic: ${n === 1 ? "its ticket goes" : `all ${n} go`} to the ready queue and agents can start them. No rule is saved.`, 2) : []),
+      ...(level < 4 ? wrap(`To approve or reject one ticket by itself, open the plan (${keys ? "i" : "in the live pane"}) and use A or X on it.`, 2, 2, "dim") : []),
+    ]);
+  }
+
+  // 5. Navigation, as the other cards.
+  const body = blocks.flatMap((b, i) => (i > 0 && level < 5 ? ["", ...b] : b));
+  if (opts.elsewhere) body.push(...(level < 5 ? [""] : []), ...wrap(opts.answerBlocked ? `Answering is off here: ${clean(opts.answerBlocked)}.` : "Tab here to answer it.", 0, 3, "dim"));
+  else if (!keys) body.push(...(level < 5 ? [""] : []), paint("dim", "Answer it in the live pane: tandem-mcp pane"));
+  else if (level < 6) {
+    const nav = (k: string, what: string) => `${paint("bold", k)} ${paint("dim", what)}`;
+    const parts = [opts.of > 1 ? nav("←/→", "next decision") : "", nav("i", "the plan")].filter(Boolean);
+    body.push(...(level < 5 ? [""] : []), parts.join(paint("dim", " · ")));
+  }
+  return body.map((l, i) => fit(`  ${paint("dim", i === 0 ? "┌ " : i === body.length - 1 ? "└ " : "│ ")}${l}`.trimEnd(), width));
+}
+
 export function heading(title: string, detail: string, focused: boolean, paint: Paint): string {
   const mark = focused ? paint("cyan", "▸ ") : "  ";
   return `${mark}${paint("bold", title)}${detail ? `  ${paint("dim", detail)}` : ""}`;
@@ -852,6 +976,15 @@ function approveHint(rows: ApprovalRow[], blocked: string | undefined, keys: boo
   return `${paint("bold", "A")} ${paint("dim", "approves the selected one, after a y · or approve on the board")}`;
 }
 
+/** The held-back count: `3 held back`, and with tickets grouped under their epic, `1 plan with 17 held back`. */
+function heldPart(state: PaneState): string {
+  const entries = heldEntries(state);
+  const plans = entries.filter((e) => e.kind === "epic");
+  const alone = entries.length - plans.length;
+  const grouped = plans.reduce((sum, e) => sum + (e.kind === "epic" ? e.group.tickets.length : 0), 0);
+  return [plans.length ? `${plural(plans.length, "plan")} with ${grouped} held back` : "", alone ? `${alone} held back` : ""].filter(Boolean).join(" · ");
+}
+
 /** What the waiting section counts: questions, epics to approve, loose tickets to approve. Zero parts left out. */
 function waitingParts(state: PaneState): string[] {
   const { questions, proposedEpics } = state.waitingOnYou;
@@ -859,7 +992,7 @@ function waitingParts(state: PaneState): string[] {
   return [
     // How many tickets they come from is the card's "n of m".
     questions.length ? plural(questions.length, "question") : "",
-    heldCount(state) ? `${heldCount(state)} held back` : "",
+    heldPart(state),
     proposedEpics ? `${plural(proposedEpics, "epic")} to approve` : "",
     loose ? `${plural(loose, "task")} to approve` : "",
   ].filter(Boolean);
@@ -907,7 +1040,7 @@ function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint, lev
   }
   const now = toMs(opts.now ?? state.readAt);
   // One sequence: the landing questions first (they hold work in flight), then the held-back tickets.
-  const held = heldTickets(state);
+  const held = heldEntries(state);
   const of = cards.length + held.length;
   const at = of ? clamp(opts.card ?? 0, 0, of - 1) : 0;
   const cardOpts: CardOptions = {
@@ -927,7 +1060,11 @@ function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint, lev
     of,
   };
   if (at < cards.length) lines.push(...renderCard(cards, cardOpts));
-  else if (held.length) lines.push(...renderHeldCard(held[at - cards.length], { ...cardOpts, fresh: opts.fresh?.board, at, of }));
+  else if (held.length) {
+    const entry = held[at - cards.length];
+    const heldOpts = { ...cardOpts, fresh: opts.fresh?.board, at, of };
+    lines.push(...(entry.kind === "epic" ? renderHeldGroupCard(entry.group, heldOpts) : renderHeldCard(entry.ticket, heldOpts)));
+  }
   // The approval rows below the card are what j/k select in this section.
   const rows = approvalRows(state);
   const selected = focused ? clamp(opts.selected ?? 0, 0, Math.max(0, rows.length - 1)) : -1;

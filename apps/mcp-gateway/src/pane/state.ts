@@ -256,6 +256,8 @@ export type PaneProposedTicket = {
    * held it back, or its proposer asked. Shown as a card, not a row.
    */
   held?: true;
+  /** The epic it was filed under, when it names one: held-back tickets of one epic are one card (render.ts `heldEntries`). */
+  epicId?: string;
 };
 
 /**
@@ -739,6 +741,7 @@ export function proposedTicketsOf(tasks: TaskListRow[], epics: PaneEpicRow[]): P
       title: a.payload?.title ?? "",
       ...(typeof a.payload?.body === "string" ? { body: a.payload.body } : {}),
       ...(a.payload?.requiresApproval === true ? { held: true as const } : {}),
+      ...(typeof a.payload?.epicId === "string" && a.payload.epicId ? { epicId: a.payload.epicId } : {}),
     }));
 }
 

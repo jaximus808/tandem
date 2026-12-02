@@ -289,7 +289,8 @@ export const targetLabel = (t: ApproveTarget) => (t.kind === "epic" ? `epic "${t
 export function approveQuestion(t: ApproveTarget): string {
   if (t.kind === "ticket") return `Approve ${targetLabel(t)}?`;
   const n = t.proposed;
-  const under = n ? ` It has ${n} proposed ${n === 1 ? "ticket" : "tickets"}; the server releases ${n === 1 ? "it" : "them"} unless one needs its own approval.` : " It has no proposed tickets.";
+  const named = t.refs?.length ? `: ${t.refs.slice(0, 8).join(", ")}${t.refs.length > 8 ? ` and ${t.refs.length - 8} more` : ""}` : "";
+  const under = n ? ` It releases its ${n} proposed ${n === 1 ? "ticket" : "tickets"}${named}.` : " It has no proposed tickets.";
   return `Approve ${targetLabel(t)}?${under}`;
 }
 
@@ -297,7 +298,7 @@ export function approveQuestion(t: ApproveTarget): string {
 export function describeApproval(o: ApproveOutcome): string {
   if (!o.approved) return `Not approved: ${o.refused ?? "unknown"}.`;
   if (o.target.kind === "ticket") return `Approved ${targetLabel(o.target)}.`;
-  return `Approved ${targetLabel(o.target)}. The board below is what the server now shows; a ticket that needs its own approval still waits here.`;
+  return `Approved ${targetLabel(o.target)}. The board below is what the server now shows. A ticket of it still proposed means the server is older than this pane: approve it in the plan (i, then A on the ticket).`;
 }
 
 // ── several at once ──

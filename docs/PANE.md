@@ -2536,8 +2536,59 @@ and the kind of check in its provenance where a ticket's records the ticket.
 shows what would be approved (for an epic, how many proposed tickets it has)
 and asks: `y` approves, any other key cancels. With another section focused
 the line under the rows says to tab there first, since `A` only works there or
-in a plan. Approving an epic releases its proposed
-tickets, except a ticket that needs its own approval.
+in a plan. Approving an epic releases every proposed ticket under it, a ticket
+proposed with `requiresApproval` included: one approval per plan.
+
+In an open plan `A` is the plan's epic while it is proposed. When the epic is
+already approved and tickets under it are still proposed (held-back tickets
+proposed into it later, or left by a server older than the one that releases
+them with the epic, 0.2.1 and before), `A`
+approves the epic again, which releases them; the question names them. With
+one of the plan's tickets open in full, `A` approves that ticket alone.
+
+### Tickets held back under one epic
+
+A ticket proposed with `requiresApproval` that is not under a proposed epic is
+a card under Waiting on you (`PLAN DECISION`). Two or more of them under the
+same epic are ONE card, for the epic, so a plan is one decision however many
+of its tickets were held back:
+
+```text
+  ┌ PLAN DECISION 1 of 1  Deployments: scheduled policy runs
+  │ 6 tickets held back before any work · the epic is approved · nothing is written yet
+  │
+  │ WHAT IT DOES
+  │   A customer sets up a deployment in the console: a model, an
+  │   instruction, robots and a schedule.
+  │
+  │ HELD BACK  6 tickets
+  │   TDM-29  Schema for groups, deployments and runs
+  │           its proposer asked
+  │   TDM-30  Control plane: robot group routes
+  │           ask names a new dependency: croniter
+  │   ...
+  │
+  │ y  APPROVE THE PLAN
+  │   Approves the epic: all 6 go to the ready queue and agents can
+  │   start them. No rule is saved.
+  │   To approve or reject one ticket by itself, open the plan (i)
+  │   and use A or X on it.
+  │
+  └ i the plan
+```
+
+| Block | What it holds |
+|---|---|
+| Heading | `PLAN DECISION`, which card of the sequence, the epic's title; then how many tickets are held back and the epic's state. |
+| `WHAT IT DOES` | The first paragraph of the epic's body. Left out when the epic has no body or the screen is short. |
+| `HELD BACK` | One line per ticket, and under it why it waits: the first thing that tripped (`ask` or `deny`, with `+n more`), or `its proposer asked`. A short screen lists the first few and names the rest by ref. |
+| `y` | Asks `Approve epic "..."? It releases its 6 proposed tickets: TDM-29, ...`, then `y` approves the epic. The server releases every proposed ticket under it. `Y` is `y` here. |
+| `i` | Opens the epic's plan. There `A` or `X` on a ticket open in full approves or rejects that ticket alone. |
+
+There is no `n` on this card: a plan is rejected one ticket at a time, each
+with its own reason. The heading of Waiting on you counts it as `1 plan with 6
+held back`. One held-back ticket under an epic, and any under no epic, keeps
+the card it had (`y`, `n`, `Y`, `N`).
 
 It works only in local mode. After `y` the pane, in this order:
 

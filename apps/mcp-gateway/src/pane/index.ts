@@ -497,6 +497,9 @@ export function paneHelp(): string {
     `rejects it with your reason, each after a confirmation and saving no rule;\n` +
     `Y (capital) approves it and saves an allow rule for what tripped, in this\n` +
     `repo; N (capital) rejects it and saves your reason as a deny rule.\n` +
+    `Two or more held back under one epic are ONE card, for the epic: y approves\n` +
+    `the epic, which releases them all, and i opens its plan, where A or X on a\n` +
+    `ticket open in full answers that ticket alone.\n` +
     `Enter answers in your own words instead: what you type is the sentence an\n` +
     `agent reads when the rule refuses it. Start with yes, ok, sure, fine, allow\n` +
     `or go ahead to allow; no, nope, deny, don't, never, stop, use or instead to\n` +
@@ -515,8 +518,9 @@ export function paneHelp(): string {
     `A (capital) approves the proposed epic or ticket selected under Waiting on\n` +
     `you, after asking: y approves, any other key cancels. Only in local mode\n` +
     `(checked each time) and only from your own terminal; otherwise approve on\n` +
-    `the web page. Approving an epic releases its proposed tickets, except one\n` +
-    `that needs its own approval.\n` +
+    `the web page. Approving an epic releases every proposed ticket under it,\n` +
+    `held-back ones included. In an open plan A approves its epic (again, when\n` +
+    `it is approved and tickets under it still wait), or the ticket open in full.\n` +
     `\n` +
     `X (capital) rejects the proposed epic or ticket selected under Waiting on\n` +
     `you or on the Board, or the plan (or its ticket open in full). It asks for\n` +

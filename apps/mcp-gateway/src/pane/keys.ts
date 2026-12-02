@@ -156,7 +156,7 @@ import {
   everyBoardTicket,
   PANE_SECTIONS,
   questionCards,
-  heldTickets,
+  heldEntries,
   PLAN_LANDMARKS,
   planDeclaresOrder,
   type PlanStop,
@@ -282,7 +282,13 @@ export type PaneRows = Record<PaneSection, number>;
  * order. A held-back ticket's card (`held`) has no questions: its keys approve
  * or reject the ticket.
  */
-export type UiCard = { taskId: string; ids: string[]; held?: { ref: string; title: string } };
+export type UiCard = {
+  taskId: string;
+  ids: string[];
+  held?: { ref: string; title: string };
+  /** The card of every held-back ticket of one epic (`taskId` is the epic's id): its keys approve the epic, which releases them. */
+  heldEpic?: { title: string; refs: string[] };
+};
 
 /** An agent's session open over the Fleet (`w`): who, and how many lines back from the newest the view is (0: following the tail). */
 export type PaneWatch = { agent: WatchAgent; scroll: number };
@@ -826,7 +832,11 @@ export function withState(ui: PaneUi, state: PaneState): PaneUi {
   // One sequence: the landing questions first, then the held-back tickets.
   const cards: UiCard[] = [
     ...questionCards(state.waitingOnYou.questions).map((c) => ({ taskId: c.taskId, ids: c.questions.map((q) => q.id) })),
-    ...heldTickets(state).map((t) => ({ taskId: t.id, ids: [], held: { ref: t.ref, title: t.title } })),
+    ...heldEntries(state).map((e) =>
+      e.kind === "epic"
+        ? { taskId: e.group.epicId, ids: [], heldEpic: { title: e.group.title, refs: e.group.tickets.map((t) => t.ref) } }
+        : { taskId: e.ticket.id, ids: [], held: { ref: e.ticket.ref, title: e.ticket.title } }
+    ),
   ];
   const next = keepRule(ui, {
     ...withCards(ui, cards),
@@ -1200,6 +1210,9 @@ const toggleExpanded: Binding = (ui, key) => {
   if (ui.section === "working" && ui.fleet.length) return fleetInfo(ui);
   const row = ui.section === "waiting" ? ui.approvals[ui.selected] : undefined;
   if (row?.kind === "epic") return openPlan(ui, row.id, "waiting");
+  // The card of an epic's held-back tickets: its plan, where one ticket is approved or rejected by itself.
+  const held = heldEpicOnScreen(ui);
+  if (held && ui.board.epics.some((e) => e.id === held.id)) return openPlan(ui, held.id, "waiting");
   return { ui: { ...ui, expanded: !ui.expanded } };
 };
 /**
@@ -1258,6 +1271,9 @@ export function answerIds(ui: PaneUi): string[] {
 const answerCard = (answer: Answer): Binding => (ui, key) => {
   // A held-back ticket's card: y approves the ticket, n rejects it, each after the existing confirmation.
   if (heldOnScreen(ui)) return answer.verdict === "allow" ? approveHeld(false)(ui, key) : rejectHeld(false)(ui, key);
+  // The card of an epic's held-back tickets: y asks to approve the epic. There is no n: one ticket is rejected in the plan.
+  const epic = heldEpicOnScreen(ui);
+  if (epic) return answer.verdict === "allow" ? { ui: { ...ui, mode: "approve", approving: epic } } : { ui };
   const ids = answerIds(ui);
   return ids.length ? { ui: { ...ui, picked: undefined }, intent: { type: "answer", ids, answer } } : { ui };
 };
@@ -1273,6 +1289,17 @@ export function heldOnScreen(ui: PaneUi): ApproveTarget | undefined {
   if (ui.answerBlocked || ui.boards || ui.section !== "waiting" || planOpen(ui)) return undefined;
   const card = ui.cards[ui.card];
   return card?.held ? { kind: "ticket", id: card.taskId, ref: card.held.ref, title: card.held.title } : undefined;
+}
+
+/**
+ * The epic whose held-back tickets are the one card on screen, as approve
+ * takes it: the epic, with the tickets its approval releases. Only where the
+ * card's keys work, as `heldOnScreen`.
+ */
+export function heldEpicOnScreen(ui: PaneUi): ApproveTarget | undefined {
+  if (ui.answerBlocked || ui.boards || ui.section !== "waiting" || planOpen(ui)) return undefined;
+  const card = ui.cards[ui.card];
+  return card?.heldEpic ? { kind: "epic", id: card.taskId, title: card.heldEpic.title, proposed: card.heldEpic.refs.length, refs: card.heldEpic.refs } : undefined;
 }
 
 /** `y` (or `Y`, `always`) on a held-back card: ask, as `A` asks; `Y` names the rules it saves too. */
@@ -1302,22 +1329,38 @@ const undo: Binding = (ui) => (ui.answerBlocked ? { ui } : { ui, intent: { type:
 // ── approving ──
 
 /**
- * What `A` would approve: with a plan open here (not a ticket of it), its epic
- * while it is still proposed; else the selected row in the focused waiting
- * section, when it is an epic or a ticket.
+ * What `A` would approve: with a plan open here, its epic while it is still
+ * proposed, or approved with tickets still proposed under it; with one of its
+ * tickets open in full, that ticket when it is proposed under an epic that no
+ * longer is. Else the selected row in the focused waiting section, when it is
+ * an epic or a ticket; with no such row, the epic whose held-back tickets are
+ * the card on screen.
  */
 export function approveTarget(ui: PaneUi): ApproveTarget | undefined {
   if (ui.answerBlocked || ui.boards) return undefined;
   const p = planOpen(ui);
   if (p) {
     const e = planEpic(ui);
-    if (p.open || !e || e.state !== "proposed") return undefined;
+    if (!e) return undefined;
+    // A ticket of the plan open in full: that ticket alone, while it is proposed and its epic no longer is
+    // (under a proposed epic the epic is what is approved).
+    if (p.open) {
+      const t = e.tickets.find((x) => x.id === p.open);
+      return t && t.state === "proposed" && e.state !== "proposed"
+        ? { kind: "ticket", id: t.id, ref: (t.ticketId ?? t.id.slice(0, 8)).replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").trim(), title: t.title.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\s+/g, " ").trim() }
+        : undefined;
+    }
+    const waiting = e.tickets.filter((t) => t.state === "proposed");
+    // Still proposed, or approved with tickets left proposed under it (held back): approving it again releases them.
+    if (e.state !== "proposed" && !(e.state === "approved" && waiting.length)) return undefined;
     const title = e.title.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\s+/g, " ").trim();
-    return { kind: "epic", id: e.id, title, proposed: e.tickets.filter((t) => t.state === "proposed").length };
+    return { kind: "epic", id: e.id, title, proposed: waiting.length, ...(e.state === "approved" ? { refs: waiting.map((t) => t.ticketId ?? t.id.slice(0, 8)) } : {}) };
   }
   if (ui.section !== "waiting") return undefined;
   const row = ui.approvals[ui.selected];
-  return row && row.kind !== "count" ? row : undefined;
+  if (row && row.kind !== "count") return row;
+  // No row to approve: the card of an epic's held-back tickets, when that is what is on screen.
+  return heldEpicOnScreen(ui);
 }
 
 /**
@@ -1380,7 +1423,9 @@ export function rejectTarget(ui: PaneUi): RejectTarget | undefined {
   if (ui.section === "board") return asRejectTarget(ui, boardTarget(ui));
   if (ui.section !== "waiting") return undefined;
   const row = ui.approvals[ui.selected];
-  return row && row.kind !== "count" ? row : undefined;
+  if (row && row.kind !== "count") return row;
+  // No row to approve: the card of an epic's held-back tickets, when that is what is on screen.
+  return heldEpicOnScreen(ui);
 }
 
 /** `X`: the prompt for the reason. In "Your rules", `x` (as before `X` was bound). Nothing where there is none to reject. */

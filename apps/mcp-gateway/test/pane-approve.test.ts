@@ -207,7 +207,7 @@ test("loose tickets are one row each, capped with 'and N more', and the key hint
       ],
     }),
   } as unknown as Gateway;
-  assert.deepEqual(await readProposedTickets(gateway, approveState().epics), [{ id: "t-2", ticketId: "TDM-2", title: "Own gate" }]);
+  assert.deepEqual(await readProposedTickets(gateway, approveState().epics), [{ id: "t-2", ticketId: "TDM-2", title: "Own gate", epicId: "e-approved" }]);
 });
 
 // ── several at once ──
