@@ -439,3 +439,103 @@ test("a linked coordinate brief is still just linked", async () => {
   );
   assert.equal(codes(res).includes("context_not_linked"), false);
 });
+
+// ── 8. task_get as a worker's brief (TDM-36) ─────────────────────────────────
+//
+// Shape and sizes are those of a real answer (the Dreamscale workers' averaged
+// 11k characters: 59% linked notes, 17% the epic's body, 13% the ticket's body);
+// the text is filler.
+
+const FILL = (n: number, word: string) => `${word} `.repeat(Math.ceil(n / (word.length + 1))).slice(0, n);
+
+/** One ticket as the API returns it, with a note of its own and a note its epic links too. */
+function briefFixture(state = "executing") {
+  const action = {
+    id: "11111111-2222-4333-8444-555555555555",
+    kind: "action",
+    type: "task",
+    state,
+    ticket: 48,
+    ticketId: "TDM-48",
+    proposedBy: "aaaaaaaa-2222-4333-8444-555555555555",
+    approvedBy: "policy:auto",
+    authoredBy: "agent:plan-orchestrator",
+    claimedBy: "worker-a",
+    claimedByAgentId: "bbbbbbbb-2222-4333-8444-555555555555",
+    claimedAt: "2026-12-02T17:00:00.000000Z",
+    createdAt: "2026-12-02T16:00:00.000000Z",
+    updatedAt: "2026-12-02T17:00:00.000000Z",
+    payload: {
+      title: "In `apps/console/src/deploy/list.tsx`, list the deployments",
+      body: `In \`apps/console/src/deploy/list.tsx\`: ${FILL(1300, "row")} Done when \`pnpm test\` passes.`,
+      assignee: "agent",
+      epicId: "epic-1",
+      linkedIds: ["note-own", "note-shared"],
+      claim: { holder: "worker-a", generation: 1, at: "2026-12-02T17:00:00Z" },
+    },
+  };
+  const own = { id: "note-own", kind: "note", body: FILL(8400, "contract") };
+  const shared = { id: "note-shared", kind: "note", body: FILL(3000, "shared") };
+  return { action, linked: [own, shared], epic: { id: "epic-1", title: "Deployments", state: "approved", body: FILL(1850, "plan"), hasLinkedContext: true, linked: [shared] } };
+}
+
+async function readBrief(full: boolean, state = "executing") {
+  const f = briefFixture(state);
+  const was = process.env.TANDEM_FULL_TOOLS;
+  if (full) process.env.TANDEM_FULL_TOOLS = "1";
+  else delete process.env.TANDEM_FULL_TOOLS;
+  const { restore } = install({
+    "/api/canvas/actions/TDM-48": () => json(f),
+    "/api/canvas/actions": () => json({ actions: [] }),
+    "/api/canvas/epics/epic-1": () => json({ error: "not found" }, 404),
+  });
+  try {
+    return { res: (await handleFacadeTool(gateway(), "task_get", { id: "TDM-48" })) as any, fixture: f };
+  } finally {
+    restore();
+    if (was === undefined) delete process.env.TANDEM_FULL_TOOLS;
+    else process.env.TANDEM_FULL_TOOLS = was;
+  }
+}
+
+test("task_get returns the brief whole and the ticket's row without what a worker does not act on", async () => {
+  const { res, fixture } = await readBrief(false);
+  // The brief is whole: the ticket's body, its own note, the epic's body.
+  assert.equal(res.action.payload.body, fixture.action.payload.body);
+  assert.equal(res.action.payload.title, fixture.action.payload.title);
+  assert.equal(res.epic.body, fixture.epic.body);
+  assert.deepEqual(res.linked[0], fixture.linked[0]);
+  // What a worker acts on is kept.
+  assert.deepEqual([res.action.ticketId, res.action.state, res.action.claimedBy, res.action.id], ["TDM-48", "executing", "worker-a", fixture.action.id]);
+  assert.deepEqual(res.action.payload.claim, fixture.action.payload.claim);
+  // Provenance, timestamps and the copies are not in it.
+  for (const k of ["kind", "type", "ticket", "proposedBy", "approvedBy", "authoredBy", "createdAt", "updatedAt", "claimedAt", "claimedByAgentId"]) assert.equal(k in res.action, false, k);
+  for (const k of ["epicId", "linkedIds", "assignee"]) assert.equal(k in res.action.payload, false, k);
+});
+
+test("a note linked from the ticket and from its epic is sent once: whole under epic.linked, named by id under linked", async () => {
+  const { res, fixture } = await readBrief(false);
+  assert.deepEqual(res.epic.linked, [fixture.linked[1]]);
+  assert.deepEqual(res.linked[1], { id: "note-shared", see: "epic.linked" });
+  const text = JSON.stringify(res);
+  assert.equal(text.split(fixture.linked[1].body).length - 1, 1, "the shared note's body is in the answer once");
+  // The raw surface keeps the server's answer: both copies, every field.
+  const raw = (await readBrief(true)).res;
+  assert.equal(JSON.stringify(raw).split(fixture.linked[1].body).length - 1, 2);
+  assert.equal(raw.action.proposedBy, fixture.action.proposedBy);
+  assert.deepEqual(raw.action.payload.linkedIds, ["note-own", "note-shared"]);
+  // Sizes, for the record: what the trims are worth on an answer of this shape.
+  const [lean, full] = [text.length, JSON.stringify(raw).length];
+  assert.ok(full - lean >= fixture.linked[1].body.length + 300, `lean ${lean}, raw ${full}`);
+  if (process.env.TANDEM_PRINT_SIZES) console.log(`task_get fixture: raw ${full}, lean ${lean}, of which the note sent once ${fixture.linked[1].body.length}`);
+});
+
+test("the brief's trims leave the quality advice alone: an executing ticket has it, a finished one has none", async () => {
+  const mushy = (state: string) => readTask({ id: "task-1", state, payload: { title: "Fix auth", body: MUSHY } });
+  assert.ok(codes(await mushy("executing")).length > 0);
+  for (const state of ["done", "failed", "rejected"]) {
+    const res = await mushy(state);
+    assert.equal(res.quality, undefined, state);
+    assert.equal(res._quality, undefined, state);
+  }
+});

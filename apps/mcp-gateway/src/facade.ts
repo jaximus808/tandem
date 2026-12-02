@@ -2240,6 +2240,49 @@ function leanCompletion(full: Record<string, unknown>): Record<string, unknown> 
   };
 }
 
+/** Fields of a ticket's row no worker acts on: who filed and approved it, when, and the copies of its ref and holder. */
+const BRIEF_ROW_DROPS = ["kind", "type", "ticket", "proposedBy", "approvedBy", "authoredBy", "createdAt", "updatedAt", "claimedAt", "claimedByAgentId"] as const;
+
+/**
+ * task_get as a worker's brief (TDM-36). Measured over 42 answers the
+ * Dreamscale workers got (11k characters each): 59% is the linked notes, 17%
+ * the epic's body, 13% the ticket's body, and none of that text repeats inside
+ * one answer. Those three are the brief and are returned whole. What goes is
+ * the rest of the row:
+ *
+ * - provenance and timestamps on the ticket, and the payload's copies of what
+ *   the answer already holds (`epicId` beside `epic.id`, `linkedIds` beside the
+ *   hydrated `linked`, `assignee: "agent"`);
+ * - a note linked from both the ticket and its epic, sent once: it stays
+ *   under `epic.linked`, and the ticket's `linked` names it by id.
+ */
+function leanBrief(answer: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  if (!answer || rawAnswers()) return answer;
+  const out: Record<string, unknown> = { ...answer };
+  const idOf = (n: unknown) => (n && typeof n === "object" && typeof (n as { id?: unknown }).id === "string" ? (n as { id: string }).id : undefined);
+  const epic = out.epic as { id?: unknown; linked?: unknown } | undefined;
+  const epicNotes = new Set((Array.isArray(epic?.linked) ? epic.linked : []).map(idOf).filter((id): id is string => !!id));
+  const linked = Array.isArray(out.linked) ? out.linked : undefined;
+  if (linked && epicNotes.size) out.linked = linked.map((n) => (epicNotes.has(idOf(n) ?? "") ? { id: idOf(n), see: "epic.linked" } : n));
+  // `quality` and `_quality` stay: a finished ticket has none, and an executing one is told to settle them before writing code.
+  const action = out.action as (Record<string, unknown> & { payload?: Record<string, unknown> }) | undefined;
+  if (action && typeof action === "object") {
+    const row: Record<string, unknown> = { ...action };
+    for (const k of BRIEF_ROW_DROPS) delete row[k];
+    if (action.payload && typeof action.payload === "object") {
+      const payload = { ...action.payload };
+      if (typeof payload.epicId === "string" && payload.epicId === epic?.id) delete payload.epicId;
+      if (payload.assignee === "agent") delete payload.assignee;
+      // The ids of the linked notes, when every one of them came back hydrated.
+      const hydrated = new Set([...(linked ?? []).map(idOf), ...epicNotes]);
+      if (Array.isArray(payload.linkedIds) && payload.linkedIds.every((id) => typeof id === "string" && hydrated.has(id))) delete payload.linkedIds;
+      row.payload = payload;
+    }
+    out.action = row;
+  }
+  return out;
+}
+
 const orderPollMs = () => {
   const n = Number(process.env.TANDEM_ORDER_POLL_MS);
   return Number.isFinite(n) && n > 0 ? n : 2000;
@@ -3184,7 +3227,7 @@ async function runFacadeTool(
       // read leaves the answer as it was.
       const body = (answer?.action as { payload?: { body?: unknown } } | undefined)?.payload?.body;
       const chart = await storedMachinesFor(appChartIO(gateway), body).catch(() => ({}));
-      return answer ? { ...answer, ...chart } : answer;
+      return leanBrief(answer ? { ...answer, ...chart } : answer);
     }
 
     case "task_claim": {

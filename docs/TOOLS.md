@@ -398,6 +398,23 @@ need to start; you never have to read the canvas.
   start.**
 - Progress reported via `task_progress` comes back here too.
 
+**What is not in it.** The brief is returned whole: the ticket's body, every
+linked note's body, the epic's body. Measured over 42 answers real workers got
+(11k characters each), those are 59%, 13% and 17% of the answer, and none of
+that text repeats inside one answer, so nothing of it is cut. The rest of the
+ticket's row is trimmed to what a worker acts on:
+
+| left out | why |
+| --- | --- |
+| `kind`, `type`, `ticket`, `proposedBy`, `approvedBy`, `authoredBy`, `createdAt`, `updatedAt`, `claimedAt`, `claimedByAgentId` on `action` | Provenance and timestamps. `ticketId`, `state`, `claimedBy` and `payload.claim` stay. |
+| `payload.epicId`, `payload.linkedIds`, `payload.assignee: "agent"` | Copies of what the answer already holds: `epic.id`, the hydrated `linked`. `linkedIds` stays when one of its notes did not come back. |
+| a second copy of a note | A note linked from the ticket and from its epic is sent once, under `epic.linked`; the ticket's `linked` holds `{ id, see: "epic.linked" }` in its place. |
+
+About 420 characters an answer on the measured shape; the whole of a shared
+note when there is one. With `TANDEM_FULL_TOOLS=1` the server's answer is
+returned as it is. The cost a ticket's author controls is the linked notes: a
+note linked from many tickets is read whole by every worker that takes one.
+
 Two conditional blocks:
 
 - **`review` + `_review`** — a ticket a human rejected, or finished work a
