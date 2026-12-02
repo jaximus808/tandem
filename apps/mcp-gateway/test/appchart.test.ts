@@ -96,7 +96,7 @@ test("a first completion creates the tab, the region's note and the machine; a s
   const b = board([task(1, plan), task(2, plan)]);
   try {
     const first = (await handleFacadeTool(gateway(), "task_complete", { id: "TDM-1", result: built1 })) as any;
-    assert.equal(first.action.state, "done");
+    assert.equal(first.state, "done");
     assert.equal(first.appChart.updated, true);
     assert.deepEqual(first.appChart.machines, [{ machine: "checkout / payment", summary: "creates checkout / payment with 4 states and 4 transitions", created: true }]);
     assert.deepEqual(b.docs.map((d) => d.name), ["App chart"]);
@@ -134,7 +134,7 @@ test("a completion with no built chart writes nothing and says so; a ticket with
   const b = board([task(3, plan), task(4, "Fix a typo.\nCheck: `pnpm test`")]);
   try {
     const out = (await handleFacadeTool(gateway(), "task_complete", { id: "TDM-3", result: "Done, see the diff." })) as any;
-    assert.equal(out.action.state, "done");
+    assert.equal(out.state, "done");
     assert.equal(out.appChart.updated, false);
     assert.match(out.appChart.reason, /plans "checkout \/ payment" and the result states no chart/);
     const plain = (await handleFacadeTool(gateway(), "task_complete", { id: "TDM-4", result: "Fixed." })) as any;
@@ -149,7 +149,7 @@ test("a failed write leaves the completion done and reports it", async () => {
   const b = board([task(5, plan)], { failWrite: true });
   try {
     const out = (await handleFacadeTool(gateway(), "task_complete", { id: "TDM-5", result: built1 })) as any;
-    assert.equal(out.action.state, "done");
+    assert.equal(out.state, "done");
     assert.equal(out.appChart.updated, false);
     assert.ok(out.appChart.error || out.appChart.notes?.[0]?.error, "the failure is on the answer");
     assert.equal(b.notes.size, 0);

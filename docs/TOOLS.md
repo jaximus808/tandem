@@ -415,10 +415,13 @@ rejected before any request.
 *registered* session always claims under its registered name, so this override
 only applies to unregistered sessions).
 
-**Returns on success** — `{ claimed: true, action: { …, ticketId }, claim: {
-generation, holder, claimedAt }, session }`. Put `ticketId` (e.g. `TDM-142`) in
-your commit messages. Switch to the returned `session` — it carries the fencing
-token.
+**Returns on success** — `{ claimed: true, ticketId, title, claim: { generation
+}, session, _session_note }`. Put `ticketId` (e.g. `TDM-142`) in your commit
+messages. Switch to the returned `session` — it carries the fencing token. The
+ticket itself is not in the answer: its body comes from `task_get`, and a copy
+here was paid for in context on every claim. With `TANDEM_FULL_TOOLS=1` the
+answer is the raw one, `{ claimed, action, claim: { generation, holder,
+claimedAt }, session }`.
 
 **Returns on a loss** — and **losing is normal**:
 
@@ -505,10 +508,14 @@ every task you claim. Leaving one `executing` blocks the queue.
 | `agentName` | Complete under the SAME identity you claimed with. |
 | `epicSummary` | Facade-only addition: what the whole BATCH achieved. |
 
-**Returns** — the completion, plus `epic: { …snapshot, openTasks }` and an
-`_epic` line saying how many tasks are left (or that the batch has drained with
-no summary). When `epicSummary` was passed it echoes `epicSummary: { written:
-true, epicId, title }`.
+**Returns** — `{ completed: true, ticketId, state, links }`, plus `appChart`
+(what the result's `Statechart:` block did to the app chart, or why nothing
+changed), `epic: { …snapshot, openTasks }` and an `_epic` line saying how many
+tasks are left (or that the batch has drained with no summary). When
+`epicSummary` was passed it echoes `epicSummary: { written: true, epicId, title
+}`. The ticket's body and the result you just wrote are not echoed back. With
+`TANDEM_FULL_TOOLS=1` the server's whole `action` is in the answer instead of
+`completed`, `ticketId`, `state` and `links`.
 
 **Refusals / edges**
 

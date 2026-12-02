@@ -2184,6 +2184,62 @@ function proposalAgentAnswer(proposed: Array<{ ticketId?: unknown; title?: unkno
 // answer says so. With the flag off none of this runs.
 
 /** How often queue_wait re-reads the queue while everything approved is held. */
+/**
+ * TANDEM_FULL_TOOLS (or `--full-tools`, which index.ts turns into the same
+ * variable): the raw CRUD surface is advertised, and the facade's answers keep
+ * the server's whole `action` as that surface returns it.
+ */
+const rawAnswers = () => /^(1|true|yes)$/i.test((process.env.TANDEM_FULL_TOOLS ?? "").trim());
+
+type RawAction = {
+  id?: string;
+  ticketId?: string;
+  state?: string;
+  payload?: { title?: unknown; links?: unknown };
+};
+
+/**
+ * A won claim without the ticket in it. The server answers a claim with the
+ * whole action: body, progress log, claim record. The worker reads the body
+ * from task_get, so here it is a second copy paid for in context on every
+ * claim. What is left is what a caller acts on: that it won, which ticket, the
+ * fencing generation, and the session handle that now carries it. A lost claim
+ * is returned as it is (`tapOut`, `reason`, `next`, `claimedBy`).
+ */
+function leanClaim(raw: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  if (!raw || raw.claimed !== true || rawAnswers()) return raw;
+  const { claimed: _claimed, action, claim, ...rest } = raw as { claimed: true; action?: RawAction; claim?: { generation?: unknown } } & Record<string, unknown>;
+  const title = typeof action?.payload?.title === "string" ? action.payload.title : undefined;
+  return {
+    claimed: true,
+    ...(action?.ticketId ? { ticketId: action.ticketId } : action?.id ? { id: action.id } : {}),
+    ...(title ? { title } : {}),
+    ...(claim?.generation !== undefined ? { claim: { generation: claim.generation } } : {}),
+    ...rest,
+  };
+}
+
+/**
+ * A recorded completion without the ticket in it: the server's answer carries
+ * the body the worker already read and the result it has just written. What
+ * is left: that it was recorded, the ticket and its state, the links kept,
+ * and everything the facade added (the app chart update, the epic's counts,
+ * the summary write, a landing). A refused completion never reaches here.
+ */
+function leanCompletion(full: Record<string, unknown>): Record<string, unknown> {
+  if (rawAnswers()) return full;
+  const { action, completed: _completed, ...rest } = full as { action?: RawAction; completed?: unknown } & Record<string, unknown>;
+  const links = Array.isArray(action?.payload?.links) ? (action.payload.links as unknown[]).filter((l): l is string => typeof l === "string") : [];
+  return {
+    // The same key a refused completion answers `false` on, so one check reads both.
+    completed: true,
+    ...(action?.ticketId ? { ticketId: action.ticketId } : action?.id ? { id: action.id } : {}),
+    ...(action?.state ? { state: action.state } : {}),
+    ...(links.length ? { links } : {}),
+    ...rest,
+  };
+}
+
 const orderPollMs = () => {
   const n = Number(process.env.TANDEM_ORDER_POLL_MS);
   return Number.isFinite(n) && n > 0 ? n : 2000;
@@ -3133,9 +3189,10 @@ async function runFacadeTool(
 
     case "task_claim": {
       const id = requireTaskId(args);
-      const claim = (await handleTool(gateway, "canvas_task_start", args)) as
+      const raw = (await handleTool(gateway, "canvas_task_start", args)) as
         | Record<string, unknown>
         | undefined;
+      const claim = leanClaim(raw);
       if (!vcsEnabled() || claim?.claimed !== true) return claim;
       // A path, a list of paths (one per repo), or "new".
       const workspace =
@@ -3312,15 +3369,15 @@ async function runFacadeTool(
         if (epicSummary) {
           // Honesty over silence: the caller wrote a batch summary and there is
           // no batch. Saying nothing would let it believe the write landed.
-          return {
+          return leanCompletion({
             ...done,
             epicSummary: {
               written: false,
               reason: "This task belongs to no epic, so there was no batch to summarize.",
             },
-          };
+          });
         }
-        return done;
+        return leanCompletion(done);
       }
 
       let written: Record<string, unknown> | undefined;
@@ -3341,9 +3398,9 @@ async function runFacadeTool(
       }
 
       const rollup = await fetchEpicRollup(gateway, epicId);
-      if (!rollup) return { ...done, ...(written ? { epicSummary: written } : {}) };
+      if (!rollup) return leanCompletion({ ...done, ...(written ? { epicSummary: written } : {}) });
       const open = rollup.tasks.total - terminalCount(rollup);
-      return {
+      return leanCompletion({
         ...done,
         ...(written ? { epicSummary: written } : {}),
         epic: { ...epicSnapshot(rollup), openTasks: open },
@@ -3363,7 +3420,7 @@ async function runFacadeTool(
                   `pass \`epicSummary\` to task_complete to record what the batch achieved.`,
               }
             : {}),
-      };
+      });
     }
 
     case "task_propose": {

@@ -183,6 +183,8 @@ if (!SUBCOMMAND && (cliArgs.includes("--help") || cliArgs.includes("-h"))) {
 // Opt in to the full CRUD surface on top of the default intent facade. The flag
 // is an explicit override; without it, TANDEM_FULL_TOOLS decides (see server.ts).
 const FULL_TOOLS = cliArgs.includes("--full-tools") ? true : undefined;
+// The facade's own answers read the variable (facade.ts rawAnswers): the flag says the same thing.
+if (FULL_TOOLS) process.env.TANDEM_FULL_TOOLS = "1";
 
 // Which server binary `up` downloads. The gateway (this package) and the Go
 // binary are separate version lines — a gateway bump is not a server release —

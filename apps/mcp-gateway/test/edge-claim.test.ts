@@ -45,7 +45,7 @@ type Task = {
   result?: string;
   proposedBy: string;
   createdAt: string;
-  payload: { title: string; assignee: string };
+  payload: { title: string; assignee: string; body?: string; links?: string[]; epicId?: string };
 };
 
 function readyTask(id: string, ticketId: string, title: string): Task {
@@ -376,7 +376,7 @@ test("a worker completes its own claim; a rival's completion is refused as data"
       id: "task-1",
       result: "tests added, all green",
     })) as any;
-    assert.equal(done.completed, undefined, "a self-complete must not report a conflict");
+    assert.equal(done.completed, true, "a self-complete is recorded: the same key a refusal answers false on");
     assert.equal(api.tasks.get("task-1")!.state, "done");
     assert.equal(api.tasks.get("task-1")!.result, "tests added, all green");
 
@@ -967,4 +967,97 @@ test("a non-JSON (HTML) 200 raises a clean error, not a SyntaxError", async () =
   } finally {
     globalThis.fetch = real;
   }
+});
+
+// ── the answers do not repeat the ticket (TDM-34) ──
+
+/** A ticket with the body a real one carries: a surface, a statechart, a done condition. About 1,500 characters. */
+const LEAN_BODY =
+  "Surface: `apps/web/src/billing/InvoiceList.tsx` and `apps/api/internal/billing/invoices.go`.\n\n" +
+  "The invoice list shows every invoice the account has, newest first, with its state and total. ".repeat(6) +
+  "\n\nStatechart: billing / an invoice\n  draft -> open : finalize\n  open -> paid [final] : payment succeeds\n  open -> void [final] : owner voids it\n\n" +
+  "Done when: the list renders 200 invoices in under 100 ms and `go test ./internal/billing/...` passes.\nUNIQUE-BODY-MARKER";
+const LEAN_RESULT =
+  "Added the list and its endpoint; 200 invoices render in 41 ms. Files: InvoiceList.tsx, invoices.go, invoices_test.go. ".repeat(4) + "UNIQUE-RESULT-MARKER";
+
+function leanTask(): Task {
+  return { ...readyTask("task-1", "TDM-204", "Invoice list"), payload: { title: "Invoice list", assignee: "agent", body: LEAN_BODY, links: ["https://github.com/o/r/commit/abc1234"] } };
+}
+
+async function withFullTools<T>(value: string | undefined, run: () => Promise<T>): Promise<T> {
+  const was = process.env.TANDEM_FULL_TOOLS;
+  if (value === undefined) delete process.env.TANDEM_FULL_TOOLS;
+  else process.env.TANDEM_FULL_TOOLS = value;
+  try {
+    return await run();
+  } finally {
+    if (was === undefined) delete process.env.TANDEM_FULL_TOOLS;
+    else process.env.TANDEM_FULL_TOOLS = was;
+  }
+}
+
+test("a won task_claim answers with the ticket's ref and title, the claim's generation and the session: not the ticket", async () => {
+  const sizes: Record<string, number> = {};
+  for (const mode of ["lean", "raw"] as const) {
+    const api = new FakeApi([leanTask()]);
+    await api.run(async () => {
+      const a = await connect({ role: "executor", name: "worker-a" });
+      const won = (await withFullTools(mode === "raw" ? "1" : undefined, () => handleFacadeTool(a.gw, "task_claim", { id: "task-1" }))) as any;
+      sizes[mode] = JSON.stringify(won).length;
+      assert.equal(won.claimed, true);
+      assert.equal(typeof won.session, "string");
+      assert.match(won._session_note, /updated `session` handle/);
+      if (mode === "raw") {
+        // TANDEM_FULL_TOOLS=1: the raw CRUD answer, as before.
+        assert.equal(won.action.payload.body, LEAN_BODY);
+        return;
+      }
+      assert.equal(won.ticketId, "TDM-204");
+      assert.equal(won.title, "Invoice list");
+      assert.equal(won.action, undefined);
+      assert.doesNotMatch(JSON.stringify(won), /UNIQUE-BODY-MARKER|Statechart:|Done when/);
+      assert.deepEqual(Object.keys(won).filter((k) => !["claimed", "ticketId", "title", "claim", "session", "_session_note"].includes(k)), []);
+    });
+  }
+  // The body is in the raw answer and not in the lean one: what the worker no longer pays on every claim.
+  assert.ok(sizes.raw - sizes.lean >= LEAN_BODY.length, `lean ${sizes.lean}, raw ${sizes.raw}`);
+});
+
+test("a lost task_claim is answered as before: tapOut, reason, next, claimedBy", async () => {
+  const api = new FakeApi([leanTask()]);
+  await api.run(async () => {
+    const a = await connect({ role: "executor", name: "worker-a" });
+    const b = await connect({ role: "executor", name: "worker-b" });
+    await handleFacadeTool(a.gw, "task_claim", { id: "task-1" });
+    const lost = (await handleFacadeTool(b.gw, "task_claim", { id: "task-1" })) as any;
+    assert.equal(lost.claimed, false);
+    assert.equal(lost.tapOut, true);
+    assert.equal(lost.claimedBy, "worker-a");
+    assert.equal(lost.next, "queue_next");
+    assert.equal(typeof lost.reason, "string");
+  });
+});
+
+test("task_complete answers that it was recorded, the ticket's ref, state and links: not the body, and not the result just written", async () => {
+  const sizes: Record<string, number> = {};
+  for (const mode of ["lean", "raw"] as const) {
+    const api = new FakeApi([leanTask()]);
+    await api.run(async () => {
+      const a = await connect({ role: "executor", name: "worker-a" });
+      await handleFacadeTool(a.gw, "task_claim", { id: "task-1" });
+      const done = (await withFullTools(mode === "raw" ? "1" : undefined, () => handleFacadeTool(a.gw, "task_complete", { id: "task-1", result: LEAN_RESULT }))) as any;
+      sizes[mode] = JSON.stringify(done).length;
+      assert.equal(api.tasks.get("task-1")!.result, LEAN_RESULT, "the result landed on the server");
+      if (mode === "raw") {
+        assert.equal(done.action.result, LEAN_RESULT);
+        return;
+      }
+      // What the facade adds is kept: here, that the app chart was not updated, and why.
+      const { appChart, ...rest } = done;
+      assert.deepEqual(rest, { completed: true, ticketId: "TDM-204", state: "done", links: ["https://github.com/o/r/commit/abc1234"] });
+      assert.equal(appChart.updated, false);
+      assert.doesNotMatch(JSON.stringify(done), /UNIQUE-BODY-MARKER|UNIQUE-RESULT-MARKER/);
+    });
+  }
+  assert.ok(sizes.raw - sizes.lean >= LEAN_BODY.length + LEAN_RESULT.length, `lean ${sizes.lean}, raw ${sizes.raw}`);
 });
