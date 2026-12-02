@@ -112,6 +112,16 @@
  * jumps to the latest and follows it again, Esc (or `w`) closes it, back on
  * the same card. A board switch closes it.
  *
+ * A launched process (launch/spawn.ts) shows on its agent's Fleet card, or as
+ * a row of its own under the cards, which j and k reach like a card. On
+ * either, `o` opens the tail of its log in the Fleet's place (`launchLog`; the
+ * `launchLog` intent asks the screen to read it): its own table
+ * (LAUNCH_LOG_KEYS) is then the only one, k scrolls back, j forward, `G`
+ * follows the newest line again, Esc (or `o`) closes it. `T` (capital) on a
+ * live one, from the Fleet or its log, asks to stop it (`stop` mode), naming
+ * the process and its ticket: `y` sends the `stopLaunch` intent, any other key
+ * cancels. Both keys were unbound in browse mode in either case.
+ *
  * Adding a task is `N` (capital) on the Board: the prompt for its title
  * (purpose `title`; empty submits nothing), then for its body on one line
  * (purpose `body`; empty is allowed), then it asks (`compose` mode), saying
@@ -126,7 +136,7 @@ import type { ApproveTarget, BatchTicket } from "./approve.js";
 import { TASK_BODY_MAX, TASK_TITLE_MAX, type TaskAssignee, type TaskDraft } from "./compose.js";
 import { docRows, type DocList, type DocTab, type DocsView, type NoteDraft } from "./docs.js";
 import { appModelOf, selectedEntry, selectedMachine, type AppChartFocus, type AppChartRead, type AppChartView, type SeedRegion } from "./appview.js";
-import { fleetPicks, type FleetPick } from "./fleet.js";
+import { fleetPicks, launchOfPickKey, type FleetPick, type FleetPickLaunch } from "./fleet.js";
 import type { WatchAgent } from "./watch.js";
 import { MOVE_NOTE_MAX, movesFor, type MoveOption, type MoveTarget } from "./move.js";
 import { REJECT_REASON_MAX, type RejectTarget } from "./reject.js";
@@ -182,7 +192,7 @@ import type { PaneBoardList, PaneState, PaneTicketRow } from "./state.js";
  * whether to reject it with the reason just typed (`reject`), or asking
  * whether to retire or bring back the selected rule (`rule`).
  */
-export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "reject" | "rule" | "move" | "batch" | "compose" | "edit" | "policy" | "board" | "ruleForm" | "suggest" | "seed";
+export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "reject" | "rule" | "move" | "batch" | "compose" | "edit" | "policy" | "board" | "ruleForm" | "suggest" | "seed" | "stop";
 
 /**
  * What a submitted prompt becomes. A new use of the prompt is a new kind here and a case in `submitPrompt`.
@@ -277,6 +287,12 @@ export type UiCard = { taskId: string; ids: string[]; held?: { ref: string; titl
 /** An agent's session open over the Fleet (`w`): who, and how many lines back from the newest the view is (0: following the tail). */
 export type PaneWatch = { agent: WatchAgent; scroll: number };
 
+/** A launched process's log open over the Fleet (`o`): which process, by name, and how many lines back from the newest the view is (0: following the tail). */
+export type PaneLaunchLog = { name: string; scroll: number };
+
+/** What `stop` mode asks to stop: the launched process, by name, and the ticket or epic it is for. */
+export type StopTarget = { name: string; ref: string };
+
 /** A proposed epic's plan, open in the section it was opened from. */
 export type PanePlan = {
   epicId: string;
@@ -368,6 +384,10 @@ export type PaneUi = {
   fleetKey?: string;
   /** An agent's session open over the Fleet; absent: none. */
   watch?: PaneWatch;
+  /** A launched process's log open over the Fleet; absent: none. */
+  launchLog?: PaneLaunchLog;
+  /** What `stop` mode asks to stop. */
+  stopping?: StopTarget;
   /** What `compose` mode asks to add. */
   composing?: TaskDraft;
   /** The board's documents, open over the whole screen (`d`): the list, or one tab; absent: closed. */
@@ -443,6 +463,10 @@ export type PaneIntent =
   | { type: "forgetBoard"; code: string; name: string; folder: string }
   /** Start reading this agent's session: it was just opened over the Fleet. */
   | { type: "watch"; agent: WatchAgent }
+  /** Start reading this launched process's log: it was just opened over the Fleet. */
+  | { type: "launchLog"; name: string }
+  /** Stop this launched process (the owner pressed T, then y). */
+  | { type: "stopLaunch"; name: string }
   /** Read the board's list of documents: it was just opened (`d`). */
   | { type: "docs" }
   /** Read the app chart tab: it was just opened (`c`). */
@@ -812,16 +836,24 @@ export function withState(ui: PaneUi, state: PaneState): PaneUi {
     fleet: state.fleet ? fleetPicks(state) : [],
     working: state.working.map((w) => w.taskId),
   });
+  // A log stays open only while the state still has its process.
+  if (next.launchLog && !state.launches?.some((l) => l.name === next.launchLog?.name)) next.launchLog = undefined;
   // A pick stays only while its ticket is still a proposed row here.
   const rows = new Set(next.approvals.flatMap((r) => (r.kind === "ticket" ? [r.id] : [])));
   if (ui.marked.some((id) => !rows.has(id))) next.marked = ui.marked.filter((id) => rows.has(id));
   return syncBehave(syncFleet(syncBoard(withRows(next, rowsOf(state)), ui.section === "board" ? ui.selected : undefined)));
 }
 
-/** The Fleet's selection made whole: on the card `fleetKey` names while it is there, else on the card now at the selected place. */
+/**
+ * The Fleet's selection made whole: on the card `fleetKey` names while it is
+ * there, else on the card now at the selected place. A launched process's own
+ * row that is gone because its agent now has a card: on that card.
+ */
 function syncFleet(ui: PaneUi): PaneUi {
   if (ui.section !== "working" || !ui.fleet.length) return ui;
-  const i = ui.fleetKey ? ui.fleet.findIndex((c) => c.name === ui.fleetKey) : -1;
+  let i = ui.fleetKey ? ui.fleet.findIndex((c) => c.name === ui.fleetKey) : -1;
+  const launched = i < 0 ? launchOfPickKey(ui.fleetKey) : undefined;
+  if (launched) i = ui.fleet.findIndex((c) => c.launch?.name === launched);
   const selected = i >= 0 ? i : Math.max(0, Math.min(ui.fleet.length - 1, ui.selected));
   return { ...ui, selected, fleetKey: ui.fleet[selected].name };
 }
@@ -841,7 +873,8 @@ function fleetInfo(ui: PaneUi): KeyResult {
 /** `w` on a Fleet card: open that agent's session over the Fleet, following its tail. Elsewhere, or with no card: nothing. */
 const openWatch: Binding = (ui) => {
   const card = ui.section === "working" && !planOpen(ui) ? ui.fleet[ui.selected] : undefined;
-  if (!card) return { ui };
+  // A launched process's own row is no agent: there is no session to look up.
+  if (!card || card.launch?.own) return { ui };
   const agent: WatchAgent = { name: card.name, ...(card.agentId ? { id: card.agentId } : {}), ...(card.model ? { model: card.model } : {}) };
   return { ui: { ...ui, watch: { agent, scroll: 0 }, expanded: false, fleetKey: card.name }, intent: { type: "watch", agent } };
 };
@@ -854,6 +887,53 @@ const watchLatest: Binding = (ui) => (ui.watch ? { ui: { ...ui, watch: { ...ui.w
 
 /** Esc or `w`: close the session, back on the Fleet with the same card selected. */
 const closeWatch: Binding = (ui) => ({ ui: syncFleet({ ...ui, watch: undefined }) });
+
+// ── a launched process ──
+
+/**
+ * The launched process `o` and `T` act on: the one whose log is open, else the
+ * one on the Fleet's selected card or row. None outside the Fleet, on a card
+ * with no launched process, or with a plan or the board list over it.
+ */
+export function launchTarget(ui: PaneUi): FleetPickLaunch | undefined {
+  if (ui.boards || planOpen(ui)) return undefined;
+  if (ui.launchLog) return ui.fleet.find((c) => c.launch?.name === ui.launchLog?.name)?.launch;
+  return ui.section === "working" ? ui.fleet[ui.selected]?.launch : undefined;
+}
+
+/** `o` on a launched process: its log over the Fleet, following its tail. Elsewhere: nothing. */
+const openLaunchLog: Binding = (ui) => {
+  const pick = ui.section === "working" && !planOpen(ui) ? ui.fleet[ui.selected] : undefined;
+  if (!pick?.launch) return { ui };
+  return { ui: { ...ui, launchLog: { name: pick.launch.name, scroll: 0 }, expanded: false, fleetKey: pick.name }, intent: { type: "launchLog", name: pick.launch.name } };
+};
+
+/** k back in the log, j forward; the screen keeps it within the lines read (`launchLogScrollMax`). */
+const scrollLaunchLog = (by: number): Binding => (ui) => (ui.launchLog ? { ui: { ...ui, launchLog: { ...ui.launchLog, scroll: Math.max(0, ui.launchLog.scroll + by) } } } : { ui });
+
+/** `G`: back to the newest line, following again. */
+const launchLogLatest: Binding = (ui) => (ui.launchLog ? { ui: { ...ui, launchLog: { ...ui.launchLog, scroll: 0 } } } : { ui });
+
+/** Esc or `o`: close the log, back on the Fleet with the same card or row selected. */
+const closeLaunchLog: Binding = (ui) => ({ ui: syncFleet({ ...ui, launchLog: undefined }) });
+
+/**
+ * `T` on a launched process that is alive: ask before anything is signalled.
+ * Nothing on one that has ended, and nothing where answering is off (an
+ * owner's act, like approving).
+ */
+const askStop: Binding = (ui) => {
+  const target = ui.answerBlocked ? undefined : launchTarget(ui);
+  return target?.alive ? { ui: { ...ui, mode: "stop", stopping: { name: target.name, ref: target.ref } } } : { ui };
+};
+
+const endStop = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", stopping: undefined });
+
+/** `y` in `stop` mode: the screen stops it. A log open under the question stays open. */
+const confirmStop: Binding = (ui) => (ui.stopping ? { ui: endStop(ui), intent: { type: "stopLaunch", name: ui.stopping.name } } : { ui: endStop(ui) });
+
+/** Any other key in `stop` mode, Esc included: nothing is signalled. */
+const cancelStop: Binding = (ui) => ({ ui: endStop(ui) });
 
 
 /**
@@ -2186,6 +2266,22 @@ export const WATCH_KEYS: Record<string, Binding> = {
   q: quit,
 };
 
+/** The keys while a launched process's log is open over the Fleet: the only ones, with `T` to stop the process it is the log of. */
+export const LAUNCH_LOG_KEYS: Record<string, Binding> = {
+  // As for a session: forward in time is down.
+  ...motionKeys({ by: (n) => scrollLaunchLog(-n), top: scrollLaunchLog(Number.MAX_SAFE_INTEGER), bottom: launchLogLatest }),
+  k: scrollLaunchLog(1),
+  up: scrollLaunchLog(1),
+  j: scrollLaunchLog(-1),
+  down: scrollLaunchLog(-1),
+  G: launchLogLatest,
+  end: launchLogLatest,
+  escape: closeLaunchLog,
+  o: closeLaunchLog,
+  T: askStop,
+  q: quit,
+};
+
 /** The board list's keys: while it is open in browse mode, the only ones. Any key not here does nothing. */
 export const BOARD_LIST_KEYS: Record<string, Binding> = {
   ...motionKeys(BOARD_LIST_MOTION),
@@ -2226,6 +2322,7 @@ export function switchedUi(ui: PaneUi): PaneUi {
     ui.mode === "policy" ||
     ui.mode === "board" ||
     ui.mode === "seed" ||
+    ui.mode === "stop" ||
     (ui.mode === "prompt" && (p === "reason" || p === "note" || p === "batchReason" || p === "title" || p === "body" || p === "policyName" || p === "boardName" || p === "boardRename" || p === "deleteCode" || (p === "filter" && (ui.section === "board" || !!ui.boards || !!ui.docs))));
   // The rows of Waiting on you below the card, the Board and Working are the old board's: back to the top there.
   const local = ui.section === "rules" || ui.section === "recent";
@@ -2259,6 +2356,8 @@ export function switchedUi(ui: PaneUi): PaneUi {
     fleet: [],
     fleetKey: undefined,
     watch: undefined,
+    launchLog: undefined,
+    stopping: undefined,
     home: undefined,
     ...(local ? {} : { selected: 0, expanded: false }),
   };
@@ -2598,6 +2697,9 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     c: openAppChart,
     v: openRepos,
     m: nextMachine,
+    // A launched process, on its Fleet card or row: its log, and (capital, like A and X) stop it.
+    o: openLaunchLog,
+    T: askStop,
     N: heldOr(rejectHeld(true), askCompose),
     // On a landing card Y stays what y is, as before it was bound.
     Y: heldOr(approveHeld(true), answerCard({ verdict: "allow" })),
@@ -2664,6 +2766,9 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
   seed: {
     y: confirmSeed,
   },
+  stop: {
+    y: confirmStop,
+  },
 };
 
 /** For the keys a mode's table does not name. A mode without one ignores them. */
@@ -2681,6 +2786,7 @@ const FALLBACK: Partial<Record<PaneMode, Binding>> = {
   ruleForm: cancelRuleForm,
   suggest: cancelSuggest,
   seed: cancelSeed,
+  stop: cancelStop,
 };
 
 /** "A" for a shifted letter key: looked up before the lowercase name, so `A` and `a` can differ. */
@@ -2710,7 +2816,7 @@ function keyResult(ui: PaneUi, key: PaneKey, now: number): KeyResult {
     if (ui.repos.said) ui = { ...ui, repos: { ...ui.repos, said: undefined } };
     if (ui.repos?.step) return ANY_MODE[name] ? ANY_MODE[name](ui, key) : reposStep(ui, key);
   }
-  // The repos, the board list, home, the documents, the settings, or a session open over the Fleet, has its own table and no fallback.
+  // The repos, the board list, home, the documents, the settings, or a session or a log open over the Fleet, has its own table and no fallback.
   const over =
     ui.mode === "browse"
       ? ui.repos
@@ -2731,7 +2837,9 @@ function keyResult(ui: PaneUi, key: PaneKey, now: number): KeyResult {
                 ? SETTINGS_KEYS
                 : ui.watch
                   ? WATCH_KEYS
-                  : undefined
+                  : ui.launchLog
+                    ? LAUNCH_LOG_KEYS
+                    : undefined
       : undefined;
   const table = over ?? KEYMAPS[ui.mode];
   const fallback = over ? undefined : FALLBACK[ui.mode];

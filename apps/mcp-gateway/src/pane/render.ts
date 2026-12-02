@@ -18,7 +18,7 @@ import { strongestVerdict, type ProposalReason, type Rule, type Verdict } from "
 import { pairStatecharts, parseStatecharts, renderStatechart, renderStatechartDiff, type Statechart, type StatechartPairing } from "../statechart.js";
 import { checkSubject, fromWords, gateSubject, type DecisionQuestion, type GateFrom, type RuleFire } from "../vcs.js";
 import type { PaneMarks } from "./alert.js";
-import { FLEET_SETTLE_MS, renderFleet, type FleetEvent, type FleetRenderView } from "./fleet.js";
+import { FLEET_SETTLE_MS, launchLogDetail, launchLogLines, launchViews, renderFleet, type FleetEvent, type FleetRenderView, type LaunchLogData } from "./fleet.js";
 import type { BoardFlash } from "./live.js";
 import { watchDetail, watchLines, type WatchData } from "./watch.js";
 import { heldRules, matchWords, previewAnswer, ruleScope, rulesNear, type AnswerPreview, type HeldTicket } from "./answer.js";
@@ -120,6 +120,8 @@ export type RenderOptions = {
   flashes?: ReadonlyMap<string, BoardFlash>;
   /** An agent's session open over the Fleet (watch.ts): drawn in the Fleet's place while Working has the focus. Absent: none. */
   watch?: { data: WatchData; scroll: number };
+  /** A launched process's log open over the Fleet (fleet.ts launchLogLines): drawn in the Fleet's place while Working has the focus. Absent: none. */
+  launchLog?: { data: LaunchLogData; scroll: number };
   /**
    * "Behaviour": the machines of one plan drawn on the main view, one at a
    * time (behaveSection). The live screen always passes it; absent (a
@@ -138,6 +140,8 @@ export type PaneLayout = {
   wakeInMs?: number;
   /** With a session open over the Fleet: the largest scroll that still moves its view. */
   watchScrollMax?: number;
+  /** With a launched process's log open over the Fleet: the largest scroll that still moves its view. */
+  launchLogScrollMax?: number;
   /** With a document tab open (`d`): the largest scroll that still means something (docs.ts noteSelection). */
   docScrollMax?: number;
   /** With a document tab open: the selected note, the one `e` edits. */
@@ -1018,12 +1022,14 @@ function fleetSection(state: PaneState, opts: RenderOptions, paint: Paint, maxRo
     view: { ...opts.fleet, selected: focused ? opts.fleet?.selected : undefined },
   });
   const head = fit(heading("Fleet", draw.detail, focused, paint), opts.width);
-  if (!draw.cards) {
+  // A launched process with no card is a row of the Fleet as a card is: the section is not empty with one.
+  const rows = draw.rows ?? 0;
+  if (!draw.cards && !rows) {
     const why = state.reading ? "Reading the board…" : state.offline ? "Unknown: the board is offline." : "No agent has worked on this board in the last 30 minutes.";
     return { lines: [head, fit(`  ${paint("dim", why)}`, opts.width)], cards: 0, animating: false };
   }
-  if (!draw.lines.length) return { lines: [head], cards: draw.cards, animating: false };
-  return { lines: [head, ...draw.lines], ...(draw.more ? { footer: paint("dim", `and ${draw.more} more`) } : {}), cards: draw.cards, animating: draw.animating };
+  if (!draw.lines.length) return { lines: [head], cards: draw.cards + rows, animating: false };
+  return { lines: [head, ...draw.lines], ...(draw.more ? { footer: paint("dim", `and ${draw.more} more`) } : {}), cards: draw.cards + rows, animating: draw.animating };
 }
 const minutes = (r: PaneWorkingRow) => (typeof r.minutesHeld === "number" ? `${r.minutesHeld}m` : "");
 
@@ -1039,6 +1045,30 @@ function watchSection(opts: RenderOptions, paint: Paint, maxRows: number | undef
   const body = watchLines(w.data, { width: opts.width, rows, scroll: w.scroll, paint });
   if (opts.layout) opts.layout.watchScrollMax = body.scrollMax;
   return [head, ...body.lines];
+}
+
+/**
+ * A launched process's log open over the Fleet, as a section in `maxRows` rows
+ * (borders included, as fleetSection counts them): its heading, then the
+ * log's lines (fleet.ts). Reports how far it can scroll in `opts.layout`.
+ */
+function launchLogSection(state: PaneState, opts: RenderOptions, paint: Paint, maxRows: number | undefined): string[] {
+  const log = opts.launchLog!;
+  const head = fit(heading("Log", launchLogDetail(log.data, log.scroll), true, paint), opts.width);
+  const rows = maxRows === undefined ? 40 : Math.max(1, maxRows - 2);
+  const at = toMs(opts.now ?? state.readAt);
+  const view = launchViews(state, Number.isFinite(at) ? { now: at } : {}).find((v) => v.launch.name === log.data.name);
+  const body = launchLogLines(log.data, { width: opts.width, rows, scroll: log.scroll, paint, ...(view ? { view } : {}) });
+  if (opts.layout) opts.layout.launchLogScrollMax = body.scrollMax;
+  return [head, ...body.lines];
+}
+
+/** What is open over the Fleet while Working has the focus, drawn in its place: a launched process's log, or an agent's session. Undefined: the Fleet itself. */
+function overFleet(state: PaneState, opts: RenderOptions, paint: Paint): ((o: RenderOptions, maxRows: number | undefined) => string[]) | undefined {
+  if (opts.section !== "working") return undefined;
+  if (opts.launchLog) return (o, maxRows) => launchLogSection(state, o, paint, maxRows);
+  if (opts.watch) return (o, maxRows) => watchSection(o, paint, maxRows);
+  return undefined;
 }
 
 // ── Recent ──────────────────────────────────────────────────────────────────
@@ -4245,7 +4275,7 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
 
   // The live screen draws the Fleet (fleet.ts) where Working is; a snapshot and a flat screen keep Working.
   const fleetFull = framed ? fleetSection(state, o, paint) : undefined;
-  if (isEmpty(state) && !fleetFull?.cards && !opts.watch && !opts.offer) {
+  if (isEmpty(state) && !fleetFull?.cards && !opts.watch && !opts.launchLog && !opts.offer) {
     say("");
     say(fit("Nothing waiting on you, nothing in flight.", width));
     if (state.canvas) {
@@ -4302,12 +4332,13 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
     return cut(lay([...top, ...asSection(boardSection(state, o, paint, room(top, below)), true, room(top, below) + boxRow), ...below]), h, width, paint);
   }
 
-  if (opts.watch && opts.section === "working") {
-    // A session open over the Fleet takes the Fleet's place, at the Fleet's height.
+  const over = overFleet(state, opts, paint);
+  if (over) {
+    // A session, or a launched process's log, open over the Fleet takes the Fleet's place, at the Fleet's height.
     const top = [...pre, GAP, asHead(waitingHeading), ...boardSummary(state, o, paint).slice(0, 1).map(asHead), ...behaveHead, GAP];
     const below = [GAP, asHead(recentHeading(state, o, paint)), asHead(rulesHeading(state, false, paint, o.width))];
     const rows = h === undefined ? undefined : h - cost(top) - cost(below);
-    return cut(lay([...top, ...asSection(watchSection(o, paint, rows), true, rows), ...below]), h, width, paint);
+    return cut(lay([...top, ...asSection(over(o, rows), true, rows), ...below]), h, width, paint);
   }
 
   if (fleetFull && opts.section === "working") {
@@ -4506,10 +4537,11 @@ function twoColumns(state: PaneState, opts: RenderOptions, paint: Paint, at: { p
   const draw = (bottom: Piece[], left: Piece[], rows: number): string[] => {
     // Its own column: the cards grow into its height, stacked ones sharing it.
     const f = fleetSection(state, ro, paint, rows, true, true);
-    if (f.animating && opts.layout && !(opts.watch && focus === "working")) opts.layout.fleetTick = true;
+    const over = overFleet(state, opts, paint);
+    if (f.animating && opts.layout && !over) opts.layout.fleetTick = true;
     const right =
-      opts.watch && focus === "working"
-        ? asSection(watchSection(ro, paint, rows), true, rows)
+      over
+        ? asSection(over(ro, rows), true, rows)
         : f.cards
           ? asSection(f.lines, focus === "working", rows, f.footer)
           : asSection(f.lines, focus === "working", rows);

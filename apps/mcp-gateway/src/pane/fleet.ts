@@ -22,9 +22,17 @@
  *
  * Pure functions, and a small log (`createFleetLog`) that remembers when each
  * fact first reached the screen, so a new line can enter bright and settle.
+ *
+ * Launched processes (`state.launches`, the rows of launch/spawn.ts): the
+ * process `agent_launch` started for an agent is named in the bottom border of
+ * that agent's card, with its harness and whether it is alive or how it ended.
+ * One with no card (still starting, it ended before it registered, or no agent
+ * is provably its own) is one row under the cards (`launchViews`). A board
+ * with no launches draws exactly what it drew before they existed.
  */
-import type { PaneState, PaneWorkingRow } from "./state.js";
-import { agentTone, box, dot, fit, joinColumns, visibleWidth, type Paint, type Tone } from "./theme.js";
+import type { Launch } from "../launch/spawn.js";
+import type { PaneState, PaneTicketRow, PaneWorkingRow } from "./state.js";
+import { agentTone, box, dot, fit, joinColumns, padTo, visibleWidth, type Paint, type Tone } from "./theme.js";
 
 /** An agent counts as active for this long after its newest fact (the web Fleet view's window). */
 export const FLEET_ACTIVE_MS = 30 * 60_000;
@@ -124,7 +132,7 @@ export type FleetRenderView = {
   events?: FleetEvent[];
   /** When each fact (by key) first reached the screen, in ms; 0 or absent: history, never bright. */
   arrivals?: ReadonlyMap<string, number>;
-  /** The card with the selection, by agent name: drawn with the accent border. */
+  /** The card with the selection, by agent name: drawn with the accent border. A launched process's own row: by `launchPickKey`. */
   selected?: string;
 };
 
@@ -465,17 +473,225 @@ function mainPlanner(cards: FleetCard[]): FleetCard | undefined {
   return planners.sort((a, b) => kids(b) - kids(a) || b.lastAt - a.lastAt)[0];
 }
 
-/** One card as the selection moves over it: its name, the ticket `i` opens (the claim it holds, a live one first), and who `w` watches (its roster id and model). */
-export type FleetPick = { name: string; taskId?: string; agentId?: string; model?: string };
+/** The launched process behind a pick: its name (what its log and `stopProcess` go by), what it is for, and whether it is alive. `own`: it has no card, the pick is its row. */
+export type FleetPickLaunch = { name: string; ref: string; alive: boolean; own?: true };
 
-/** The cards in the order j and k move over them: the wide planner first, then the rest as the grid reads. */
+/**
+ * One card as the selection moves over it: its name, the ticket `i` opens (the claim it holds, a live one first), and who `w` watches (its roster id and model).
+ * `launch`: the launched process drawn on it. A launched process with no card is a pick of its own, named by `launchPickKey`.
+ */
+export type FleetPick = { name: string; taskId?: string; agentId?: string; model?: string; launch?: FleetPickLaunch };
+
+/** The name a launched process's own row is selected by. No agent's card has it: a launch name has no colon. */
+export const launchPickKey = (launchName: string) => `launch:${launchName}`;
+/** The launch a row's pick name is for; undefined for a card's name. */
+export const launchOfPickKey = (name: string | undefined) => (name?.startsWith("launch:") ? name.slice(7) : undefined);
+
+/** The cards in the order j and k move over them: the wide planner first, then the rest as the grid reads, then the launched processes with no card. */
 export function fleetPicks(state: PaneState): FleetPick[] {
   const cards = fleetCards(state);
   const main = mainPlanner(cards);
-  return [...(main ? [main] : []), ...cards.filter((c) => c !== main)].map((c) => {
+  const views = state.launches?.length ? viewsFor(state, cards, stateNow(state), stateNow(state)) : [];
+  const pickOf = (v: LaunchView): FleetPickLaunch => ({ name: v.launch.name, ref: v.ref, alive: v.launch.alive });
+  const picks: FleetPick[] = [...(main ? [main] : []), ...cards.filter((c) => c !== main)].map((c) => {
     const hold = c.holds.find((h) => !h.stalled) ?? c.holds[0];
-    return { name: c.name, ...(hold ? { taskId: hold.taskId } : {}), ...(c.id ? { agentId: c.id } : {}), ...(c.model ? { model: c.model } : {}) };
+    const launched = views.find((v) => v.card === c.name);
+    return {
+      name: c.name,
+      ...(hold ? { taskId: hold.taskId } : {}),
+      ...(c.id ? { agentId: c.id } : {}),
+      ...(c.model ? { model: c.model } : {}),
+      ...(launched ? { launch: pickOf(launched) } : {}),
+    };
   });
+  for (const v of views) if (!v.card) picks.push({ name: launchPickKey(v.launch.name), ...(v.taskId ? { taskId: v.taskId } : {}), launch: { ...pickOf(v), own: true } });
+  return picks;
+}
+
+// ── launched processes ──────────────────────────────────────────────────────
+
+/** An agent's registration this far outside a process's life is not that process's. */
+const LAUNCH_SLACK_MS = 5_000;
+/** An ended process that left its ticket open stays in the Fleet this long; any other, FLEET_ACTIVE_MS. */
+export const LAUNCH_PROBLEM_SHOWN_MS = 24 * 3_600_000;
+/** Rows of launched processes under the cards at most; with the Fleet taking the screen. */
+export const LAUNCH_ROWS = 4;
+export const LAUNCH_ROWS_FILL = 8;
+/** A ticket still in one of these states was left open by a process that ended. */
+const LEFT_OPEN = new Set(["approved", "executing"]);
+/** The facts that show an agent worked a ticket (a proposal or a review does not). */
+const WORKED: ReadonlySet<FleetVerb> = new Set<FleetVerb>(["claimed", "progress", "completed", "released"]);
+
+/** One launched process as the Fleet shows it. */
+export type LaunchView = {
+  launch: Launch;
+  /** The agent whose card it is drawn on, by name. Absent: it is a row of its own. */
+  card?: string;
+  /** What it is for, short: `TDM-12`, or `epic "Launch agents"`. */
+  ref: string;
+  /** Its ticket, when it is for one. */
+  taskId?: string;
+  /** The process's state in a few characters: `alive 3m`, `starting`, `stopping`, `exit 0`, `exit 7`, `ended`, `stopped`, `not started`. */
+  word: string;
+  /** Why the owner should look: it ended and left its ticket open, or it never started. Drawn in the failed tone. */
+  problem?: string;
+};
+
+const stateNow = (state: PaneState): number => {
+  const t = Date.parse(state.readAt);
+  return Number.isFinite(t) ? t : Date.now();
+};
+
+const everyTicket = (state: PaneState): PaneTicketRow[] => [...state.tickets.epics.flatMap((e) => e.tickets), ...state.tickets.loose];
+
+/** How a process is, in a few characters. */
+function launchWord(l: Launch, now: number): string {
+  if (l.alive) return l.status === "starting" ? "starting" : l.status === "stopping" ? "stopping" : `alive ${spanOf(now - Date.parse(l.startedAt))}`;
+  if (l.pid === null && l.error) return "not started";
+  if (typeof l.exitCode === "number") return `exit ${l.exitCode}`;
+  if (l.stopRequestedAt) return "stopped";
+  return l.signal ? `ended ${oneLine(l.signal)}` : "ended";
+}
+
+/**
+ * The agent a launched process registered as, or undefined when no agent is
+ * provably it. Never a guess: the process then gets a row of its own.
+ *
+ * A worker (launched for a ticket): the one agent registered under the row's
+ * parent, during the process's life, that holds or worked the row's ticket.
+ * A child orchestrator (launched for an epic): the one planner registered
+ * under the row's parent during the process's life; with several, the one
+ * whose own agents hold a ticket of that epic. A roster without ids or
+ * registration times (an older server) matches nothing.
+ */
+function launchAgents(state: PaneState, launches: Launch[]): Map<Launch, FleetAgent> {
+  const agents = (state.fleet?.agents ?? []).filter((a) => a.id && a.registeredAt !== undefined);
+  const out = new Map<Launch, FleetAgent>();
+  if (!agents.length) return out;
+  const who = resolver(state.fleet?.agents ?? []);
+  const events = state.fleet?.events ?? [];
+  const tickets = everyTicket(state);
+  const inLife = (l: Launch, at: number) => {
+    const from = Date.parse(l.startedAt);
+    const to = l.alive ? Infinity : Date.parse(l.endedAt ?? "");
+    return at >= from - LAUNCH_SLACK_MS && !(at > to + LAUNCH_SLACK_MS);
+  };
+  const under = (l: Launch) => agents.filter((a) => (a.parentId ?? null) === l.parentAgentId && inLife(l, a.registeredAt as number));
+  const touched = (a: FleetAgent, taskId: string) =>
+    state.working.some((w) => w.taskId === taskId && who(w.holder) === a.name) ||
+    events.some((e) => e.actionId === taskId && e.kind !== "epic" && WORKED.has(e.verb) && actorOf(e, who) === a.name);
+  const candidates = new Map<Launch, FleetAgent[]>();
+  for (const l of launches) {
+    const target = l.for;
+    let found: FleetAgent[];
+    if (target.kind === "task") found = under(l).filter((a) => touched(a, target.taskId));
+    else {
+      found = under(l).filter((a) => a.role === "planner");
+      if (found.length > 1) {
+        const inEpic = new Set(tickets.filter((t) => t.epicId === target.epicId).map((t) => t.id));
+        const works = (p: FleetAgent) => (state.fleet?.agents ?? []).some((a) => a.parentId === p.id && [...inEpic].some((id) => touched(a, id)));
+        found = found.filter(works);
+      }
+    }
+    candidates.set(l, found);
+  }
+  // One agent, one process: an agent two rows could both be is neither's.
+  const wanted = new Map<string, number>();
+  for (const found of candidates.values()) if (found.length === 1) wanted.set(found[0].name, (wanted.get(found[0].name) ?? 0) + 1);
+  for (const [l, found] of candidates) if (found.length === 1 && wanted.get(found[0].name) === 1) out.set(l, found[0]);
+  return out;
+}
+
+/**
+ * The launched processes the Fleet shows now, newest first: every live one,
+ * one that ended and left its ticket open for LAUNCH_PROBLEM_SHOWN_MS, any
+ * other for FLEET_ACTIVE_MS after it ended. `card` names the card it is drawn
+ * on. `at` is when the state was read (what is shown), `now` the clock the
+ * live words (`alive 3m`) are measured from.
+ */
+function viewsFor(state: PaneState, cards: FleetCard[], at: number, now: number): LaunchView[] {
+  const launches = state.launches ?? [];
+  if (!launches.length) return [];
+  const matched = launchAgents(state, launches);
+  const who = resolver(state.fleet?.agents ?? []);
+  const events = state.fleet?.events ?? [];
+  const tickets = everyTicket(state);
+  const out: LaunchView[] = [];
+  for (const l of launches) {
+    const agent = matched.get(l)?.name;
+    const target = l.for;
+    const ticket = target.kind === "task" ? tickets.find((t) => t.id === target.taskId) : undefined;
+    // A newer process for the same ticket or epic: what this one left open is that one's to answer for.
+    const newer = launches.some((o) => o !== l && o.startedAt > l.startedAt && (target.kind === "task" ? o.for.kind === "task" && o.for.taskId === target.taskId : o.for.kind === "epic" && o.for.epicId === target.epicId));
+    let problem: string | undefined;
+    if (!l.alive && l.pid === null && l.error) problem = oneLine(l.error);
+    else if (!l.alive && !newer && target.kind === "task" && ticket && LEFT_OPEN.has(ticket.state)) {
+      const worked = !!agent && events.some((e) => e.actionId === target.taskId && WORKED.has(e.verb) && actorOf(e, who) === agent);
+      if (ticket.state === "approved") problem = worked ? "exited without completing" : "exited without claiming";
+      // Executing: this process's own claim, left behind. With no agent known to be it, only what the board says.
+      else if (agent) problem = who(ticket.holder) === agent ? "exited without completing" : undefined;
+      else problem = "ticket still executing";
+    } else if (!l.alive && !newer && target.kind === "epic") {
+      const open = tickets.filter((t) => t.epicId === target.epicId && LEFT_OPEN.has(t.state)).length;
+      if (open) problem = `exited with ${open} ticket${open === 1 ? "" : "s"} open`;
+    }
+    if (!l.alive) {
+      const ended = Date.parse(l.endedAt ?? l.startedAt);
+      if (!(at - ended <= (problem ? LAUNCH_PROBLEM_SHOWN_MS : FLEET_ACTIVE_MS))) continue;
+    }
+    const title = target.kind === "epic" ? oneLine(target.title) || oneLine(state.epics.find((e) => e.id === target.epicId)?.title) : "";
+    const ref = target.kind === "task" ? oneLine(target.ticketId) || oneLine(ticket?.ticketId) || `task ${target.taskId.slice(0, 8)}` : title ? `epic "${fit(title, 24)}"` : `epic ${target.epicId.slice(0, 8)}`;
+    out.push({
+      launch: l,
+      ...(agent && cards.some((c) => c.name === agent) ? { card: agent } : {}),
+      ref,
+      ...(target.kind === "task" ? { taskId: target.taskId } : {}),
+      word: launchWord(l, now),
+      ...(problem ? { problem } : {}),
+    });
+  }
+  return out;
+}
+
+/**
+ * The launched processes the Fleet shows for this state (`viewsFor`), each on
+ * its agent's card or as a row of its own. Empty on a board with no launches.
+ */
+export function launchViews(state: PaneState, opts: { now?: number } = {}): LaunchView[] {
+  if (!state.launches?.length) return [];
+  return viewsFor(state, fleetCards(state), stateNow(state), opts.now ?? stateNow(state));
+}
+
+/** The harness a process runs in, and the model it was launched with when the row has one. */
+const harnessWords = (l: Launch, model: boolean) => `${oneLine(l.harness) || "agent"}${model && l.model ? ` ${modelLabel(l.model)}` : ""}`;
+
+const launchTone = (v: LaunchView): Tone => (v.problem ? "failed" : v.launch.status === "stopping" ? "accent" : "dim");
+
+/** The first of `texts` that fits `width` columns, else the last (the shortest), for the caller to cut. */
+const firstFit = (texts: string[], width: number) => texts.find((t) => visibleWidth(t) <= width) ?? texts[texts.length - 1];
+
+/** What a card's bottom border says about the process launched for its agent: `codex · alive 3m`, `claude sonnet 5.5 · exit 1 · exited without completing`. The model goes first when it does not fit. */
+function launchFooter(v: LaunchView, width: number, paint: Paint): string {
+  const tail = `${v.word}${v.problem ? ` · ${v.problem}` : ""}`;
+  return paint(launchTone(v), firstFit([`${harnessWords(v.launch, true)} · ${tail}`, `${harnessWords(v.launch, false)} · ${tail}`], width));
+}
+
+/** A launched process with no card, as one row of exactly `width` columns: its mark, what it is for, its harness, its state. */
+function launchRow(v: LaunchView, o: { width: number; selected: boolean; paint: Paint }): string {
+  const { paint } = o;
+  const tone = launchTone(v);
+  const mark = v.problem ? paint("failed", "✗") : paint(v.launch.alive ? agentTone(v.launch.name) : "dim", "◌");
+  const lead = `${o.selected ? paint("accent", "▸ ") : "  "}${mark} ${paint(v.launch.alive || o.selected ? "mid" : "dim", v.ref)}`;
+  const tail = paint(tone, `${v.word}${v.problem ? ` · ${v.problem}` : ""}`);
+  const line = firstFit(
+    [
+      `${lead}  ${paint("dim", harnessWords(v.launch, true))}  ${tail}  ${paint("dim", v.launch.name)}`,
+      `${lead}  ${paint("dim", harnessWords(v.launch, true))}  ${tail}`,
+      `${lead}  ${paint("dim", harnessWords(v.launch, false))}  ${tail}`,
+    ],
+    o.width
+  );
+  return padTo(fit(line, o.width), o.width);
 }
 
 // ── drawing ─────────────────────────────────────────────────────────────────
@@ -605,7 +821,7 @@ function holdsWord(card: FleetCard, paint: Paint): string {
   return paint("dim", card.planner ? "planner" : card.waiting ? "queue" : "idle");
 }
 
-function drawCard(card: FleetCard, events: FleetEvent[], o: { width: number; body: number; selected: boolean } & CardCtx): { lines: string[]; fresh: number[]; spinner: boolean } {
+function drawCard(card: FleetCard, events: FleetEvent[], o: { width: number; body: number; selected: boolean; launch?: LaunchView } & CardCtx): { lines: string[]; fresh: number[]; spinner: boolean } {
   const { paint } = o;
   const mine = events.slice(-FLEET_CARD_EVENTS);
   const { rows, fresh, spinner } = cardRows(card, mine, o.width - 4, o);
@@ -624,7 +840,9 @@ function drawCard(card: FleetCard, events: FleetEvent[], o: { width: number; bod
   let title = model ? `${name}${paint("dim", ` · ${model}`)}` : name;
   if (visibleWidth(title) > room(right)) title = name;
   if (visibleWidth(title) > room(right) && card.stalled) right = paint("accent", "stalled");
-  const lines = box(body, { width: o.width, title, right, height: o.body + 2, focused: o.selected, paint });
+  // The process launched for this agent, in the bottom border: it costs the card no row.
+  const footer = o.launch ? launchFooter(o.launch, o.width - 6, paint) : undefined;
+  const lines = box(body, { width: o.width, title, right, height: o.body + 2, focused: o.selected, paint, ...(footer ? { footer } : {}) });
   // A spinner scrolled off the card is not on screen.
   return { lines, fresh, spinner: spinner && body.length > 0 };
 }
@@ -635,7 +853,9 @@ export type FleetDraw = {
   lines: string[];
   /** Every card that qualifies, drawn or not. */
   cards: number;
-  /** The cards left out for room. */
+  /** Every launched process with no card (a row of its own under the cards), drawn or not. Absent: none. */
+  rows?: number;
+  /** The cards, and the launched processes' rows, left out for room. */
   more: number;
   /** The heading's counts: `4 agents · 2 working · 1 stalled`. */
   detail: string;
@@ -655,11 +875,46 @@ export type FleetDraw = {
  * FLEET_FILL_ROWS lines. `share` (the Fleet in its own column, stacked): the
  * stacked cards share `maxRows` between them, each between FLEET_STACKED_ROWS
  * and FLEET_FILL_ROWS lines.
+ *
+ * With launched processes (`state.launches`): each one that has no card is a
+ * row under the cards, LAUNCH_ROWS at most (LAUNCH_ROWS_FILL with `fill`), one
+ * that left its ticket open first. The rows take their room before the cards
+ * do, so a launch that failed is on screen whatever the cards need.
  */
-export function renderFleet(state: PaneState, o: { width: number; maxRows?: number; now: number; paint: Paint; fill?: boolean; share?: boolean; view?: FleetRenderView }): FleetDraw {
+export function renderFleet(state: PaneState, o: FleetRenderOptions): FleetDraw {
+  const cards = fleetCards(state);
+  const views = state.launches?.length ? viewsFor(state, cards, stateNow(state), o.now) : [];
+  if (!views.length) return renderCards(state, cards, o);
   const width = Math.floor(o.width);
   const maxRows = o.maxRows === undefined ? Infinity : Math.floor(o.maxRows);
-  const cards = fleetCards(state);
+  const own = views.filter((v) => !v.card);
+  const selected = o.view?.selected;
+  // Who stays when not all fit: one that left its ticket open, then a live one, then the newest. The selection always stays.
+  // With cards to draw, the rows leave one card its three rows when they can, and always keep one row for themselves.
+  const room = cards.length && Number.isFinite(maxRows) ? Math.max(1, maxRows - 3) : maxRows;
+  const cap = width < 12 ? 0 : Math.max(0, Math.min(own.length, o.fill ? LAUNCH_ROWS_FILL : LAUNCH_ROWS, room, maxRows));
+  const need = (v: LaunchView) => (v.problem ? 0 : v.launch.alive ? 1 : 2);
+  const kept = [...own].sort((a, b) => need(a) - need(b)).slice(0, cap);
+  const sel = own.find((v) => launchPickKey(v.launch.name) === selected);
+  if (sel && cap > 0 && !kept.includes(sel)) kept[kept.length - 1] = sel;
+  const rows = own.filter((v) => kept.includes(v)).map((v) => launchRow(v, { width, selected: v === sel, paint: o.paint }));
+  const draw = renderCards(state, cards, { ...o, ...(Number.isFinite(maxRows) ? { maxRows: maxRows - rows.length } : {}) }, new Map(views.flatMap((v) => (v.card ? [[v.card, v] as const] : []))));
+  const alive = views.filter((v) => v.launch.alive).length;
+  const problems = views.filter((v) => v.problem).length;
+  // The heading is cut from the right on a narrow screen: what needs the owner goes right after the agents' count.
+  const parts = draw.detail ? draw.detail.split(" · ") : [];
+  if (problems) parts.splice(cards.length ? 1 : 0, 0, `${problems} exited early`);
+  if (alive) parts.push(`${alive} launched`);
+  const detail = parts.join(" · ");
+  return { ...draw, lines: [...draw.lines, ...rows], rows: own.length, more: draw.more + own.length - kept.length, detail };
+}
+
+export type FleetRenderOptions = { width: number; maxRows?: number; now: number; paint: Paint; fill?: boolean; share?: boolean; view?: FleetRenderView };
+
+/** The cards alone (renderFleet). `launched`: the launched process drawn on a card, by the card's name. */
+function renderCards(state: PaneState, cards: FleetCard[], o: FleetRenderOptions, launched?: ReadonlyMap<string, LaunchView>): FleetDraw {
+  const width = Math.floor(o.width);
+  const maxRows = o.maxRows === undefined ? Infinity : Math.floor(o.maxRows);
   const events = o.view?.events ?? state.fleet?.events ?? [];
   const agents = state.fleet?.agents ?? [];
   const who = resolver(agents);
@@ -701,7 +956,8 @@ export function renderFleet(state: PaneState, o: { width: number; maxRows?: numb
   const fresh: number[] = [];
   let spinners = 0;
   const draw = (c: FleetCard, w: number, body: number) => {
-    const d = drawCard(c, byCard.get(c.name) ?? [], { ...ctx, width: w, body, selected: c.name === selected });
+    const view = launched?.get(c.name);
+    const d = drawCard(c, byCard.get(c.name) ?? [], { ...ctx, width: w, body, selected: c.name === selected, ...(view ? { launch: view } : {}) });
     fresh.push(...d.fresh);
     if (d.spinner) spinners++;
     return d.lines;
@@ -710,7 +966,7 @@ export function renderFleet(state: PaneState, o: { width: number; maxRows?: numb
   const main = mainPlanner(cards);
   const rest = cards.filter((c) => c !== main);
   // Who stays when not all fit: live claims, stalled ones, waits, then the newest. The selection always stays.
-  const rank = (c: FleetCard) => (c.holds.some((h) => !h.stalled) ? 0 : c.stalled ? 1 : c.waiting ? 2 : 3);
+  const rank = (c: FleetCard) => (c.holds.some((h) => !h.stalled) || launched?.get(c.name)?.problem ? 0 : c.stalled ? 1 : c.waiting ? 2 : 3);
   const byNeed = [...rest].sort((a, b) => rank(a) - rank(b) || b.lastAt - a.lastAt);
   const pick = (n: number): FleetCard[] => {
     const kept = byNeed.slice(0, n);
@@ -780,4 +1036,112 @@ export function renderFleet(state: PaneState, o: { width: number; maxRows?: numb
     ]),
     shown.length + 1
   );
+}
+
+// ── a launched process's log ────────────────────────────────────────────────
+
+/** Lines of a log kept for the view at most: the newest ones. */
+export const LAUNCH_LOG_LINES = 1000;
+
+/**
+ * Terminal escape sequences, as a harness's output may carry them: CSI (a
+ * colour, a cursor move, an erase), OSC (a window title, a hyperlink), the
+ * string sequences (DCS, SOS, PM, APC), and the short escapes (a charset, a
+ * cursor save). The 8-bit forms too. A string sequence is taken up to its
+ * terminator, within a bound, so one with none cannot swallow the log.
+ */
+const LOG_ESCAPES = new RegExp(
+  [
+    "(?:\\x1b\\[|\\x9b)[0-?]*[ -/]*[@-~]",
+    "(?:\\x1b\\]|\\x9d)[^\\x07\\x1b\\x9c]{0,2048}(?:\\x07|\\x1b\\\\|\\x9c)",
+    "(?:\\x1b[PX^_]|[\\x90\\x98\\x9e\\x9f])[^\\x1b\\x9c]{0,2048}(?:\\x1b\\\\|\\x9c)",
+    "\\x1b[ -/]*[0-~]",
+  ].join("|"),
+  "g"
+);
+/** What is left that is not text: the other control characters, and the characters that reorder or hide text (bidi marks and overrides, zero-width ones). */
+const LOG_CONTROLS = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+
+/**
+ * A log's text as lines that are safe to draw: a harness's output is untrusted,
+ * and nothing in it may move the cursor, recolour the pane or ring. Every
+ * escape sequence and control character is taken out; a tab is two spaces; a
+ * line a progress bar redrew with carriage returns is its last drawing; runs of
+ * empty lines are one. At most `max` lines, the newest.
+ */
+export function cleanLogLines(text: string, max: number = LAUNCH_LOG_LINES): string[] {
+  const out: string[] = [];
+  for (const raw of text.replace(LOG_ESCAPES, "").split(/\r?\n|\u2028|\u2029/)) {
+    const redrawn = raw.replace(/\r+$/, "");
+    const line = redrawn
+      .slice(redrawn.lastIndexOf("\r") + 1)
+      .replace(/\t/g, "  ")
+      .replace(LOG_CONTROLS, "")
+      .replace(/\s+$/, "");
+    if (!line && !out[out.length - 1]) continue;
+    out.push(line);
+  }
+  while (out.length && !out[out.length - 1]) out.pop();
+  return out.slice(-Math.max(0, Math.floor(max)));
+}
+
+/** What the screen holds of the log open over the Fleet: the tail of the file, cleaned, or why there is none. */
+export type LaunchLogData = {
+  /** The launched process, by name. */
+  name: string;
+  /** The log file, for the owner to open elsewhere. */
+  path?: string;
+  /** The tail's lines, cleaned (`cleanLogLines`), oldest first. */
+  lines: string[];
+  /** The file is longer than what was read: the lines are its end only. */
+  cut?: boolean;
+  /** There is no log file (yet). */
+  missing?: boolean;
+  /** Why the file could not be read. */
+  error?: string;
+};
+
+/** The log's heading detail: which process, and whether the view follows the newest line. */
+export function launchLogDetail(data: LaunchLogData, scroll: number): string {
+  return `${oneLine(data.name)} · ${scroll > 0 ? "scrolled back" : "following"}`;
+}
+
+/**
+ * The log's body in at most `rows` lines of `width` (the heading is the
+ * caller's): what the process is and how it is, then the last lines of its
+ * log that fit, the newest at the bottom, `scroll` lines back from it. Each
+ * line is cut to the width, not wrapped. Reports the largest scroll that still
+ * moves the view.
+ */
+export function launchLogLines(data: LaunchLogData, o: { width: number; rows: number; scroll: number; paint: Paint; view?: LaunchView }): { lines: string[]; scrollMax: number } {
+  const { width, paint, view } = o;
+  const rows = Math.max(1, Math.floor(o.rows));
+  const say = (tone: Tone, text: string) => fit(`  ${paint(tone, text)}`, width);
+  const top: string[] = [];
+  if (view) {
+    const pid = view.launch.pid === null ? "" : paint("dim", ` · pid ${view.launch.pid}`);
+    const said = (model: boolean, tail: string) => `  ${paint("mid", view.ref)}${paint("dim", ` · ${harnessWords(view.launch, model)} · `)}${paint(launchTone(view), `${view.word}${view.problem ? ` · ${view.problem}` : ""}`)}${tail}`;
+    // What the process is and how it ended come before its model and its pid on a narrow screen.
+    top.push(fit(firstFit([said(true, pid), said(false, pid), said(false, "")], width), width));
+  }
+  if (data.path) top.push(say("dim", oneLine(data.path)));
+  if (data.error) top.push(say("yellow", `Could not read the log: ${oneLine(data.error)}`));
+  else if (data.missing) top.push(say("dim", "No log file yet."));
+  const all = [...(data.cut && data.lines.length ? [say("dim", "… earlier output not shown")] : []), ...data.lines.map((l) => fit(`  ${l}`, width))];
+  if (!all.length && !data.error && !data.missing) all.push(say("dim", "Nothing written to the log yet."));
+  const room = Math.max(1, rows - top.length);
+  if (all.length <= room) return { lines: [...top, ...all].slice(0, rows), scrollMax: 0 };
+  const scrollMax = Math.max(0, all.length - room + 1);
+  const s = Math.max(0, Math.min(scrollMax, Math.floor(o.scroll)));
+  const end = all.length - s;
+  let avail = room - (s > 0 ? 1 : 0);
+  let start = end - avail;
+  if (start > 0) {
+    avail -= 1;
+    start = end - avail;
+  }
+  start = Math.max(0, start);
+  const above = start > 0 ? [say("dim", `↑ ${start} earlier ${start === 1 ? "line" : "lines"} · k scrolls back`)] : [];
+  const below = s > 0 ? [say("accent", `↓ ${s} newer ${s === 1 ? "line" : "lines"} · G jumps to the latest`)] : [];
+  return { lines: [...top, ...above, ...all.slice(start, end), ...below].slice(0, rows), scrollMax };
 }

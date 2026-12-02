@@ -72,6 +72,14 @@
  * pane starts at home (home.ts): the Tandem title and a short menu of this
  * folder's boards and the actions. `H` brings it up from the board. Home is
  * "no board" for following a board just recorded for this folder.
+ *
+ * The processes `agent_launch` started on the board (launch/spawn.ts) are read
+ * from its state.json at the screen's refresh pace (each new state, and the
+ * slow clock), never per frame: `createLaunchReads`. A board with no
+ * state.json costs one `stat` per refresh and reads nothing. `o` on a launched
+ * process reads the end of its log file, and again every second while the log
+ * is open. `T` then `y` stops the process through `stopProcess`, behind the
+ * terminal check: the one signal the pane ever sends.
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -108,6 +116,7 @@ import {
   approveTarget,
   behavePlanOf,
   moveTarget,
+  launchTarget,
   reofferMoves,
   boardFilterOf,
   boardListViewOf,
@@ -166,7 +175,8 @@ import {
 import { findRepo, fromWords } from "../vcs.js";
 import { changeRule, describeRuleChange, ruleQuestion, ruleQuestionKeys } from "./rules.js";
 import { colorDepth, keyCaps, type Color } from "./theme.js";
-import { createFleetLog, fleetEventOfMessage, FLEET_FRAME_MS, FLEET_SETTLE_MS, type FleetRenderView } from "./fleet.js";
+import { cleanLogLines, createFleetLog, fleetEventOfMessage, FLEET_FRAME_MS, FLEET_SETTLE_MS, type FleetRenderView, type LaunchLogData } from "./fleet.js";
+import { launchLogPath, launchStatePath, readLaunches, stopProcess, type Launch, type StopResult } from "../launch/spawn.js";
 import { apiHost, renderSplash, revealStepMs, splashConnecting, splashHoldMs, splashLineCount, splashWanted } from "./splash.js";
 import { HOME_REVEAL_STEPS, renderHome, type HomeBoard, type HomeInfo } from "./home.js";
 import { runPaneOpen, selfCommand, spawnExec } from "./open.js";
@@ -553,6 +563,13 @@ export function paneHelp(): string {
     `while it is open (every 1.5 seconds), and only when the agent runs in Claude\n` +
     `Code on the machine the server runs on; otherwise it says so.\n` +
     `\n` +
+    `A process agent_launch started shows in the Fleet: on its agent's card\n` +
+    `(its harness, and alive or how it ended), or as a row of its own while no\n` +
+    `agent is known to be it. o on one opens the end of its log, following it:\n` +
+    `k/j scroll, G jumps to the latest, esc goes back. T (capital) on a live one\n` +
+    `asks, then y sends it SIGTERM; any other key cancels. Nothing on the board\n` +
+    `is closed for a process that ends. The same checks as A.\n` +
+    `\n` +
     `A new question, a landing or a check one of your rules refused, or a claim\n` +
     `gone stalled rings the bell and sends a desktop notification (OSC 9), and is\n` +
     `marked new until you have seen it. --quiet turns the bell and notification\n` +
@@ -710,11 +727,35 @@ const KEY_HINT = "↑↓ move · tab section · i details · b boards · d docs 
  */
 const keyHint = (width: number, ui?: PaneUi) => {
   let hint = ui && movable(ui) ? KEY_HINT.replace("i details", "i details · M move") : KEY_HINT;
-  if (ui && ui.section === "working" && ui.fleet[ui.selected]) hint = hint.replace(" · b boards", " · w watch · b boards");
+  const pick = ui && ui.section === "working" ? ui.fleet[ui.selected] : undefined;
+  // A launched process is selected (its agent's card, or its own row): its log, and stop while it is alive.
+  if (ui && pick?.launch) hint = hint.replace(" · b boards", ` · ${launchKeys(ui, pick.launch.alive)} · b boards`);
+  if (pick && !pick.launch?.own) hint = hint.replace(" · b boards", " · w watch · b boards");
   if (ui && behavePlanOf(ui)) hint = hint.replace(" · b boards", " · m machine · b boards");
   for (const drop of [" · q quit", " · H home", " · v repos", " · m machine", " · s settings", " · c chart"]) if (visibleWidth(hint) > width) hint = hint.replace(drop, "");
+  // With a launched process selected its keys stay on a narrow screen: the keys every section has go before them.
+  if (pick?.launch) for (const drop of [" · d docs", " · b boards", " · w watch", " · tab section"]) if (visibleWidth(hint) > width) hint = hint.replace(drop, "");
   return hint;
 };
+/** A launched process's keys, for a hint: `T stop` only while it is alive and where answering works. */
+const launchKeys = (ui: PaneUi, alive: boolean) => `o log${alive && !ui.answerBlocked ? " · T stop" : ""}`;
+/** The hint while a launched process's log is open over the Fleet. */
+const launchLogHint = (ui: PaneUi) => {
+  const target = launchTarget(ui);
+  return `k/j scroll · G latest${target?.alive && !ui.answerBlocked ? " · T stop" : ""} · esc back · q quit`;
+};
+/** The stop footer: which process and what it is for, what stopping does and does not do, then `y`. The last line is never cut. */
+function stopLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
+  const t = ui.stopping;
+  const cap = (lines: string[], n: number) => (lines.length > n ? [...lines.slice(0, n - 1), fit(`${lines[n - 1]} …`, width)] : lines);
+  const asked = t
+    ? [
+        ...cap(wrap(oneLine(`Stop ${t.name}, the process launched for ${t.ref}?`), width), 2).map(bold),
+        ...cap(wrap("It is sent SIGTERM, and so is everything it started. Nothing on the board is closed for it: a ticket it holds stays executing until its lease runs out.", width), 4),
+      ]
+    : [];
+  return [...asked, fit(`${bold("y stops it")}  · any other key cancels`, width)];
+}
 /** `M` has a move to offer here: a ticket is selected and its state has one. */
 const movable = (ui: PaneUi) => {
   const t = moveTarget(ui);
@@ -1150,6 +1191,8 @@ export type FrameOptions = {
   flashes?: ReadonlyMap<string, BoardFlash>;
   /** What the session open in `ui.watch` holds (watch.ts); absent: none is being read. */
   watch?: WatchData;
+  /** What the screen holds of the log open in `ui.launchLog` (`createLaunchReads`); absent: none is being read. */
+  launchLog?: LaunchLogData;
   /** What home's bottom line says, and since when its reveal runs; absent: the version and nothing else. */
   home?: { info: HomeInfo; revealMs?: number };
   /** With no board open: the folder the pane is in, short, for the board list's header. */
@@ -1219,6 +1262,189 @@ export function createBehaveReads(gateway: Gateway, onRead: () => void): { sync(
   };
 }
 
+// ── launched processes ──────────────────────────────────────────────────────
+
+/** Bytes of a log file read at most: its end. */
+export const LAUNCH_LOG_TAIL_BYTES = 64 * 1024;
+/** How often an open log is looked at again. */
+export const LAUNCH_LOG_MS = 1000;
+/** After a stop: when the launches are read once more, for the row that was `stopping` to say how it ended. */
+const STOP_REREAD_MS = 1500;
+
+/** The end of a log file, or why there is none. `added`: the lines ended among the bytes past `since`. */
+export type LaunchLogTail = { ok: true; text: string; size: number; cut: boolean; added: number } | { ok: false; missing: boolean; error?: string };
+
+/**
+ * The end of `file`: at most `maxBytes`, read from that far before its end,
+ * never the whole file. When that starts inside the file, the text starts at
+ * the first whole line (`cut`). `since`: the size the file had at the last
+ * read, to count the lines ended after it. Never throws.
+ */
+export function readLogTail(file: string, o: { maxBytes?: number; since?: number } = {}): LaunchLogTail {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(file, "r");
+    const size = fs.fstatSync(fd).size;
+    const start = Math.max(0, size - Math.max(1, Math.floor(o.maxBytes ?? LAUNCH_LOG_TAIL_BYTES)));
+    const buf = Buffer.alloc(size - start);
+    let got = 0;
+    while (got < buf.length) {
+      const n = fs.readSync(fd, buf, got, buf.length - got, start + got);
+      if (n <= 0) break;
+      got += n;
+    }
+    // Started inside a line (and perhaps inside a character): from the next line on. One line longer than the whole read is kept as it is.
+    const firstEnd = start > 0 ? buf.subarray(0, got).indexOf(0x0a) : -1;
+    const from = firstEnd >= 0 ? firstEnd + 1 : 0;
+    let added = 0;
+    if (o.since !== undefined) for (let i = Math.max(from, o.since - start); i < got; i++) if (buf[i] === 0x0a) added++;
+    return { ok: true, text: buf.subarray(from, got).toString("utf8"), size: start + got, cut: start > 0, added };
+  } catch (err) {
+    const missing = (err as NodeJS.ErrnoException).code === "ENOENT";
+    return { ok: false, missing, ...(missing ? {} : { error: (err as Error).message }) };
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // nothing to do for a read-only descriptor
+      }
+    }
+  }
+}
+
+/**
+ * Everything the screen does with launched processes outside its own memory:
+ * the reads of launch/spawn.ts's files, and the one signal. Injected, so a
+ * test never reads the owner's data dir or signals a process.
+ */
+export type LaunchIo = {
+  /** What tells the board's state.json from the one last read, without reading it (its size and change time). Undefined: the board has none. */
+  stamp(code: string): string | undefined;
+  /** The board's launched processes (`readLaunches`). */
+  read(code: string): Launch[];
+  /** One launch's log file (`launchLogPath`), or undefined when the name is not one a launch could have. */
+  logPath(code: string, name: string): string | undefined;
+  /** As `stamp`, for a log file. */
+  logStamp(file: string): string | undefined;
+  /** The end of a log file (`readLogTail`). */
+  tail(file: string, since?: number): LaunchLogTail;
+  /** Ask a launched process to end (`stopProcess`). */
+  stop(code: string, name: string): StopResult;
+};
+
+/** The real thing: the data dir `env` names, and `stopProcess`. */
+export function launchIo(env: Env): LaunchIo {
+  const stampOf = (file: string | undefined) => {
+    if (!file) return undefined;
+    try {
+      const s = fs.statSync(file);
+      return `${s.size}:${s.mtimeMs}`;
+    } catch {
+      return undefined;
+    }
+  };
+  return {
+    stamp: (code) => stampOf(launchStatePath(code, env)),
+    read: (code) => readLaunches(code, env),
+    logPath: (code, name) => launchLogPath(code, name, env),
+    logStamp: stampOf,
+    tail: (file, since) => readLogTail(file, since === undefined ? {} : { since }),
+    stop: (code, name) => stopProcess(code, name, env),
+  };
+}
+
+const NO_LAUNCHES: Launch[] = [];
+
+/**
+ * What the live screen holds of the board's launched processes, and of the
+ * one log open over the Fleet.
+ *
+ * `refresh` is called at the screen's refresh pace, not per frame. A board
+ * with no state.json costs it one `stat` and nothing is read. With one, the
+ * file is read (`readLaunches`, which also probes each live row's pid) when it
+ * changed since the last read or a row was alive then; a file of ended rows
+ * that did not change is not read again. It returns the same array while
+ * nothing changed, so the caller can tell.
+ *
+ * The log: `openLog` reads the file's end at once; `refreshLog` reads it again
+ * only when the file changed, and says how many lines were added, for a
+ * scrolled-back view to stay where it was.
+ */
+export function createLaunchReads(io: LaunchIo): {
+  refresh(code: string | undefined): Launch[];
+  openLog(code: string, name: string): void;
+  refreshLog(): { changed: boolean; added: number };
+  closeLog(): void;
+  log(): LaunchLogData | undefined;
+  stop(code: string, name: string): StopResult;
+} {
+  let heldCode: string | undefined;
+  let stamp: string | undefined;
+  let held = NO_LAUNCHES;
+  let log: { file?: string; stamp?: string; size?: number; data: LaunchLogData } | undefined;
+  const readLog = (): { changed: boolean; added: number } => {
+    if (!log?.file) return { changed: false, added: 0 };
+    const now = io.logStamp(log.file);
+    if (now !== undefined && now === log.stamp) return { changed: false, added: 0 };
+    const base = { name: log.data.name, path: log.file };
+    const tail = io.tail(log.file, log.size);
+    const before = JSON.stringify(log.data);
+    log.stamp = now;
+    if (tail.ok) {
+      log.size = tail.size;
+      log.data = { ...base, lines: cleanLogLines(tail.text), ...(tail.cut ? { cut: true } : {}) };
+    } else {
+      log.size = undefined;
+      log.data = { ...base, lines: [], ...(tail.missing ? { missing: true } : { error: tail.error ?? "it could not be read" }) };
+    }
+    return { changed: JSON.stringify(log.data) !== before, added: tail.ok ? tail.added : 0 };
+  };
+  return {
+    refresh(code) {
+      const now = code ? io.stamp(code) : undefined;
+      if (!code || now === undefined) {
+        heldCode = code;
+        stamp = undefined;
+        held = NO_LAUNCHES;
+        return held;
+      }
+      if (code === heldCode && now === stamp && !held.some((l) => l.alive)) return held;
+      const rows = io.read(code);
+      if (code !== heldCode || JSON.stringify(rows) !== JSON.stringify(held)) held = rows.length ? rows : NO_LAUNCHES;
+      heldCode = code;
+      // The read writes the file when it finds a row's process gone: the stamp is the file's as it is now.
+      stamp = io.stamp(code);
+      return held;
+    },
+    openLog(code, name) {
+      const file = io.logPath(code, name);
+      log = { ...(file ? { file } : {}), data: { name, lines: [], ...(file ? { path: file } : { error: "this is not a launch's name" }) } };
+      readLog();
+    },
+    refreshLog: readLog,
+    closeLog() {
+      log = undefined;
+    },
+    log: () => log?.data,
+    stop: (code, name) => io.stop(code, name),
+  };
+}
+
+/**
+ * `T` then `y`: stop one launched process, behind the terminal check every
+ * owner's act from the pane passes (`check`: why not, as `answerRefusals`
+ * gives it). Returns the footer's sentence. Nothing is signalled when the
+ * check refuses or no board is open.
+ */
+export function stopLaunchFromPane(reads: { stop(code: string, name: string): StopResult }, code: string | undefined, name: string, check: () => string[]): string {
+  const refused = check();
+  if (refused.length) return `Not stopped: ${refused.join(", and ")}. Stop it from your own terminal.`;
+  if (!code) return "Not stopped: no board is open here.";
+  const out = reads.stop(code, name);
+  return out.stopped ? out.detail : `Not stopped: ${out.detail}`;
+}
+
 /**
  * Exactly `height` lines for the live screen: the board, the selected row in
  * full when expanded, and a footer: the key hint, or the prompt being typed.
@@ -1281,6 +1507,8 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     footer = suggestLines(ui, width, bold);
   } else if (ui.mode === "seed") {
     footer = seedLines(ui, width, height, bold);
+  } else if (ui.mode === "stop") {
+    footer = stopLines(ui, width, bold);
   } else if (ui.mode === "move") {
     // A refused move offers the moves again: its refusal stays above the list.
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), ...moveLines(ui, width, bold)];
@@ -1295,6 +1523,9 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(hint, width, color) : fit(dim(hint), width)];
   } else if (ui.watch && !ui.boards) {
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(WATCH_HINT, width, color) : fit(dim(WATCH_HINT), width)];
+  } else if (ui.launchLog && !ui.boards) {
+    const hint = launchLogHint(ui);
+    footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(hint, width, color) : fit(dim(hint), width)];
   } else if (ui.boards) {
     const hint = boardListHint(ui.boards, width);
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(hint, width, color) : fit(dim(hint), width)];
@@ -1352,6 +1583,7 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
           ...(opts.fleet || ui.fleetKey ? { fleet: { ...opts.fleet, ...(ui.fleetKey ? { selected: ui.fleetKey } : {}) } } : {}),
           ...(opts.flashes ? { flashes: opts.flashes } : {}),
           ...(ui.watch && opts.watch ? { watch: { data: opts.watch, scroll: ui.watch.scroll } } : {}),
+          ...(ui.launchLog && opts.launchLog?.name === ui.launchLog.name ? { launchLog: { data: opts.launchLog, scroll: ui.launchLog.scroll } } : {}),
           ...(opts.feed ? { feed: opts.feed } : {}),
           ...(opts.now !== undefined ? { now: opts.now } : {}),
           ...(opts.frames ? { frames: true } : {}),
@@ -1619,6 +1851,14 @@ function runLive(opts: LiveOptions): Promise<number> {
   let behaveReads: ReturnType<typeof createBehaveReads> | undefined;
   /** The session open in `ui.watch` and its read loop: it runs only while the watch is open. */
   let watcher: { name: string; loop: Watcher } | undefined;
+  /** The board's launched processes and the log open in `ui.launchLog` (`createLaunchReads`). */
+  const launches = createLaunchReads(launchIo(opts.env));
+  /** The launches the state on screen was given: `launches.refresh` returns the same array while nothing changed. */
+  let launchRows: Launch[] | undefined;
+  /** The open log's read loop: it runs only while the log is open. */
+  let launchLogTimer: ReturnType<typeof setInterval> | undefined;
+  /** The one read of the launches a moment after a stop. */
+  let stopTimer: ReturnType<typeof setTimeout> | undefined;
   /** The debounced re-read of the open plan after a board change. */
   let planTimer: ReturnType<typeof setTimeout> | undefined;
   /** The rules the plan's decisions were last computed with: a change recomputes them. */
@@ -1800,6 +2040,7 @@ function runLive(opts: LiveOptions): Promise<number> {
       ...(plan && plan.epicId === ui.plan?.epicId ? { plan } : {}),
       behave: behaveRead ? { read: behaveRead } : {},
       ...(watcher && ui.watch?.agent.name === watcher.name ? { watch: watcher.loop.data() } : {}),
+      ...(ui.launchLog && launches.log() ? { launchLog: launches.log() } : {}),
       fleet: { events: fleetLog.events(), arrivals: fleetLog.arrivals() },
       flashes: boardFlashes.current(Date.now()),
       layout,
@@ -1840,6 +2081,8 @@ function runLive(opts: LiveOptions): Promise<number> {
     if (ui.plan) ui = withPlanBlock(ui, layout.planBlock);
     // The same for a session scrolled back past its oldest line.
     if (ui.watch && layout.watchScrollMax !== undefined && ui.watch.scroll > layout.watchScrollMax) ui = { ...ui, watch: { ...ui.watch, scroll: layout.watchScrollMax } };
+    // The same for a launched process's log.
+    if (ui.launchLog && layout.launchLogScrollMax !== undefined && ui.launchLog.scroll > layout.launchLogScrollMax) ui = { ...ui, launchLog: { ...ui.launchLog, scroll: layout.launchLogScrollMax } };
     writeFrame(lines);
   };
 
@@ -1923,6 +2166,56 @@ function runLive(opts: LiveOptions): Promise<number> {
     watcher = { name, loop };
   };
 
+  /** The board whose launches are read: the one on screen, read or not (they are local files, there with the board offline too). */
+  const launchCode = () => state?.canvas?.code || state?.code || undefined;
+
+  /** `s` with the board's launched processes as they are now. A board with none is `s` itself. */
+  const withLaunches = (s: PaneState): PaneState => {
+    launchRows = launches.refresh(s.canvas?.code || s.code || undefined);
+    if (!launchRows.length && !s.launches) return s;
+    const { launches: _old, ...rest } = s;
+    return launchRows.length ? { ...rest, launches: launchRows } : rest;
+  };
+
+  /** Read the launches again between states (the slow clock, an open log, after a stop). True when they changed: the state and the ui then have them. */
+  const refreshLaunches = (): boolean => {
+    if (!state || launches.refresh(launchCode()) === launchRows) return false;
+    state = withLaunches(state);
+    ui = withState(ui, state);
+    return true;
+  };
+
+  /** The log's read loop stops the moment its log is gone (closed, a switch, its process dropped from the state). */
+  const syncLaunchLog = () => {
+    if (ui.launchLog) return;
+    if (launchLogTimer) clearInterval(launchLogTimer);
+    launchLogTimer = undefined;
+    launches.closeLog();
+  };
+
+  /** Start reading the log just opened: its end now, then again each LAUNCH_LOG_MS while it is open. New lines keep a scrolled-back view where it was. */
+  const openLaunchLog = (name: string) => {
+    const code = launchCode();
+    if (!code) return;
+    launches.openLog(code, name);
+    if (launchLogTimer) return;
+    launchLogTimer = setInterval(() => {
+      if (ended || suspended) return;
+      if (!ui.launchLog) return syncLaunchLog();
+      // The process too: the log's first line says how it is.
+      const moved = refreshLaunches();
+      if (!ui.launchLog) {
+        // Its process is gone from the state: the Fleet is back.
+        syncLaunchLog();
+        draw();
+        return;
+      }
+      const { changed, added } = launches.refreshLog();
+      if (added && ui.launchLog.scroll > 0) ui = { ...ui, launchLog: { ...ui.launchLog, scroll: ui.launchLog.scroll + added } };
+      if (moved || changed) draw();
+    }, LAUNCH_LOG_MS);
+  };
+
   /** What the rules are, for telling whether they changed: the rules the gate reads, and a file error. */
   const rulesKey = (s: PaneState | null) => JSON.stringify([s?.rules?.rules ?? [], s?.rules?.error ?? ""]);
 
@@ -1982,6 +2275,9 @@ function runLive(opts: LiveOptions): Promise<number> {
       if (reposTimer) clearTimeout(reposTimer);
       if (fleetTimer) clearTimeout(fleetTimer);
       fleetTimer = undefined;
+      if (launchLogTimer) clearInterval(launchLogTimer);
+      if (stopTimer) clearTimeout(stopTimer);
+      launchLogTimer = stopTimer = undefined;
       watcher?.loop.stop();
       watcher = undefined;
       feed.stop();
@@ -2072,6 +2368,7 @@ function runLive(opts: LiveOptions): Promise<number> {
         boardGone = false;
         ui = switchedUi(ui);
         syncWatch();
+        syncLaunchLog();
         opened = undefined;
         plan = undefined;
         approvedAt = 0;
@@ -2291,6 +2588,21 @@ function runLive(opts: LiveOptions): Promise<number> {
         }
         case "watch": {
           openWatcher(intent.agent);
+          return;
+        }
+        case "launchLog": {
+          openLaunchLog(intent.name);
+          return;
+        }
+        case "stopLaunch": {
+          // Synchronous: one `ps` and one signal. The row says `stopping` at once, and how it ended a moment later.
+          notice = stopLaunchFromPane(launches, launchCode(), intent.name, answerRefusals);
+          refreshLaunches();
+          if (stopTimer) clearTimeout(stopTimer);
+          stopTimer = setTimeout(() => {
+            stopTimer = undefined;
+            if (!ended && refreshLaunches()) draw();
+          }, STOP_REREAD_MS);
           return;
         }
         case "docs": {
@@ -2915,7 +3227,8 @@ function runLive(opts: LiveOptions): Promise<number> {
      */
     const applyState = (prev: PaneState | null, fresh: PaneState) => {
       // Why each held-back ticket was held back, worked out on this read (cached per ticket text and rules).
-      const next = withSuggestions(withHeldReasons(fresh, repoRoot, heldCache));
+      // The board's launched processes, read at this pace: one stat on a board with none.
+      const next = withLaunches(withSuggestions(withHeldReasons(fresh, repoRoot, heldCache)));
       const alerts = alertsFor(prev, next);
       marks = markAlerts(marks, alerts);
       // A read of this board: the Fleet's new facts arrive now (the first read is history).
@@ -2924,6 +3237,8 @@ function runLive(opts: LiveOptions): Promise<number> {
       boardFlashes.read(boardChanges(prev, next), Date.now());
       state = next;
       ui = withState(ui, next);
+      // The process whose log was open is gone from the state: its read loop stops.
+      syncLaunchLog();
       // A board just on screen: its policy, once, for the offer.
       readPolicyOnce(next);
       // The editor has the terminal: the state is kept for when it returns, and nothing else happens now.
@@ -3033,7 +3348,11 @@ function runLive(opts: LiveOptions): Promise<number> {
         feedWord = word;
         draw();
       },
-      onTick: () => draw(),
+      // The slow clock is also when the launched processes are looked at with no board change: one that died says so within a tick.
+      onTick: () => {
+        refreshLaunches();
+        draw();
+      },
       watchDir: target.dir,
       watchFiles: target.files,
       // folders.json shares the data dir with the decision files unless TANDEM_DECISIONS moves them: then the safety read covers it.
@@ -3070,6 +3389,8 @@ function runLive(opts: LiveOptions): Promise<number> {
       if (!ui.plan) plan = undefined;
       // The session closed: its read loop stops now.
       syncWatch();
+      // The same for a launched process's log.
+      syncLaunchLog();
       // The document tab closed: its pending re-read goes too.
       if (docTimer && !ui.docs?.open) {
         clearTimeout(docTimer);

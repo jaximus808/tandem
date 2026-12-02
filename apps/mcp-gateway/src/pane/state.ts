@@ -38,6 +38,7 @@ import { checkFromBody, readFires, vcsProposalCheck, type DecisionQuestion, type
 import { matchWords, ruleScope } from "./answer.js";
 import { ownerGet, plain, serverReason } from "./approve.js";
 import { fleetOf, type PaneFleet } from "./fleet.js";
+import type { Launch } from "../launch/spawn.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -445,6 +446,12 @@ export type PaneState = {
   readAt: string;
   /** The agents and their facts, for the live screen's Fleet (fleet.ts). Only when the read was asked for them (`fleet`). */
   fleet?: PaneFleet;
+  /**
+   * The processes `agent_launch` started on this board (launch/spawn.ts
+   * `readLaunches`), newest first, set by the live screen. Absent on a board
+   * with no launches: the Fleet then draws exactly what it draws without them.
+   */
+  launches?: Launch[];
   /**
    * The owner's own tasks (`assignee: human`), by ticket number: from the same
    * task list as the agent tickets, and kept out of everything counted for the

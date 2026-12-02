@@ -36,7 +36,7 @@ From the top:
 | Waiting on you | Your open decision questions as cards (below), then the proposed epics and the proposed tickets outside a proposed epic, one row each (8 tickets at most, then `and N more`). `i` on an epic's row opens its plan (below). Last, on a board on `strict` or `epic`, the offer of approve by exception (Approve by exception, below), until you take it or hide it. Not in `--once`. |
 | Board | Your own todos, then every epic and its tickets (below). Without the focus: how many epics and tickets are done, a line counting your todos when you have any, one line per unfinished epic with a count per ticket state (on the live screen its bar and done out of total first, the bars in one column), and a count of the finished epics. In a `--once` snapshot a proposed epic's line also says how many decisions its plan has (`3 decisions`), counted from the ticket text the board read already holds. A board with no tickets (no canvas, offline, empty) leaves it out. |
 | Behaviour | Live screen only, and only on a board where an epic or one of its tickets carries a statechart: one machine of one plan, drawn as the plan draws it (Behaviour, below). `m` shows the next machine. |
-| Working | Every claimed ticket: ref, holder, minutes held, title and the newest progress line. A claim past its lease with no heartbeat is marked `stalled`. On the live screen this is the Fleet instead: one card per agent (Fleet, below). |
+| Working | Every claimed ticket: ref, holder, minutes held, title and the newest progress line. A claim past its lease with no heartbeat is marked `stalled`. On the live screen this is the Fleet instead: one card per agent, and the processes `agent_launch` started (Fleet, below). |
 | Recent | The landings and checks your rules fired on, from the newest 20 rule fires, newest first: one row per landing or check (below). |
 | Your rules | Every rule the gate reads, deny first, then ask, then allow, then the ones you retired (below). |
 
@@ -450,7 +450,9 @@ Browse:
 | `H` (capital) | Open home over the whole screen, from any section (Home, below). Esc or `H` there comes back to everything as it was. Lowercase `h` still flips cards. |
 | `R` (capital) | Right after a rejection, a batch rejection or a send-back with a reason, while its footer offers it: turn that reason into a rule (A rule from a correction, below). Elsewhere it does nothing. |
 | `N` (capital) | On the Board: add a task, after its title, its body and a `y` or `h` (Adding a task, below). Elsewhere it does nothing. |
-| `w` | In the Fleet: open the selected agent's Claude Code session in the Fleet's place (Watching an agent, below). Elsewhere it does nothing. |
+| `w` | In the Fleet: open the selected agent's Claude Code session in the Fleet's place (Watching an agent, below). On a launched process with no card, and elsewhere, it does nothing. |
+| `o` | In the Fleet, on a launched process (a card that names one in its bottom border, or a process's own row): open the tail of its log in the Fleet's place (Launched processes, below). Elsewhere it does nothing. |
+| `T` (capital) | In the Fleet, on a launched process that is still alive: stop it, after asking (stop mode). On one that has ended, on a card with no process, and elsewhere, it does nothing. Lowercase `t` does nothing. |
 | `i` | Show the selected row (or the card) in full. Again to hide it. In Your rules, the selected rule is already in full under the list; `i` gives it its roomiest layout, the list shrinking to a few rows around it. On the Board: on a ticket, open it in full in place of the list; on a proposed epic's heading, open its plan; on any other epic heading, fold or unfold it; with a ticket open, back to the list. Under Waiting on you, on a proposed epic's row: open its plan. In a plan: open the selected ticket in full; again, back to the plan. In the Fleet: open the ticket the selected card holds, in full on the Board (Esc there goes back to the Board's list); on a card that holds nothing, nothing. |
 | Esc | Under Waiting on you, with tickets picked: drop every pick. Else un-pick the picked line and hide the details. When neither is showing, in Your rules: clear the filter. So with `i` on and a filter kept, the first Esc closes `i` and the second brings every rule back. On the Board: close the open ticket, back on the same row; with none open, clear the filter. In a plan: close the ticket opened from it, back on the same ticket; then close the plan, back on the row it was opened from. |
 | `q` | Quit. |
@@ -467,7 +469,10 @@ The browse hint at the bottom reads `↑↓ move · tab section · i details · 
 first, then `H home`, then `s settings`; the keys still work. At 80 columns it
 drops `q quit`. While Behaviour draws a plan the hint has `m machine` after
 `i details` (on the Board, after `p plan`); a narrow screen drops it early,
-since the section's own heading names the key.
+since the section's own heading names the key. With a launched process
+selected in the Fleet the hint has `o log` after `M move`, and `T stop` after
+it while the process is alive; no other selection shows them. A narrow screen
+then drops `d docs`, `b boards`, `w watch` and `tab section` before either.
 
 Prompt (typing an answer, the filter for Your rules or the Board, the reason to reject, a move's note or reason, a new task's title and body, a policy's name or a board's code typed to confirm, or a board's name):
 
@@ -533,6 +538,24 @@ Watch (an agent's session open, after `w`). These are the only keys while it is 
 | Esc, `w` | Close it: back on the Fleet, on the same card. |
 | `q` | Quit. |
 | Anything else | Nothing. No answer, approve, reject or move key acts while it is open. |
+
+Log (a launched process's log open, after `o`). These are the only keys while it is open:
+
+| Key | What it does |
+|---|---|
+| `k` / `j`, up / down | Scroll back a line, or forward. The half-page, page and `gg` keys move it too. |
+| `G` (capital), End | Jump to the newest line and follow it again. |
+| `T` (capital) | Stop the process, after asking (stop mode), when it is still alive. The log stays open. |
+| Esc, `o` | Close it: back on the Fleet, on the same card or row. |
+| `q` | Quit. |
+| Anything else | Nothing. No answer, approve, reject or move key acts while it is open. |
+
+Stop (after `T`):
+
+| Key | What it does |
+|---|---|
+| `y` | Stops the process named in the question. |
+| Any other key | Cancels. Nothing is stopped. |
 
 Documents (after `d`). These are the only keys while they are open:
 
@@ -1970,7 +1993,8 @@ what it did on the board, one line per fact, newest at the bottom.
   5-second step while it shows anything.
 - **Keys.** `j` and `k` move between cards; the selected card's border is the
   accent, with `▸` before its name. `i` opens the ticket it holds. `w` opens
-  the agent's own session (below).
+  the agent's own session (below). On a launched process, `o` opens its log
+  and `T` stops it (Launched processes, below).
 
 What a card can show is what the server records. Per agent, the roster: name,
 role, model, the agent it registered under, when it registered, its newest
@@ -2038,6 +2062,117 @@ included. The pane shows only what the server already serves to the local
 owner, and keeps it in memory only: nothing of it is written to disk, to a log
 or to the footer, and it goes when the view closes. Escape sequences and other
 control characters are taken out before a line reaches the terminal.
+
+### Launched processes
+
+A process that `agent_launch` started on this board shows in the Fleet: on its
+agent's card when the pane can tell which agent it is, else as a row of its
+own under the cards. A board with no launches draws as it did before, and
+costs one `stat` of `launches/<CODE>/state.json` per board read.
+
+```text
+│ ╭─ ● tdm-13-worker · sonnet 5.5 ────── TDM-13 stalled ─╮ │
+│ │ ● task_claim TDM-13                                  │ │
+│ │   └ claimed                                          │ │
+│ │ ● task_progress "reading order.ts"                   │ │
+│ ╰─ claude · exit 1 · exited without completing ────────╯ │
+│ ╭─ ▸ ● tdm-12-worker · gpt-5-codex ─────────── TDM-12 ─╮ │
+│ │ ● task_claim TDM-12                                  │ │
+│ │   └ claimed                                          │ │
+│ │ ⠋ task_progress "wired the refusal codes"            │ │
+│ ╰─ codex gpt-5-codex · alive 7m ───────────────────────╯ │
+│   ◌ TDM-14  claude  starting  tdm-14-claude-9c1e         │
+```
+
+- **On a card.** The bottom border names the harness, the model it was
+  launched with (dropped when the card is narrow) and the process's state. It
+  takes no row from the card.
+- **A row of its own.** `◌`, what it was launched for (the ticket ref, or
+  `epic "title"`), the harness, the state, and the launch's name when it
+  fits. `✗` in red when the process ended and left work open. At most 4 rows
+  (8 with the Fleet focused); the ones that left work open first, then the
+  live ones, and the selected row always. The rest are counted in `and N
+  more`.
+- **The state.** `starting` (no pid yet), `alive 7m` (since it started),
+  `stopping` (stop was asked and it has not ended), `exit 0` / `exit 7`,
+  `ended SIGKILL` (ended by a signal), `stopped` (ended after a stop, no exit
+  code seen), `ended` (gone, exit code not seen), `not started` (it could not
+  be started; the error follows).
+- **Ended with work open**, in red, and the card is drawn before the others:
+
+  | It says | When |
+  |---|---|
+  | `exited without claiming` | The process ended and its ticket is still `approved`, with no claim or progress note from its agent. |
+  | `exited without completing` | The process ended and its agent still holds the ticket, or the ticket is back to `approved` after that agent worked it. |
+  | `ticket still executing` | The process ended, the ticket is `executing`, and the pane cannot tell which agent the process was. |
+  | `exited with N tickets open` | A child orchestrator ended with tickets of its epic still `approved` or `executing`. |
+
+  A newer launch for the same ticket or epic takes these over: the older one
+  shows only how it ended. The heading counts them: `1 exited early`.
+- **How long it shows.** A live process always. One that ended with work open,
+  for 24 hours or until the work closes. Any other, for 30 minutes after it
+  ended.
+- **Which agent a process is.** The state file does not record it, so the pane
+  works it out from the roster and shows a process on a card only when exactly
+  one agent fits and that agent fits no other process. For a ticket: the
+  agent registered under the launcher, during the process's life (5 seconds'
+  slack either side), that holds the ticket or has a claim, progress note,
+  completion or release on it. For an epic: the planner registered under the
+  launcher during the process's life; with several, the one whose own agents
+  worked that epic's tickets. Anything less sure stays a row of its own. So a
+  worker that has registered but not claimed yet is a row until its claim
+  shows, and two child orchestrators launched together stay rows until their
+  workers touch their tickets.
+
+`o` opens the tail of the selected process's log in the Fleet's place, as `w`
+does a session:
+
+```text
+╭─ ▸ Log  tdm-12-codex-3f9a · following ───────────────────╮
+│   TDM-12 · codex gpt-5-codex · alive 7m · pid 4242       │
+│   /Users/you/.tandem/launches/MRH2JLK8/tdm-12-codex-3f9… │
+│   ↑ 22 earlier lines · k scrolls back                    │
+│   reading src/gate/refusal.ts                            │
+│   wired the refusal codes                                │
+╰──────────────────────────────────────────────────────────╯
+```
+
+- The first line says what the process is for, its harness, its state and its
+  pid (the model and the pid are dropped when the line is too narrow); the
+  second, the log file.
+- Only the end of the file is read: its last 64 KB, from the first whole
+  line, and the newest 1000 lines of that are kept. `… earlier output not
+  shown` marks the cut. The file is checked every second while the log is open
+  (one `stat`; it is read again only when its size or change time moved), and
+  the timer stops when the log closes, on a board switch and on quit.
+- Escape sequences (colours, cursor moves, window titles, links) and control
+  characters are taken out before a line reaches the terminal. A line
+  redrawn with carriage returns shows its last state, a tab is two spaces, and
+  a run of blank lines is one. Long lines are cut.
+- `k` scrolls back and the heading says `scrolled back`; new lines then keep
+  the view where it is. `G` follows the newest again. Esc goes back to the
+  Fleet, on the same card or row.
+- `No log file yet.`, `Nothing written to the log yet.` or `Could not read
+  the log:` and the reason, when there is nothing to show.
+
+`T` stops the selected process when it is alive. It asks first, in the footer:
+
+```text
+Stop tdm-12-codex-3f9a, the process launched for TDM-12?
+It is sent SIGTERM, and so is everything it started. Nothing
+on the board is closed for it: a ticket it holds stays
+executing until its lease runs out.
+y stops it  · any other key cancels
+```
+
+`y` sends it; any other key, Esc included, cancels. The footer then says what
+was done (`Not stopped:` and the reason when nothing was), the card or row
+says `stopping`, and the next read shows how it ended. Stopping is an owner's
+act like approving: it is refused where the terminal check fails (Limits,
+below), and the hint then does not offer it.
+
+A log can hold anything the process printed. It is read from this machine's
+disk, kept in memory only while the view is open, and never sent anywhere.
 
 ## Recent
 
@@ -2840,7 +2975,7 @@ reads the board (a few local HTTP calls).
 ## Limits
 
 - **The terminal check is an honesty rail, not a guarantee.** Answering, undo,
-  retiring or bringing back a rule, approving, rejecting and moving a ticket, adding a task, editing a note, changing the approval policy and making, renaming and deleting a board work only when stdin is a terminal and the process is not
+  retiring or bringing back a rule, approving, rejecting and moving a ticket, adding a task, editing a note, changing the approval policy, stopping a launched process and making, renaming and deleting a board work only when stdin is a terminal and the process is not
   inside a Claude Code session (`CLAUDECODE` or `CLAUDE_CODE_CHILD_SESSION`
   set). A process running as you can open its own terminal pane, type into one
   (`tmux send-keys`), or edit the rules file directly.
@@ -2878,6 +3013,12 @@ reads the board (a few local HTTP calls).
 - **The Fleet shows board facts, not every call.** See Fleet, above, for the
   calls no card can show. A fact the socket sent while it was down is shown
   only if a row still holds it.
+- **Launched processes are this machine's.** The Fleet reads the launches
+  folder of this machine's data directory, so a process launched on another
+  machine is not shown, and a server too old to give agents an id in its
+  roster puts every process on a row of its own. A launched worker that lost
+  its claim and took another ticket stays a row: nothing the board keeps ties
+  it to the ticket it was launched for.
 - **Working minutes come from the board.** A claim's minutes held move on the
   next board read (a change, or the 15-second safety read), not with the clock.
   The same goes for the holder and age on the Board.
@@ -2893,6 +3034,6 @@ reads the board (a few local HTTP calls).
   agent's connect, the
   session-start hook in Claude Code and Codex, approving, rejecting, moving, adding a task and editing a note in a real editor against a real
   server, the Board and its ticket view against a real board, the plan view
-  against a real board, the board list, switching, and making, renaming and deleting a board against a real server, the documents, the settings and a policy change against a real board, the Fleet against a real fleet, watching an agent's session against a real server, and the live updates (the folder watch and the websocket against a
+  against a real board, the board list, switching, and making, renaming and deleting a board against a real server, the documents, the settings and a policy change against a real board, the Fleet against a real fleet, watching an agent's session against a real server, launched processes, their log and stop against a real process, and the live updates (the folder watch and the websocket against a
   real server) have been tested only by scripts and unit tests with fakes.
   Nobody has run them at a real terminal yet.
