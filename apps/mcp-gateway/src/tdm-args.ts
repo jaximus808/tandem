@@ -20,7 +20,7 @@
 const OWN_FLAGS = new Set(["--help", "-h", "--version", "-v"]);
 
 /** Every subcommand tandem-mcp has (index.ts, `cliArgs[0] === "..."`). */
-export const SUBCOMMANDS: ReadonlySet<string> = new Set(["pane", "init", "listen", "setup", "up", "open", "down", "decisions", "rule", "rules", "check", "chart"]);
+export const SUBCOMMANDS: ReadonlySet<string> = new Set(["pane", "init", "listen", "setup", "up", "open", "down", "decisions", "rule", "rules", "check", "chart", "repos"]);
 
 export function tdmArgs(args: string[]): string[] {
   const first = args[0];

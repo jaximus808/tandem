@@ -40,6 +40,7 @@ import { runChartCli } from "./chart-cli.js";
 import { runDecisionsCli, runRuleCli, runRulesCli } from "./decisions-cli.js";
 import { ListenUsageError, listenHelp, parseListenArgs, runListen } from "./listen/index.js";
 import { runPane } from "./pane/index.js";
+import { runReposCli } from "./repos-cli.js";
 import { selfCommand } from "./pane/open.js";
 import { nodeSetupDeps, parseSetupArgs, runSetup } from "./setup.js";
 import {
@@ -94,6 +95,9 @@ function printHelp() {
       `                             exits 1 on a stored machine with an error.\n` +
       `                             --html [FILE] writes it, with the open tickets\n` +
       `                             drawn on it, as one HTML file (--open opens it).\n` +
+      `  tandem-mcp repos           The repos of the workspace here: the repo\n` +
+      `                             this folder is in, else every repo directly\n` +
+      `                             inside it. (\`tandem-mcp repos --help\`)\n` +
       `  tandem-mcp pane            The board and your open decision questions,\n` +
       `                             live in this terminal. --once prints one\n` +
       `                             snapshot, --line one summary line.\n` +
@@ -158,8 +162,9 @@ const RULES_MODE = cliArgs[0] === "rules";
 const PANE_MODE = cliArgs[0] === "pane";
 const CHECK_MODE = cliArgs[0] === "check";
 const CHART_MODE = cliArgs[0] === "chart";
+const REPOS_MODE = cliArgs[0] === "repos";
 const LAUNCHER_MODE = UP_MODE || OPEN_MODE || DOWN_MODE;
-const SUBCOMMAND = INIT_MODE || LISTEN_MODE || SETUP_MODE || LAUNCHER_MODE || DECISIONS_MODE || RULE_MODE || RULES_MODE || PANE_MODE || CHECK_MODE || CHART_MODE;
+const SUBCOMMAND = INIT_MODE || LISTEN_MODE || SETUP_MODE || LAUNCHER_MODE || DECISIONS_MODE || RULE_MODE || RULES_MODE || PANE_MODE || CHECK_MODE || CHART_MODE || REPOS_MODE;
 if (!SUBCOMMAND && (cliArgs.includes("--version") || cliArgs.includes("-v"))) {
   process.stdout.write(`@jaximus/tandem-mcp ${VERSION}\n`);
   process.exit(0);
@@ -299,6 +304,8 @@ async function main() {
   if (CHECK_MODE) process.exit(await runCheckCli(cliArgs.slice(1)));
   // The board's app chart as text: one read of the App chart tab, no writes.
   if (CHART_MODE) process.exit(await runChartCli(cliArgs.slice(1)));
+  // The workspace's repos: local files and git only, no API.
+  if (REPOS_MODE) process.exit(await runReposCli(cliArgs.slice(1)));
   const server = createTandemServer(gateway, VERSION, { fullTools: FULL_TOOLS });
   // MCP_TRACE only: prints the session summary when the client goes away
   // (stdin close) or the process is signalled. No-op — and no signal handlers

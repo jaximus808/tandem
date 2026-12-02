@@ -127,6 +127,32 @@ tickets first and name them by ref.
 This is the gateway's view. A session on a gateway with `TANDEM_VCS=0` or older
 than 3.3.0, or the web board, sees every approved ticket as ready.
 
+## Workspaces
+
+The workspace is the folder agents are launched from (`TANDEM_VCS_REPO`, else
+the gateway's working directory). It holds one repo or many:
+
+- Inside a repo, the workspace is that one repo, as before.
+- In a plain folder, it is every direct child that is a git main checkout with
+  a commit. Linked worktrees (a `.git` file), bare repos, repos with no commits,
+  dot-folders and `node_modules` are skipped. Only one level down is looked at.
+- `TANDEM_VCS_REPO`, when set, is the whole workspace: that one repo.
+
+`tandem-mcp repos` (or `repos -C <dir>`) prints the workspace's repos, one line
+each: name, path, checked-out branch.
+
+```text
+larp      /Users/me/northstar/larp      release-0.3.x
+VRTeleop  /Users/me/northstar/VRTeleop  main
+```
+
+Claim and complete still work with one repo only. In a plain folder holding
+repos they do nothing with git yet, exactly as before.
+
+The scan reads files only (`.git`, `HEAD`, the branch's ref) and is cached per
+folder for 5 seconds. A git call is made only inside a repo, or where the files
+do not settle a repo's `HEAD`.
+
 ## Settings
 
 | Variable | Default | Purpose |

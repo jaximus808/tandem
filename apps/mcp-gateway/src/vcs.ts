@@ -44,6 +44,7 @@ import {
 } from "./decisions.js";
 import type { Gateway } from "./gateway.js";
 import { pairStatecharts, parseStatecharts, type Statechart, type StatechartTransition } from "./statechart.js";
+import { launchDir } from "./workspace.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -1100,7 +1101,8 @@ type TaskRead = {
   epic?: { id?: string; title?: string };
 };
 
-const repoDir = (env: Env = process.env) => env.TANDEM_VCS_REPO?.trim() || process.cwd();
+/** The launch folder (workspace.ts). A plain folder holding several repos gives no repo here, so claim and complete do nothing with git there. */
+const repoDir = (env: Env = process.env) => launchDir(env);
 
 const readTask = (gateway: Gateway, id: string) =>
   gateway.get<TaskRead>(`/api/canvas/actions/${encodeURIComponent(id)}`);
