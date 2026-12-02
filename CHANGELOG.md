@@ -4,6 +4,14 @@ Releases of the `tandem` binary (version: `apps/api/VERSION`, tag `v<version>`).
 The MCP gateway (`@jaximus/tandem-mcp`) has its own log in
 [`apps/mcp-gateway/CHANGELOG.md`](apps/mcp-gateway/CHANGELOG.md).
 
+## No server release: gateway 3.4.0 (2026-12-02)
+
+`@jaximus/tandem-mcp` 3.4.0 changes only the gateway. The server stays at
+0.2.0. The board now opens in a terminal pane beside the agent's session by
+default instead of the web page (`TANDEM_PANE_AUTO=0` turns that off), and the
+git handling works from a folder holding several repos, with settings per repo.
+See `apps/mcp-gateway/CHANGELOG.md` and `docs/WORKSPACES.md`.
+
 ## No server release: gateway 3.3.0 (2026-12-01)
 
 `@jaximus/tandem-mcp` 3.3.0 changes only the gateway. The server stays at

@@ -1,6 +1,6 @@
 # Changelog — @jaximus/tandem-mcp
 
-## Unreleased
+## 3.4.0 (2026-12-02)
 
 ### What changes when you upgrade, and how to turn it off
 
