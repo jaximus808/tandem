@@ -263,6 +263,38 @@ cheap call that never pulls the full board.
 ---
 
 <a id="queue_next"></a>
+## `started`: the epics that started since your last read
+
+`queue_next`, `queue_wait`, `context_get` and `board_status` all carry it, for
+a session that registered an agent:
+
+```
+started: [{ epicId, title, by?, tickets, intent?,
+            changes: { machines: [...] } | { tickets: [...] } }],
+_started
+```
+
+| Field | What it is |
+| --- | --- |
+| `intent` | The first sentence of the epic's body, 200 characters at most. |
+| `changes.machines` | The names of the state machines the epic and its tickets plan, 5 at most. |
+| `changes.tickets` | For an epic that plans no machine: its ticket titles, 5 at most. |
+| `by` | Who proposed it. |
+
+An epic is in it when it is approved and has unfinished tickets, and this
+session has not been told of it. So a session's first read lists every epic
+in flight, and a later read lists only the ones approved since: born approved
+on an `auto` board, or approved by the owner. Each epic is listed once per
+session, over all four tools. Nothing new: no key. Agents are changing the
+code under those plans now, so read `intent` and `changes` before you touch
+the same surface. The memory is in the gateway process: a session that
+connects again is told again.
+
+Cost: with nothing new, one light read (the epic rollups; `board_status` uses
+the one it already made). The epics' bodies and the board's tickets are read
+only when there is an epic to announce. A failed read leaves the key out and
+the answer as it was. `TANDEM_FULL_TOOLS=1` does not remove it.
+
 ## `queue_next`
 
 **Purpose** — The entry point for work: the approved tasks ready to be picked up
@@ -423,6 +455,14 @@ need to start; you never have to read the canvas.
   the batch are written once instead of copied into each one — read it before you
   start.**
 - Progress reported via `task_progress` comes back here too.
+
+**`alsoInFlight`.** The other epics being worked on this board, the ticket's
+own left out: `[{ title, intent? }]`, 3 at most, `intent` 120 characters at
+most, and `alsoInFlightMore: n` when there are more. Absent when the ticket's
+epic is the only one in flight, and for a session that registered no agent. A
+worker has no queue read, so this is where it learns what else is changing
+while it works: a file another plan is rewriting is worth a `git pull` and a
+second look before the commit.
 
 **What is not in it.** The brief is returned whole: the ticket's body, every
 linked note's body, the epic's body. Measured over 42 answers real workers got

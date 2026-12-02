@@ -175,6 +175,8 @@ async function boardStatusTdm15(board: BoardTdm15): Promise<{ answer: AnswerTdm1
   return withApiTdm15(board, async (calls) => {
     const gw = new Gateway({ apiUrl: "http://api.test" });
     const res = (await handleTool(gw, "canvas_connect", { code: CODE_TDM15, role: "planner", name: "main-orchestrator" })) as { session: string };
+    // A session's first read also lists the epics in flight (`started`, TDM-46), once. These tests are about the reads after it.
+    await handleFacadeTool(gw, "board_status", { session: res.session });
     calls.length = 0;
     const answer = (await handleFacadeTool(gw, "board_status", { session: res.session })) as AnswerTdm15;
     return { answer, calls: [...calls], handle: res.session };

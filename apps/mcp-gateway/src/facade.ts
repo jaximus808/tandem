@@ -390,6 +390,136 @@ async function fetchEpicRollup(gateway: Gateway, epicId: string): Promise<EpicRo
   return all?.find((e) => e.id === epicId) ?? null;
 }
 
+// ── Epics that started (TDM-46) ───────────────────────────────────────────────
+
+/** The first sentence of an epic's body, for an agent's read: this long at most in `started`, and in `alsoInFlight`. */
+const STARTED_INTENT_MAX = 200;
+const AROUND_INTENT_MAX = 120;
+/** Ticket titles listed for an epic that plans no state machine, and the other epics a worker's task_get names. */
+const STARTED_CHANGES_MAX = 5;
+const AROUND_MAX = 3;
+
+/** The orchestrator's reads that carry `started`. */
+const STARTED_TOOLS = new Set(["queue_next", "queue_wait", "context_get", "board_status"]);
+
+/**
+ * The epics each session was already told started, by canvas and session. In
+ * the process, not in the handle: a session that reconnects is told again
+ * what is in flight, which is what a fresh reader needs.
+ */
+const toldEpics = new Map<string, Set<string>>();
+const TOLD_SESSIONS_MAX = 500;
+
+type EpicAction = { id: string; state?: string; authoredBy?: string; payload?: { title?: string; body?: unknown } };
+
+/** Approved, with tickets, and not every one of them finished. */
+const epicInFlight = (e: EpicRollup) => e.state === "approved" && !e.drained && e.tasks.total > 0;
+
+/** The first sentence of the body's first paragraph of prose (a heading mark dropped, a chart block passed over), cut to `max`. */
+export function epicIntent(body: unknown, max: number): string | undefined {
+  if (typeof body !== "string") return undefined;
+  const para = body
+    .split(/\n\s*\n/)
+    .map((p) => p.replace(/\s+/g, " ").trim().replace(/^#+\s*/, ""))
+    .find((p) => p && !/^state[\s-]?chart\s*:/i.test(p));
+  if (!para) return undefined;
+  const sentence = /^(.*?[.!?])(?:\s|$)/.exec(para)?.[1] ?? para;
+  return sentence.length > max ? `${sentence.slice(0, max - 1).trimEnd()}…` : sentence;
+}
+
+function toldFor(gateway: Gateway): Set<string> | undefined {
+  let key: string;
+  try {
+    const sess = gateway.getSession();
+    // A session that registered no agent is a reader (the pane's board read, a script): it is told nothing.
+    if (!sess.agentId) return undefined;
+    key = `${sess.canvasId}|${sess.claimantId ?? sess.agentId}`;
+  } catch {
+    return undefined;
+  }
+  let told = toldEpics.get(key);
+  if (!told) {
+    told = new Set();
+    toldEpics.set(key, told);
+    if (toldEpics.size > TOLD_SESSIONS_MAX) toldEpics.delete(toldEpics.keys().next().value as string);
+  }
+  return told;
+}
+
+/** The epics on the board with their bodies, by id. Fails soft: an answer is never lost to this read. */
+async function epicActionsById(gateway: Gateway): Promise<Map<string, EpicAction>> {
+  try {
+    const res = (await gateway.get("/api/canvas/actions?type=epic")) as { actions?: EpicAction[] };
+    return new Map((res.actions ?? []).map((a) => [a.id, a]));
+  } catch {
+    return new Map();
+  }
+}
+
+/**
+ * `started` for an orchestrator's read: the epics in flight this session has
+ * not been told about, each with what it is for and what it changes. On a
+ * session's first read that is every epic in flight; after that, only the ones
+ * approved since. Nothing new: no key. One light read (the compact rollups,
+ * or the caller's own) when nothing is new; the epics' bodies and the board's
+ * tickets are read only for an epic to announce.
+ */
+async function startedFor(gateway: Gateway, known?: EpicRollup[] | null): Promise<Record<string, unknown>> {
+  const told = toldFor(gateway);
+  if (!told) return {};
+  const rollups = known === undefined ? await fetchEpicRollups(gateway) : known;
+  if (!rollups) return {};
+  const fresh = rollups.filter((e) => epicInFlight(e) && !told.has(e.id));
+  if (!fresh.length) return {};
+  const [epics, tasks] = await Promise.all([
+    epicActionsById(gateway),
+    (gateway.get("/api/canvas/actions?type=task") as Promise<{ actions?: BodyAction[] }>).then((r) => r.actions ?? []).catch(() => [] as BodyAction[]),
+  ]);
+  const started = fresh.map((e) => {
+    const action = epics.get(e.id);
+    const own = tasks.filter((t) => (t.payload as { epicId?: string } | undefined)?.epicId === e.id);
+    const bodies = [action?.payload?.body, ...own.map((t) => t.payload?.body)].filter((b): b is string => typeof b === "string" && /state[\s-]?chart/i.test(b));
+    const machines = [...new Set(bodies.flatMap((b) => parseStatecharts(b).map((c) => c.name)))];
+    const titles = own.map((t) => t.payload?.title).filter((t): t is string => typeof t === "string" && t.length > 0);
+    const intent = epicIntent(action?.payload?.body, STARTED_INTENT_MAX);
+    const by = action?.authoredBy?.replace(/^agent:/, "");
+    return {
+      epicId: e.id,
+      title: e.title,
+      ...(by ? { by } : {}),
+      tickets: e.tasks.total,
+      ...(intent ? { intent } : {}),
+      changes: machines.length ? { machines: machines.slice(0, STARTED_CHANGES_MAX) } : { tickets: titles.slice(0, STARTED_CHANGES_MAX) },
+    };
+  });
+  for (const e of fresh) told.add(e.id);
+  return {
+    started,
+    _started:
+      `${started.length === 1 ? "This epic is" : "These epics are"} in flight and you have not been told before: agents are changing the code under ` +
+      `${started.length === 1 ? "it" : "them"} now. Read \`intent\` and \`changes\` before you touch the same surface. Each is listed once per session.`,
+  };
+}
+
+/**
+ * `alsoInFlight` for a worker's task_get: the other epics being worked on this
+ * board, the ticket's own left out, AROUND_MAX at most with a count of the
+ * rest. A worker has no queue read, so this is where it learns what else is
+ * changing around its ticket. None: no key.
+ */
+async function alsoInFlightFor(gateway: Gateway, ownEpicId: string | undefined): Promise<Record<string, unknown>> {
+  if (!toldFor(gateway)) return {};
+  const rollups = await fetchEpicRollups(gateway);
+  const others = (rollups ?? []).filter((e) => epicInFlight(e) && e.id !== ownEpicId);
+  if (!others.length) return {};
+  const epics = await epicActionsById(gateway);
+  const alsoInFlight = others.slice(0, AROUND_MAX).map((e) => {
+    const intent = epicIntent(epics.get(e.id)?.payload?.body, AROUND_INTENT_MAX);
+    return { title: e.title, ...(intent ? { intent } : {}) };
+  });
+  return { alsoInFlight, ...(others.length > AROUND_MAX ? { alsoInFlightMore: others.length - AROUND_MAX } : {}) };
+}
+
 /**
  * Terminal states, mirroring the API's epicTerminalStates (epic_rollup.go) and
  * the web's TERMINAL_STATES. Duplicated across the three surfaces because each
@@ -2856,6 +2986,24 @@ async function runFacadeTool(
   toolName: string,
   args: Args
 ): Promise<unknown> {
+  const answer = await dispatchFacadeTool(gateway, toolName, args);
+  if (!answer || typeof answer !== "object" || Array.isArray(answer)) return answer;
+  const a = answer as Record<string, unknown>;
+  // An orchestrator's read says which epics started since its last one (board_status adds it from the rollups it already read).
+  if (STARTED_TOOLS.has(toolName) && toolName !== "board_status") return { ...a, ...(await startedFor(gateway).catch(() => ({}))) };
+  // A worker's brief names the other epics in flight around its ticket.
+  if (toolName === "task_get" && (a.action || a.id)) {
+    const own = (a.epic as { id?: string } | undefined)?.id ?? ((a.action ?? a) as { payload?: { epicId?: string } }).payload?.epicId;
+    return { ...a, ...(await alsoInFlightFor(gateway, own).catch(() => ({}))) };
+  }
+  return answer;
+}
+
+async function dispatchFacadeTool(
+  gateway: Gateway,
+  toolName: string,
+  args: Args
+): Promise<unknown> {
   // Same model-carried binding contract as the CRUD surface.
   adoptCarriedSession(gateway, toolName, args);
 
@@ -4318,6 +4466,9 @@ async function runFacadeTool(
         launchOn: launchEnabled(),
       });
 
+      // The epics that started since this session's last read, from the rollups just read.
+      const startedNow = await startedFor(gateway, rollups).catch(() => ({}));
+
       return {
         canvas: canvasBlock(gateway),
         tasks: { total: tasks.length, byState: countByState(tasks) },
@@ -4379,6 +4530,7 @@ async function runFacadeTool(
           "'proposed' are waiting on a human (and tasks under a 'proposed' epic wait on that " +
           "epic). Looking for one specific task by name? task_find. Want one batch's " +
           "per-ticket history? board_status with `epic:` — it is one argument, not a second tool.",
+        ...startedNow,
       };
     }
 

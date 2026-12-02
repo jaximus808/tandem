@@ -1054,6 +1054,28 @@ and runs afterwards is the larger part of a ticket and is not changed by it.
 
 ---
 
+## 10. When an epic starts, everyone on the board is told
+
+On an `auto` board a plan starts without the owner, and under any policy an
+approval starts work that other sessions did not see being planned. Three
+places say so:
+
+| Who | Where | What |
+| --- | --- | --- |
+| The owner, watching | The pane | A pop-up over whatever is on screen: `NEW EPIC STARTED`, the title, who proposed it, what it does, what it changes. Enter opens the plan. PANE.md has it. |
+| An orchestrator | `queue_next`, `queue_wait`, `context_get`, `board_status` | `started`: the epics in flight it has not been told of, each with `intent` and `changes`. Once per session per epic. |
+| A worker | `task_get` | `alsoInFlight`: the other epics being worked, 3 at most. |
+
+What to do with it: before you dispatch or edit, compare `changes` with the
+surface your own tickets touch. Two plans on one file are the usual cause of a
+commit that does not build (per-file `git add` is not isolation). Serialize
+them with an `After:` line, or give the workers separate worktrees.
+
+When the epic finishes, its last completion writes what it shipped
+(`epicSummary`). TOOLS.md has the fields.
+
+---
+
 ## Notes on the tool surface
 
 Everything the prompt above uses is on the **default** manifest — the 19-tool

@@ -12,6 +12,16 @@
   replaces the plan opening by itself, which happened only when nothing was
   waiting on you.
 
+### Agents are told which epics started
+
+- `queue_next`, `queue_wait`, `context_get` and `board_status` carry
+  `started` for a registered agent: the epics in flight it has not been told
+  of, each `{ epicId, title, by, tickets, intent, changes }`. A session's
+  first read lists every epic in flight; later reads list the ones approved
+  since. Once per session per epic; no key when nothing is new.
+- `task_get` carries `alsoInFlight`: the other epics being worked on the
+  board, 3 at most, so a worker knows what else is changing around its ticket.
+
 ## 3.6.0 (2026-12-02)
 
 Paired server release: v0.2.2. The gateway runs against v0.2.1 too; the two
