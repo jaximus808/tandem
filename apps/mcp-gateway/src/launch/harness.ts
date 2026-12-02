@@ -369,14 +369,48 @@ const LOST_CLAIM_STEP =
 const isLostClaimStep = (step: string) => /claimed:\s*false/i.test(step) && /queue_next/.test(step);
 
 /**
- * The prompt of a launched worker: the handoff's steps, in order and as
- * written, except the step for a lost claim (`LOST_CLAIM_STEP`).
+ * Set when the ticket is not in the ready queue but `executing` under a claim
+ * that went quiet (launch/tool.ts `workerPlan`): the worker is started to take
+ * that claim over.
  */
-export function workerPrompt(handoff: WorkerHandoff): string {
+export type WorkerTakeover = {
+  /** Who holds the quiet claim, as the board names them. */
+  holder?: string;
+  /** Whole minutes since that claim's last heartbeat. */
+  quietMinutes?: number;
+};
+
+const HOLDER_CHARS = 80;
+
+/**
+ * The one paragraph a worker gets when it is started on a ticket somebody else
+ * left `executing`. The holder's name is another agent's text: one line,
+ * clipped, in quotes.
+ */
+function takeoverParagraph(takeover: WorkerTakeover): string {
+  const name = (takeover.holder ?? "").replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\s+/g, " ").trim();
+  const holder = name ? ` (${JSON.stringify(name.length > HOLDER_CHARS ? `${name.slice(0, HOLDER_CHARS)}…` : name)})` : "";
+  const quiet = takeover.quietMinutes === undefined ? "" : `, with no heartbeat for about ${takeover.quietMinutes} minutes`;
+  return (
+    `This ticket is not in the ready queue. It is already \`executing\`, under a claim whose holder${holder} has gone quiet${quiet}. ` +
+    "Your task_claim in the steps below takes that claim over. " +
+    "Work on it may already be done: after task_get, read the ticket's progress notes (task_get returns them) and look at the files already changed " +
+    "in your working folder (git status, git diff) before you redo anything, and go on from where that work stopped."
+  );
+}
+
+/**
+ * The prompt of a launched worker: the handoff's steps, in order and as
+ * written, except the step for a lost claim (`LOST_CLAIM_STEP`). With
+ * `takeover` it has one more paragraph, before the steps. Without it the
+ * prompt is what it was before that paragraph existed.
+ */
+export function workerPrompt(handoff: WorkerHandoff, takeover?: WorkerTakeover): string {
   const ticket = handoff.ticketId ? `ticket ${handoff.ticketId}` : `task ${handoff.taskId}`;
   return [
     `You are a worker launched by a Tandem orchestrator. ${NO_USER}`,
     `Board ${handoff.canvasCode}, ${ticket}: "${handoff.title}".`,
+    ...(takeover ? [takeoverParagraph(takeover)] : []),
     `Steps:\n${numbered(handoff.steps.map((step) => (isLostClaimStep(step) ? LOST_CLAIM_STEP : step)))}`,
     `Rules:\n${bullets([
       SESSION_RULE,

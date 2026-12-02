@@ -988,7 +988,7 @@ const PILLARS: Pillar[] = [
     lead: (
       <>
         Published as <M>@jaximus/tandem-mcp</M>, with a stdio CLI and a hosted Streamable-HTTP
-        endpoint. The default manifest is an 18-tool intent facade, because a CRUD manifest costs
+        endpoint. The default manifest is a 19-tool intent facade, because a CRUD manifest costs
         a large slice of the context window it is supposed to be helping.
       </>
     ),
@@ -996,14 +996,14 @@ const PILLARS: Pillar[] = [
       {
         features: [
           {
-            name: "Eighteen tools, advertised by default",
+            name: "Nineteen tools, advertised by default",
             line: (
               <>
                 <M>canvas_connect</M> <M>canvas_create</M> <M>agent_register</M>{" "}
                 <M>context_get</M> <M>queue_next</M> <M>queue_wait</M> <M>task_find</M>{" "}
                 <M>task_get</M> <M>task_claim</M> <M>task_progress</M> <M>task_complete</M>{" "}
                 <M>task_propose</M> <M>task_amend</M> <M>task_review</M> <M>epic_propose</M>{" "}
-                <M>doc_write</M> <M>doc_read</M> <M>board_status</M>
+                <M>doc_write</M> <M>doc_read</M> <M>board_status</M> <M>agent_launch</M>
               </>
             ),
           },

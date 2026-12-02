@@ -22,7 +22,7 @@ One hosted queue, live context, and a human approval gate, wherever your agents 
 
 ## 2. Out of scope (permanent-until-gate)
 
-- **Launching/running agents.** Launchable-FROM every launcher (webhook → your runner), never the launcher.
+- **Launching/running agents.** Launchable-FROM every launcher (webhook → your runner), never the launcher. Reversed in part on 2026-12-02: an orchestrator can start agent processes on its own machine with the `agent_launch` tool, and Tandem still starts nothing by itself (see [LAUNCH.md](LAUNCH.md)).
 - **Orgs / RBAC / accounts.** A team is a canvas. Share-code-per-canvas is the v1 team model.
 - **Protocol invention.** Ride MCP + AGENTS.md; document (don't implement) the A2A mapping.
 - **New canvas surfaces.** Frozen. Docs/sheets remain as agent-output containers only.

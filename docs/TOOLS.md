@@ -238,7 +238,7 @@ under one batch).
 
 ```
 { tasks: [{ id, ticketId?, title, state, claimedBy?, epicId?,
-            agent?: { harness, model? },
+            agent?: { harness, model? }, launched?,
             handoff: { canvasCode, taskId, ticketId?, title,
                        parentAgentId, steps: [...] } }],
   truncated?, lostByYou?, _lostByYou?, _warning?, _dispatch | _next }
@@ -270,6 +270,11 @@ steps also carry the shared-checkout conventions.
   `agent_launch`'s answer. The line is on the row, not in the `handoff`. A
   ticket with no line has no `agent` key, and no row has one where launching is
   off. See `docs/LAUNCH.md`, "The `Agent:` line".
+- **`launched`** is on a row only while a process `agent_launch` started for
+  that ticket is alive: the process's name. A worker is about to claim the
+  ticket, so do not dispatch, launch or claim it. The rest of the row is what
+  it was, the `handoff` included. A board with no launch state costs one
+  `stat` and no row has the key. It is shown with `TANDEM_LAUNCH=0` too.
 
 ```json
 { "limit": 5, "epicId": "d18eac2d-738f-4136-9caf-d8ab4aab2ede" }
@@ -292,7 +297,7 @@ only for one batch — e.g. the id `epic_propose` just returned), `limit`
 
 | `status` | Meaning |
 |---|---|
-| `ready` | Approved tasks, each with the same `handoff` block `queue_next` gives, and the same `agent` field on a ticket that has an `Agent:` line. Claim (alone) or dispatch (with subagents). |
+| `ready` | Approved tasks, each with the same `handoff` block `queue_next` gives, the same `agent` field on a ticket that has an `Agent:` line, and the same `launched` field on a ticket a launched process is alive for. Claim (alone) or dispatch (with subagents). |
 | `rejected` | Nothing approved, but tickets you proposed came BACK, each with the decider's `reason` **verbatim and uncapped**. Work, not an error. |
 | `timeout` | Nothing approved inside the window. **Not an error and not a failure** — call `queue_wait` again immediately. |
 | `busy` | Canvas is at its waiter cap; the call read the queue instead of waiting. Try again. |
@@ -868,7 +873,10 @@ returned?, … }`.
 - **`staleClaim: true`** means nothing has been reported on an in-flight task for
   over the ~15-minute claim lease: the holder has probably gone dark and the task
   is reclaimable. Report it as at risk — do NOT complete it on the holder's
-  behalf.
+  behalf. The task stays `executing`: no sweeper returns it to the queue. What
+  changes at the lease is that another agent's `task_claim` then takes the
+  claim over, and `agent_launch` on the ticket starts a worker that does. The
+  15 minutes is the gateway's number; the server's is `CLAIM_TTL_MINUTES`.
 - **`summaryNeeded` / `_unsummarizedEpics`** — batches that drained with nobody
   recording what they delivered. `unsummarizedEpics` lists at most 6; the rest are
   the rows flagged `summaryNeeded`.
@@ -884,7 +892,11 @@ returned?, … }`.
   is marked `staleClaim`; it is worked out on the read and is a label only. A
   row with `needsAttention: true` carries a `note` (why) and `log` (the file to
   read), and the answer then carries `_launched`: read the log, tell the human,
-  and do NOT complete or fail a ticket on a process's behalf. The block holds
+  and do NOT complete or fail a ticket on a process's behalf. It also says what
+  becomes of a ticket a dead process left `executing`: it stays `executing`,
+  `agent_launch` on it answers `not_ready` until its claim has had no heartbeat
+  for about 15 minutes and then starts a worker whose `task_claim` takes the
+  claim over, and the owner can release it sooner on the board. The block holds
   no session handle, environment, command line, pid or working folder. A board
   with no launch state gets no `launched` key, for one `stat` and no other
   read. It is shown with `TANDEM_LAUNCH=0` too. Every key and note is in
@@ -912,7 +924,7 @@ claims and completes its own ticket. The full reference is `docs/LAUNCH.md`.
 
 | Param | Notes |
 |---|---|
-| `task` | For a worker: the ticket's ref (`TDM-12`, `#12`, `12`) or uuid. It must be one `queue_next` lists as ready. |
+| `task` | For a worker: the ticket's ref (`TDM-12`, `#12`, `12`) or uuid. It must be one `queue_next` lists as ready, or one left `executing` whose claim `board_status` marks `staleClaim`. |
 | `epic` | For a child orchestrator: the epic's id, or enough of its title to name it alone. Not together with `task`. |
 | `harness` | `claude`, `codex`, or a name the owner defined in `~/.tandem/harnesses.json`. A name, never a command. Left out: the ticket's `Agent:` line, else `claude`. |
 | `model` | Optional model name for that harness. |
@@ -924,13 +936,16 @@ checks it.
 
 ```
 { launched: true, name, harness, model?, chosenBy?, pid, log,
-  ticketId? | taskId? | epicId + epicTitle, _next }
+  ticketId? | taskId? | epicId + epicTitle,
+  takesOverFrom?, relaunchOf?, _next }
 ```
 
 `name` is the launch's name on this board and its log file's name. `log` is
 the file the process's stdout and stderr are appended to. `chosenBy` (`ticket`,
 `argument` or `ticket+argument`) is there only for a ticket that has an
-`Agent:` line.
+`Agent:` line. `takesOverFrom` (who holds the quiet claim) is there only for a
+ticket that was `executing`, and `relaunchOf` (the newest ended launched
+process for that ticket) only when there is one.
 
 **Refusals / edges**
 
@@ -942,17 +957,27 @@ the file the process's stdout and stderr are appended to. `chosenBy` (`ticket`,
 - You need a registered `session`: `canvas_connect` with a `role`.
 - A refusal is data: `{ launched: false, refusal, reason, _next }`. The codes:
   `launch_off`, `too_deep`, `bad_target`, `not_registered`, `task_not_found`,
-  `human_ticket`, `not_ready`, `bad_agent_line`, `bad_model`, `epic_not_found`,
+  `outside_epic`, `human_ticket`, `not_ready`, `bad_agent_line`, `bad_model`, `epic_not_found`,
   `epic_not_approved`, `nothing_ready`, `unknown_harness`, `bad_board_code`,
   `already_launched`, `epic_already_launched`, `at_limit`, `state_unavailable`,
   `spawn_failed`. `docs/LAUNCH.md`, "Refusals", has the condition and the
   `_next` of each.
 - The gateway enforces the limits: 3 live processes per board unless the owner
   set another number, one live process per ticket, one live orchestrator per
-  epic, and depth (a child orchestrator launches workers only, a launched
-  worker launches nothing).
+  epic, and depth (a child orchestrator launches workers only and only for its
+  own epic's tickets, a launched worker launches nothing).
 - A process that dies is reported, not closed. Nobody completes or fails its
-  ticket for it.
+  ticket for it, and nothing returns it to the queue: a ticket it left
+  `executing` stays `executing`.
+- **A ticket left `executing` can be launched again** once its claim has had no
+  heartbeat for the lease (about 15 minutes: the test behind `staleClaim`) and
+  no launched process for it is alive. The worker's own `task_claim` takes the
+  claim over, and its prompt tells it to read the progress notes and the files
+  already changed first. Before that the answer is `not_ready`, and the
+  `reason` gives the minutes that remain. The gateway cannot see a server
+  whose owner set another `CLAIM_TTL_MINUTES`: there the server may refuse the
+  worker's claim, and the worker stops. The owner can release the ticket
+  sooner on the board.
 - Not advertised with `TANDEM_LAUNCH=0` or on the HTTP gateway without
   `TANDEM_LAUNCH=1`. A call there answers `launch_off`.
 - No real agent has been run through it yet. The built-in `claude` and `codex`

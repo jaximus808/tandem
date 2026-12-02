@@ -325,7 +325,7 @@ test("ended processes: a clean end with a done ticket says nothing; a ticket lef
       taskTdm15(21, "done", { holder: "worker-done" }),
       taskTdm15(22, "executing", { holder: "worker-left", heartbeat: 11 }),
       taskTdm15(23, "approved"),
-      // Back in the queue after its lease ran out: the progress note still says who worked it.
+      // Back in the queue (the owner released it: a lease that runs out moves nothing): the progress note still says who worked it.
       taskTdm15(24, "approved", { worked: "worker-back" }),
       // Held by an agent that registered before the process started: no agent is known to be this process.
       taskTdm15(25, "executing", { holder: "worker-early" }),
@@ -347,7 +347,7 @@ test("ended processes: a clean end with a done ticket says nothing; a ticket lef
     endedMinutesAgo: 10,
     ticket: "executing",
     needsAttention: true,
-    note: "exited without completing; its claim expires by its lease",
+    note: "exited without completing; its ticket stays executing, and another claim takes it over after about 15m with no heartbeat",
     log: log(1),
   });
   assert.deepEqual(rowNamedTdm15(answer, rows[2].name), {
@@ -381,12 +381,20 @@ test("ended processes: a clean end with a done ticket says nothing; a ticket lef
   assert.equal(answer.launched?.length, 6);
   assert.ok(log(1)?.startsWith(launchesDir(CODE_TDM15, env)!), "the log is a path in the board's launches folder");
 
-  // What to do about them, in two sentences: what the orchestrator may do, and what it may not.
+  // What to do about them, in three sentences: what the orchestrator may do, what it may not, and what becomes of a ticket left executing (TDM-25).
   const said = answer._launched ?? "";
   assert.match(said, /^5 launched process\(es\) need attention/);
   assert.match(said, /read the row's `log` file, tell the human, and launch its ticket again with agent_launch only once the row says `exited`\./);
-  assert.match(said, /Do NOT complete or fail a ticket on a process's behalf, and do not claim it unless you will do the work yourself/);
-  assert.equal(said.split(/(?<=\.)\s+(?=[A-Z])/).length, 2, said);
+  assert.match(said, /Do NOT complete or fail a ticket on a process's behalf, and do not claim it unless you will do the work yourself\./);
+  assert.ok(
+    said.endsWith(
+      "A ticket a dead process left `executing` stays `executing` (nothing returns it to the queue): agent_launch on it answers `not_ready` until its claim has had no heartbeat for about 15 minutes, " +
+        "then starts a worker whose task_claim takes the claim over, and the owner can release it sooner on the board."
+    ),
+    said
+  );
+  assert.ok(!/expires/.test(said), "no claim expires by itself");
+  assert.equal(said.split(/(?<=\.)\s+(?=[A-Z])/).length, 3, said);
   assert.ok(Object.keys(answer).includes("_launched") && Object.keys(answer).indexOf("_launched") < Object.keys(answer).indexOf("_next"));
   // board_status only read: the fake API throws on anything but a GET, and no log file was opened or made.
   assert.equal(fs.existsSync(log(1)!), false, "the log is named, not read or created");
@@ -511,6 +519,7 @@ test("TANDEM_LAUNCH=0: launching is off, and the processes already on the board 
   // The advice does not name a tool this gateway refuses.
   assert.ok(!(answer._launched ?? "").includes("agent_launch"), answer._launched);
   assert.match(answer._launched ?? "", /dispatch its ticket again only once the row says `exited`/);
+  assert.match(answer._launched ?? "", /another agent's task_claim takes the claim over once its claim has had no heartbeat for about 15 minutes, and the owner can release it sooner on the board\.$/);
 });
 
 // ── one rule, two readers ───────────────────────────────────────────────────

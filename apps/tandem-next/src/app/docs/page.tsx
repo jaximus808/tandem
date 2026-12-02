@@ -160,6 +160,10 @@ const TOOLS: [string, string][] = [
     "board_status",
     "Counts by state, epics and their approval state, every in-flight task with its holder and claim age. Pass epic to expand one batch.",
   ],
+  [
+    "agent_launch",
+    "Start one agent process in a named harness (claude, codex, or one the owner defined): a worker on one ticket, or a child orchestrator on one approved epic. It connects under the caller and claims its own ticket. On a local stdio gateway only; TANDEM_LAUNCH=0 turns it off.",
+  ],
 ];
 
 function Ref({ children }: { children: React.ReactNode }) {
@@ -675,7 +679,7 @@ export default function DocsPage() {
             <section className="docs-section" id="tools">
               <h2>Tools</h2>
               <p>
-                The default MCP surface has 18 tools. Every
+                The default MCP surface has 19 tools. Every
                 tool except the two connectors takes the <Ref>session</Ref>{" "}
                 handle <Ref>canvas_connect</Ref> returns; pass it on every call.
                 Where a tool takes a task <Ref>id</Ref>, a ticket ref (

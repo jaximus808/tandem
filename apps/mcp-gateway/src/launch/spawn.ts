@@ -17,7 +17,7 @@
  *
  * File shape:
  *   { "launches": [ { "name": "tdm-12-codex-3f9a", "for": { "kind": "task", "taskId": "...", "ticketId": "TDM-12" },
- *       "harness": "codex", "pid": 4242, "parentAgentId": "...", "depth": 1, "cwd": "/abs/path", "launcherPid": 4100,
+ *       "harness": "codex", "pid": 4242, "parentAgentId": "...", "depth": 2, "cwd": "/abs/path", "launcherPid": 4100,
  *       "startedAt": "<ISO time>", "status": "running", "exitCode": null } ] }
  * Newest first. See `LaunchRow` for every key.
  *
@@ -33,9 +33,10 @@
  * would be at depth 2 and could dispatch nothing), one live process per ticket
  * and one live child orchestrator per epic. While that orchestrator is alive
  * it is the epic's one dispatcher: a worker for a ticket of the epic is started
- * by it and by nobody else. A worker is started at depth 2 whoever launches
- * it, so a launched worker launches nothing (`childDepthFor`). They count every
- * gateway on the machine, because
+ * by it and by nobody else. That orchestrator in turn starts workers for its
+ * own epic's tickets only (`outside_epic`). A worker is started at depth 2
+ * whoever launches it, so a launched worker launches nothing (`childDepthFor`).
+ * They count every gateway on the machine, because
  * a child orchestrator's gateway writes the same state.json. They stop runaway
  * launching by mistake. They are not a security boundary.
  *
@@ -402,6 +403,7 @@ export function launchEpic(env: Env = process.env): string | undefined {
 /** Every reason a start is refused. Stable: agent_launch passes them on as its `refusal`. */
 export type LaunchRefusal =
   | "too_deep"
+  | "outside_epic"
   | "already_launched"
   | "epic_already_launched"
   | "at_limit"
@@ -423,7 +425,7 @@ export type StartCheck =
   | { ok: true }
   | {
       ok: false;
-      /** One of `too_deep`, `already_launched`, `epic_already_launched`, `at_limit`. */
+      /** One of `too_deep`, `outside_epic`, `already_launched`, `epic_already_launched`, `at_limit`. */
       refusal: LaunchRefusal;
       /** One plain sentence. */
       reason: string;
@@ -455,6 +457,19 @@ export function canStart(launches: readonly Launch[], target: LaunchFor, limits:
         limits.depth < MAX_LAUNCH_DEPTH
           ? `This process is at launch depth ${limits.depth}, so an orchestrator it launched would be at depth ${dispatcherDepth} and could launch no worker.`
           : `This process is at launch depth ${limits.depth}, and a process at depth ${MAX_LAUNCH_DEPTH} cannot launch another.`,
+    };
+  }
+  // A child orchestrator was launched for one epic (`launchEpic`) and starts
+  // workers for that epic's tickets only. A ticket of another epic, and a
+  // ticket with no epic, are outside it. Decided before the live rows are
+  // looked at: nothing on the board changes which epic this process has.
+  if (limits.orchestrates && target.kind === "task" && target.epicId !== limits.orchestrates) {
+    return {
+      ok: false,
+      refusal: "outside_epic",
+      reason:
+        `This process is the child orchestrator of epic ${limits.orchestrates}, and ${targetLabel(target)} ` +
+        `${target.epicId ? `belongs to another epic (${target.epicId})` : "belongs to no epic"}: a child orchestrator launches its own epic's tickets only.`,
     };
   }
   const live = launches.filter((l) => l.alive);

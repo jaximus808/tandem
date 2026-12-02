@@ -24,7 +24,7 @@ One call starts one process. Pass exactly one of `task` and `epic`.
 
 | Param | Notes |
 |---|---|
-| `task` | For a worker: one ticket, by ref (`TDM-12`, `#12`, `12`) or uuid. It must be one `queue_next` lists as ready. |
+| `task` | For a worker: one ticket, by ref (`TDM-12`, `#12`, `12`) or uuid. It must be one `queue_next` lists as ready, or one left `executing` whose claim is past its lease (see "A relaunch"). |
 | `epic` | For a child orchestrator: one approved epic, by id, by its whole title, or by a piece of a title only one epic has. Not together with `task`. |
 | `harness` | The agent CLI to run it in: `claude`, `codex`, or a name the owner defined. A name, never a command. Left out: the ticket's `Agent:` line, else `claude`. |
 | `model` | Optional model name for that harness. |
@@ -68,6 +68,77 @@ only). Two steps differ from a handoff pasted into a subagent:
   not send the worker to `queue_next` for another ticket.
 - The shared-checkout step is always there, because the launcher cannot know
   the worker is alone in the folder.
+
+### A relaunch: a ticket left `executing`
+
+A ticket whose worker died stays `executing` under the dead worker's claim.
+The server has no sweeper, so nothing returns it to the queue and `queue_next`
+does not list it. What the server does is let another agent's `task_claim`
+take the claim over once it has had no heartbeat for the lease
+(`CLAIM_TTL_MINUTES`, 15 by default; a `task_progress` is a heartbeat). So
+`agent_launch` with `task` also accepts an executing ticket, when both hold:
+
+- its claim is past the lease, by the test `board_status` marks `staleClaim`
+  with (15 whole minutes or more since the claim was taken or last had a
+  heartbeat);
+- no launched process for the ticket is alive (`already_launched` otherwise).
+
+Who holds the quiet claim does not matter: a launched process that ended, or
+a session nobody launched that went quiet.
+
+```json
+{ "task": "TDM-22", "harness": "claude" }
+```
+
+```json
+{
+  "launched": true,
+  "name": "tdm-22-claude-9c41",
+  "harness": "claude",
+  "pid": 4388,
+  "log": "/Users/you/.tandem/launches/MRH2JLK8/tdm-22-claude-9c41.log",
+  "ticketId": "TDM-22",
+  "takesOverFrom": "worker-left",
+  "relaunchOf": "tdm-22-claude-e022",
+  "_next": "This is a relaunch: the launched process tdm-22-claude-e022 ended and TDM-22 was left executing, under a claim held by \"worker-left\" that has had no heartbeat for about 20 minutes. The worker runs on its own: it connects under you, takes that claim over with its own task_claim, reads the ticket's progress notes and the files already changed, and completes TDM-22 itself. Do NOT claim or complete TDM-22 for it. board_status shows where the ticket stands, and the process's output is in `log`. The server decides the takeover, not this gateway. The lease is 15 minutes unless the server's owner set another (CLAIM_TTL_MINUTES), which this gateway cannot see. If the server refuses the claim (a longer lease, or a heartbeat in between), the worker stops without working and the ticket keeps its holder: read `log`, and launch it again only when board_status still marks it `staleClaim`."
+}
+```
+
+- `takesOverFrom` is who holds the quiet claim. It is there only for a ticket
+  that was executing.
+- `relaunchOf` is the newest ended launched process for this ticket, when
+  there is one. A ticket a never-launched session left has none, and its
+  `_next` starts with the ticket and not with "This is a relaunch".
+- A ready ticket's answer has neither key, also when a process for it ended
+  before.
+
+The worker's prompt is the same handoff with one paragraph before the steps:
+the ticket is not in the ready queue, it is `executing` under a claim whose
+holder (named, with the minutes of silence) has gone quiet, the worker's
+`task_claim` takes that claim over, and it should read the ticket's progress
+notes (`task_get` returns them) and the files already changed in its working
+folder before it redoes anything. A ready ticket's prompt has no such
+paragraph and is what it was.
+
+Before the lease is up the answer is `not_ready`, and the reason gives the
+minutes that remain:
+
+```json
+{
+  "launched": false,
+  "refusal": "not_ready",
+  "reason": "TDM-22 is already executing, claimed by \"worker-left\". Its claim was taken or last had a heartbeat 9 minutes ago, so its lease has about 6 minutes left. The lease is 15 minutes unless the server's owner set another (CLAIM_TTL_MINUTES), which this gateway cannot see.",
+  "_next": "Somebody may be working it, so do not launch it now. board_status shows who holds it and their last progress. The ticket stays executing whatever happens to its holder: nothing returns it to the queue. After about 6 minutes more with no heartbeat (task_progress), call agent_launch on it again: the worker it starts takes the claim over with its own task_claim. The owner can release the ticket sooner on the board."
+}
+```
+
+The 15 minutes is the gateway's number, not the server's word. The gateway
+cannot read `CLAIM_TTL_MINUTES`. On a server with a longer lease, or with
+expiry turned off (`0`), the launch is accepted here and the server then
+refuses the worker's `task_claim` (`claimed: false`). The worker stops, as
+every launched worker's prompt says for a lost claim, and the ticket keeps its
+holder. On a server with a shorter lease the answer here stays `not_ready`
+until 15 minutes. The owner's release on the board works at any time.
 
 ### A child orchestrator on one epic
 
@@ -225,6 +296,20 @@ the `handoff`.
 
 Where launching is off (`TANDEM_LAUNCH=0`, the HTTP gateway), there is no
 `agent` on any row and no `agentWarnings` on any proposal.
+
+### On queue rows: `launched`
+
+Between a launch and the worker's claim the ticket is still approved, so
+`queue_next` and `queue_wait` still list it. Such a row carries
+`launched: "<the process's name>"` while a launched process for that ticket is
+alive: a worker is about to claim it, so do not dispatch it, launch it or
+claim it. The rest of the row is what it was, the `handoff` included. The key
+goes when the process ends.
+
+A board with no `state.json` costs one `stat` and no read, and no row has the
+key. An empty queue does not cost the `stat`. The key does not depend on
+`TANDEM_LAUNCH`: with launching turned off, a process that is still alive is
+still named, as in `board_status`.
 
 ## Harnesses
 
@@ -385,6 +470,7 @@ the same data dir, because a child orchestrator's gateway writes the same
 | One live process per ticket | A ticket with a live launched process is not launched again. | `already_launched` |
 | One live orchestrator per epic | An epic with a live child orchestrator is not launched again. | `epic_already_launched` |
 | One dispatcher per epic | While a child orchestrator is alive on an epic, only its own gateway launches that epic's tickets. Its launcher and every other gateway are refused. | `epic_already_launched` |
+| A child orchestrator's own epic only | A child orchestrator launches tickets of the epic it was launched for. A ticket of another epic, and a ticket in no epic, are refused. | `outside_epic` |
 | Depth | See below. | `too_deep` |
 
 Depth is the launching process's own depth, read from `TANDEM_LAUNCH_DEPTH` in
@@ -393,7 +479,7 @@ its gateway's environment:
 | Depth | Who | May launch |
 |---|---|---|
 | 0 | The main orchestrator (the variable is not set). | Both forms. |
-| 1 | A child orchestrator. | Workers only (`task`). |
+| 1 | A child orchestrator. | Workers only (`task`), for its own epic's tickets. |
 | 2 | Every launched worker. | Nothing. |
 
 A worker is started at depth 2 whoever launches it. A child orchestrator is
@@ -415,7 +501,8 @@ With it off:
 
 - `agent_launch` is not advertised. It is still routed, and a call answers
   `launch_off`.
-- Queue rows carry no `agent`, and proposals no `agentWarnings`.
+- Queue rows carry no `agent`, and proposals no `agentWarnings`. A row still
+  carries `launched` while a process for its ticket is alive.
 - `board_status` still shows the `launched` block. Turning launching off does
   not end a process that is already running.
 
@@ -436,7 +523,7 @@ Every environment value the feature reads or sets.
 |---|---|---|
 | `TANDEM_LAUNCH` | The owner, in the gateway's environment. The HTTP gateway sets it to `http` when it is not set. | `0`, `false`, `off` or `no` turns launching off. `http` reads as off. Anything else, or not set, is on. |
 | `TANDEM_LAUNCH_DEPTH` | The launching gateway, for the process it starts. | The process's depth: `2` for a worker, the launcher's depth plus 1 for a child orchestrator. The child's gateway reads it for the depth limit. Not set means 0. |
-| `TANDEM_LAUNCH_EPIC` | The launching gateway, for a child orchestrator only. | The epic's id. The child's gateway reads it: it alone may launch that epic's tickets while it is alive. It is removed from a worker's environment. |
+| `TANDEM_LAUNCH_EPIC` | The launching gateway, for a child orchestrator only. | The epic's id. The child's gateway reads it: it alone may launch that epic's tickets while it is alive, and it launches no ticket outside that epic (`outside_epic`). It is removed from a worker's environment. |
 | `TANDEM_PARENT_AGENT_ID` | The launching gateway. | The agent id of the launcher. Nothing in the gateway reads it: the prompt carries the same id as `parentAgentId`. It is removed when the launcher has no agent id. |
 | `TANDEM_DATA_DIR` | The owner. | Where `harnesses.json` and `launches/` are. Default `~/.tandem`. Passed on to the child. |
 | `TANDEM_VCS_REPO` | The owner. | The launch folder, when set. Otherwise the gateway's working directory. The process starts in that folder's root (see "Where state lives"). |
@@ -461,8 +548,9 @@ that fails answers.
 | `bad_target` | Both `task` and `epic` were given, or neither. | Call again with exactly one of them. |
 | `not_registered` | The session is not connected to a board, has no agent id, or its agent id is not a registered agent on this board. | `canvas_connect` with the board's code, role `planner` and a name, then call again with the `session` it returns. |
 | `task_not_found` | `task` is not a ticket ref or a uuid, names no task on this board, or names an epic or another kind of row. | `queue_next` lists the ready tickets with their `ticketId`. `task_find` looks one up by title. |
+| `outside_epic` | The caller is a child orchestrator and the ticket is not of its epic: it belongs to another epic, or to none. | Do not retry, and do not dispatch or claim that ticket another way. `queue_next` with the caller's `epicId` lists the tickets that are its to launch. Name the ticket in the report. |
 | `human_ticket` | The ticket is assigned to a human, or its `Agent:` line says `human`. | Leave it to the human and launch a ticket `queue_next` lists. For the line: tell the user a human's ticket is marked with assignee `human`. |
-| `not_ready` | The ticket is proposed, is executing, is approved but already claimed, is done, failed or rejected, or is held back or blocked by an `After:` line. | Proposed: a human approves it first, and `queue_wait` returns then. Claimed or executing: do not launch it, `board_status` shows who holds it. Held back: launch it when `queue_next` lists it. Blocked: waiting will not change it, report which ticket it is stuck on. |
+| `not_ready` | The ticket is proposed, is approved but already claimed, is done, failed or rejected, is held back or blocked by an `After:` line, or is executing with a claim still inside the lease (or a claim whose time is not known). The `reason` for an executing ticket gives the minutes that remain. | Proposed: a human approves it first, and `queue_wait` returns then. Claimed: do not launch it, `board_status` shows who holds it. Executing: do not launch it now; after about that many minutes with no heartbeat, call again and the worker takes the claim over, or the owner releases it sooner. Held back: launch it when `queue_next` lists it. Blocked: waiting will not change it, report which ticket it is stuck on. |
 | `bad_agent_line` | The call names no `harness` and the ticket's `Agent:` line is not a harness name and an optional model. | Call again with `harness` (an argument wins over the line). Tell the user the line needs fixing. |
 | `bad_model` | The model is not a model name. It is the call's `model`, or the model on the ticket's `Agent:` line when the call names neither `harness` nor `model`. | From the call: pass a model name without spaces, or leave `model` out. From the line: call again with `model` or with `harness`, and tell the user the line needs fixing. |
 | `epic_not_found` | `epic` matches no epic here, matches more than one, or the board has no epics. | Call again with one epic's id or enough of its title to name it alone. When the text reads like a ticket ref: one ticket is launched with `task`. |
@@ -480,13 +568,17 @@ Notes on the order:
 
 - `launch_off`, `too_deep` and `bad_target` answer before any read of the
   board.
-- For a ticket, `human_ticket` answers before `not_ready`. A line that says
-  `human` refuses whatever the call names.
+- For a ticket, `outside_epic` answers first, before the ticket's state, its
+  `After:` line or its harness is looked at. Then `human_ticket` answers
+  before `not_ready`. A line that says `human` refuses whatever the call
+  names.
+- An executing ticket past its lease is not held against an `After:` line: it
+  was already started once.
 - `After:` lines hold a ticket back only with `TANDEM_VCS` on, as in
   `queue_next` ([VCS.md](VCS.md), "Order").
 - At the start itself the order is `bad_board_code`, `bad_model`, `too_deep`,
-  `already_launched`, `epic_already_launched`, `at_limit`, `state_unavailable`,
-  `spawn_failed`. The limit check and the write of the new row are one write
+  `outside_epic`, `already_launched`, `epic_already_launched`, `at_limit`,
+  `state_unavailable`, `spawn_failed`. The limit check and the write of the new row are one write
   of `state.json`, so a start in progress counts against the limit.
 
 ## Where state lives
@@ -602,7 +694,7 @@ that is alive or ended in the last 24 hours.
   { "name": "tdm-22-claude-e022", "for": "TDM-22", "harness": "claude",
     "agent": "worker-left", "state": "exited", "exit": 1, "minutes": 10,
     "endedMinutesAgo": 10, "ticket": "executing", "needsAttention": true,
-    "note": "exited without completing; its claim expires by its lease",
+    "note": "exited without completing; its ticket stays executing, and another claim takes it over after about 15m with no heartbeat",
     "log": "/Users/you/.tandem/launches/MRH2JLK8/tdm-22-claude-e022.log" }
 ]
 ```
@@ -628,18 +720,20 @@ The five states: `starting`, `running`, `stopping` and `exited` are the row's
 each read: a running process for a ticket that is executing and whose claim is
 15 minutes old or more with no heartbeat (the same claim `inFlight` marks
 `staleClaim`). When an agent is known to be the process, the row is `stalled`
-only while that agent holds the claim. The 15 minutes is the gateway's number
-for the claim lease. It is a label only: nothing is stopped, released or
-reclaimed because of it. A heartbeat (`task_progress`) makes the row `running`
-again.
+only while that agent holds the claim. A claim that went quiet before the
+process started is never the process's own: a worker launched to take such a
+claim over is `running` until it claims, not `stalled`. The 15 minutes is the
+gateway's number for the claim lease. It is a label only: nothing is stopped,
+released or reclaimed because of it. A heartbeat (`task_progress`) makes the
+row `running` again.
 
 | `note` | When |
 |---|---|
 | `no heartbeat on its ticket's claim for over 15m` | The row is `stalled`. |
 | `not started: <reason>` | There is no process: the spawn failed, or the start was never finished. |
 | `exited without claiming` | The process ended and its ticket is still approved, with no sign its agent worked it. |
-| `exited without completing; its claim expires by its lease` | The process ended and its agent still holds the ticket. |
-| `exited without completing; its ticket is back in the queue` | The process ended and the ticket is approved again after its agent worked it. |
+| `exited without completing; its ticket stays executing, and another claim takes it over after about 15m with no heartbeat` | The process ended and its agent still holds the ticket. Nothing returns the ticket to the queue (see "When a process dies"). |
+| `exited without completing; its ticket is back in the queue` | The process ended and the ticket is approved again after its agent worked it: the owner released it, or it was sent back. |
 | `ticket still executing` | The process ended, the ticket is executing, and no agent is known to be this process. |
 | `exited with N tickets open` | A child orchestrator ended with tickets of its epic still approved or executing. |
 
@@ -653,16 +747,20 @@ How long a row shows:
 - Any other ended process: for 30 minutes after it ended.
 
 When at least one row has `needsAttention`, the answer also carries
-`_launched`: how many rows need attention, and what to do. Read the row's
-`log` file, tell the human, and launch the ticket again only once the row says
-`exited`. Do not complete or fail a ticket on a process's behalf, and do not
-claim it unless you will do the work yourself. `agent_launch` refuses a ticket
-that is still executing (`not_ready`), so launching again applies to a ticket
-that is approved (see "When a process dies").
+`_launched`: how many rows need attention, and what to do, in three
+sentences. Read the row's `log` file, tell the human, and launch the ticket
+again only once the row says `exited`. Do not complete or fail a ticket on a
+process's behalf, and do not claim it unless you will do the work yourself.
+The third says what becomes of a ticket left executing:
+
+```text
+A ticket a dead process left `executing` stays `executing` (nothing returns it to the queue): agent_launch on it answers `not_ready` until its claim has had no heartbeat for about 15 minutes, then starts a worker whose task_claim takes the claim over, and the owner can release it sooner on the board.
+```
 
 The block is the same with `TANDEM_LAUNCH=0`. Only the `_launched` line
-changes: it says to dispatch the ticket again, and does not name
-`agent_launch`.
+changes: it says to dispatch the ticket again, does not name `agent_launch`,
+and its third sentence says that another agent's `task_claim` takes the claim
+over once the claim has had no heartbeat for about 15 minutes.
 
 ### The pane
 
@@ -696,24 +794,40 @@ What is not done:
   under the dead process's agent, as for any agent that went away.
 - A ticket it never claimed stays approved and unclaimed.
 
-How the claim expires. The server has no sweeper: nothing moves the ticket
-when the lease runs out. The lease is 15 minutes from the last heartbeat
-(`CLAIM_TTL_MINUTES` on the server). After that, the next `task_claim` for
-that ticket takes the claim over. Until then, and until somebody claims it,
-the ticket is `executing` on the board, `queue_next` does not list it, and
-`agent_launch` refuses it with `not_ready`. The owner can also release it, on
-the web board or from the pane (`M` on the ticket, then release:
-[PANE.md](PANE.md), "Moving a ticket or an epic from the pane"), which puts it
-back in the ready queue.
+What becomes of the claim. It does not expire by itself. The server has no
+sweeper: nothing moves the ticket when the lease runs out, and nothing ever
+returns it to the queue. In order:
+
+1. The ticket stays `executing` on the board, under the dead process's agent.
+   `queue_next` does not list it.
+2. The lease is 15 minutes from the last heartbeat (`CLAIM_TTL_MINUTES` on the
+   server; a `task_progress` is a heartbeat, and the claim itself is the
+   first). Inside it, another agent's `task_claim` is refused, and
+   `agent_launch` on the ticket answers `not_ready` with the minutes that
+   remain.
+3. After about 15 minutes with no heartbeat, another agent's `task_claim`
+   takes the claim over. The ticket is `executing` before and after: only its
+   holder changes. `agent_launch` on the ticket then works, because the worker
+   it starts makes that claim itself (see "A relaunch").
+4. The owner can release it sooner, on the web board or from the pane (`M` on
+   the ticket, then release: [PANE.md](PANE.md), "Moving a ticket or an epic
+   from the pane"). That clears the claim and puts the ticket back in the
+   ready queue, where `queue_next` lists it again.
+
+The 15 minutes is what the gateway assumes. It cannot read the server's
+setting, so on a server whose owner set another `CLAIM_TTL_MINUTES` the answer
+here and the server's own can differ (see "A relaunch").
 
 What the orchestrator may then do:
 
 - Read the `log` file and tell the human what happened.
 - For a ticket that was never claimed: launch it again with `agent_launch`
   once the row says `exited`, or dispatch it to one of its own subagents.
-- For a ticket left `executing`: report it. It can be launched again only
-  after it is approved again, which is the owner's release. After the lease
-  has run out, a worker's own `task_claim` on that ticket also takes it over.
+- For a ticket left `executing`: report it, and once the row says `exited`
+  call `agent_launch` on it. Inside the lease the answer is `not_ready` with
+  the minutes that remain. Past it the worker is started and takes the claim
+  over. Its prompt tells it to read the progress notes and the files already
+  changed before it redoes work.
 - Claim a ticket only if it will do the work itself.
 
 A worker that holds its claim and cannot finish is told, in its prompt, to
@@ -732,12 +846,19 @@ same machines as `Statechart:` blocks, written by the tickets that built them.
 |---|---|---|
 | `starting` | `running` | The spawn succeeded. |
 | `starting` | `exited` | The spawn failed, or the start was never finished. |
-| `running` | `stalled` | Its ticket's claim has had no heartbeat for 15 minutes. |
+| `running` | `stalled` | Its ticket's claim has had no heartbeat for 15 minutes, and that claim is not older than the process. |
 | `stalled` | `running` | A heartbeat on the claim, or the claim is no longer its own. |
 | `running`, `stalled` | `stopping` | The owner stopped it (SIGTERM was sent). |
 | `running`, `stalled`, `stopping` | `exited` | The process ended. |
 
-`exited` is final.
+`exited` is final for the row. A launch for the same ticket after it is a new
+process with a new row and a new name:
+
+| After `exited`, `agent_launch` again | Outcome |
+|---|---|
+| The ticket is approved. | A new process starts (`starting`). |
+| The ticket is executing and its claim is past the lease. | A new process starts (`starting`), and its answer names this one as `relaunchOf`. |
+| The ticket is executing and its claim is still inside the lease. | Refused with `not_ready`. Nothing starts. |
 
 **A ticket handed to a launched agent.** `launched` and `stale` are not board
 states: a launched ticket is `approved` until the worker claims it, and a
@@ -752,7 +873,11 @@ stale one is `executing`.
 | executing | done | The worker completes it. |
 | executing | failed | The worker reports failure. |
 | executing | stale | The process dies. |
-| stale | executing | After the lease ran out, another agent's `task_claim` takes the claim over. |
+| stale | stale | `agent_launch` refused: the claim is still inside the lease (`not_ready`), or a launched process for the ticket is alive (`already_launched`). Nothing returns the ticket to the queue by itself. |
+| stale | launched | `agent_launch` accepted: the claim is past the lease and no launched process for the ticket is alive. The ticket is still `executing` under the old claim. |
+| launched | executing | The new worker's `task_claim` takes the claim over. |
+| launched | stale | The server refuses that claim (a longer lease, or a heartbeat in between), and the worker stops. |
+| stale | executing | After the lease ran out, any other agent's `task_claim` takes the claim over. |
 | stale | ready | The owner releases it. |
 
 **One `agent_launch` call**: called, then `refused` (any row of "Refusals") or
@@ -794,15 +919,28 @@ stop, stopping. The keys are in [PANE.md](PANE.md).
 - **Two starts at the same instant can exceed the per-board limit by one.**
   Two gateways that both read `state.json` in the moment between the other's
   last read and its rename both pass the limit check. There is no lock.
-- **A ticket is not marked between the launch and the claim.** It is still
-  approved, and `queue_next` still lists it. Only `agent_launch` refuses a
-  second process for it (`already_launched`).
-- **A ticket a dead process left `executing` cannot be launched again as it
-  is.** `agent_launch` answers `not_ready` for an executing ticket, also after
-  its lease has run out. It can be launched again once the owner releases it.
-- **A child orchestrator is held to its epic by its prompt.** The gateway
-  stops others from launching that epic's tickets. It does not stop the child
-  from launching a ticket outside its epic.
+- **A ticket is still listed between the launch and the claim.** It is still
+  approved, and `queue_next` still lists it with its `handoff`. Its row says
+  `launched` with the process's name, and `agent_launch` refuses a second
+  process for it (`already_launched`). Nothing stops an agent from claiming it
+  first: the launched worker then stops on its lost claim.
+- **The gateway assumes a 15-minute claim lease.** It cannot read the
+  server's `CLAIM_TTL_MINUTES`. With a longer lease on the server (or expiry
+  off), a relaunch is accepted here and the worker's claim is refused there:
+  the process starts, stops without working and leaves a row. With a shorter
+  one, `agent_launch` keeps answering `not_ready` until 15 minutes. The age is
+  counted in whole minutes, rounded, so the gateway can call a claim stale up
+  to 30 seconds before the server does.
+- **A relaunched worker that never claims is not flagged.** Its row reads
+  `running`, because the quiet claim is older than the process and so not its
+  own. The ticket's `inFlight` row still says `staleClaim`, and
+  `agent_launch` refuses a second process while that one is alive.
+- **A child orchestrator's epic is enforced for `agent_launch` only.** Its
+  gateway refuses a ticket outside its epic (`outside_epic`). Its prompt is
+  what keeps it from dispatching such a ticket to its harness's own subagents.
+- **A launched epic does not pick up a ticket left `executing`.** A child
+  orchestrator reads `queue_next`, which does not list it. The ticket is
+  launched again by name, with `task`.
 - **The exit code is known only to the gateway that started the process.** If
   that gateway has ended, the row says `exited` with no code.
 - **A reused pid can make a dead row read as alive.** This applies only to
@@ -813,9 +951,6 @@ stop, stopping. The keys are in [PANE.md](PANE.md).
   that ignores the signal stays `stopping`.
 - **Stopping blocks the pane for up to 2 seconds.** The `ps` call is
   synchronous and has a 2-second time limit.
-- **An open pane reads the roster twice per board read** on a board with a
-  launch that is alive or ended in the last 24 hours: once for the Fleet and
-  once inside the `board_status` computation it runs.
 - **There is no way to launch from the pane.** It shows, tails and stops.
 - **No tool stops a launched process.** Stopping is the owner's, with `T` in
   the pane.

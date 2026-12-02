@@ -30,7 +30,10 @@
  * then for `task`:
  *   task_not_found   `task` names no task here
  *   human_ticket     the ticket is assigned to a human, or its `Agent:` line says `human`
- *   not_ready        the ticket is not approved, is claimed, or is held by an `After:` line
+ *   outside_epic     this gateway is a child orchestrator's and the ticket is not of its
+ *                    epic (spawn.ts `canStart`)
+ *   not_ready        the ticket is proposed, finished, approved but claimed, or held by an
+ *                    `After:` line, or it is executing and its claim is still inside the lease
  *   bad_agent_line   the call names no `harness` and the ticket's `Agent:` line is not a
  *                    harness name and an optional model
  *   bad_model        the call names no `harness` and no `model`, and the model on the
@@ -43,7 +46,7 @@
  *   unknown_harness  no harness has that name, whether the call or the ticket's `Agent:` line gave it
  *   and what spawn.ts `startProcess` refuses with (`LaunchRefusal`), unchanged:
  *   already_launched, epic_already_launched, at_limit, bad_model,
- *   bad_board_code, state_unavailable, spawn_failed (and too_deep).
+ *   bad_board_code, state_unavailable, spawn_failed (and too_deep, outside_epic).
  *   `epic_already_launched` answers the `epic` form when a live orchestrator
  *   holds that epic, and the `task` form when the ticket's epic has a live
  *   orchestrator that is not the caller: one dispatcher per epic.
@@ -53,6 +56,19 @@
  * Which harness a worker runs in is `harnessForTicket`: the call's `harness`,
  * else the ticket's `Agent:` line (launch/agent-line.ts), else DEFAULT_HARNESS.
  * A ticket with no such line is answered exactly as before the line existed.
+ *
+ * A ticket left `executing` (a takeover). The server has no sweeper: a ticket
+ * whose worker died stays `executing` under the dead worker's claim, and
+ * nothing returns it to the queue. What the server does do is let another
+ * agent's task_claim take the claim over once it has had no heartbeat for the
+ * lease (CLAIM_TTL_MINUTES, 15 by default). So an executing ticket is launched
+ * when its claim is past the lease, by the one test board_status marks
+ * `staleClaim` with (`LaunchDeps.claimLease`), and the worker's own task_claim
+ * takes it over. Before that the answer is `not_ready`, with the minutes that
+ * remain. A live launched process for the ticket refuses as for any ticket
+ * (`already_launched`). This gateway cannot read the server's lease: on a
+ * server with a longer one the worker's claim is refused, and the worker stops
+ * as its prompt says for a lost claim.
  */
 import type { Gateway } from "../gateway.js";
 import { folderRoot } from "../folders.js";
@@ -61,7 +77,7 @@ import type { RawTaskAction, RawTool } from "../tools.js";
 import { launchDir } from "../workspace.js";
 import { parseAgentLine, type AgentLine } from "./agent-line.js";
 import { harnessesPath, isModelName, orchestratorPrompt, readHarnesses, workerPrompt, type Harness, type WorkerHandoff } from "./harness.js";
-import { canStart, launchDepth, launchEpic, launchLogPath, startProcess, type LaunchFor, type LaunchRefusal } from "./spawn.js";
+import { canStart, launchDepth, launchEpic, launchLogPath, readLaunches, startProcess, type LaunchFor, type LaunchRefusal } from "./spawn.js";
 
 type Env = Record<string, string | undefined>;
 type Args = Record<string, unknown>;
@@ -112,7 +128,11 @@ export const AGENT_LAUNCH_TOOL: RawTool = {
     type: "object" as const,
     // No `required`: exactly one of `task` and `epic`, which a call checks (`bad_target`).
     properties: {
-      task: { type: "string", description: "For a worker, the ticket: its ref ('TDM-12', '#12', '12') or uuid. It must be one queue_next lists as ready." },
+      task: {
+        type: "string",
+        description:
+          "For a worker, the ticket: its ref ('TDM-12', '#12', '12') or uuid. It must be one queue_next lists as ready, or one left executing whose claim board_status marks `staleClaim`.",
+      },
       epic: { type: "string", description: "For a child orchestrator, the epic: its id, or enough of its title to name it alone. Not together with `task`." },
       harness: { type: "string", description: "The agent CLI to run it in: 'claude', 'codex', or a name the owner defined. Left out: the ticket's `Agent:` line, else 'claude'. A name, never a command." },
       model: { type: "string", description: "Optional model name for that harness." },
@@ -126,8 +146,18 @@ export const AGENT_LAUNCH_TOOL: RawTool = {
 export type LaunchTicket = RawTaskAction & {
   /** `task` or `epic`. */
   type?: string;
+  /** When its claim was taken or last had a heartbeat (task_progress). Only while it is executing. */
+  claimedAt?: string;
   payload?: RawTaskAction["payload"] & { body?: unknown };
 };
+
+/**
+ * Where a claim stands against the lease. `stale` is the flag board_status
+ * puts on an in-flight row as `staleClaim`: no heartbeat for `leaseMinutes` or
+ * more. `ageMinutes` is absent when the claim's time is not known, and such a
+ * claim is never stale.
+ */
+export type ClaimLease = { leaseMinutes: number; ageMinutes?: number; stale: boolean };
 
 /** An epic as the board lists it. */
 export type LaunchEpic = { id: string; title: string; state: string };
@@ -140,6 +170,12 @@ export type LaunchDeps = {
   verifyParent(): Promise<{ parentAgentId?: string }>;
   /** Why the queue keeps this approved ticket out of queue_next (facade.ts `orderQueue`), or undefined when it does not. `blocked`: waiting will not change it. */
   heldBack(ticket: LaunchTicket): Promise<{ line: string; blocked: boolean } | undefined>;
+  /**
+   * Whether an executing ticket's claim has outlived the lease, by the test
+   * board_status marks `staleClaim` with (facade.ts `claimLeaseOf`). One test
+   * and one number for it, the facade's.
+   */
+  claimLease(ticket: LaunchTicket): ClaimLease;
   /** The handoff queue_next attaches to this ticket (facade.ts `buildHandoff`), with `parentAgentId` as its parent. */
   handoff(ticket: LaunchTicket, parentAgentId: string): WorkerHandoff;
   /**
@@ -200,6 +236,13 @@ export type AgentLaunchStarted = {
   ticketId?: string;
   /** Only for a task that has no ticket id. */
   taskId?: string;
+  /**
+   * Only when the ticket was `executing` under a claim past its lease: who
+   * holds that claim. The worker's own task_claim takes it over.
+   */
+  takesOverFrom?: string;
+  /** With `takesOverFrom`, when a launched process for this ticket ended before: the newest such process's name. */
+  relaunchOf?: string;
   /** For a child orchestrator: the epic it dispatches, as `epic` was resolved. */
   epicId?: string;
   epicTitle?: string;
@@ -215,6 +258,9 @@ const OWN_SUBAGENTS = "your harness's own subagents (give each one a ticket's `h
 /** What to do about each thing `startProcess` refuses with. A new code in spawn.ts does not compile until it has a line here. */
 const START_NEXT: Record<LaunchRefusal, string> = {
   too_deep: `Do not retry: nothing changes this process's depth. Do the work you were launched for, or dispatch with ${OWN_SUBAGENTS}.`,
+  outside_epic:
+    "Do not retry, and do not dispatch or claim that ticket another way: you were launched for one epic. " +
+    "queue_next with your epic's `epicId` lists the tickets that are yours to launch. Name this ticket in your report, for the orchestrator that launched you.",
   already_launched: "Do not launch this ticket again while that process is alive. board_status shows where the ticket stands.",
   epic_already_launched:
     "That orchestrator dispatches this epic's tickets. While it is alive, do not launch the epic again and do not launch, claim or work its tickets. " +
@@ -231,6 +277,9 @@ const START_NEXT: Record<LaunchRefusal, string> = {
 // ── The harness ──────────────────────────────────────────────────────────────
 
 const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+
+/** A name from the server, safe for one line of an answer. */
+const oneLine = (v: unknown) => text(v).replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\s+/g, " ").trim();
 
 /**
  * Who picked a worker's harness and model, said only for a ticket that has an
@@ -335,6 +384,8 @@ type LaunchPlan = {
   chosenBy?: ChosenBy;
   /** For a worker `ticketId`, or `taskId` for a task without one. For a child orchestrator its epic. */
   ids: { ticketId: string } | { taskId: string } | { epicId: string; epicTitle: string };
+  /** For a worker on a ticket left `executing`: what the success answer says about the claim it takes over. */
+  takeover?: { takesOverFrom?: string; relaunchOf?: string };
   /** The success answer's `_next`. */
   next: string;
 };
@@ -343,17 +394,46 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const NOT_FOUND_NEXT = "queue_next lists the tickets that are ready here, each with its `ticketId`. task_find looks one up by title.";
 
-/** Why this ticket cannot be handed to a worker now, with what to do, or undefined when queue_next would list it. */
-async function notReady(ticket: LaunchTicket, label: string, deps: LaunchDeps): Promise<AgentLaunchRefused | undefined> {
+const minutes = (n: number) => `${n} minute${n === 1 ? "" : "s"}`;
+
+/** Said wherever the lease is named: the number is this gateway's, and the server's can differ. */
+const leaseCaveat = (lease: ClaimLease) =>
+  `The lease is ${minutes(lease.leaseMinutes)} unless the server's owner set another (CLAIM_TTL_MINUTES), which this gateway cannot see.`;
+
+/**
+ * Why this ticket cannot be handed to a worker now, with what to do, or
+ * undefined when it can: queue_next would list it, or it is executing and
+ * `lease` (its claim against the lease) says the claim went stale.
+ */
+async function notReady(ticket: LaunchTicket, label: string, deps: LaunchDeps, lease?: ClaimLease): Promise<AgentLaunchRefused | undefined> {
   const holder = text(ticket.claimedBy);
   const by = holder ? `, claimed by ${JSON.stringify(holder)}` : "";
   if (ticket.state === "proposed") {
     return refuse("not_ready", `${label} is proposed, not approved.`, "A human approves it on the board first. queue_wait returns when it is approved: launch it then.");
   }
-  if (ticket.state === "executing" || (ticket.state === "approved" && holder)) {
+  if (ticket.state === "executing") {
+    // Past the lease with no heartbeat: the worker's own task_claim takes the claim over, so the ticket can be launched.
+    if (lease?.stale) return undefined;
+    const age = lease?.ageMinutes;
+    const left = !lease || age === undefined ? undefined : Math.max(1, lease.leaseMinutes - age);
     return refuse(
       "not_ready",
-      `${label} is ${ticket.state === "executing" ? "already executing" : "approved but already held"}${by}.`,
+      !lease || age === undefined || left === undefined
+        ? `${label} is already executing${by}. When its claim last had a heartbeat is not known, so nothing says its holder has gone quiet.`
+        : `${label} is already executing${by}. Its claim was taken or last had a heartbeat ${minutes(age)} ago, so its lease has about ${minutes(left)} left. ${leaseCaveat(lease)}`,
+      "Somebody may be working it, so do not launch it now. board_status shows who holds it and their last progress. " +
+        "The ticket stays executing whatever happens to its holder: nothing returns it to the queue. " +
+        (left === undefined
+          ? "Once board_status marks it `staleClaim`, "
+          : `After about ${minutes(left)} more with no heartbeat (task_progress), `) +
+        "call agent_launch on it again: the worker it starts takes the claim over with its own task_claim. " +
+        "The owner can release the ticket sooner on the board."
+    );
+  }
+  if (ticket.state === "approved" && holder) {
+    return refuse(
+      "not_ready",
+      `${label} is approved but already held${by}.`,
       "Somebody is working it, so do not launch it. board_status shows who holds it and their last progress."
     );
   }
@@ -380,7 +460,7 @@ async function notReady(ticket: LaunchTicket, label: string, deps: LaunchDeps): 
  * queue_next would hand out, pick the harness and build the prompt from the
  * ticket's handoff.
  */
-async function workerPlan(gateway: Gateway, args: Args, parentAgentId: string, deps: LaunchDeps, env: Env): Promise<LaunchPlan | AgentLaunchRefused> {
+async function workerPlan(gateway: Gateway, args: Args, code: string, parentAgentId: string, deps: LaunchDeps, env: Env): Promise<LaunchPlan | AgentLaunchRefused> {
   const given = text(args.task);
   // The API resolves a ticket ref on this route, as it does for task_get. Text
   // that is neither a ref nor a uuid can name nothing, so it is not sent.
@@ -400,13 +480,22 @@ async function workerPlan(gateway: Gateway, args: Args, parentAgentId: string, d
   if (ticket.type && ticket.type !== "task") {
     return refuse("task_not_found", `${JSON.stringify(given)} names ${ticket.type === "epic" ? "an epic" : `a ${ticket.type}`}, not a ticket. \`task\` takes one ticket.`, NOT_FOUND_NEXT);
   }
+  // The ticket's epic goes with the target: spawn.ts `canStart` reads it for the two epic rules.
+  const epicId = text(ticket.payload?.epicId);
+  const target: LaunchFor = { kind: "task", taskId: ticket.id, ...(ticket.ticketId ? { ticketId: ticket.ticketId } : {}), ...(epicId ? { epicId } : {}) };
+  // A child orchestrator is told a ticket is outside its epic before anything else about the ticket. spawn.ts keeps the
+  // one comparison: with no launches and room for one, the caller's depth and its epic are all this `canStart` can refuse for.
+  const scope = canStart([], target, { maxProcesses: 1, depth: launchDepth(env), orchestrates: launchEpic(env) });
+  if (!scope.ok && scope.refusal === "outside_epic") return refuse(scope.refusal, scope.reason, START_NEXT[scope.refusal]);
   if (ticket.payload?.assignee === "human") {
     return refuse("human_ticket", `${label} is assigned to a human, and a human's ticket is never launched.`, "Leave it to the human. Launch a ticket queue_next lists instead.");
   }
   // Pure, so it is decided here: a line that says `human` is answered like a human's ticket, before `not_ready`.
   const choice = harnessForTicket(args, ticket);
   if ("launched" in choice && choice.refusal === "human_ticket") return choice;
-  const blocked = await notReady(ticket, label, deps);
+  // Only an executing ticket's claim is held against the lease.
+  const lease = ticket.state === "executing" ? deps.claimLease(ticket) : undefined;
+  const blocked = await notReady(ticket, label, deps, lease);
   if (blocked) return blocked;
   if ("launched" in choice) return choice;
 
@@ -414,19 +503,41 @@ async function workerPlan(gateway: Gateway, args: Args, parentAgentId: string, d
   const found = findHarness(choice.harness, env, fromLine);
   if ("launched" in found) return found;
 
-  // The ticket's epic goes with the target: spawn.ts `canStart` refuses a ticket whose epic has a live orchestrator that is not this process.
-  const epicId = text(ticket.payload?.epicId);
-  return {
-    target: { kind: "task", taskId: ticket.id, ...(ticket.ticketId ? { ticketId: ticket.ticketId } : {}), ...(epicId ? { epicId } : {}) },
-    prompt: workerPrompt(deps.handoff(ticket, parentAgentId)),
+  const plan = {
+    target,
     found,
     ...(choice.model ? { model: choice.model } : {}),
     ...(choice.chosenBy ? { chosenBy: choice.chosenBy } : {}),
     ids: ticket.ticketId ? { ticketId: ticket.ticketId } : { taskId: ticket.id },
+  };
+  if (!lease) {
+    return {
+      ...plan,
+      prompt: workerPrompt(deps.handoff(ticket, parentAgentId)),
+      next:
+        `The worker runs on its own: it connects under you, claims ${label} and completes it itself. ` +
+        `Do NOT claim or complete ${label} for it. board_status shows where the ticket stands, and the process's output is in \`log\`. ` +
+        "If the ticket stays approved and unclaimed, the process ended early: read `log` before you launch it again.",
+    };
+  }
+
+  // Executing, and its claim is past the lease (`notReady` let it through): a takeover. The rows are read only here, so
+  // a launch of a ready ticket reads what it read before. A live process for the ticket is `startProcess`'s to refuse.
+  const holder = oneLine(ticket.claimedBy);
+  const before = readLaunches(code, env).find((l) => !l.alive && l.for.kind === "task" && l.for.taskId === ticket.id);
+  const quiet = lease.ageMinutes === undefined ? "" : ` for about ${minutes(lease.ageMinutes)}`;
+  const held = holder ? `a claim held by ${JSON.stringify(holder)}` : "a claim";
+  return {
+    ...plan,
+    prompt: workerPrompt(deps.handoff(ticket, parentAgentId), { ...(holder ? { holder } : {}), ...(lease.ageMinutes === undefined ? {} : { quietMinutes: lease.ageMinutes }) }),
+    takeover: { ...(holder ? { takesOverFrom: holder } : {}), ...(before ? { relaunchOf: before.name } : {}) },
     next:
-      `The worker runs on its own: it connects under you, claims ${label} and completes it itself. ` +
+      `${before ? `This is a relaunch: the launched process ${before.name} ended and ${label} was left executing` : `${label} was left executing`}, ` +
+      `under ${held} that has had no heartbeat${quiet}. ` +
+      `The worker runs on its own: it connects under you, takes that claim over with its own task_claim, reads the ticket's progress notes and the files already changed, and completes ${label} itself. ` +
       `Do NOT claim or complete ${label} for it. board_status shows where the ticket stands, and the process's output is in \`log\`. ` +
-      "If the ticket stays approved and unclaimed, the process ended early: read `log` before you launch it again.",
+      `The server decides the takeover, not this gateway. ${leaseCaveat(lease)} ` +
+      `If the server refuses the claim (a longer lease, or a heartbeat in between), the worker stops without working and the ticket keeps its holder: read \`log\`, and launch it again only when board_status still marks it \`staleClaim\`.`,
   };
 }
 
@@ -597,7 +708,7 @@ export async function agentLaunch(gateway: Gateway, args: Args, deps: LaunchDeps
 
   const plan = wantsEpic
     ? await orchestratorPlan(args, session.canvasCode, parentAgentId, deps, env)
-    : await workerPlan(gateway, args, parentAgentId, deps, env);
+    : await workerPlan(gateway, args, session.canvasCode, parentAgentId, deps, env);
   if ("launched" in plan) return plan;
 
   const started = await startProcess({
@@ -620,7 +731,13 @@ export async function agentLaunch(gateway: Gateway, args: Args, deps: LaunchDeps
   });
   if (!started.started) {
     const holderLog = started.holder ? launchLogPath(session.canvasCode, started.holder.name, env) : undefined;
-    return refuse(started.refusal, started.reason, `${START_NEXT[started.refusal]}${holderLog ? ` Its output is in ${holderLog}.` : ""}`);
+    // A live process on a ticket whose claim went quiet. Ending a process is the owner's, never a tool's.
+    const stalled =
+      plan.takeover && started.refusal === "already_launched"
+        ? " The ticket's claim is past its lease all the same: that process holds it and went quiet, or it has not claimed yet. " +
+          "If board_status keeps showing both, tell the user: stopping a process is the owner's, in the pane, and once its row says `exited` the ticket can be launched again."
+        : "";
+    return refuse(started.refusal, started.reason, `${START_NEXT[started.refusal]}${stalled}${holderLog ? ` Its output is in ${holderLog}.` : ""}`);
   }
 
   const { launch, log } = started;
@@ -633,6 +750,7 @@ export async function agentLaunch(gateway: Gateway, args: Args, deps: LaunchDeps
     pid: launch.pid,
     log,
     ...plan.ids,
+    ...(plan.takeover ?? {}),
     _next: plan.next,
   };
 }

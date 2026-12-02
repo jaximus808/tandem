@@ -441,9 +441,9 @@ test("while a child orchestrator is alive, its launcher cannot launch that epic'
     assert.equal(loose.launched, true, JSON.stringify(loose));
     assert.equal(readLaunches(CODE_TDM13, dirs.env).length, 3);
 
-    // Another child orchestrator, on another epic: not this epic's dispatcher either.
+    // Another child orchestrator, on another epic: the ticket is outside its own epic, which is said first (TDM-25).
     await withEnvTdm13(childEnvTdm13(TRAILER_TDM13), async () => {
-      refusedTdm13(await launchTdm13(gw, handle, { task: "TDM-1", harness: "fake" }), "epic_already_launched");
+      refusedTdm13(await launchTdm13(gw, handle, { task: "TDM-1", harness: "fake" }), "outside_epic");
     });
 
     // The child itself: its gateway was started at depth 1 with this epic as its own.
@@ -494,8 +494,9 @@ test("canStart: a ticket is refused for its epic's live orchestrator unless the 
   assert.equal(refused.ok, false);
   assert.equal(!refused.ok && refused.refusal, "epic_already_launched");
   assert.equal(!refused.ok && refused.holder?.name, "epic-e1-fake-0000");
-  // The orchestrator of another epic is refused too, and the epic's own is not.
-  assert.equal(canStart(live, ticket("e1"), { maxProcesses: 3, depth: 1, orchestrates: "e2" }).ok, false);
+  // The orchestrator of another epic is refused too (the ticket is outside its epic: TDM-25), and the epic's own is not.
+  const other = canStart(live, ticket("e1"), { maxProcesses: 3, depth: 1, orchestrates: "e2" });
+  assert.equal(!other.ok && other.refusal, "outside_epic");
   assert.deepEqual(canStart(live, ticket("e1"), { maxProcesses: 3, depth: 1, orchestrates: "e1" }), { ok: true });
   // A ticket of another epic, a ticket in no epic, and an orchestrator that has ended.
   assert.deepEqual(canStart(live, ticket("e2"), limits), { ok: true });

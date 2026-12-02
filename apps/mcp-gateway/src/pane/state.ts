@@ -668,9 +668,11 @@ function recordingGateway(gateway: Gateway): { gateway: Gateway; seen: Map<strin
 
 /**
  * The board_status answer and the task list it was computed from, connecting
- * the gateway to `code` first if it is not on it.
+ * the gateway to `code` first if it is not on it. `roster` is the roster
+ * answer when board_status read it (it does for a board with a launched
+ * process to show), and the key is absent when it did not.
  */
-async function readBoard(gateway: Gateway, code: string): Promise<{ board: unknown; tasks: TaskListRow[]; epics: EpicListRow[]; todos: TaskListRow[] }> {
+async function readBoard(gateway: Gateway, code: string): Promise<{ board: unknown; tasks: TaskListRow[]; epics: EpicListRow[]; todos: TaskListRow[]; roster?: unknown }> {
   const onCode = () => gateway.isConnected() && gateway.getSession().canvasCode.toUpperCase() === code.toUpperCase();
   const fresh = !onCode();
   if (fresh) await gateway.connectWithCode(code);
@@ -690,7 +692,13 @@ async function readBoard(gateway: Gateway, code: string): Promise<{ board: unkno
   const tasks = (listed as { actions?: TaskListRow[] } | null)?.actions;
   // The epic list only when board_status read it: an extra request for an intro line is not worth it.
   const epicList = (rec.seen.get(EPICS_PATH) as { actions?: EpicListRow[] } | null | undefined)?.actions;
-  return { board, tasks: Array.isArray(tasks) ? tasks : [], epics: Array.isArray(epicList) ? epicList : [], todos: rec.todos() };
+  return {
+    board,
+    tasks: Array.isArray(tasks) ? tasks : [],
+    epics: Array.isArray(epicList) ? epicList : [],
+    todos: rec.todos(),
+    ...(rec.seen.has(ROSTER_PATH) ? { roster: rec.seen.get(ROSTER_PATH) } : {}),
+  };
 }
 
 /** One epic as GET /api/canvas/actions?type=epic lists it, as far as the pane reads it. */
@@ -1291,8 +1299,9 @@ export async function loadPaneBoard(opts: LoadPaneStateOptions): Promise<PaneBoa
   out.todos = todosOf(read.todos);
   if (opts.decisionCounts) await countDecisions(out.tickets, read, opts.env ?? process.env);
   if (opts.fleet) {
-    // The one request the Fleet adds. A server without the roster (or a failed read) still gives the facts the lists hold.
-    const roster = await opts.gateway.get(ROSTER_PATH).catch(() => null);
+    // The one request the Fleet adds, and not even that when board_status already read the roster for its `launched`
+    // block: that answer is used again. A server without the roster (or a failed read) still gives the facts the lists hold.
+    const roster = "roster" in read ? read.roster : await opts.gateway.get(ROSTER_PATH).catch(() => null);
     out.fleet = fleetOf(roster, read.tasks, read.epics);
   }
   return out;

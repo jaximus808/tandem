@@ -10,24 +10,33 @@
  * What it reads is the rows of launch/spawn.ts (`readLaunches`) and the board.
  * It changes nothing: a process that ended and left its ticket open is
  * reported, and nobody completes or fails the ticket for it. A ticket left
- * `executing` goes back to the queue when its lease expires, as for any agent
- * that went away.
+ * `executing` stays `executing`, as for any agent that went away: the server
+ * has no sweeper, and nothing returns the ticket to the queue. After about 15
+ * minutes with no heartbeat (the server's CLAIM_TTL_MINUTES) another agent's
+ * task_claim takes the claim over, and agent_launch on the ticket then works
+ * (launch/tool.ts). Before that it answers `not_ready`. The owner can release
+ * the ticket sooner on the board.
  *
  * `stalled` is not a status in state.json. It is worked out on each read: a
  * running process for a ticket whose claim has outlived its lease with no
  * heartbeat. The caller says which claims those are (board_status
  * `staleClaim`, the pane's `stalled` on a ticket row, which is the same flag),
- * so there is one number for it, the facade's lease.
+ * so there is one number for it, the facade's lease. A claim that went quiet
+ * before the process started was never the process's own: a worker launched
+ * to take such a claim over (launch/tool.ts) is `running` while it has yet to
+ * claim, not `stalled`.
  *
  * Statechart of a launched process, with `stalled`:
  *   starting -> running   the spawn succeeded
  *   starting -> exited    the spawn failed, or the start was never finished
- *   running  -> stalled   its ticket's claim has had no heartbeat for the lease
+ *   running  -> stalled   its ticket's claim has had no heartbeat for the lease,
+ *                         and that claim is not older than the process
  *   stalled  -> running   a heartbeat, or the claim is no longer its own
  *   running  -> stopping  the owner stopped it        (also from stalled)
  *   running  -> exited    the process ended           (also from stalled, stopping)
  *
- * board_status's block (`launchedForBoard`): a board with no state.json costs
+ * board_status's block (`launchedForBoard`) and the `launched` of a queue row
+ * (`liveTicketLaunches`): a board with no state.json costs
  * one `stat`, reads nothing, asks the API nothing more and gets no key. The
  * block never carries a session handle, an environment, a command line, a pid
  * or a working folder. The log's path is given, and the log is not read.
@@ -91,6 +100,8 @@ export type LaunchBoardTicket = {
   epicId?: string;
   /** Executing, and its claim outlived its lease with no heartbeat (board_status `staleClaim`). */
   stalled?: boolean;
+  /** Executing: whole minutes since its claim was taken or last had a heartbeat (board_status `claimAgeMinutes`, the pane's `minutesHeld`). */
+  minutesHeld?: number;
 };
 
 /** The board a caller holds. Agents are named as `agentNamer` names them. */
@@ -205,8 +216,12 @@ export function launchStandings(launches: readonly Launch[], board: LaunchBoard,
       const ended = Date.parse(l.endedAt ?? l.startedAt);
       if (!(at - ended <= (problem ? LAUNCH_PROBLEM_SHOWN_MS : LAUNCH_SHOWN_MS))) continue;
     }
-    // Stalled: the claim on its ticket went quiet while the process is still there. A claim another agent is known to hold is not its own.
-    const stalled = l.alive && l.status === "running" && target.kind === "task" && ticket?.state === "executing" && ticket.stalled === true && (!agent || board.holds(agent, target.taskId));
+    // Stalled: the claim on its ticket went quiet while the process is still there. A claim another agent is known to hold is not its own,
+    // and neither is one last stamped before the process started (a minute of slack: the age is in whole minutes): that is the quiet claim
+    // a relaunched worker was started to take over, and has yet to.
+    const older = ticket?.minutesHeld !== undefined && at - (ticket.minutesHeld - 1) * 60_000 < Date.parse(l.startedAt);
+    const stalled =
+      l.alive && l.status === "running" && target.kind === "task" && ticket?.state === "executing" && ticket.stalled === true && !older && (!agent || board.holds(agent, target.taskId));
     out.push({
       launch: l,
       ...(agent ? { agent } : {}),
@@ -227,6 +242,8 @@ export type LaunchBoardTask = {
   ticketId?: string;
   state: string;
   claimedBy?: string;
+  /** When its claim was taken or last had a heartbeat. */
+  claimedAt?: string;
   payload?: { epicId?: string; progress?: unknown; claim?: unknown };
 };
 
@@ -255,6 +272,25 @@ export function boardLaunchIo(env: Env = process.env): BoardLaunchIo {
     read: (code) => readLaunches(code, env),
     logPath: (code, name) => launchLogPath(code, name, env),
   };
+}
+
+/**
+ * Per task id, the name of the live launched process that is for that ticket:
+ * the `launched` a queue_next or queue_wait row carries, so an orchestrator
+ * does not dispatch a ticket a launched worker is about to claim. undefined
+ * when there is none: the board has no state.json (one `stat`, nothing read)
+ * or no live process is for a ticket. Never throws.
+ */
+export function liveTicketLaunches(code: string, io: BoardLaunchIo = boardLaunchIo()): Map<string, string> | undefined {
+  try {
+    if (!code || !io.exists(code)) return undefined;
+    const out = new Map<string, string>();
+    // Newest first, and one live process per ticket is the rule: the first row found is the one.
+    for (const l of io.read(code)) if (l.alive && l.for.kind === "task" && !out.has(l.for.taskId)) out.set(l.for.taskId, l.name);
+    return out.size ? out : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -340,19 +376,23 @@ function rosterAgents(answer: unknown): LaunchBoardAgent[] {
 }
 
 /** The board as board_status holds it: its task rows and the roster. */
-function boardOfTasks(tasks: readonly LaunchBoardTask[], agents: LaunchBoardAgent[], staleIds: ReadonlySet<string>): LaunchBoard {
+function boardOfTasks(tasks: readonly LaunchBoardTask[], agents: LaunchBoardAgent[], staleIds: ReadonlySet<string>, now: number): LaunchBoard {
   const who = agentNamer(agents);
   const byId = new Map(tasks.map((t) => [t.id, t]));
   const holderOf = (t: LaunchBoardTask) => str(t.claimedBy) ?? str(obj(t.payload?.claim).holder);
   return {
     agents,
-    tickets: tasks.map((t) => ({
-      id: t.id,
-      ...(t.ticketId ? { ticketId: t.ticketId } : {}),
-      state: t.state,
-      ...(t.payload?.epicId ? { epicId: t.payload.epicId } : {}),
-      ...(t.state === "executing" && staleIds.has(t.id) ? { stalled: true } : {}),
-    })),
+    tickets: tasks.map((t) => {
+      const held = t.state === "executing" ? minutesBetween(Date.parse(t.claimedAt ?? ""), now) : undefined;
+      return {
+        id: t.id,
+        ...(t.ticketId ? { ticketId: t.ticketId } : {}),
+        state: t.state,
+        ...(t.payload?.epicId ? { epicId: t.payload.epicId } : {}),
+        ...(t.state === "executing" && staleIds.has(t.id) ? { stalled: true } : {}),
+        ...(held !== undefined ? { minutesHeld: held } : {}),
+      };
+    }),
     holds: (agent, taskId) => {
       const t = byId.get(taskId);
       return !!t && t.state === "executing" && who(t.claimedBy) === agent;
@@ -378,7 +418,10 @@ function noteOf(s: LaunchStanding, leaseMinutes: number): string | undefined {
   if (s.stalled) return `no heartbeat on its ticket's claim for over ${leaseMinutes}m`;
   if (!s.problem) return undefined;
   if (s.problem.kind === "not_started") return clip(`not started: ${s.problem.text}`);
-  if (s.problem.kind === "not_completed") return `${s.problem.text}; ${s.ticket?.state === "executing" ? "its claim expires by its lease" : "its ticket is back in the queue"}`;
+  if (s.problem.kind === "not_completed") {
+    // Executing: nothing returns the ticket to the queue. What the lease changes is that another claim then takes it over.
+    return `${s.problem.text}; ${s.ticket?.state === "executing" ? `its ticket stays executing, and another claim takes it over after about ${leaseMinutes}m with no heartbeat` : "its ticket is back in the queue"}`;
+  }
   return s.problem.text;
 }
 
@@ -402,7 +445,7 @@ export async function launchedForBoard(input: LaunchedInput): Promise<LaunchedBl
     // Before the roster is asked for: a file of rows that all ended long ago shows nothing.
     if (!launches.some((l) => l.alive || now - Date.parse(l.endedAt ?? l.startedAt) <= LAUNCH_PROBLEM_SHOWN_MS)) return undefined;
     const agents = rosterAgents(await input.roster().catch(() => null));
-    const standings = launchStandings(launches, boardOfTasks(input.tasks, agents, input.staleIds), now);
+    const standings = launchStandings(launches, boardOfTasks(input.tasks, agents, input.staleIds, now), now);
     if (!standings.length) return undefined;
 
     const launched = standings.map((s): LaunchedRow => {
@@ -436,12 +479,17 @@ export async function launchedForBoard(input: LaunchedInput): Promise<LaunchedBl
     const attention = launched.filter((r) => r.needsAttention).length;
     if (!attention) return { launched };
     const again = input.launchOn ? "launch its ticket again with agent_launch" : "dispatch its ticket again";
+    const quiet = `its claim has had no heartbeat for about ${input.leaseMinutes} minutes`;
     return {
       launched,
       _launched:
         `${attention} launched process(es) need attention (\`needsAttention\`, with a \`note\`): read the row's \`log\` file, tell the human, ` +
         `and ${again} only once the row says \`exited\`. Do NOT complete or fail a ticket on a process's behalf, and do not claim it ` +
-        `unless you will do the work yourself: a claim a dead process left expires by its lease.`,
+        `unless you will do the work yourself. A ticket a dead process left \`executing\` stays \`executing\` (nothing returns it to the queue): ` +
+        (input.launchOn
+          ? `agent_launch on it answers \`not_ready\` until ${quiet}, then starts a worker whose task_claim takes the claim over, `
+          : `another agent's task_claim takes the claim over once ${quiet}, `) +
+        `and the owner can release it sooner on the board.`,
     };
   } catch {
     return undefined;

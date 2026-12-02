@@ -67,10 +67,10 @@ import {
   type ProposalText,
 } from "./vcs.js";
 import { folderRepos, proposalRepoWarnings, repoHandoffStep } from "./ticket-repos.js";
-import { AGENT_LAUNCH_TOOL, agentLaunch, launchEnabled, type LaunchDeps, type LaunchTicket } from "./launch/tool.js";
+import { AGENT_LAUNCH_TOOL, agentLaunch, launchEnabled, type ClaimLease, type LaunchDeps, type LaunchTicket } from "./launch/tool.js";
 import { agentLineWarnings, agentOf, parseAgentLine } from "./launch/agent-line.js";
 import { readHarnesses } from "./launch/harness.js";
-import { launchedForBoard } from "./launch/status.js";
+import { launchedForBoard, liveTicketLaunches } from "./launch/status.js";
 import {
   RAW_TOOL_BY_NAME,
   adoptCarriedSession,
@@ -594,6 +594,23 @@ async function writeEpicSummary(
  */
 const DEFAULT_CLAIM_LEASE_MINUTES = 15;
 
+/**
+ * THE test of a stale claim, once: whole minutes since `claimedAt` (the stamp
+ * every heartbeat moves), at or past the lease above. board_status marks an
+ * in-flight row `staleClaim` with it (`inFlightRow`), and agent_launch decides
+ * with it whether a ticket left executing can be launched again
+ * (`launchDeps.claimLease`), so the two never disagree about the same claim. A
+ * claim with no usable time has no age and is never stale.
+ */
+function claimLeaseOf(claimedAt: string | undefined): ClaimLease {
+  const ageMinutes = minutesSince(claimedAt);
+  return {
+    leaseMinutes: DEFAULT_CLAIM_LEASE_MINUTES,
+    ...(ageMinutes === undefined ? {} : { ageMinutes }),
+    stale: ageMinutes !== undefined && ageMinutes >= DEFAULT_CLAIM_LEASE_MINUTES,
+  };
+}
+
 /** How long a progress note may be in a board read before it gets trimmed. */
 const BOARD_PROGRESS_CHARS = 200;
 
@@ -645,7 +662,7 @@ function lastProgressOf(task: TaskRow) {
  * (migration 0034) — those are still addressable by `id`.
  */
 function inFlightRow(task: TaskRow) {
-  const claimAgeMinutes = minutesSince(task.claimedAt);
+  const { ageMinutes: claimAgeMinutes, stale } = claimLeaseOf(task.claimedAt);
   const progress = lastProgressOf(task);
   return {
     ...compactTask(task),
@@ -654,9 +671,7 @@ function inFlightRow(task: TaskRow) {
     ...(claimAgeMinutes === undefined ? {} : { claimAgeMinutes }),
     // Past the default lease with no heartbeat since: the holder has probably
     // gone dark, and the server will let the task be reclaimed.
-    ...(claimAgeMinutes !== undefined && claimAgeMinutes >= DEFAULT_CLAIM_LEASE_MINUTES
-      ? { staleClaim: true }
-      : {}),
+    ...(stale ? { staleClaim: true } : {}),
     ...(progress ? { lastProgress: progress } : {}),
   };
 }
@@ -1659,6 +1674,11 @@ function decorateReadyQueue(
 ): { shown: Array<Record<string, unknown>>; lostByYou: Array<Record<string, unknown>> } {
   const session = gateway.getSession();
   const lostByYou: Array<Record<string, unknown>> = [];
+  // Per task id, the live launched process that is for it (launch/status.ts).
+  // A board that never launched costs one stat and no read, and an empty queue
+  // not even that. Read whether or not this gateway can launch: turning
+  // launching off does not end a process, as in board_status.
+  const launchedBy = tasks.length > 0 ? liveTicketLaunches(session.canvasCode) : undefined;
   // PASS 1 — settle each row's tap-out status. No handoffs yet: whether this
   // batch is parallel (TDM-9) is a property of the whole read, and it cannot be
   // known while still walking it.
@@ -1696,12 +1716,16 @@ function decorateReadyQueue(
   // PASS 2 — attach the handoffs, now that every one of them can agree about
   // whether its worker has company.
   const shown = settled.map(({ row, dispatchable }) => {
-    if (!dispatchable) return row;
     const id = String((row as Record<string, unknown>).id ?? "");
+    // `launched`: a worker agent_launch started is alive for this ticket and
+    // claims it itself, so it is not one to dispatch or launch a second time.
+    const launched = launchedBy?.get(id);
+    if (!dispatchable) return launched ? { ...row, launched } : row;
     const agent = agents?.get(id);
     return {
       ...row,
       ...(agent ? { agent } : {}),
+      ...(launched ? { launched } : {}),
       handoff: buildHandoff(row, session.canvasCode, parentAgentId, parallel, repoSteps?.get(id)),
     };
   });
@@ -2420,6 +2444,7 @@ function launchDeps(gateway: Gateway): LaunchDeps {
   return {
     ticketRef: asTicketRef,
     verifyParent: () => verifyParentAgentId(gateway),
+    claimLease: (ticket: LaunchTicket) => claimLeaseOf(ticket.claimedAt),
     heldBack: async (ticket: LaunchTicket) => {
       if (!vcsEnabled()) return undefined;
       const q = await orderQueue(gateway, [ticket]);
