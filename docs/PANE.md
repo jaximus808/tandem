@@ -1860,6 +1860,14 @@ the state the server now has and what that means (`released to agents`, or
 `still waits for its own approval`). A refusal (not local mode, the terminal
 check, no canvas) is the footer line, as on the row.
 
+A plan open on the Board gives way to a newer one. When another epic arrives
+on the board and the plan open there is no longer proposed (it was approved,
+finished or rejected), the Board shows the new epic's plan and the footer says
+`The Board shows the new plan: "…". esc for the list.` A plan that is still
+proposed stays, and the footer says `Another plan is waiting: "…".` A plan
+with one of its tickets open in full stays too, and so does a plan opened
+under Waiting on you. Nothing changes on a board's first read.
+
 `X` in a plan rejects its epic while it is proposed, after your reason and a
 `y` (below); with one of its tickets open in full, `X` rejects that ticket
 instead. The plan stays open. Once the board has been read again, a rejected
@@ -2170,7 +2178,8 @@ does a session:
 Stop tdm-12-codex-3f9a, the process launched for TDM-12?
 It is sent SIGTERM, and so is everything it started. Nothing
 on the board is closed for it: a ticket it holds stays
-executing until its lease runs out.
+executing until another agent claims it, which works once
+its claim has had no heartbeat for about 15 minutes.
 y stops it  · any other key cancels
 ```
 

@@ -151,6 +151,7 @@ import {
   askDeleteBoard,
   deletedBoardUi,
   withState,
+  arrivedEpics,
   type PaneIntent,
   type PaneKey,
   type PaneUi,
@@ -751,7 +752,7 @@ function stopLines(ui: PaneUi, width: number, bold: (s: string) => string): stri
   const asked = t
     ? [
         ...cap(wrap(oneLine(`Stop ${t.name}, the process launched for ${t.ref}?`), width), 2).map(bold),
-        ...cap(wrap("It is sent SIGTERM, and so is everything it started. Nothing on the board is closed for it: a ticket it holds stays executing until its lease runs out.", width), 4),
+        ...cap(wrap("It is sent SIGTERM, and so is everything it started. Nothing on the board is closed for it: a ticket it holds stays executing until another agent claims it, which works once its claim has had no heartbeat for about 15 minutes.", width), 4),
       ]
     : [];
   return [...asked, fit(`${bold("y stops it")}  · any other key cancels`, width)];
@@ -3236,7 +3237,21 @@ function runLive(opts: LiveOptions): Promise<number> {
       // The tickets whose state changed since the last read, and a ticket newly parked on a question, are marked.
       boardFlashes.read(boardChanges(prev, next), Date.now());
       state = next;
+      const before = ui;
       ui = withState(ui, next);
+      // An epic arrived with a plan open on the Board: the Board now shows the arrival's plan (keys.ts yieldBoardPlan), read here, or the open one stays and a line says another is waiting.
+      const arrived = arrivedEpics(before, ui);
+      if (arrived.length && ui.plan?.from === "board") {
+        const shown = arrived.find((e) => e.id === ui.plan?.epicId);
+        if (shown && before.plan?.epicId !== shown.id) {
+          plan = { epicId: shown.id };
+          readPlan(shown.id);
+          notice = `The Board shows the new plan: "${shown.title}". esc for the list.`;
+        } else {
+          const waiting = arrived.find((e) => e.state === "proposed");
+          if (waiting) notice = `Another plan is waiting: "${waiting.title}". It is under Waiting on you.`;
+        }
+      }
       // The process whose log was open is gone from the state: its read loop stops.
       syncLaunchLog();
       // A board just on screen: its policy, once, for the offer.

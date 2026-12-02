@@ -841,7 +841,34 @@ export function withState(ui: PaneUi, state: PaneState): PaneUi {
   // A pick stays only while its ticket is still a proposed row here.
   const rows = new Set(next.approvals.flatMap((r) => (r.kind === "ticket" ? [r.id] : [])));
   if (ui.marked.some((id) => !rows.has(id))) next.marked = ui.marked.filter((id) => rows.has(id));
-  return syncBehave(syncFleet(syncBoard(withRows(next, rowsOf(state)), ui.section === "board" ? ui.selected : undefined)));
+  return syncBehave(syncFleet(syncBoard(withRows(yieldBoardPlan(ui, next), rowsOf(state)), ui.section === "board" ? ui.selected : undefined)));
+}
+
+/** The epics on `next`'s Board that `was`'s Board did not have. None on a board's first read: everything is new then. */
+export function arrivedEpics(was: PaneUi, next: PaneUi): BoardEpic[] {
+  if (!was.board.epics.length) return [];
+  const known = new Set(was.board.epics.map((e) => e.id));
+  return next.board.epics.filter((e) => !known.has(e.id));
+}
+
+/**
+ * A plan left open on the Board gives way to a newer one. A plan opened there
+ * stays open after its approval (the Board's list is under it), so without
+ * this the next plan never shows on the Board: it is the old one, finished,
+ * for as long as the pane runs. When an epic arrives and the plan open on the
+ * Board is no longer one to review (approved, finished, or gone), the Board
+ * shows the arrival's plan: the proposed one when there is one, else the
+ * newest. A plan still proposed stays (it is being read), and so does a plan
+ * with a ticket open in full. The screen reads the new plan (index.ts).
+ */
+function yieldBoardPlan(was: PaneUi, next: PaneUi): PaneUi {
+  const p = next.plan;
+  if (!p || p.from !== "board" || p.open) return next;
+  const arrived = arrivedEpics(was, next);
+  if (!arrived.length) return next;
+  if (next.board.epics.find((e) => e.id === p.epicId)?.state === "proposed") return next;
+  const to = arrived.find((e) => e.state === "proposed") ?? arrived[arrived.length - 1];
+  return { ...next, plan: { epicId: to.id, from: "board", selected: 0 }, boardScroll: 0 };
 }
 
 /**
