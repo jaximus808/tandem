@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 
-import { readQuestions, vcsAfterClaim, vcsComplete, type MultiLanding, type RepoWorkspace } from "../src/vcs.js";
+import { readQuestions, vcsAfterClaim, vcsComplete, vcsProposalCheck, type MultiLanding, type RepoWorkspace } from "../src/vcs.js";
 import { writeRepoSettings } from "../src/reposettings.js";
 import { forgetWorkspaceCache } from "../src/workspace.js";
 import type { Gateway } from "../src/gateway.js";
@@ -161,6 +161,27 @@ test("a deny rule scoped to one repo refuses the whole landing and names that re
     assert.match(String(out._landing), /In LARP: The owner's rules refuse this landing:\n- Rule no-claude-api/);
     assert.doesNotMatch(String(out._landing), /In VRTeleop/);
     assert.equal(tip(w.vr, "tandem/teleop"), vrTip, "VRTeleop did not move");
+  });
+});
+
+test("at proposal in a workspace, each ticket is checked in the repos it names: a rule scoped to one repo warns and holds only there", async () => {
+  const w = makeWorkspace();
+  fs.mkdirSync(w.data, { recursive: true });
+  fs.writeFileSync(
+    w.env.TANDEM_DECISIONS!,
+    JSON.stringify({
+      rules: [{ id: "no-paho", say: "Use our own MQTT client.", verdict: "deny", match: { deps: ["paho-mqtt"] }, scope: { repos: ["LARP"] }, example: { file: "requirements.txt", text: "paho-mqtt==1.6.1" } }],
+    })
+  );
+  await inWorkspace(w, async () => {
+    const body = (repo: string) => `Repo: ${repo}\nAdd \`paho-mqtt\` to requirements.txt.`;
+    const check = await vcsProposalCheck({ tickets: [{ title: "One", body: body("LARP") }, { title: "Two", body: body("VRTeleop") }, { title: "Three", body: "Add `paho-mqtt` to requirements.txt." }] });
+    const rule = (i: number) => check?.warnings.filter((x) => x.index === i && x.source === "rule").map((x) => x.ruleId);
+    assert.deepEqual(rule(0), ["no-paho"], "the ticket naming LARP gets LARP's rule");
+    assert.deepEqual(rule(1), [], "a ticket naming VRTeleop does not");
+    assert.deepEqual(rule(2), [], "a ticket naming no repo is checked against unscoped rules only");
+    assert.ok(check?.held.has(0));
+    assert.ok(check?.warnings.some((x) => x.index === 1 && x.source === "detector" && x.found === "paho-mqtt"), "the detectors read VRTeleop: a new dependency there");
   });
 });
 

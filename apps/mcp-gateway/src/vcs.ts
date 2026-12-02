@@ -2271,6 +2271,29 @@ export async function vcsProposalCheck(
     const { rules } = loadRules(env);
     // Same repo the landing gate names: the main checkout, not a worktree.
     const repo = (await findRepo(repoDir(env)))?.mainRoot;
+    // In a plain folder holding repos, a ticket is checked in each repo it touches
+    // (its `Repo:` line or paths), so rules scoped to a repo and the detectors apply
+    // as they will at landing. A ticket whose repos cannot be determined, and the
+    // epic's own text, are checked against unscoped rules only, as before.
+    const folder = repo ? [] : folderWorkspace(env);
+    const rootsOf = (t: ProposalText): Array<string | undefined> => {
+      if (!folder.length) return [repo];
+      const { repos, problems } = ticketRepos(t.body, folder);
+      return problems.length || !repos.length ? [undefined] : repos.map((r) => r.repo.mainRoot);
+    };
+    const reasonsFor = (t: ProposalText): ProposalReason[] => {
+      const seen = new Set<string>();
+      const out: ProposalReason[] = [];
+      for (const root of rootsOf(t)) {
+        for (const r of proposalReasons(textOf(t), root, rules)) {
+          const key = `${r.source}:${r.ruleId ?? r.kind}:${r.name}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          out.push(r);
+        }
+      }
+      return out;
+    };
     const warnings: DecisionWarning[] = [];
     const held = new Set<number>();
     if (input.epic) {
@@ -2281,7 +2304,7 @@ export async function vcsProposalCheck(
     }
     input.tickets.forEach((t, index) => {
       const title = typeof t.title === "string" ? t.title.trim() : "";
-      for (const r of proposalReasons(textOf(t), repo, rules)) {
+      for (const r of reasonsFor(t)) {
         warnings.push({ index, title, found: r.name, ...r });
         held.add(index);
       }

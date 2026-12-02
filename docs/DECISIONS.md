@@ -459,8 +459,12 @@ The questions file `decision-questions.json` and the fire log
 
 At proposal there is only text, so the check reads what the text says it will
 bring in. It runs in the gateway unless `TANDEM_VCS=0`, against the repo's main
-checkout at HEAD. A ticket is held back (`requiresApproval: true`) when any of
-these holds; everything else gets no flag.
+checkout at HEAD. In a plain folder holding repos (VCS.md, "Workspaces") each
+ticket is checked in every repo its `Repo:` line or paths name, so a rule
+scoped to one repo and the detectors apply there; a ticket whose repos cannot
+be determined, and the epic's own text, are checked against unscoped rules
+only. A ticket is held back (`requiresApproval: true`) when any of these
+holds; everything else gets no flag.
 
 | Reason | Held back when |
 |---|---|
