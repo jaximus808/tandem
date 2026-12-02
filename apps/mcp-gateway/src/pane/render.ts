@@ -41,11 +41,12 @@ import {
   type PaneTicketRow,
   type PaneWorkingRow,
   type PlanDecisions,
+  type PlanEpicRead,
   type PlanHit,
   type PlanRead,
 } from "./state.js";
 import { POLICY_WORDS, type PolicyOffer } from "./settings.js";
-import { planChartLines } from "./appview.js";
+import { planChartLines, planChartParts, type PlanChartTicket } from "./appview.js";
 import { drawStatechart } from "./chartdraw.js";
 import type { StoredAppChart } from "../appchart.js";
 import { flowLines, flowModel, type FlowTask } from "./flow.js";
@@ -119,6 +120,12 @@ export type RenderOptions = {
   flashes?: ReadonlyMap<string, BoardFlash>;
   /** An agent's session open over the Fleet (watch.ts): drawn in the Fleet's place while Working has the focus. Absent: none. */
   watch?: { data: WatchData; scroll: number };
+  /**
+   * "Behaviour": the machines of one plan drawn on the main view, one at a
+   * time (behaveSection). The live screen always passes it; absent (a
+   * snapshot, an older caller): the section is not drawn.
+   */
+  behave?: BehaveRenderView;
 };
 
 /** What renderPane reports back about the frame it drew. */
@@ -2947,6 +2954,25 @@ function planIntroBlock(c: PlanCtx, width: number): string[] {
   return out;
 }
 
+/** A plan's tickets as its charts number them: from the bodies read whole when they are in, else from what the board rows carry. */
+function planChartTickets(tickets: PaneTicketRow[], read?: PlanRead): PlanChartTicket[] {
+  return tickets.map((t, i) => {
+    const r = read?.tickets[t.id];
+    const body = r?.ok ? r.body : t.chartText?.body;
+    return { num: i + 1, ref: ticketRefOf(t), state: clean(r?.ok ? r.state : t.state) || "?", title: clean(r?.ok ? r.title : t.title), ...(body ? { body } : {}) };
+  });
+}
+
+/** One of the epic's own statecharts, drawn under its name in `width` columns. */
+function epicChartDrawn(ch: Statechart, width: number, color: Color | undefined, paint: Paint): string[] {
+  const d = drawStatechart(ch, { width: Math.max(1, width), ...(color ? { color } : {}) });
+  return [paint("bold", clean(ch.name) || "(unnamed)"), ...d.lines.slice(d.form === "list" ? 2 : 0)];
+}
+
+/** A chart's problems, one line each: the line of its text, the level, what is wrong. */
+const chartProblemLines = (ch: Statechart, paint: Paint): string[] =>
+  ch.problems.map((p) => `${paint("dim", `line ${p.line}`)}  ${paint(p.level === "error" ? "red" : "yellow", p.level)}  ${clean(p.message)}`);
+
 /**
  * HOW IT WILL BEHAVE, read before the decisions: the machines the plan's
  * tickets change, drawn as the app chart view draws them (appview.ts
@@ -2958,11 +2984,7 @@ function planBehaveBlock(c: PlanCtx, width: number): string[] {
   const { wrap } = c.text(width);
   const epicCharts = chartsOf(c.read?.epic.ok ? c.read.epic : undefined);
   const behave = paint("bold", "HOW IT WILL BEHAVE");
-  const tickets = c.tickets.map((t, i) => {
-    const r = c.read?.tickets[t.id];
-    const body = r?.ok ? r.body : t.chartText?.body;
-    return { num: i + 1, ref: ticketRefOf(t), state: clean(r?.ok ? r.state : t.state) || "?", title: clean(r?.ok ? r.title : t.title), ...(body ? { body } : {}) };
-  });
+  const tickets = planChartTickets(c.tickets, c.read);
   const machines = planChartLines(c.view.appChart, tickets, { width: Math.max(1, width - 2), ...(c.color ? { color: c.opts.color ?? true } : {}) });
   const out: string[] = [];
   if (machines) {
@@ -2972,11 +2994,8 @@ function planBehaveBlock(c: PlanCtx, width: number): string[] {
   if (epicCharts.length) {
     const errors = chartErrors(epicCharts);
     const what = epicCharts.length === 1 ? "the epic's statechart" : `the epic's ${epicCharts.length} statecharts`;
-    const drawn = epicCharts.flatMap((ch, i) => {
-      const d = drawStatechart(ch, { width: Math.max(1, width - 2), ...(c.color ? { color: c.opts.color ?? true } : {}) });
-      return [...(i ? [""] : []), paint("bold", clean(ch.name) || "(unnamed)"), ...d.lines.slice(d.form === "list" ? 2 : 0)];
-    });
-    const problems = epicCharts.flatMap((ch) => ch.problems).map((p) => `${paint("dim", `line ${p.line}`)}  ${paint(p.level === "error" ? "red" : "yellow", p.level)}  ${clean(p.message)}`);
+    const drawn = epicCharts.flatMap((ch, i) => [...(i ? [""] : []), ...epicChartDrawn(ch, width - 2, c.color ? (c.opts.color ?? true) : undefined, paint)]);
+    const problems = epicCharts.flatMap((ch) => chartProblemLines(ch, paint));
     if (out.length) out.push("");
     out.push(
       machines ? paint("dim", what) : `${behave}  ${paint("dim", what)}${errors ? `  ${paint("yellow", chartErrorWord(errors))}` : ""}`,
@@ -3999,6 +4018,137 @@ function piecesCost(pieces: Piece[], framed: boolean): number {
   }, 0);
 }
 
+// ── Behaviour: one plan's machines on the main view, one at a time ──────────
+//
+// The plan view's HOW IT WILL BEHAVE, without opening the plan: the main view
+// draws ONE machine of ONE plan under the Board, with the same drawing
+// (appview.ts `planChartParts`, and the epic's own charts as the plan draws
+// them), and `m` goes to the next. It is the first thing to give way: Waiting
+// on you is never drawn smaller for it, and when the whole drawing does not
+// fit it is its heading line alone.
+
+/** Where the selection is, as far as it picks the plan to draw: the focused section, the Board's selected row, the selected row under Waiting on you. */
+export type BehaveSelection = { section?: PaneSection; boardKey?: string; approval?: ApprovalRow };
+
+/** The machine section as the live screen holds it. */
+export type BehaveRenderView = {
+  /** The cycle position (keys.ts PaneUi `behave`): the plan it was set on, and how many times `m` moved on from its first machine. */
+  at?: { epicId: string; machine: number };
+  /** What was read for the plan shown: the epic's own text (when its body carries a chart) and the board's app chart (when a ticket of it does). */
+  read?: { epicId: string; epic?: PlanEpicRead; appChart?: StoredAppChart };
+};
+
+/** The section's title. Short, so the epic's title keeps room beside it in a narrow split. */
+const BEHAVE_TITLE = "Behaviour";
+
+/** The epic or one of its tickets carries a statechart, as the board rows counted them. */
+const epicCharted = (e: BoardEpic): boolean => !!e.charts || e.tickets.some((t) => !!t.charts);
+
+/** The epic a ticket is filed under, on the Board. */
+const epicOfTicket = (model: BoardModel, ticketId: string): string | undefined => model.epics.find((e) => e.tickets.some((t) => t.id === ticketId))?.id;
+
+/**
+ * The plan the main view draws, among the epics that carry a chart: the one
+ * the selection is on (an epic heading or one of its tickets on the focused
+ * Board, an epic's row or one of its tickets under Waiting on you); else the
+ * first epic waiting on the owner; else the newest epic with work not
+ * finished. None: no such epic, and the section is not drawn.
+ */
+export function behavePlan(model: BoardModel, sel: BehaveSelection = {}): BoardEpic | undefined {
+  const charted = model.epics.filter(epicCharted);
+  if (!charted.length) return undefined;
+  let on: string | undefined;
+  if (sel.section === "board") {
+    const [kind, id] = (sel.boardKey ?? defaultBoardKey(model) ?? "").split(/:(.*)/s);
+    on = kind === "epic" ? id : kind === "ticket" ? epicOfTicket(model, id) : undefined;
+  } else if ((sel.section ?? "waiting") === "waiting") {
+    on = sel.approval?.kind === "epic" ? sel.approval.id : sel.approval?.kind === "ticket" ? epicOfTicket(model, sel.approval.id) : undefined;
+  }
+  const selected = on ? charted.find((e) => e.id === on) : undefined;
+  if (selected) return selected;
+  const waiting = charted.find((e) => e.state === "proposed");
+  if (waiting) return waiting;
+  // The newest by when it was proposed; among those with no date, the one the board lists last.
+  const open = charted.filter((e) => !e.drained && e.state !== "rejected");
+  return open.reduce<BoardEpic | undefined>((best, e) => (!best || (e.createdAt ?? "") >= (best.createdAt ?? "") ? e : best), undefined);
+}
+
+/** The selection `opts` describes, for `behavePlan`. */
+function behaveSelection(state: PaneState, opts: RenderOptions): BehaveSelection {
+  const section = opts.section ?? "waiting";
+  if (section === "board") {
+    const boardKey = opts.board?.open ? boardRowKey({ kind: "ticket", id: opts.board.open.id }) : opts.board?.selected;
+    return { section, ...(boardKey ? { boardKey } : {}) };
+  }
+  const approval = section === "waiting" ? approvalRows(state)[opts.selected ?? 0] : undefined;
+  return { section, ...(approval ? { approval } : {}) };
+}
+
+/** The section drawn: its heading line, and the heading with the one machine under it. */
+type BehaveSection = { head: string; lines: string[] };
+
+/**
+ * The section as last drawn for a plan's tickets (the array the board state
+ * holds, new on every board read). The live screen draws several frames a
+ * second while an agent works, and composing a plan's charts is the one costly
+ * step on the main view: the same tickets, reads, width and position are the
+ * same lines.
+ */
+const behaveDrawn = new WeakMap<PaneTicketRow[], { key: string; appChart?: StoredAppChart; epic?: PlanEpicRead; section: BehaveSection }>();
+
+/**
+ * "Behaviour" for the plan `behavePlan` picks, at `opts.width`: the heading
+ * (the epic's title cut to fit, `machine k of N`, and the key while there is
+ * a next one), then machine k: one the plan's tickets change, drawn on what is
+ * built with the plan's numbers, or one of the epic's own charts. The tickets'
+ * machines come first, as in the plan. Undefined when `opts.behave` is absent
+ * or no plan carries a chart.
+ */
+function behaveSection(state: PaneState, opts: RenderOptions, paint: Paint): BehaveSection | undefined {
+  if (!opts.behave) return undefined;
+  const epic = behavePlan(boardModel(state), behaveSelection(state, opts));
+  if (!epic) return undefined;
+  const { width } = opts;
+  // In a frame the drawing starts at the frame's edge, as the Fleet's cards do: a diagram needs every column of a narrow split.
+  const lead = opts.inset !== undefined ? 0 : 2;
+  const inner = Math.max(1, width - lead);
+  const color = opts.color ? opts.color : undefined;
+  const held = opts.behave.read?.epicId === epic.id ? opts.behave.read : undefined;
+  const at = opts.behave.at?.epicId === epic.id ? opts.behave.at.machine : 0;
+  const key = JSON.stringify([width, lead, color ?? false, at, opts.keys !== false, epic.id, epic.title, epic.charts ?? 0]);
+  const last = behaveDrawn.get(epic.tickets);
+  if (last && last.key === key && last.appChart === held?.appChart && last.epic === held?.epic) return last.section;
+  const parts = planChartParts(held?.appChart, planChartTickets(epic.tickets), { width: inner, ...(color ? { color } : {}) });
+  const broken = (parts?.broken ?? []).flatMap((t) => wrapWords(`(${t.num}) ${t.ref}'s chart has an error, so it is not drawn; its entry in the plan shows it`, inner, 3).map((l) => paint("yellow", l)));
+  // Each machine is drawn only when it is the one shown.
+  const machines: (() => string[])[] = (parts?.machines ?? []).map((m) => () => [...m.lines(), ...broken, parts!.style]);
+  const own = (name: string) => `${name}  ${paint("dim", "the epic's own chart")}`;
+  const epicRead = held?.epic;
+  if (epicRead?.ok) {
+    for (const ch of chartsOf(epicRead)) {
+      machines.push(() => {
+        const [name, ...drawn] = epicChartDrawn(ch, inner, color, paint);
+        return [own(name), ...drawn, ...chartProblemLines(ch, paint)];
+      });
+    }
+  } else {
+    // The epic's own charts are counted from the board row until its text is read; one that cannot be read says why.
+    const why = epicRead ? wrapWords(`Could not read the epic itself: ${firstSentence(epicRead.error)}`, inner, 2).map((l) => paint("yellow", l)) : [paint("dim", "reading it…")];
+    for (let i = 0; i < (epic.charts ?? 0); i++) machines.push(() => [own(paint("bold", "the epic's statechart")), ...why]);
+  }
+  const n = machines.length;
+  const k = n ? ((Math.floor(at) % n) + n) % n : 0;
+  // The count and the key are never cut: the epic's title takes what the line has left.
+  const tail = [n ? `machine ${k + 1} of ${n}` : "no machine drawn", n > 1 && opts.keys !== false ? "m next" : ""].filter(Boolean).join(" · ");
+  const room = width - 2 - BEHAVE_TITLE.length - 2 - 3 - visibleWidth(tail);
+  const title = clean(epic.title) || clean(epic.id).slice(0, 8);
+  const head = fit(heading(BEHAVE_TITLE, [room >= 2 ? fit(title, room) : "", tail].filter(Boolean).join(" · "), false, paint), width);
+  const body = n ? machines[k]() : broken;
+  const section = { head, lines: [head, ...body.map((l) => fit(`${" ".repeat(lead)}${l}`, width))] };
+  behaveDrawn.set(epic.tickets, { key, ...(held?.appChart ? { appChart: held.appChart } : {}), ...(held?.epic ? { epic: held.epic } : {}), section });
+  return section;
+}
+
 // ── the screen ──────────────────────────────────────────────────────────────
 
 function header(state: PaneState, paint: Paint, feed?: "live" | "polling"): string {
@@ -4034,6 +4184,10 @@ function isEmpty(state: PaneState): boolean {
  * their heading first, then the Board, then the oldest rule fires, then the
  * screen is cut with a count. With "board" or "rules" focused, that section
  * takes the screen and the others shrink to their heading lines.
+ *
+ * With `behave` (the live screen), "Behaviour" goes under the Board: one
+ * machine of one plan (behaveSection), whole when that takes nothing from the
+ * card, the Fleet or Recent's row, else its heading line, else nothing.
  *
  * With `frames` (the live screen): the header is one bar, each section a box
  * with its heading in the top border (the focused one's border in the
@@ -4111,15 +4265,20 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
   const waitingHeading = fit(heading("Waiting on you", waitingParts(state).join(" · "), false, paint), o.width);
   const room = (above: Piece[], below: Piece[] = []) => (h === undefined ? Infinity : h - cost(above) - cost(below) - boxRow);
 
+  // A plan open takes the whole width, two columns or not: the Fleet gives way to its heading while it is open.
+  const planShown = !!opts.plan && (opts.section === "board" || (opts.section ?? "waiting") === "waiting");
+  // Behaviour, one machine of one plan: not drawn over an open plan, which draws them all.
+  const behave = planShown ? undefined : behaveSection(state, o, paint);
+  const behaveHead: Piece[] = behave ? [asHead(behave.head)] : [];
+  const behaveFull: Piece[] = behave ? asSection(behave.lines) : [];
+
   if (opts.section === "rules") {
     const board = boardSummary(state, o, paint).slice(0, 1);
-    const top = [...pre, GAP, asHead(waitingHeading), ...board.map(asHead), asHead(workHead), asHead(recentHeading(state, o, paint)), GAP];
+    const top = [...pre, GAP, asHead(waitingHeading), ...board.map(asHead), ...behaveHead, asHead(workHead), asHead(recentHeading(state, o, paint)), GAP];
     return cut(lay([...top, ...asSection(rulesSection(state, o, paint, room(top)), true, room(top) + boxRow)]), h, width, paint);
   }
 
-  // A plan open takes the whole width, two columns or not: the Fleet gives way to its heading while it is open.
-  const planShown = !!opts.plan && (opts.section === "board" || (opts.section ?? "waiting") === "waiting");
-  const wide = framed && fleetFull && h !== undefined && width >= TWO_COLUMN_MIN && !planShown ? twoColumns(state, opts, paint, { pre, o, h }) : undefined;
+  const wide = framed && fleetFull && h !== undefined && width >= TWO_COLUMN_MIN && !planShown ? twoColumns(state, opts, paint, { pre, o, h, ...(behave ? { behave } : {}) }) : undefined;
   if (wide) return wide;
 
   if (planShown) {
@@ -4132,14 +4291,20 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
 
   if (opts.section === "board") {
     // The Board takes the screen; the sections after it shrink to their heading lines below it.
-    const below = [GAP, asHead(workHead), asHead(recentHeading(state, o, paint)), asHead(rulesHeading(state, false, paint, o.width))];
+    const heads = (first: Piece[]) => [GAP, ...first, asHead(workHead), asHead(recentHeading(state, o, paint)), asHead(rulesHeading(state, false, paint, o.width))];
     const top = [...pre, GAP, asHead(waitingHeading), GAP];
+    // Behaviour under the Board, which is where the selection picks its plan: the machine whole while the
+    // Board keeps its whole list or half its rows, and no ticket is open in full; else its heading line.
+    const drawn = [GAP, ...behaveFull, ...heads([])];
+    const free = room(top, heads([]));
+    const whole = !!behave && !opts.board?.open && room(top, drawn) >= Math.min(boardSection(state, o, paint).length, Math.ceil(free / 2));
+    const below = whole ? drawn : heads(behaveHead);
     return cut(lay([...top, ...asSection(boardSection(state, o, paint, room(top, below)), true, room(top, below) + boxRow), ...below]), h, width, paint);
   }
 
   if (opts.watch && opts.section === "working") {
     // A session open over the Fleet takes the Fleet's place, at the Fleet's height.
-    const top = [...pre, GAP, asHead(waitingHeading), ...boardSummary(state, o, paint).slice(0, 1).map(asHead), GAP];
+    const top = [...pre, GAP, asHead(waitingHeading), ...boardSummary(state, o, paint).slice(0, 1).map(asHead), ...behaveHead, GAP];
     const below = [GAP, asHead(recentHeading(state, o, paint)), asHead(rulesHeading(state, false, paint, o.width))];
     const rows = h === undefined ? undefined : h - cost(top) - cost(below);
     return cut(lay([...top, ...asSection(watchSection(o, paint, rows), true, rows), ...below]), h, width, paint);
@@ -4147,7 +4312,7 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
 
   if (fleetFull && opts.section === "working") {
     // The Fleet takes the screen, its cards grown; the other sections shrink to their heading lines around it.
-    const top = [...pre, GAP, asHead(waitingHeading), ...boardSummary(state, o, paint).slice(0, 1).map(asHead), GAP];
+    const top = [...pre, GAP, asHead(waitingHeading), ...boardSummary(state, o, paint).slice(0, 1).map(asHead), ...behaveHead, GAP];
     const below = [GAP, asHead(recentHeading(state, o, paint)), asHead(rulesHeading(state, false, paint, o.width))];
     const rows = h === undefined ? undefined : h - cost(top) - cost(below);
     const f = rows === undefined ? fleetFull : fleetSection(state, o, paint, rows, true);
@@ -4164,11 +4329,13 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
   const boardShort = boardLines.length ? [GAP, asHead(boardLines[0])] : [];
   const workFull = workPieces(fleetFull, focus === "working");
   const workShort = [asHead(workHead)];
-  const screen = (waiting: string[], board: Piece[], recent: string[], rules: Piece[], work: Piece[] = workFull) => [
+  // `plan`: Behaviour under the Board, as its box or its heading line; none without a charted plan.
+  const screen = (waiting: string[], board: Piece[], recent: string[], rules: Piece[], work: Piece[] = workFull, plan: Piece[] = []) => [
     ...pre,
     GAP,
     ...asSection(waiting, focus === "waiting"),
     ...board,
+    ...plan,
     GAP,
     ...work,
     GAP,
@@ -4178,12 +4345,11 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
   ];
   if (h === undefined) {
     report(fleetFull);
-    return lay(screen(waitingSection(state, o, paint), boardFull, recentSection(state, o, paint, Infinity), rulesFull));
+    return lay(screen(waitingSection(state, o, paint), boardFull, recentSection(state, o, paint, Infinity), rulesFull, workFull, behave ? [GAP, ...behaveFull] : []));
   }
   // A short screen: the card first. Board, Working (the Fleet), Recent and Your
   // rules shrink to their heading line (while Waiting on you has the focus),
   // then the card leaves blocks out.
-  const compact = [...boardShort.slice(1), asHead(workHead), asHead(recentHeading(state, o, paint)), ...rulesShort];
   const shrink = focus === "waiting" && (state.waitingOnYou.questions.length > 0 || heldCount(state) > 0);
   // The lines one Recent row takes, when there is one.
   const need = state.fires.length ? (width < RECENT_ONE_LINE ? 2 : 1) : 0;
@@ -4195,44 +4361,70 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
     [boardShort, rulesShort, workFull, fleetFull],
   ];
   const recentHead = [recentHeading(state, o, paint)];
-  for (let level = 0; level < CARD_LEVELS; level++) {
-    const waiting = waitingSection(state, o, paint, level);
-    const tries = [...fallbacks];
-    if (fleetFull) {
-      // The rows the Fleet can take and still leave Recent its rows.
-      const spare = room(screen(waiting, boardShort, recentHead, rulesShort, workShort)) - need + 1;
-      const sized = fleetSection(state, o, paint, spare);
-      tries.push([boardShort, rulesShort, workPieces(sized, false), sized], [boardShort, rulesShort, workShort, undefined]);
-    }
-    // Rows left for Recent's rows, with the board, rules and Fleet below the card as they fit.
-    let [board, rules, work, fleet] = tries[tries.length - 1];
-    let left = room(screen(waiting, board, recentHead, rules, work));
-    for (const [b, r, w, f] of tries) {
-      const rows = room(screen(waiting, b, recentHead, r, w));
-      if (rows >= need) {
-        [board, rules, work, fleet, left] = [b, r, w, f, rows];
-        break;
+  /** The screen laid out, the card's level it was drawn at, whether everything under the card is a heading line, whether it had to be cut, and the Fleet drawn. */
+  type Arranged = { lines: string[]; level: number; tight: boolean; over: boolean; fleet?: FleetSection };
+  /**
+   * The screen with `plan` under the Board. `whole` (the machine drawn in
+   * full): only a screen that keeps the card at its fullest, the Fleet at its
+   * size and Recent its row will do; Your rules and the Board give way to
+   * their heading lines for it, nothing else does. Undefined: it does not fit.
+   */
+  const arrange = (plan: Piece[], whole: boolean): Arranged | undefined => {
+    const compact = [...boardShort.slice(1), ...plan.slice(1), asHead(workHead), asHead(recentHeading(state, o, paint)), ...rulesShort];
+    for (let level = 0; level < CARD_LEVELS; level++) {
+      const waiting = waitingSection(state, o, paint, level);
+      const tries = [...fallbacks];
+      if (fleetFull && !whole) {
+        // The rows the Fleet can take and still leave Recent its rows.
+        const spare = room(screen(waiting, boardShort, recentHead, rulesShort, workShort, plan)) - need + 1;
+        const sized = fleetSection(state, o, paint, spare);
+        tries.push([boardShort, rulesShort, workPieces(sized, false), sized], [boardShort, rulesShort, workShort, undefined]);
+      }
+      // Rows left for Recent's rows, with the board, rules and Fleet below the card as they fit.
+      let [board, rules, work, fleet] = tries[tries.length - 1];
+      let left = room(screen(waiting, board, recentHead, rules, work, plan));
+      for (const [b, r, w, f] of tries) {
+        const rows = room(screen(waiting, b, recentHead, r, w, plan));
+        if (rows >= need) {
+          [board, rules, work, fleet, left] = [b, r, w, f, rows];
+          break;
+        }
+      }
+      if (whole && left < need) return undefined;
+      const last = level === CARD_LEVELS - 1;
+      if ((left >= need && (level === 0 || !shrink)) || (!shrink && last)) {
+        // Rows Recent has nothing for: the Fleet's cards grow into them.
+        const spare = left - (recentSection(state, o, paint, Infinity).length - 1);
+        if (fleet && fleet === fleetFull && spare > 0) {
+          const grown = fleetSection(state, o, paint, cost(work) + spare, true);
+          const more = workPieces(grown, false);
+          if (cost(more) > cost(work)) [work, fleet, left] = [more, grown, left - (cost(more) - cost(work))];
+        }
+        const laid = lay(screen(waiting, board, recentSection(state, o, paint, Math.max(1, left)), rules, work, plan));
+        return { lines: cut(laid, h, width, paint), level, tight: false, over: laid.length > h, ...(fleet ? { fleet } : {}) };
+      }
+      const tight = [...pre, GAP, ...asSection(waiting, true), GAP, ...compact];
+      if (shrink && (cost(tight) <= h || last)) {
+        // Still a line short at the tightest card: the rules heading goes before the card is cut.
+        return { lines: cut(lay(cost(tight) > h ? tight.slice(0, -1) : tight), h, width, paint), level, tight: true, over: cost(tight) > h };
       }
     }
-    const last = level === CARD_LEVELS - 1;
-    if ((left >= need && (level === 0 || !shrink)) || (!shrink && last)) {
-      // Rows Recent has nothing for: the Fleet's cards grow into them.
-      const spare = left - (recentSection(state, o, paint, Infinity).length - 1);
-      if (fleet && fleet === fleetFull && spare > 0) {
-        const grown = fleetSection(state, o, paint, cost(work) + spare, true);
-        const more = workPieces(grown, false);
-        if (cost(more) > cost(work)) [work, fleet, left] = [more, grown, left - (cost(more) - cost(work))];
-      }
-      report(fleet);
-      return cut(lay(screen(waiting, board, recentSection(state, o, paint, Math.max(1, left)), rules, work)), h, width, paint);
-    }
-    const tight = [...pre, GAP, ...asSection(waiting, true), GAP, ...compact];
-    if (shrink && (cost(tight) <= h || last)) {
-      // Still a line short at the tightest card: the rules heading goes before the card is cut.
-      return cut(lay(cost(tight) > h ? tight.slice(0, -1) : tight), h, width, paint);
-    }
-  }
-  return cut(lay(pre), h, width, paint);
+    return undefined;
+  };
+  const drawn = (a: Arranged | undefined): string[] => {
+    report(a?.fleet);
+    return a ? a.lines : cut(lay(pre), h, width, paint);
+  };
+  const plain = () => arrange([], false);
+  if (!behave) return drawn(plain());
+  // Behaviour: the machine whole when that costs the card, the Fleet and Recent's row nothing. Else its
+  // heading line, unless even that line would cost the card a block, the sections under it their rows,
+  // or another heading its place on a screen already cut: then the screen is drawn as it is without the section.
+  const whole = arrange([GAP, ...behaveFull], true);
+  if (whole) return drawn(whole);
+  const without = plain();
+  const headed = arrange([GAP, ...behaveHead], false);
+  return drawn(headed && (!without || (headed.level <= without.level && headed.tight === without.tight && !headed.over)) ? headed : without);
 }
 
 /** From this many columns the live screen is laid out in two columns (twoColumns). */
@@ -4260,8 +4452,12 @@ const BOARD_LIST_MORE = 4;
  * diagram needs the width). Undefined when not even the
  * tightest decision card fits its column: the screen is then one column, where
  * the card has the whole width.
+ *
+ * Behaviour (`at.behave`, drawn for the whole width) is a band between the
+ * columns and Recent, or its heading line there; it takes rows only when the
+ * card, the Fleet and the focused Board lose nothing they need.
  */
-function twoColumns(state: PaneState, opts: RenderOptions, paint: Paint, at: { pre: Piece[]; o: RenderOptions; h: number }): string[] | undefined {
+function twoColumns(state: PaneState, opts: RenderOptions, paint: Paint, at: { pre: Piece[]; o: RenderOptions; h: number; behave?: BehaveSection }): string[] | undefined {
   const { pre, o, h } = at;
   const width = Math.floor(opts.width);
   const gap = 1;
@@ -4330,14 +4526,41 @@ function twoColumns(state: PaneState, opts: RenderOptions, paint: Paint, at: { p
 
   // The card first: at each of its levels, the bottom gives way before the card leaves a block out.
   const topOf = (bottom: Piece[]) => h - cost(pre) - cost(bottom);
-  for (let level = 0; level < CARD_LEVELS; level++) {
-    const waiting = waitingSection(state, lo, paint, level);
-    for (const bottom of bottoms) {
+  /** The first card level and bottom that fit, with `above` drawn across the width over each bottom. */
+  const fitted = (above: Piece[]) => {
+    for (let level = 0; level < CARD_LEVELS; level++) {
+      const waiting = waitingSection(state, lo, paint, level);
+      for (const [i, under] of bottoms.entries()) {
+        const bottom = [...above, ...under];
+        const rows = topOf(bottom);
+        const left = rows >= 2 ? leftPieces(rows, waiting) : undefined;
+        if (left) return { level, i, bottom, left, rows };
+      }
+    }
+    return undefined;
+  };
+  const plain = fitted([]);
+  const behave = at.behave;
+  if (behave) {
+    // Behaviour is a band across the width, under the columns: a diagram needs the columns a half would not give it.
+    // Whole only beside the card at its fullest, with the Fleet at least at its own size and, when the Board has
+    // the focus, the Board keeping its whole list or half its rows. Your rules and Recent's spare rows give way
+    // for it as they do for the card; the one row Recent needs does not.
+    const band = asSection(behave.lines);
+    const waiting = waitingSection(state, lo, paint, 0);
+    const fleetRows = cost(asSection(fleetSection(state, ro, paint).lines));
+    for (const under of takes || !need ? bottoms : bottoms.slice(0, -1)) {
+      const bottom = [...band, ...under];
       const rows = topOf(bottom);
-      const left = rows >= 2 ? leftPieces(rows, waiting) : undefined;
+      const boardKeeps = focus !== "board" || (!opts.board?.open && rows - 2 >= Math.min(boardSection(state, lo, paint).length, Math.ceil((topOf(under) - 2) / 2)));
+      const left = rows >= Math.max(2, fleetRows) && boardKeeps ? leftPieces(rows, waiting) : undefined;
       if (left) return draw(bottom, left, rows);
     }
+    // Else its heading line across the width, when that line changes nothing above it: the same card, the same bottom.
+    const headed = fitted([asHead(behave.head)]);
+    if (headed && plain && headed.level === plain.level && headed.i === plain.i) return draw(headed.bottom, headed.left, headed.rows);
   }
+  if (plain) return draw(plain.bottom, plain.left, plain.rows);
   // Not even the tightest card fits beside the Fleet: the single column, where the card has the whole width.
   return undefined;
 }

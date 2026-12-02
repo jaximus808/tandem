@@ -136,6 +136,7 @@ import { cycleFocus, emptyReposView, enterRepos, moveRepo, moveRow, reposStepKey
 import { POLICIES, typedToConfirm, type ApprovalPolicy, type PolicyOffer, type SettingsRead, type SettingsView } from "./settings.js";
 import {
   approvalRows,
+  behavePlan,
   boardModel,
   type BoardEpic,
   boardRowKey,
@@ -353,6 +354,12 @@ export type PaneUi = {
   boardScroll: number;
   /** A proposed epic's plan; absent: none open. */
   plan?: PanePlan;
+  /**
+   * Behaviour on the main view: the plan `m` was pressed on, and how many
+   * times since its first machine (the screen wraps it after the last).
+   * Absent: the first machine. Dropped once another plan is the one shown.
+   */
+  behave?: { epicId: string; machine: number };
   /** The list of boards on the server, open over the whole screen (`b`); absent: closed. */
   boards?: BoardListView;
   /** The Fleet's cards in the order j/k move over them, from the newest state (`withState`); empty without the Fleet's read. */
@@ -663,6 +670,46 @@ const openPlanOf: Binding = (ui) => {
   return row?.kind === "epic" ? openPlan(ui, row.id, "waiting") : { ui };
 };
 
+// ── Behaviour: the shown plan's machines, one at a time ──
+
+/**
+ * The plan whose machines the main view draws (render.ts `behavePlan`), from
+ * where the selection is now: the Board's selected row or its open ticket
+ * while the Board has the focus, the selected row under Waiting on you.
+ */
+export function behavePlanOf(ui: PaneUi): BoardEpic | undefined {
+  if (ui.section === "board") {
+    const boardKey = ui.boardOpen ? boardRowKey({ kind: "ticket", id: ui.boardOpen }) : ui.boardKey;
+    return behavePlan(ui.board, { section: "board", ...(boardKey ? { boardKey } : {}) });
+  }
+  const approval = ui.section === "waiting" ? ui.approvals[ui.selected] : undefined;
+  return behavePlan(ui.board, { section: ui.section, ...(approval ? { approval } : {}) });
+}
+
+/**
+ * `m`: the next machine of the plan the main view draws. Only the count
+ * moves here; the screen knows how many machines there are and wraps after
+ * the last. Nothing with a plan open (it draws them all) or with no plan
+ * that carries a chart.
+ */
+const nextMachine: Binding = (ui) => {
+  if (planOpen(ui)) return { ui };
+  const epic = behavePlanOf(ui);
+  if (!epic) return { ui };
+  return { ui: { ...ui, behave: { epicId: epic.id, machine: (ui.behave?.epicId === epic.id ? ui.behave.machine : 0) + 1 } } };
+};
+
+/**
+ * The cycle position belongs to the plan it was set on: once another plan is
+ * the one shown (the selection moved, or the board changed), it is dropped, so
+ * every plan starts at its first machine each time it comes on screen.
+ */
+function syncBehave(ui: PaneUi): PaneUi {
+  if (!ui.behave || behavePlanOf(ui)?.id === ui.behave.epicId) return ui;
+  const { behave: _gone, ...rest } = ui;
+  return rest;
+}
+
 /** `i` in a plan: open the selected ticket in full (and ask the screen to read it); again, back to the plan. */
 function planInfo(ui: PaneUi, p: PanePlan): KeyResult {
   if (p.open) return { ui: { ...withPlan(ui, { ...p, open: undefined }), boardScroll: 0 } };
@@ -768,7 +815,7 @@ export function withState(ui: PaneUi, state: PaneState): PaneUi {
   // A pick stays only while its ticket is still a proposed row here.
   const rows = new Set(next.approvals.flatMap((r) => (r.kind === "ticket" ? [r.id] : [])));
   if (ui.marked.some((id) => !rows.has(id))) next.marked = ui.marked.filter((id) => rows.has(id));
-  return syncFleet(syncBoard(withRows(next, rowsOf(state)), ui.section === "board" ? ui.selected : undefined));
+  return syncBehave(syncFleet(syncBoard(withRows(next, rowsOf(state)), ui.section === "board" ? ui.selected : undefined)));
 }
 
 /** The Fleet's selection made whole: on the card `fleetKey` names while it is there, else on the card now at the selected place. */
@@ -2550,6 +2597,7 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     s: openSettings,
     c: openAppChart,
     v: openRepos,
+    m: nextMachine,
     N: heldOr(rejectHeld(true), askCompose),
     // On a landing card Y stays what y is, as before it was bound.
     Y: heldOr(approveHeld(true), answerCard({ verdict: "allow" })),
@@ -2648,6 +2696,13 @@ const shiftedLetter = (key: PaneKey): string | undefined =>
  * second is the same again.
  */
 export function reduceKey(ui: PaneUi, key: PaneKey, now: number = Date.now()): KeyResult {
+  const out = keyResult(ui, key, now);
+  // Whatever the key did, a machine position set on a plan that is no longer the one shown goes.
+  const synced = syncBehave(out.ui);
+  return synced === out.ui ? out : { ...out, ui: synced };
+}
+
+function keyResult(ui: PaneUi, key: PaneKey, now: number): KeyResult {
   const name = keyName(key);
   const upper = shiftedLetter(key);
   // The repos sit over everything; a choice open there takes every key but Ctrl-C, typed text included.

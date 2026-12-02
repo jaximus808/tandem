@@ -764,13 +764,22 @@ export type PlanChartTicket = { num: number; ref: string; state: string; title: 
 const NO_CHART: StoredAppChart = { regions: [], problems: [], exists: false };
 
 /**
+ * A plan's machines apart: each one's key and its lines (drawn only when asked
+ * for), the tickets whose chart has an error and so is in no machine, and the
+ * line that says what the strokes mean. The plan view draws them all
+ * (`planChartLines`); the main view draws one at a time (render.ts
+ * `behaveSection`).
+ */
+export type PlanChartParts = { machines: { key: string; lines: () => string[] }[]; broken: { num: number; ref: string }[]; style: string };
+
+/**
  * The machines a plan's tickets change, each drawn as the app chart view draws
  * it, scoped to the plan: what is built (`stored`, when it was read), the
  * plan's tickets composed on top in plan order and marked by the plan's own
  * numbers, then one line per ticket saying what it does there, and the
  * collisions between them. None when no ticket of the plan carries a chart.
  */
-export function planChartLines(stored: StoredAppChart | undefined, tickets: PlanChartTicket[], o: { width: number; color?: Color }): { lines: string[]; machines: string[] } | undefined {
+export function planChartParts(stored: StoredAppChart | undefined, tickets: PlanChartTicket[], o: { width: number; color?: Color }): PlanChartParts | undefined {
   const charted = tickets.filter((t) => t.body && /state[\s-]?chart/i.test(t.body));
   if (!charted.length) return undefined;
   const paint = painter(o.color);
@@ -779,34 +788,45 @@ export function planChartLines(stored: StoredAppChart | undefined, tickets: Plan
   const view = appView(stored ?? NO_CHART, charted.map((t) => ({ ref: t.ref, state: "proposed", title: t.title, body: t.body })));
   const numbers = new Map(tickets.map((t) => [t.ref, t.num] as const));
   const states = new Map(tickets.map((t) => [t.ref, t.state] as const));
-  const out: string[] = [];
-  const machines: string[] = [];
+  const machines: PlanChartParts["machines"] = [];
   for (const r of view.regions) {
     for (const mv of r.machines) {
       if (!mv.tickets.some((t) => t.open && numbers.has(t.ref))) continue;
-      const m = machineModel(mv, numbers, new Map(), view.collisions);
-      for (const e of m.legend) e.state = states.get(e.ref) ?? e.state;
-      machines.push(mv.key);
-      const d = drawMachine(m, numbers, { width, ...(o.color ? { color: o.color } : {}) });
-      if (out.length) out.push("");
-      out.push(fit(`${paint("bold", docLine(mv.label))}  ${paint("dim", builtFacts(m, d).join(" · "))}`, width));
-      out.push(...d.lines.map((l) => fit(l, width)));
-      for (const x of m.collisions) out.push(...wrapText(`${numbers.get(x.a.ref)}·${numbers.get(x.b.ref)} collide: ${docLine(x.message)}`, Math.max(1, width - 2)).map((l, i) => fit(`${i ? "  " : ""}${paint("failed", l)}`, width)));
-      for (const e of m.legend) {
-        const lead = `(${e.num}) ${e.ref}  `;
-        const lines = wrapText(e.summary, Math.max(8, width - lead.length));
-        out.push(fit(`${paint(STATE_TONE[e.state] ?? "mid", `(${e.num})`)} ${paint("mid", e.ref)}  ${paint("dim", lines[0])}`, width), ...lines.slice(1).map((l) => fit(`${" ".repeat(lead.length)}${paint("dim", l)}`, width)));
-      }
+      machines.push({
+        key: mv.key,
+        lines: () => {
+          const m = machineModel(mv, numbers, new Map(), view.collisions);
+          for (const e of m.legend) e.state = states.get(e.ref) ?? e.state;
+          const d = drawMachine(m, numbers, { width, ...(o.color ? { color: o.color } : {}) });
+          const out = [fit(`${paint("bold", docLine(mv.label))}  ${paint("dim", builtFacts(m, d).join(" · "))}`, width)];
+          out.push(...d.lines.map((l) => fit(l, width)));
+          for (const x of m.collisions) out.push(...wrapText(`${numbers.get(x.a.ref)}·${numbers.get(x.b.ref)} collide: ${docLine(x.message)}`, Math.max(1, width - 2)).map((l, i) => fit(`${i ? "  " : ""}${paint("failed", l)}`, width)));
+          for (const e of m.legend) {
+            const lead = `(${e.num}) ${e.ref}  `;
+            const lines = wrapText(e.summary, Math.max(8, width - lead.length));
+            out.push(fit(`${paint(STATE_TONE[e.state] ?? "mid", `(${e.num})`)} ${paint("mid", e.ref)}  ${paint("dim", lines[0])}`, width), ...lines.slice(1).map((l) => fit(`${" ".repeat(lead.length)}${paint("dim", l)}`, width)));
+          }
+          return out;
+        },
+      });
     }
   }
-  // A chart with an error is not composed: its ticket says so rather than vanishing.
-  for (const t of charted) {
-    if (view.regions.some((r) => r.machines.some((m) => m.tickets.some((x) => x.ref === t.ref && x.change)))) continue;
-    out.push(...wrapText(`(${t.num}) ${t.ref}'s chart has an error, so it is not drawn here; its entry below shows it`, width).map((l, i) => fit(`${i ? "    " : ""}${paint("yellow", l)}`, width)));
-  }
-  if (!out.length) return undefined;
-  out.push(fit(paint("dim", STYLE_LINE.replace(" · (n) ticket", " · (n) the plan's ticket")), width));
-  return { lines: out, machines };
+  // A chart with an error is not composed: its ticket is named rather than vanishing.
+  const broken = charted.filter((t) => !view.regions.some((r) => r.machines.some((m) => m.tickets.some((x) => x.ref === t.ref && x.change)))).map((t) => ({ num: t.num, ref: t.ref }));
+  if (!machines.length && !broken.length) return undefined;
+  return { machines, broken, style: fit(paint("dim", STYLE_LINE.replace(" · (n) ticket", " · (n) the plan's ticket")), width) };
+}
+
+/** Those machines as one list, a blank line between them, for the plan view; `machines` names them in order. */
+export function planChartLines(stored: StoredAppChart | undefined, tickets: PlanChartTicket[], o: { width: number; color?: Color }): { lines: string[]; machines: string[] } | undefined {
+  const parts = planChartParts(stored, tickets, o);
+  if (!parts) return undefined;
+  const paint = painter(o.color);
+  const width = Math.max(1, Math.floor(o.width));
+  // A ticket whose chart is not drawn says so, and where to read it: its entry in the plan's list.
+  const notes = parts.broken.flatMap((t) => wrapText(`(${t.num}) ${t.ref}'s chart has an error, so it is not drawn here; its entry below shows it`, width).map((l, i) => fit(`${i ? "    " : ""}${paint("yellow", l)}`, width)));
+  const lines = [...parts.machines.flatMap((m, i) => [...(i ? [""] : []), ...m.lines()]), ...notes, parts.style];
+  return { lines, machines: parts.machines.map((m) => m.key) };
 }
 
 // ── starting an app chart for an app that already exists (`S`) ──────────────

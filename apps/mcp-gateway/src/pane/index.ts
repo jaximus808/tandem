@@ -106,6 +106,7 @@ import {
 import { describeMove, holderSentence, moveConsequence, moveFromPane, movePickLine, moveQuestion, noMoveSentence, notePromptLine, movesFor } from "./move.js";
 import {
   approveTarget,
+  behavePlanOf,
   moveTarget,
   reofferMoves,
   boardFilterOf,
@@ -158,6 +159,8 @@ import {
   renderRuleRowView,
   ruleWords,
   visibleWidth,
+  type BehaveRenderView,
+  type BoardEpic,
   type PaneLayout,
 } from "./render.js";
 import { findRepo, fromWords } from "../vcs.js";
@@ -701,11 +704,15 @@ const OWNER_CALL_WORD = { approve: "an approval", reject: "a rejection", move: "
 
 /** The browse hint. The answer keys are listed on the question card itself. On a narrow screen `q quit` goes first, then `H home`, then `v repos`, then `s settings`. */
 const KEY_HINT = "↑↓ move · tab section · i details · b boards · d docs · c chart · s settings · v repos · H home · q quit";
-/** The browse hint; with `M move` after `i details` when the selected row is a ticket the server allows a move on, and `w watch` on a Fleet card. */
+/**
+ * The browse hint; with `M move` after `i details` when the selected row is a ticket the server allows a move on, `w watch`
+ * on a Fleet card, and `m machine` while Behaviour draws a plan (its own heading names the key too, so it goes early on a narrow screen).
+ */
 const keyHint = (width: number, ui?: PaneUi) => {
   let hint = ui && movable(ui) ? KEY_HINT.replace("i details", "i details · M move") : KEY_HINT;
   if (ui && ui.section === "working" && ui.fleet[ui.selected]) hint = hint.replace(" · b boards", " · w watch · b boards");
-  for (const drop of [" · q quit", " · H home", " · v repos", " · s settings", " · c chart"]) if (visibleWidth(hint) > width) hint = hint.replace(drop, "");
+  if (ui && behavePlanOf(ui)) hint = hint.replace(" · b boards", " · m machine · b boards");
+  for (const drop of [" · q quit", " · H home", " · v repos", " · m machine", " · s settings", " · c chart"]) if (visibleWidth(hint) > width) hint = hint.replace(drop, "");
   return hint;
 };
 /** `M` has a move to offer here: a ticket is selected and its state has one. */
@@ -739,6 +746,8 @@ export function boardHint(ui: PaneUi, width = Infinity): string {
         !row ? "" : row.kind === "ticket" ? "i open" : row.epic.state === "proposed" ? "i plan" : row.folded ? "i unfold" : "i fold",
         // p: the plan of the epic in any state, from its heading or one of its tickets.
         row && (row.kind === "epic" ? row.epic.state !== "proposed" : !!row.ticket.epicId) ? "p plan" : "",
+        // m: the next machine of the plan Behaviour draws under the Board.
+        behavePlanOf(ui) ? "m machine" : "",
         reject,
         moves,
         filtered ? "/ edit filter" : "/ filter",
@@ -748,7 +757,7 @@ export function boardHint(ui: PaneUi, width = Infinity): string {
       ].filter(Boolean);
   let hint = parts.join(" · ");
   const dropped: string[] = [];
-  for (const drop of ["q quit", "tab section", "N add", "p plan"]) {
+  for (const drop of ["q quit", "tab section", "N add", "m machine", "p plan"]) {
     if (visibleWidth(hint) <= width) break;
     dropped.push(drop);
     hint = parts.filter((p) => !dropped.includes(p)).join(" · ");
@@ -1129,6 +1138,12 @@ export type FrameOptions = {
   layout?: PaneLayout;
   /** What the live screen holds for the plan in `ui.plan`: its read, its decisions, when it approved it here. */
   plan?: PlanData;
+  /**
+   * Behaviour, the main view's one machine of one plan: drawn when this is
+   * passed (the live screen always does). `read`: what the screen holds for
+   * the plan shown (`createBehaveReads`). The cycle position is `ui.behave`.
+   */
+  behave?: { read?: BehaveData };
   /** The Fleet's facts as the live screen has seen them (fleet.ts FleetLog), and when each arrived. The selected card comes from `ui`. */
   fleet?: Omit<FleetRenderView, "selected">;
   /** Board rows marked right now (live.ts createBoardFlashes), by ticket id. */
@@ -1153,6 +1168,56 @@ export type PlanData = {
   /** The board's app chart, read with the plan when a ticket of it carries a chart. */
   appChart?: StoredAppChart;
 };
+
+/** What the live screen holds for the plan Behaviour shows: the epic's own text and the board's app chart, as far as they were read. */
+export type BehaveData = NonNullable<BehaveRenderView["read"]>;
+
+/**
+ * The reads behind Behaviour (render.ts `behaveSection`). The tickets' charts
+ * are already in the board state, so only two things are read, and only for
+ * the one plan shown: the app chart, when a ticket of the plan carries a
+ * chart (what is built, which the plan is drawn on), and the epic itself,
+ * when its own body carries one. Each is read once; again when another plan
+ * is shown, or when a charted ticket of this one changes state (the app chart
+ * may then hold what it built). A board with no charted plan reads nothing.
+ * `onRead` is called when an answer changed what is held. Never throws.
+ */
+export function createBehaveReads(gateway: Gateway, onRead: () => void): { sync(epic: BoardEpic | undefined): void; data(): BehaveData | undefined } {
+  let key: string | undefined;
+  let held: BehaveData | undefined;
+  return {
+    data: () => held,
+    sync(epic) {
+      if (!epic) {
+        key = undefined;
+        held = undefined;
+        return;
+      }
+      const charted = epic.tickets.filter((t) => t.charts);
+      const next = [epic.id, epic.charts ?? 0, ...charted.map((t) => `${t.id}:${t.state}`)].join("|");
+      if (next === key) return;
+      key = next;
+      // The same plan read again keeps what is on screen until the answer; another plan starts with nothing.
+      if (held?.epicId !== epic.id) held = { epicId: epic.id };
+      if (charted.length) {
+        void loadAppChart(gateway).then((read) => {
+          if (key !== next || !held || !read.ok) return;
+          held = { ...held, appChart: read.chart };
+          onRead();
+        });
+      }
+      if (epic.charts) {
+        // The epic alone: no ticket of it is read (state.ts `loadPlan` with no ticket ids).
+        void loadPlan(gateway, epic.id, []).then((read) => {
+          // A re-read that fails keeps the last good one.
+          if (key !== next || !held || (!read.epic.ok && held.epic?.ok)) return;
+          held = { ...held, epic: read.epic };
+          onRead();
+        });
+      }
+    },
+  };
+}
 
 /**
  * Exactly `height` lines for the live screen: the board, the selected row in
@@ -1282,6 +1347,7 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
                 },
               }
             : {}),
+          ...(opts.behave ? { behave: { ...(ui.behave ? { at: ui.behave } : {}), ...(opts.behave.read ? { read: opts.behave.read } : {}) } } : {}),
           ...(opts.layout ? { layout: opts.layout } : {}),
           ...(opts.fleet || ui.fleetKey ? { fleet: { ...opts.fleet, ...(ui.fleetKey ? { selected: ui.fleetKey } : {}) } } : {}),
           ...(opts.flashes ? { flashes: opts.flashes } : {}),
@@ -1549,6 +1615,8 @@ function runLive(opts: LiveOptions): Promise<number> {
   let rereadTimer: ReturnType<typeof setTimeout> | undefined;
   /** The plan open in `ui.plan` and what the screen holds for it. */
   let plan: PlanData | undefined;
+  /** What Behaviour holds for the plan it shows; its reads follow the plan from `draw` (assigned once `draw` exists). */
+  let behaveReads: ReturnType<typeof createBehaveReads> | undefined;
   /** The session open in `ui.watch` and its read loop: it runs only while the watch is open. */
   let watcher: { name: string; loop: Watcher } | undefined;
   /** The debounced re-read of the open plan after a board change. */
@@ -1711,6 +1779,10 @@ function runLive(opts: LiveOptions): Promise<number> {
         }, step);
       else endHomeReveal();
     }
+    // Behaviour's plan follows the selection and the board: whatever changed either ends in a draw, so its reads start here.
+    behaveReads ??= createBehaveReads(opts.gateway, () => draw());
+    behaveReads.sync(state ? behavePlanOf(ui) : undefined);
+    const behaveRead = behaveReads.data();
     const layout: PaneLayout = {};
     const lines = renderFrame(state, ui, {
       width: stdout.columns || 80,
@@ -1726,6 +1798,7 @@ function runLive(opts: LiveOptions): Promise<number> {
       now: Date.now(),
       ...(opened?.read && opened.id === openTicketId(ui) ? { ticket: opened.read } : {}),
       ...(plan && plan.epicId === ui.plan?.epicId ? { plan } : {}),
+      behave: behaveRead ? { read: behaveRead } : {},
       ...(watcher && ui.watch?.agent.name === watcher.name ? { watch: watcher.loop.data() } : {}),
       fleet: { events: fleetLog.events(), arrivals: fleetLog.arrivals() },
       flashes: boardFlashes.current(Date.now()),
