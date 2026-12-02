@@ -1581,6 +1581,7 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
                   ...(data?.read ? { read: data.read } : {}),
                   ...(data?.decisions ? { decisions: data.decisions } : {}),
                   ...(data?.approved ? { approved: data.approved } : {}),
+                  ...(plan.started ? { started: true as const } : {}),
                   ...(data?.appChart ? { appChart: data.appChart } : {}),
                   ...(plan.open ? { open: { id: plan.open, scroll: ui.boardScroll, ...(opts.ticket ? { read: opts.ticket } : {}) } } : {}),
                 },
@@ -3254,16 +3255,19 @@ function runLive(opts: LiveOptions): Promise<number> {
       const before = ui;
       ui = withState(ui, next);
       // An epic arrived with a plan open on the Board: the Board now shows the arrival's plan (keys.ts yieldBoardPlan), read here, or the open one stays and a line says another is waiting.
+      // An epic that arrived already approved opens its plan there too, marked started (keys.ts withStartedPlan); when it could not, a line says it started.
       const arrived = arrivedEpics(before, ui);
-      if (arrived.length && ui.plan?.from === "board") {
-        const shown = arrived.find((e) => e.id === ui.plan?.epicId);
+      if (arrived.length) {
+        const shown = ui.plan?.from === "board" ? arrived.find((e) => e.id === ui.plan?.epicId) : undefined;
         if (shown && before.plan?.epicId !== shown.id) {
           plan = { epicId: shown.id };
           readPlan(shown.id);
-          notice = `The Board shows the new plan: "${shown.title}". esc for the list.`;
+          notice = ui.plan?.started ? `Started without you: "${shown.title}". This is its plan. esc for the list.` : `The Board shows the new plan: "${shown.title}". esc for the list.`;
         } else {
           const waiting = arrived.find((e) => e.state === "proposed");
-          if (waiting) notice = `Another plan is waiting: "${waiting.title}". It is under Waiting on you.`;
+          const started = arrived.filter((e) => e.state === "approved").pop();
+          if (waiting && ui.plan?.from === "board") notice = `Another plan is waiting: "${waiting.title}". It is under Waiting on you.`;
+          else if (!waiting && started) notice = `Started without you: "${started.title}". Its plan is on the Board.`;
         }
       }
       // A plan waiting on the owner that this read put on screen by itself (keys.ts withWaitingPlan): read it.

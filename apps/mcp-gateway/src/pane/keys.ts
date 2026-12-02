@@ -318,6 +318,8 @@ export type PanePlan = {
   block?: { more: number; step: number };
   /** The plan's ticket opened in full, by id; absent: the plan. Its scroll is `boardScroll`. */
   open?: string;
+  /** It opened by itself for an epic that arrived already approved (withStartedPlan): its action block says STARTED. */
+  started?: true;
 };
 
 export type PaneUi = {
@@ -883,7 +885,7 @@ export function withState(ui: PaneUi, state: PaneState): PaneUi {
   // A pick stays only while its ticket is still a proposed row here.
   const rows = new Set(next.approvals.flatMap((r) => (r.kind === "ticket" ? [r.id] : [])));
   if (ui.marked.some((id) => !rows.has(id))) next.marked = ui.marked.filter((id) => rows.has(id));
-  const synced = syncBehave(syncFleet(syncBoard(withRows(yieldBoardPlan(ui, next), rowsOf(state)), ui.section === "board" ? ui.selected : undefined)));
+  const synced = syncBehave(syncFleet(syncBoard(withRows(withStartedPlan(ui, yieldBoardPlan(ui, next)), rowsOf(state)), ui.section === "board" ? ui.selected : undefined)));
   // An epic that is no longer waiting is forgotten: proposed again later, its plan shows again.
   const waiting = new Set(waitingPlanIds(synced));
   const closed = synced.planClosed?.filter((id) => waiting.has(id));
@@ -914,7 +916,31 @@ function yieldBoardPlan(was: PaneUi, next: PaneUi): PaneUi {
   if (!arrived.length) return next;
   if (next.board.epics.find((e) => e.id === p.epicId)?.state === "proposed") return next;
   const to = arrived.find((e) => e.state === "proposed") ?? arrived[arrived.length - 1];
-  return { ...next, plan: { epicId: to.id, from: "board", selected: 0 }, boardScroll: 0 };
+  return { ...next, plan: { epicId: to.id, from: "board", selected: 0, ...(to.state === "approved" ? { started: true as const } : {}) }, boardScroll: 0 };
+}
+
+/**
+ * An epic that arrives already approved (born approved under `auto`, or
+ * approved somewhere else before this read) has work under way that nothing
+ * put in front of the owner. Its plan opens on the Board by itself, marked
+ * started, and the Board takes the focus: what the agents began, its machine
+ * and its tickets, without a key. Only when nothing is interrupted: browsing,
+ * nothing waiting on him (a card or a row to approve comes first, and so does
+ * an epic proposed in the same read), no plan open, no row or ticket shown in
+ * full, no view over the pane. Never on a board's first read (arrivedEpics).
+ * With several, the newest. Esc closes it as any plan, and it does not come
+ * back: an epic arrives once. A plan already open on the Board gives way by
+ * yieldBoardPlan's rules instead. The screen reads the plan (index.ts).
+ */
+function withStartedPlan(was: PaneUi, next: PaneUi): PaneUi {
+  if (next.mode !== "browse" || next.plan || next.cards.length || next.approvals.length || next.marked.length || next.expanded || next.boardOpen) return next;
+  if (next.repos || next.boards || next.home || next.appChart || next.docs || next.settings || next.watch || next.launchLog) return next;
+  const arrived = arrivedEpics(was, next);
+  if (!arrived.length || arrived.some((e) => e.state === "proposed")) return next;
+  const started = arrived.filter((e) => e.state === "approved");
+  if (!started.length) return next;
+  const to = started[started.length - 1];
+  return { ...next, section: "board", plan: { epicId: to.id, from: "board", selected: 0, started: true }, boardScroll: 0, picked: undefined };
 }
 
 /**

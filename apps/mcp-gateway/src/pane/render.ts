@@ -2776,6 +2776,8 @@ export type PlanRenderView = {
    * server now says for each ticket.
    */
   approved?: "reading" | "read";
+  /** The plan opened by itself for an epic that arrived already approved (keys.ts withStartedPlan): the action block says what started. */
+  started?: true;
   /** A ticket of the plan opened in full: its id, its read, how far it is scrolled. */
   open?: { id: string; read?: PaneTicket | PaneTicketError; scroll?: number };
   /** The board's app chart (appview.ts), read when the plan opened and a ticket of it carries a chart; absent: not read. */
@@ -2971,10 +2973,9 @@ function planReviewLines(review: PlanReview | undefined, wrap: PlanTicketCtx["wr
 /** What `A` will do, said before it is pressed; or, once it was, what the server now says for each ticket. */
 function planActionLines(epic: BoardEpic, view: PlanRenderView, opts: RenderOptions, wrap: PlanTicketCtx["wrap"], hang: PlanTicketCtx["lead"], paint: Paint): string[] {
   const tickets = epic.tickets;
-  if (view.approved) {
-    const out = [`${paint("allow", "APPROVED")}  ${paint("dim", "what the server says now")}`];
-    // The board on screen is from before the approval until the next board read lands.
-    if (view.approved === "reading") return [...out, ...wrap("Reading what the server now says…", 2, 1, "dim")];
+  /** One line per ticket: its state as the board has it now, and what that means for the work. */
+  const ticketsNow = (): string[] => {
+    const lines: string[] = [];
     const refWidth = Math.max(0, ...tickets.map((t) => visibleWidth(ticketRefOf(t))));
     const stateWidth = Math.max(0, ...tickets.map((t) => visibleWidth(clean(t.state) || "?")));
     for (const t of tickets) {
@@ -2989,9 +2990,25 @@ function planActionLines(epic: BoardEpic, view: PlanRenderView, opts: RenderOpti
               : st === "done"
                 ? "done"
                 : paintState(paint, st);
-      out.push(...hang(`${paint("bold", pad(ticketRefOf(t), refWidth))}  ${paintState(paint, pad(st, stateWidth))}  `, said, 2, 2));
+      lines.push(...hang(`${paint("bold", pad(ticketRefOf(t), refWidth))}  ${paintState(paint, pad(st, stateWidth))}  `, said, 2, 2));
     }
-    if (!tickets.length) out.push(...wrap("The epic has no tickets.", 2, 1, "dim"));
+    if (!tickets.length) lines.push(...wrap("The epic has no tickets.", 2, 1, "dim"));
+    return lines;
+  };
+  if (view.approved) {
+    const out = [`${paint("allow", "APPROVED")}  ${paint("dim", "what the server says now")}`];
+    // The board on screen is from before the approval until the next board read lands.
+    if (view.approved === "reading") return [...out, ...wrap("Reading what the server now says…", 2, 1, "dim")];
+    return [...out, ...ticketsNow()];
+  }
+  if (view.started && epic.state === "approved") {
+    // Born approved: nothing was asked. What started is said, and what of it does wait, if anything.
+    const waits = tickets.filter((t) => t.state === "proposed");
+    const out = [
+      `${paint("allow", "STARTED")}  ${waits.length ? paint("yellow", `${plural(waits.length, "ticket")} here ${waits.length === 1 ? "waits" : "wait"} on you`) : paint("dim", "nothing here waits on you")}`,
+      ...ticketsNow(),
+    ];
+    if (waits.length && opts.keys !== false && !opts.answerBlocked) out.push(...wrap(`A approves ${waits.length === 1 ? "it" : "them"}, after a y: ${refList(waits)}.${waits.length > 1 ? " i on one, then A, approves that one alone." : ""}`, 2, 3));
     return out;
   }
   if (epic.state === "rejected") {

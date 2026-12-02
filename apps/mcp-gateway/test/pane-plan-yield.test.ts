@@ -7,7 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { arrivedEpics, initialUi, withState, type PaneUi } from "../src/pane/keys.js";
+import { approveTarget, arrivedEpics, initialUi, withState, type PaneUi } from "../src/pane/keys.js";
 import { renderPane } from "../src/pane/render.js";
 import type { PaneState, PaneTicketRow } from "../src/pane/state.js";
 
@@ -92,4 +92,74 @@ test("with no plan open an arrival changes nothing but the Board's rows", () => 
   const next = withState(ui, yieldState([OLD_DONE, NEW_PROPOSED]));
   assert.equal(next.plan, undefined);
   assert.ok(next.board.epics.some((e) => e.id === "e-new"));
+});
+
+// ── a plan born approved appears by itself, marked started (TDM-30) ──
+
+const STARTED_PLAN = { epicId: "e-new", from: "board", selected: 0, started: true };
+
+test("a board read that adds an epic already approved opens its plan on the Board, marked STARTED; a board's first read opens nothing", () => {
+  // Focus wherever it was: the Board takes it, and the plan is the arrival's.
+  for (const section of ["waiting", "board", "working"] as const) {
+    const ui: PaneUi = { ...withState(initialUi(), yieldState([OLD_DONE])), section };
+    const state = yieldState([OLD_DONE, NEW_APPROVED]);
+    const next = withState(ui, state);
+    assert.deepEqual(next.plan, STARTED_PLAN, section);
+    assert.equal(next.section, "board", section);
+    const text = renderPane(state, { width: 80, height: 40, section: "board", plan: { epicId: "e-new", selected: 0, started: true } }).join("\n");
+    assert.match(text, /Honest progress/);
+    assert.match(text, /STARTED {2}nothing here waits on you/);
+    assert.match(text, /TDM-10 {2}approved {2}released to agents/);
+    assert.doesNotMatch(text, /IF YOU APPROVE|A approves/);
+  }
+  // The same board as a first read: everything is new then, and nothing opens.
+  const first = withState(initialUi(), yieldState([OLD_DONE, NEW_APPROVED]));
+  assert.equal(first.plan, undefined);
+  assert.equal(first.section, "waiting");
+  // The read after the arrival changes nothing, and Esc having closed it, it does not come back.
+  const opened = withState({ ...withState(initialUi(), yieldState([OLD_DONE])), section: "board" as const }, yieldState([OLD_DONE, NEW_APPROVED]));
+  const closed: PaneUi = { ...opened, plan: undefined };
+  assert.equal(withState(closed, yieldState([OLD_DONE, { ...NEW_APPROVED, ticketState: "executing" }])).plan, undefined);
+});
+
+test("the STARTED block says what each ticket is doing now, and names a ticket of it that still waits, with A", () => {
+  const taken = yieldState([OLD_DONE, { ...NEW_APPROVED, ticketState: "executing" }]);
+  taken.tickets!.epics[1].tickets[0].holder = "progress-worker";
+  assert.match(renderPane(taken, { width: 80, height: 40, section: "board", plan: { epicId: "e-new", selected: 0, started: true } }).join("\n"), /STARTED {2}nothing here waits on you\n.*TDM-10 {2}executing {2}taken by progress-worker/);
+
+  // The epic started, one ticket of it was held back: that one is said to wait, and A approves it.
+  const held = yieldState([OLD_DONE, NEW_APPROVED]);
+  held.tickets!.epics[1].tickets.push({ id: "t-11", ticketId: "TDM-11", title: "Charge the card", state: "proposed", epicId: "e-new", requiresApproval: true, hasCheck: false });
+  const text = renderPane(held, { width: 80, height: 40, section: "board", plan: { epicId: "e-new", selected: 0, started: true } }).join("\n");
+  assert.match(text, /STARTED {2}1 ticket here waits on you/);
+  assert.match(text, /TDM-11 {2}proposed {2}still waits for its own approval/);
+  assert.match(text, /A approves it, after a y: TDM-11\./);
+  // And A there does: the epic again, which releases the ticket left proposed under it.
+  const ui: PaneUi = { ...withState(initialUi(), held), section: "board", plan: { epicId: "e-new", from: "board", selected: 0, started: true } };
+  assert.deepEqual(approveTarget(ui), { kind: "epic", id: "e-new", title: "Honest progress", proposed: 1, refs: ["TDM-11"] });
+  // A snapshot names no key.
+  assert.doesNotMatch(renderPane(held, { width: 80, height: 40, section: "board", keys: false, plan: { epicId: "e-new", selected: 0, started: true } }).join("\n"), /A approves/);
+});
+
+test("a started plan gives way to a newer proposed epic, and stays put for what would interrupt the owner", () => {
+  const started: PaneUi = withState({ ...withState(initialUi(), yieldState([OLD_DONE])), section: "board" as const }, yieldState([OLD_DONE, NEW_APPROVED]));
+  assert.deepEqual(started.plan, STARTED_PLAN);
+  const NEWER: YieldEpic = { id: "e-newer", title: "Refunds", state: "proposed", ticketState: "proposed", n: 20 };
+  const next = withState(started, yieldState([OLD_DONE, NEW_APPROVED, NEWER]));
+  assert.deepEqual(next.plan, { epicId: "e-newer", from: "board", selected: 0 });
+
+  // Something already waits on him: the rows stay, and no plan opens over them.
+  const waiting = withState(initialUi(), yieldState([OLD_PROPOSED]));
+  const kept = withState({ ...waiting, plan: undefined, planClosed: ["e-old"] }, yieldState([OLD_PROPOSED, NEW_APPROVED]));
+  assert.equal(kept.plan, undefined);
+  assert.equal(kept.section, "waiting");
+  // A proposed epic in the same read comes first: it is under Waiting on you, not hidden by a started plan.
+  const both = withState({ ...withState(initialUi(), yieldState([OLD_DONE])), section: "board" as const }, yieldState([OLD_DONE, NEW_APPROVED, NEWER]));
+  assert.notEqual(both.plan?.epicId, "e-new");
+  // A ticket open in full on the Board is being read: nothing opens over it.
+  const reading: PaneUi = { ...withState(initialUi(), yieldState([OLD_DONE])), section: "board", boardOpen: "t-1" };
+  assert.equal(withState(reading, yieldState([OLD_DONE, NEW_APPROVED])).plan, undefined);
+  // Typing in a prompt: nothing moves.
+  const typing: PaneUi = { ...withState(initialUi(), yieldState([OLD_DONE])), mode: "prompt" };
+  assert.equal(withState(typing, yieldState([OLD_DONE, NEW_APPROVED])).plan, undefined);
 });
