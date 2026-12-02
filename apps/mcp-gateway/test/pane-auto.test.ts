@@ -242,7 +242,8 @@ test("host: a failed open is reported on done, logged, and frees the folder", as
 });
 
 test("host: under the test runner, with no exec injected, nothing is opened", () => {
-  const h = createPaneHost({ env: { ...process.env, TMUX: "/t,1,0" }, platform: "darwin", cwd: "/work/guard", self: SELF, tty: () => true, folderOf: (d) => d });
+  // CI and the pane switch are set here, not inherited: a CI runner sets CI, and that answers first.
+  const h = createPaneHost({ env: { ...process.env, TMUX: "/t,1,0", CI: "", TANDEM_PANE_AUTO: "1" }, platform: "darwin", cwd: "/work/guard", self: SELF, tty: () => true, folderOf: (d) => d });
   assert.deepEqual(h.onConnect({ code: "AB12CD34", worker: false }).status, { opened: false, reason: "not opened under the test runner" });
 });
 
