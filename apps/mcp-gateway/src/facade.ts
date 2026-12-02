@@ -65,6 +65,7 @@ import {
   type ProposalCheck,
   type ProposalText,
 } from "./vcs.js";
+import { folderRepos, proposalRepoWarnings, repoHandoffStep } from "./ticket-repos.js";
 import {
   RAW_TOOL_BY_NAME,
   adoptCarriedSession,
@@ -1462,7 +1463,9 @@ function buildHandoff(
   canvasCode: string,
   parentAgentId?: string,
   /** True when this same read is dispatching 2+ tasks — see the block above. */
-  parallel = false
+  parallel = false,
+  /** In a workspace of several repos: the step for a ticket that names none of them (ticket-repos.ts). */
+  repoStep?: string
 ): Handoff {
   const taskId = String(task.id ?? "");
   const ticketId = typeof task.ticketId === "string" ? task.ticketId : undefined;
@@ -1485,7 +1488,11 @@ function buildHandoff(
       // no checkout. One without (no repo with a commit there, or TANDEM_VCS=0 on
       // its gateway) still does, so a parallel read keeps the conventions for it.
       ...(vcs
-        ? [VCS_HANDOFF_STEP, ...(parallel ? [`If you got no workspace: ${SHARED_CHECKOUT_CONVENTIONS}`] : [])]
+        ? [
+            VCS_HANDOFF_STEP,
+            ...(repoStep ? [repoStep] : []),
+            ...(parallel ? [`If you got no workspace: ${SHARED_CHECKOUT_CONVENTIONS}`] : []),
+          ]
         : parallel
           ? [SHARED_CHECKOUT_CONVENTIONS]
           : []),
@@ -1626,7 +1633,9 @@ function decorateReadyQueue(
    * rather than read off the session here: the check is one round trip for the
    * whole batch, and doing it in this per-row map would be one per task.
    */
-  parentAgentId?: string
+  parentAgentId?: string,
+  /** Per task id, the handoff step for a ticket that names no repo of this workspace (`repoHandoffSteps`). */
+  repoSteps?: Map<string, string>
 ): { shown: Array<Record<string, unknown>>; lostByYou: Array<Record<string, unknown>> } {
   const session = gateway.getSession();
   const lostByYou: Array<Record<string, unknown>> = [];
@@ -1668,7 +1677,10 @@ function decorateReadyQueue(
   // whether its worker has company.
   const shown = settled.map(({ row, dispatchable }) =>
     dispatchable
-      ? { ...row, handoff: buildHandoff(row, session.canvasCode, parentAgentId, parallel) }
+      ? {
+          ...row,
+          handoff: buildHandoff(row, session.canvasCode, parentAgentId, parallel, repoSteps?.get(String((row as Record<string, unknown>).id ?? ""))),
+        }
       : row
   );
   return { shown, lostByYou };
@@ -1969,6 +1981,51 @@ function bornApprovedNext(born: BornSplit): string {
     "its own human approval, which you must not give yourself. After dispatching the ready ones, " +
     "queue_wait with this `epicId` returns when they are approved; 'timeout' means not yet, so call it again."
   );
+}
+
+// ── Which repos a ticket touches (TANDEM_VCS only, ticket-repos.ts) ─────────
+//
+// Only in a workspace that is a plain folder holding several repos. A session
+// started inside one repo adds nothing: its ticket's repo is that repo.
+
+/** Per task id, the handoff step for a ready ticket that names no repo of this workspace. */
+function repoHandoffSteps(actions: unknown[]): Map<string, string> | undefined {
+  if (!vcsEnabled() || !actions.length) return undefined;
+  const repos = folderRepos();
+  if (!repos) return undefined;
+  const steps = new Map<string, string>();
+  for (const a of actions as BodyAction[]) {
+    const step = repoHandoffStep(a.payload?.body, repos);
+    if (step && a.id) steps.set(a.id, step);
+  }
+  return steps.size ? steps : undefined;
+}
+
+/** `repoWarnings` for proposed tickets whose repos cannot be determined here. Empty when there are none. */
+function proposalRepoAnswer(
+  proposed: Array<{ id?: unknown; ticketId?: unknown; title?: unknown; body?: unknown }>
+): Record<string, unknown> {
+  if (!vcsEnabled() || !proposed.length) return {};
+  const repos = folderRepos();
+  if (!repos) return {};
+  const warnings = proposalRepoWarnings(proposed, repos).map((w) => {
+    const row = proposed[w.index];
+    return {
+      ...(typeof row.ticketId === "string" ? { ticketId: row.ticketId } : {}),
+      ...(typeof row.id === "string" ? { taskId: row.id } : {}),
+      title: w.title,
+      problems: w.problems,
+    };
+  });
+  if (!warnings.length) return {};
+  return {
+    repoWarnings: warnings,
+    _repoWarnings:
+      `This workspace holds ${repos.length} repos (${repos.map((r) => r.name).join(", ")}). A ticket says which ` +
+      "it touches with a `Repo:` line (`Repo: VRTeleop, LARP`) or a path starting with a repo's folder name. " +
+      "These tickets do not, so their claim makes no worktree and their completion lands nothing. Nothing was " +
+      "refused: fix them with task_amend while they are still proposed, or tell the human.",
+  };
 }
 
 // ── Ticket order: `After:` lines (TANDEM_VCS only, order.ts) ────────────────
@@ -2469,10 +2526,12 @@ async function runFacadeTool(
       // hold a ticket back (order.ts); the rows that remain get the same projection.
       let order: OrderedQueue | undefined;
       let tasks: unknown[];
+      let repoSteps: Map<string, string> | undefined;
       if (vcsEnabled()) {
         const res = (await gateway.get(APPROVED_AGENT_TASKS)) as { actions?: RawTaskAction[] };
         order = await orderQueue(gateway, res.actions ?? [], typeof args.epicId === "string" ? args.epicId : undefined);
         tasks = await projectTaskRows(gateway, order.ready, args.epicId);
+        repoSteps = repoHandoffSteps(order.ready);
       } else {
         const listed = (await handleTool(gateway, "canvas_task_list", {
           state: "approved",
@@ -2490,7 +2549,7 @@ async function runFacadeTool(
       // Handoffs on the claimable rows, tap-outs on anything already lost.
       // Shared with queue_wait so a waited-for task is the same object as a
       // read-for one — see decorateReadyQueue.
-      const { shown, lostByYou } = decorateReadyQueue(gateway, tasks, limit, parent.parentAgentId);
+      const { shown, lostByYou } = decorateReadyQueue(gateway, tasks, limit, parent.parentAgentId, repoSteps);
       // An EMPTY queue is where the surface says who may open the approval gate,
       // and that answer is per-canvas (TDM-146): on strict|epic|auto it is the
       // human's, full stop; on 'peer' a reviewer agent is also a way through, and
@@ -2738,7 +2797,7 @@ async function runFacadeTool(
       // Same one-per-call parent check queue_next does (TDM-201) — a waited-for
       // handoff must be the same object as a read-for one, ghost parent included.
       const parent: ParentCheck = rows.length > 0 ? await verifyParentAgentId(gateway) : {};
-      const { shown, lostByYou } = decorateReadyQueue(gateway, rows, limit, parent.parentAgentId);
+      const { shown, lostByYou } = decorateReadyQueue(gateway, rows, limit, parent.parentAgentId, repoHandoffSteps(readyActions ?? []));
       // Every row lost by this session is the one way "ready" can still leave the
       // caller with nothing to do — say so instead of handing back an empty-ish list.
       const claimable = shown.filter((t) => t.lostByYou !== true);
@@ -3113,6 +3172,7 @@ async function runFacadeTool(
           ...statechartAnswer((many as Args[]).map((t, i) => ({ who: chartWho(batch.actions?.[i], t.title), body: t.body }))),
           ...(await proposalOrderAnswer(gateway, proposed)),
           ...(await proposalAppChartAnswer(gateway, proposed, (decided.tellHuman as string | undefined) ?? ask.tellHuman)),
+          ...proposalRepoAnswer(proposed),
         };
       }
       if (typeof args.title !== "string" || !args.title.trim()) {
@@ -3133,6 +3193,7 @@ async function runFacadeTool(
         ...statechartAnswer([{ who: chartWho(task, args.title), body: args.body }]),
         ...(await proposalOrderAnswer(gateway, proposed)),
         ...(await proposalAppChartAnswer(gateway, proposed, (decided.tellHuman as string | undefined) ?? ask.tellHuman)),
+        ...proposalRepoAnswer(proposed),
       };
     }
 
@@ -3654,6 +3715,7 @@ async function runFacadeTool(
         ...decided,
         ...(await proposalOrderAnswer(gateway, proposed)),
         ...(await proposalAppChartAnswer(gateway, proposed, (decided.tellHuman as string | undefined) ?? tellHuman)),
+        ...proposalRepoAnswer(proposed),
         _next: born?.ready.length
           ? bornApprovedNext(born)
           : // ASK FIRST, then wait: parking on queue_wait without ever telling the

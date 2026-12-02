@@ -153,6 +153,52 @@ The scan reads files only (`.git`, `HEAD`, the branch's ref) and is cached per
 folder for 5 seconds. A git call is made only inside a repo, or where the files
 do not settle a repo's `HEAD`.
 
+### Which repos a ticket touches
+
+In a workspace with several repos a ticket names its repos with one line in its
+body, like `Check:` and `After:`:
+
+```text
+Repo: VRTeleop, LARP
+```
+
+Names match the workspace's repos ignoring case. The line may be bold or a list
+item, names may be in backticks, and they are split on commas, semicolons,
+"and" and spaces. Text in parentheses is dropped, and a path names the folder
+it ends in (`Repo: ~/northstar/LARP` is LARP). `Repos:` works too.
+
+Without that line the repos are inferred from paths in the body. These count:
+
+- a path whose first segment is a repo's folder name: `LARP/larp/policy.py`,
+  `` `VRTeleop/` ``, `(LARP/x)`;
+- a path starting with a repo's absolute root: `/Users/me/northstar/LARP/x.py`.
+
+These do not: the bare word `LARP` in prose, `src/LARP/x` (not the first
+segment), `my-LARP/x`, `~/LARP/x`, and URLs. `LARP/VRTeleop` names LARP only.
+
+In a workspace that is one repo, the ticket's repo is that repo, always. A
+`Repo:` line there is ignored, whatever it names.
+
+A check can be given per repo, falling back to the plain `Check:` for every
+other repo:
+
+```text
+Check LARP: `pytest -q tests/test_policy.py`
+Check: `make test`
+```
+
+When a ticket's repos cannot be determined (no line and no path, or a name that
+is not one of the workspace's repos), `task_propose` and `epic_propose` answer
+with `repoWarnings` naming the ticket, the problem and the workspace's repos,
+and the ticket's handoff in `queue_next` says so. Nothing is refused. These
+warnings appear only when the gateway runs in a plain folder holding two or
+more repos, and not with `TANDEM_VCS=0`.
+
+`ticketRepos(body, workspace)` in `src/ticket-repos.ts` returns the repos, how
+each was determined (`stated`, `inferred` or `only`, with the line and its
+number), each repo's check, and the problems. While there are problems the
+repos it found are not used for work.
+
 ## Repo settings
 
 Each repo can have its own settings, set by the owner and kept outside the
