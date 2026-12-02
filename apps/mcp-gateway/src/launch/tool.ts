@@ -29,14 +29,18 @@
  *   not_registered   the caller has no agent id on this board
  * then for `task`:
  *   task_not_found   `task` names no task here
- *   human_ticket     the ticket is assigned to a human
+ *   human_ticket     the ticket is assigned to a human, or its `Agent:` line says `human`
  *   not_ready        the ticket is not approved, is claimed, or is held by an `After:` line
+ *   bad_agent_line   the call names no `harness` and the ticket's `Agent:` line is not a
+ *                    harness name and an optional model
+ *   bad_model        the call names no `harness` and no `model`, and the model on the
+ *                    ticket's `Agent:` line is not a model name
  * and for `epic`:
  *   epic_not_found     `epic` names no epic here, or more than one
  *   epic_not_approved  the epic is proposed or rejected
  *   nothing_ready      the epic has no ticket queue_next would hand to an agent now
  * then for both:
- *   unknown_harness  no harness has that name
+ *   unknown_harness  no harness has that name, whether the call or the ticket's `Agent:` line gave it
  *   and what spawn.ts `startProcess` refuses with (`LaunchRefusal`), unchanged:
  *   already_launched, epic_already_launched, at_limit, bad_model,
  *   bad_board_code, state_unavailable, spawn_failed (and too_deep).
@@ -46,21 +50,23 @@
  * Anything else that goes wrong (the API is down, the token expired) throws
  * like in every other tool.
  *
- * One later ticket plugs in here: TDM-14 reads the ticket's `Agent:` line in
- * `harnessForTicket`.
+ * Which harness a worker runs in is `harnessForTicket`: the call's `harness`,
+ * else the ticket's `Agent:` line (launch/agent-line.ts), else DEFAULT_HARNESS.
+ * A ticket with no such line is answered exactly as before the line existed.
  */
 import type { Gateway } from "../gateway.js";
 import { folderRoot } from "../folders.js";
 import { selfCommand } from "../pane/open.js";
 import type { RawTaskAction, RawTool } from "../tools.js";
 import { launchDir } from "../workspace.js";
-import { harnessesPath, orchestratorPrompt, readHarnesses, workerPrompt, type Harness, type WorkerHandoff } from "./harness.js";
+import { parseAgentLine, type AgentLine } from "./agent-line.js";
+import { harnessesPath, isModelName, orchestratorPrompt, readHarnesses, workerPrompt, type Harness, type WorkerHandoff } from "./harness.js";
 import { canStart, launchDepth, launchEpic, launchLogPath, startProcess, type LaunchFor, type LaunchRefusal } from "./spawn.js";
 
 type Env = Record<string, string | undefined>;
 type Args = Record<string, unknown>;
 
-/** The harness a launched agent runs in when neither the call nor (TDM-14) the ticket names one. */
+/** The harness a launched agent runs in when neither the call nor the ticket's `Agent:` line names one. */
 export const DEFAULT_HARNESS = "claude";
 
 /**
@@ -108,7 +114,7 @@ export const AGENT_LAUNCH_TOOL: RawTool = {
     properties: {
       task: { type: "string", description: "For a worker, the ticket: its ref ('TDM-12', '#12', '12') or uuid. It must be one queue_next lists as ready." },
       epic: { type: "string", description: "For a child orchestrator, the epic: its id, or enough of its title to name it alone. Not together with `task`." },
-      harness: { type: "string", description: "The agent CLI to run it in: 'claude' (the default), 'codex', or a name the owner defined. A name, never a command." },
+      harness: { type: "string", description: "The agent CLI to run it in: 'claude', 'codex', or a name the owner defined. Left out: the ticket's `Agent:` line, else 'claude'. A name, never a command." },
       model: { type: "string", description: "Optional model name for that harness." },
     },
   },
@@ -163,6 +169,7 @@ export type AgentLaunchRefusal =
   | "task_not_found"
   | "human_ticket"
   | "not_ready"
+  | "bad_agent_line"
   | "epic_not_found"
   | "epic_not_approved"
   | "nothing_ready"
@@ -184,6 +191,8 @@ export type AgentLaunchStarted = {
   name: string;
   harness: string;
   model?: string;
+  /** Only for a ticket that has an `Agent:` line: who picked the harness and model (`ChosenBy`). */
+  chosenBy?: ChosenBy;
   pid: number | null;
   /** The file the process's stdout and stderr are appended to. */
   log: string;
@@ -224,17 +233,65 @@ const START_NEXT: Record<LaunchRefusal, string> = {
 const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 
 /**
- * Which harness and model a ticket's worker runs in: the call's `harness` and
- * `model`, else DEFAULT_HARNESS with its own default model.
- *
- * TDM-14 PLUGS IN HERE. When the call names no harness, the ticket's `Agent:`
- * line (`Agent: codex`, `Agent: claude sonnet`: a harness, then an optional
- * model) is read from `ticket.payload.body` before the default applies. The
- * body is not read yet, which is why `ticket` is unused.
+ * Who picked a worker's harness and model, said only for a ticket that has an
+ * `Agent:` line:
+ *   ticket           the line picked both
+ *   argument         the call's `harness` did, and the line was not used
+ *   ticket+argument  the line picked the harness, the call's `model` the model
  */
-export function harnessForTicket(args: Args, _ticket: LaunchTicket): { harness: string; model?: string } {
+export type ChosenBy = "ticket" | "argument" | "ticket+argument";
+
+export type TicketHarness = { harness: string; model?: string; chosenBy?: ChosenBy; line?: AgentLine };
+
+const labelOf = (ticket: LaunchTicket) => ticket.ticketId || `task ${ticket.id}`;
+
+/**
+ * Which harness and model a ticket's worker runs in. In this order:
+ *   1. the call's `harness`, with the call's `model` or none. The ticket's
+ *      line is then not used at all: its model was written for its own harness.
+ *   2. the ticket's `Agent:` line (`Agent: codex`, `Agent: claude sonnet`), with
+ *      the call's `model` in place of the line's when the call has one.
+ *   3. DEFAULT_HARNESS, with the call's `model` or none.
+ *
+ * A ticket with no line gets exactly the answer it got before the line existed
+ * (no `chosenBy`). A line that says `human` refuses whatever the call names. A
+ * line that is not a harness name and an optional model refuses when it would
+ * be used, which is when the call names no `harness`. Whether the harness
+ * exists is `findHarness`'s to say.
+ */
+export function harnessForTicket(args: Args, ticket: LaunchTicket): TicketHarness | AgentLaunchRefused {
+  const harness = text(args.harness).toLowerCase();
   const model = text(args.model);
-  return { harness: text(args.harness).toLowerCase() || DEFAULT_HARNESS, ...(model ? { model } : {}) };
+  const line = parseAgentLine(ticket.payload?.body);
+  if (!line) return { harness: harness || DEFAULT_HARNESS, ...(model ? { model } : {}) };
+
+  const label = labelOf(ticket);
+  const quoted = JSON.stringify(line.line);
+  if (line.kind === "human") {
+    return refuse(
+      "human_ticket",
+      `${label} says ${quoted}: it is meant for a human, and a human's ticket is never launched.`,
+      'Leave it to the human, and tell the user: a human\'s ticket is marked on the board with assignee "human", not with an Agent: line. Launch a ticket queue_next lists instead.'
+    );
+  }
+  if (harness) return { harness, ...(model ? { model } : {}), chosenBy: "argument", line };
+  if (line.kind === "invalid") {
+    return refuse(
+      "bad_agent_line",
+      `${label} has an Agent: line that is not a harness name and an optional model: ${quoted} (${line.problem}). Nothing was guessed from it.`,
+      "Call agent_launch again with `harness` (and `model` if you want one) to choose yourself: an argument wins over the line. " +
+        "Tell the user the line needs fixing: it reads `Agent: <harness>` or `Agent: <harness> <model>`."
+    );
+  }
+  if (!model && line.model !== undefined && !isModelName(line.model)) {
+    return refuse(
+      "bad_model",
+      `${JSON.stringify(line.model)} is not a model name. It is from ${label}'s Agent: line (${quoted}), not from this call.`,
+      "Call agent_launch again with `model` to replace the line's model, or with `harness` to choose yourself. Tell the user the line needs fixing."
+    );
+  }
+  const chosen = model || line.model;
+  return { harness: line.harness, ...(chosen ? { model: chosen } : {}), chosenBy: model ? "ticket+argument" : "ticket", line };
 }
 
 /** The harness and model a child orchestrator runs in: the call's, else DEFAULT_HARNESS. An `Agent:` line is a ticket's, so no body is read for an epic. */
@@ -245,17 +302,25 @@ function harnessForEpic(args: Args): { harness: string; model?: string } {
 
 type FoundHarness = { name: string; harness: Harness; maxProcesses: number };
 
-/** The named harness, from the built-ins and the owner's file only, or the `unknown_harness` refusal that names the ones that exist. */
-function findHarness(name: string, env: Env): FoundHarness | AgentLaunchRefused {
+/**
+ * The named harness, from the built-ins and the owner's file only, or the
+ * `unknown_harness` refusal that names the ones that exist. `from` is set when
+ * the name was read from a ticket's `Agent:` line and not given on the call.
+ */
+function findHarness(name: string, env: Env, from?: { label: string; line: string }): FoundHarness | AgentLaunchRefused {
   const { harnesses, maxProcesses, problem } = readHarnesses(env);
   const harness = harnesses.get(name);
   if (harness) return { name, harness, maxProcesses };
-  return refuse(
-    "unknown_harness",
-    `No harness is named ${JSON.stringify(name)}. The harnesses here: ${[...harnesses.keys()].sort().join(", ")}.${problem ? ` ${problem}` : ""}`,
-    `Call agent_launch again with one of those names as \`harness\`, or with none for ${DEFAULT_HARNESS}. ` +
-      `A new harness is the owner's to define in ${harnessesPath(env)}: an agent names a harness and never supplies a command.`
-  );
+  const exist = `The harnesses here: ${[...harnesses.keys()].sort().join(", ")}.${problem ? ` ${problem}` : ""}`;
+  const owner = `A new harness is the owner's to define in ${harnessesPath(env)}: an agent names a harness and never supplies a command.`;
+  if (from) {
+    return refuse(
+      "unknown_harness",
+      `No harness is named ${JSON.stringify(name)}: the name is from ${from.label}'s Agent: line (${JSON.stringify(from.line)}), not from this call. ${exist}`,
+      `Call agent_launch again with one of those names as \`harness\`: an argument wins over the line. Tell the user the line names no harness here. ${owner}`
+    );
+  }
+  return refuse("unknown_harness", `No harness is named ${JSON.stringify(name)}. ${exist}`, `Call agent_launch again with one of those names as \`harness\`, or with none for ${DEFAULT_HARNESS}. ${owner}`);
 }
 
 // ── The two plans ────────────────────────────────────────────────────────────
@@ -266,6 +331,8 @@ type LaunchPlan = {
   prompt: string;
   found: FoundHarness;
   model?: string;
+  /** For a worker whose ticket has an `Agent:` line. */
+  chosenBy?: ChosenBy;
   /** For a worker `ticketId`, or `taskId` for a task without one. For a child orchestrator its epic. */
   ids: { ticketId: string } | { taskId: string } | { epicId: string; epicTitle: string };
   /** The success answer's `_next`. */
@@ -329,18 +396,22 @@ async function workerPlan(gateway: Gateway, args: Args, parentAgentId: string, d
       NOT_FOUND_NEXT
     );
   }
-  const label = ticket.ticketId || `task ${ticket.id}`;
+  const label = labelOf(ticket);
   if (ticket.type && ticket.type !== "task") {
     return refuse("task_not_found", `${JSON.stringify(given)} names ${ticket.type === "epic" ? "an epic" : `a ${ticket.type}`}, not a ticket. \`task\` takes one ticket.`, NOT_FOUND_NEXT);
   }
   if (ticket.payload?.assignee === "human") {
     return refuse("human_ticket", `${label} is assigned to a human, and a human's ticket is never launched.`, "Leave it to the human. Launch a ticket queue_next lists instead.");
   }
+  // Pure, so it is decided here: a line that says `human` is answered like a human's ticket, before `not_ready`.
+  const choice = harnessForTicket(args, ticket);
+  if ("launched" in choice && choice.refusal === "human_ticket") return choice;
   const blocked = await notReady(ticket, label, deps);
   if (blocked) return blocked;
+  if ("launched" in choice) return choice;
 
-  const choice = harnessForTicket(args, ticket);
-  const found = findHarness(choice.harness, env);
+  const fromLine = choice.line && choice.chosenBy !== "argument" ? { label, line: choice.line.line } : undefined;
+  const found = findHarness(choice.harness, env, fromLine);
   if ("launched" in found) return found;
 
   // The ticket's epic goes with the target: spawn.ts `canStart` refuses a ticket whose epic has a live orchestrator that is not this process.
@@ -350,6 +421,7 @@ async function workerPlan(gateway: Gateway, args: Args, parentAgentId: string, d
     prompt: workerPrompt(deps.handoff(ticket, parentAgentId)),
     found,
     ...(choice.model ? { model: choice.model } : {}),
+    ...(choice.chosenBy ? { chosenBy: choice.chosenBy } : {}),
     ids: ticket.ticketId ? { ticketId: ticket.ticketId } : { taskId: ticket.id },
     next:
       `The worker runs on its own: it connects under you, claims ${label} and completes it itself. ` +
@@ -557,6 +629,7 @@ export async function agentLaunch(gateway: Gateway, args: Args, deps: LaunchDeps
     name: launch.name,
     harness: launch.harness,
     ...(launch.model ? { model: launch.model } : {}),
+    ...(plan.chosenBy ? { chosenBy: plan.chosenBy } : {}),
     pid: launch.pid,
     log,
     ...plan.ids,

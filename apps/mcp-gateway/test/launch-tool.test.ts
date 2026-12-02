@@ -538,13 +538,22 @@ test("at_limit: the owner's maxProcesses is enforced, and a ticket can be launch
 
 // ── The harness choice ───────────────────────────────────────────────────────
 
-test("the harness is the call's, else claude; the ticket's body is not read here", () => {
-  const ticket = ticketTdm12(1, "approved", { body: "Agent: codex sonnet\n\nSurface: one.ts" });
+test("the harness is the call's, else the ticket's Agent: line, else claude", () => {
   assert.equal(DEFAULT_HARNESS, "claude");
-  assert.deepEqual(harnessForTicket({}, ticket), { harness: "claude" });
-  assert.deepEqual(harnessForTicket({ harness: "  ", model: "" }, ticket), { harness: "claude" });
-  assert.deepEqual(harnessForTicket({ harness: " Codex ", model: " gpt-5 " }, ticket), { harness: "codex", model: "gpt-5" });
-  assert.deepEqual(harnessForTicket({ model: "opus" }, ticket), { harness: "claude", model: "opus" });
+  // A ticket with no line: what the call names, else claude, and nothing more in the answer.
+  const plain = ticketTdm12(1, "approved");
+  assert.deepEqual(harnessForTicket({}, plain), { harness: "claude" });
+  assert.deepEqual(harnessForTicket({ harness: "  ", model: "" }, plain), { harness: "claude" });
+  assert.deepEqual(harnessForTicket({ harness: " Codex ", model: " gpt-5 " }, plain), { harness: "codex", model: "gpt-5" });
+  assert.deepEqual(harnessForTicket({ model: "opus" }, plain), { harness: "claude", model: "opus" });
+  // A ticket with the line: its body is read. Every case is in test/launch-agent-line.test.ts (TDM-14).
+  const ticket = ticketTdm12(1, "approved", { body: "Agent: codex sonnet\n\nSurface: one.ts" });
+  assert.deepEqual(harnessForTicket({}, ticket), {
+    harness: "codex",
+    model: "sonnet",
+    chosenBy: "ticket",
+    line: { kind: "agent", harness: "codex", model: "sonnet", line: "Agent: codex sonnet", lineNo: 1, later: 0 },
+  });
 });
 
 test("a call with no `task` (and no `epic`) is refused with bad_target, not thrown", async (t) => {

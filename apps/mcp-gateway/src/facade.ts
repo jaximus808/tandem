@@ -68,6 +68,8 @@ import {
 } from "./vcs.js";
 import { folderRepos, proposalRepoWarnings, repoHandoffStep } from "./ticket-repos.js";
 import { AGENT_LAUNCH_TOOL, agentLaunch, launchEnabled, type LaunchDeps, type LaunchTicket } from "./launch/tool.js";
+import { agentLineWarnings, agentOf, parseAgentLine } from "./launch/agent-line.js";
+import { readHarnesses } from "./launch/harness.js";
 import {
   RAW_TOOL_BY_NAME,
   adoptCarriedSession,
@@ -1650,7 +1652,9 @@ function decorateReadyQueue(
    */
   parentAgentId?: string,
   /** Per task id, the handoff step for a ticket that names no repo of this workspace (`repoHandoffSteps`). */
-  repoSteps?: Map<string, string>
+  repoSteps?: Map<string, string>,
+  /** Per task id, the harness and model its `Agent:` line asks for (`queueAgents`). Only tickets that have the line. */
+  agents?: Map<string, QueueAgent>
 ): { shown: Array<Record<string, unknown>>; lostByYou: Array<Record<string, unknown>> } {
   const session = gateway.getSession();
   const lostByYou: Array<Record<string, unknown>> = [];
@@ -1690,14 +1694,16 @@ function decorateReadyQueue(
 
   // PASS 2 — attach the handoffs, now that every one of them can agree about
   // whether its worker has company.
-  const shown = settled.map(({ row, dispatchable }) =>
-    dispatchable
-      ? {
-          ...row,
-          handoff: buildHandoff(row, session.canvasCode, parentAgentId, parallel, repoSteps?.get(String((row as Record<string, unknown>).id ?? ""))),
-        }
-      : row
-  );
+  const shown = settled.map(({ row, dispatchable }) => {
+    if (!dispatchable) return row;
+    const id = String((row as Record<string, unknown>).id ?? "");
+    const agent = agents?.get(id);
+    return {
+      ...row,
+      ...(agent ? { agent } : {}),
+      handoff: buildHandoff(row, session.canvasCode, parentAgentId, parallel, repoSteps?.get(id)),
+    };
+  });
   return { shown, lostByYou };
 }
 
@@ -2062,6 +2068,52 @@ function proposalRepoAnswer(
       "These tickets do not, so their claim makes no worktree and their completion lands nothing. Nothing was " +
       "refused: fix them with task_amend while they are still proposed, or tell the human.",
   };
+}
+
+// ── The agent a ticket asks for: `Agent:` lines (launch/agent-line.ts) ───────
+//
+// Both halves are for an orchestrator that can launch, so both are off where
+// agent_launch is (TANDEM_LAUNCH=0, the HTTP gateway). And both cost nothing
+// for a ticket without the line: no field, no file read, not one byte more.
+
+type QueueAgent = { harness: string; model?: string };
+
+/**
+ * Per task id, what a ready ticket's `Agent:` line asks for: the `agent` a
+ * queue row carries, so an orchestrator sees which harness agent_launch will
+ * pick when the call names none. Only a line that could be launched as written
+ * is shown. Whether that harness exists here is agent_launch's to answer.
+ */
+function queueAgents(actions: unknown[] | undefined): Map<string, QueueAgent> | undefined {
+  if (!launchEnabled() || !actions?.length) return undefined;
+  const agents = new Map<string, QueueAgent>();
+  for (const a of actions as BodyAction[]) {
+    const agent = a?.id ? agentOf(a.payload?.body) : undefined;
+    if (agent) agents.set(a.id, agent);
+  }
+  return agents.size ? agents : undefined;
+}
+
+/** `agentWarnings` for proposed tickets whose `Agent:` line agent_launch would refuse. Empty when there are none. */
+function proposalAgentAnswer(proposed: Array<{ ticketId?: unknown; title?: unknown; body?: unknown }>): Record<string, unknown> {
+  if (!launchEnabled() || !proposed.some((p) => parseAgentLine(p.body))) return {};
+  // The owner's harnesses.json is read only now, when a proposed ticket has the line.
+  const warnings = agentLineWarnings(
+    proposed.map((p) => ({
+      ...(typeof p.ticketId === "string" ? { ticketId: p.ticketId } : {}),
+      title: typeof p.title === "string" ? p.title : "",
+      body: p.body,
+    })),
+    [...readHarnesses().harnesses.keys()]
+  );
+  return warnings.length
+    ? {
+        agentWarnings: warnings,
+        _agentWarnings:
+          "Nothing was refused. An `Agent:` line is `Agent: <harness>` or `Agent: <harness> <model>`. Fix these " +
+          "with task_amend while the ticket is still proposed, or tell the human.",
+      }
+    : {};
 }
 
 // ── Ticket order: `After:` lines (TANDEM_VCS only, order.ts) ────────────────
@@ -2622,18 +2674,20 @@ async function runFacadeTool(
       let order: OrderedQueue | undefined;
       let tasks: unknown[];
       let repoSteps: Map<string, string> | undefined;
+      // The rows' `agent`, read from the same bodies (`queueAgents`).
+      let agents: Map<string, QueueAgent> | undefined;
       if (vcsEnabled()) {
         const res = (await gateway.get(APPROVED_AGENT_TASKS)) as { actions?: RawTaskAction[] };
         order = await orderQueue(gateway, res.actions ?? [], typeof args.epicId === "string" ? args.epicId : undefined);
         tasks = await projectTaskRows(gateway, order.ready, args.epicId);
         repoSteps = repoHandoffSteps(order.ready);
+        agents = queueAgents(order.ready);
       } else {
-        const listed = (await handleTool(gateway, "canvas_task_list", {
-          state: "approved",
-          assignee: "agent",
-          ...(args.epicId ? { epicId: args.epicId } : {}),
-        })) as { tasks?: unknown[]; hint?: string };
-        tasks = listed.tasks ?? [];
+        // The read canvas_task_list makes for this state and assignee, and its
+        // projection, made here so the bodies are at hand for `agents`.
+        const res = (await gateway.get(APPROVED_AGENT_TASKS)) as { actions?: RawTaskAction[] };
+        tasks = await projectTaskRows(gateway, res.actions, args.epicId);
+        agents = queueAgents(res.actions);
       }
 
       // Is this session's agentId a real agent here (TDM-201)? Asked once, for
@@ -2644,7 +2698,7 @@ async function runFacadeTool(
       // Handoffs on the claimable rows, tap-outs on anything already lost.
       // Shared with queue_wait so a waited-for task is the same object as a
       // read-for one — see decorateReadyQueue.
-      const { shown, lostByYou } = decorateReadyQueue(gateway, tasks, limit, parent.parentAgentId, repoSteps);
+      const { shown, lostByYou } = decorateReadyQueue(gateway, tasks, limit, parent.parentAgentId, repoSteps, agents);
       // An EMPTY queue is where the surface says who may open the approval gate,
       // and that answer is per-canvas (TDM-146): on strict|epic|auto it is the
       // human's, full stop; on 'peer' a reviewer agent is also a way through, and
@@ -2892,7 +2946,7 @@ async function runFacadeTool(
       // Same one-per-call parent check queue_next does (TDM-201) — a waited-for
       // handoff must be the same object as a read-for one, ghost parent included.
       const parent: ParentCheck = rows.length > 0 ? await verifyParentAgentId(gateway) : {};
-      const { shown, lostByYou } = decorateReadyQueue(gateway, rows, limit, parent.parentAgentId, repoHandoffSteps(readyActions ?? []));
+      const { shown, lostByYou } = decorateReadyQueue(gateway, rows, limit, parent.parentAgentId, repoHandoffSteps(readyActions ?? []), queueAgents(readyActions));
       // Every row lost by this session is the one way "ready" can still leave the
       // caller with nothing to do — say so instead of handing back an empty-ish list.
       const claimable = shown.filter((t) => t.lostByYou !== true);
@@ -3272,6 +3326,7 @@ async function runFacadeTool(
           ...decided,
           ...statechartAnswer((many as Args[]).map((t, i) => ({ who: chartWho(batch.actions?.[i], t.title), body: t.body }))),
           ...(await proposalOrderAnswer(gateway, proposed)),
+          ...proposalAgentAnswer(proposed),
           ...(await proposalAppChartAnswer(gateway, proposed, (decided.tellHuman as string | undefined) ?? ask.tellHuman)),
           ...proposalRepoAnswer(proposed),
         };
@@ -3293,6 +3348,7 @@ async function runFacadeTool(
         ...decided,
         ...statechartAnswer([{ who: chartWho(task, args.title), body: args.body }]),
         ...(await proposalOrderAnswer(gateway, proposed)),
+        ...proposalAgentAnswer(proposed),
         ...(await proposalAppChartAnswer(gateway, proposed, (decided.tellHuman as string | undefined) ?? ask.tellHuman)),
         ...proposalRepoAnswer(proposed),
       };
@@ -3816,6 +3872,7 @@ async function runFacadeTool(
         ...(tellHuman ? { tellHuman } : {}),
         ...decided,
         ...(await proposalOrderAnswer(gateway, proposed)),
+        ...proposalAgentAnswer(proposed),
         ...(await proposalAppChartAnswer(gateway, proposed, (decided.tellHuman as string | undefined) ?? tellHuman)),
         ...proposalRepoAnswer(proposed),
         _next: born?.ready.length
