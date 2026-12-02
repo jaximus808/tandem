@@ -28,9 +28,12 @@
  * that agent's card, with its harness and whether it is alive or how it ended.
  * One with no card (still starting, it ended before it registered, or no agent
  * is provably its own) is one row under the cards (`launchViews`). A board
- * with no launches draws exactly what it drew before they existed.
+ * with no launches draws exactly what it drew before they existed. Which agent
+ * a process is, and what is wrong with it, is launch/status.ts's rule
+ * (`launchStandings`), the one board_status answers from too.
  */
 import type { Launch } from "../launch/spawn.js";
+import { agentNamer, launchStandings, type LaunchBoard } from "../launch/status.js";
 import type { PaneState, PaneTicketRow, PaneWorkingRow } from "./state.js";
 import { agentTone, box, dot, fit, joinColumns, padTo, visibleWidth, type Paint, type Tone } from "./theme.js";
 
@@ -396,22 +399,8 @@ export type FleetCard = {
   lastAt: number;
 };
 
-const NOT_AN_AGENT = new Set(["", "human", "agent", "owner", "anonymous", "unknown"]);
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** An actor as a card's name: by roster name, by id, `agent:<name>`; undefined for a human, a policy, or an id nobody is named by. */
-function resolver(agents: FleetAgent[]): (actor: string | undefined) => string | undefined {
-  const names = new Set(agents.map((a) => a.name));
-  const byId = new Map(agents.filter((a) => a.id).map((a) => [a.id as string, a.name]));
-  return (actor) => {
-    const s = (actor ?? "").trim();
-    const bare = s.startsWith("agent:") ? s.slice(6).trim() : s;
-    if (names.has(bare)) return bare;
-    if (byId.has(s)) return byId.get(s);
-    if (NOT_AN_AGENT.has(bare.toLowerCase()) || /^(policy|human|owner|user):/i.test(bare) || UUID.test(bare)) return undefined;
-    return bare;
-  };
-}
+/** An actor as a card's name: by roster name, by id, `agent:<name>`; undefined for a human, a policy, or an id nobody is named by (launch/status.ts `agentNamer`). */
+const resolver: (agents: FleetAgent[]) => (actor: string | undefined) => string | undefined = agentNamer;
 
 const actorOf = (e: FleetEvent, who: (a: string | undefined) => string | undefined) => who(e.actor) ?? who(e.alias);
 
@@ -510,15 +499,11 @@ export function fleetPicks(state: PaneState): FleetPick[] {
 
 // ── launched processes ──────────────────────────────────────────────────────
 
-/** An agent's registration this far outside a process's life is not that process's. */
-const LAUNCH_SLACK_MS = 5_000;
-/** An ended process that left its ticket open stays in the Fleet this long; any other, FLEET_ACTIVE_MS. */
-export const LAUNCH_PROBLEM_SHOWN_MS = 24 * 3_600_000;
+/** An ended process that left its ticket open stays in the Fleet this long; any other, FLEET_ACTIVE_MS (launch/status.ts holds both windows). */
+export { LAUNCH_PROBLEM_SHOWN_MS } from "../launch/status.js";
 /** Rows of launched processes under the cards at most; with the Fleet taking the screen. */
 export const LAUNCH_ROWS = 4;
 export const LAUNCH_ROWS_FILL = 8;
-/** A ticket still in one of these states was left open by a process that ended. */
-const LEFT_OPEN = new Set(["approved", "executing"]);
 /** The facts that show an agent worked a ticket (a proposal or a review does not). */
 const WORKED: ReadonlySet<FleetVerb> = new Set<FleetVerb>(["claimed", "progress", "completed", "released"]);
 
@@ -535,6 +520,8 @@ export type LaunchView = {
   word: string;
   /** Why the owner should look: it ended and left its ticket open, or it never started. Drawn in the failed tone. */
   problem?: string;
+  /** It is running and its ticket's claim outlived its lease with no heartbeat: `alive 21m · stalled`, in the accent tone. */
+  stalled?: true;
 };
 
 const stateNow = (state: PaneState): number => {
@@ -554,103 +541,49 @@ function launchWord(l: Launch, now: number): string {
 }
 
 /**
- * The agent a launched process registered as, or undefined when no agent is
- * provably it. Never a guess: the process then gets a row of its own.
- *
- * A worker (launched for a ticket): the one agent registered under the row's
- * parent, during the process's life, that holds or worked the row's ticket.
- * A child orchestrator (launched for an epic): the one planner registered
- * under the row's parent during the process's life; with several, the one
- * whose own agents hold a ticket of that epic. A roster without ids or
- * registration times (an older server) matches nothing.
+ * The board as launch/status.ts reads a launched process against it: the
+ * roster, every ticket, who holds a claim now (the Working rows) and who
+ * worked a ticket (the facts of the read and of the socket).
  */
-function launchAgents(state: PaneState, launches: Launch[]): Map<Launch, FleetAgent> {
-  const agents = (state.fleet?.agents ?? []).filter((a) => a.id && a.registeredAt !== undefined);
-  const out = new Map<Launch, FleetAgent>();
-  if (!agents.length) return out;
-  const who = resolver(state.fleet?.agents ?? []);
+function launchBoard(state: PaneState): LaunchBoard {
+  const agents = state.fleet?.agents ?? [];
+  const who = resolver(agents);
   const events = state.fleet?.events ?? [];
-  const tickets = everyTicket(state);
-  const inLife = (l: Launch, at: number) => {
-    const from = Date.parse(l.startedAt);
-    const to = l.alive ? Infinity : Date.parse(l.endedAt ?? "");
-    return at >= from - LAUNCH_SLACK_MS && !(at > to + LAUNCH_SLACK_MS);
+  return {
+    agents,
+    tickets: everyTicket(state),
+    holds: (agent, taskId) => state.working.some((w) => w.taskId === taskId && who(w.holder) === agent),
+    worked: (agent, taskId) => events.some((e) => e.actionId === taskId && e.kind !== "epic" && WORKED.has(e.verb) && actorOf(e, who) === agent),
   };
-  const under = (l: Launch) => agents.filter((a) => (a.parentId ?? null) === l.parentAgentId && inLife(l, a.registeredAt as number));
-  const touched = (a: FleetAgent, taskId: string) =>
-    state.working.some((w) => w.taskId === taskId && who(w.holder) === a.name) ||
-    events.some((e) => e.actionId === taskId && e.kind !== "epic" && WORKED.has(e.verb) && actorOf(e, who) === a.name);
-  const candidates = new Map<Launch, FleetAgent[]>();
-  for (const l of launches) {
-    const target = l.for;
-    let found: FleetAgent[];
-    if (target.kind === "task") found = under(l).filter((a) => touched(a, target.taskId));
-    else {
-      found = under(l).filter((a) => a.role === "planner");
-      if (found.length > 1) {
-        const inEpic = new Set(tickets.filter((t) => t.epicId === target.epicId).map((t) => t.id));
-        const works = (p: FleetAgent) => (state.fleet?.agents ?? []).some((a) => a.parentId === p.id && [...inEpic].some((id) => touched(a, id)));
-        found = found.filter(works);
-      }
-    }
-    candidates.set(l, found);
-  }
-  // One agent, one process: an agent two rows could both be is neither's.
-  const wanted = new Map<string, number>();
-  for (const found of candidates.values()) if (found.length === 1) wanted.set(found[0].name, (wanted.get(found[0].name) ?? 0) + 1);
-  for (const [l, found] of candidates) if (found.length === 1 && wanted.get(found[0].name) === 1) out.set(l, found[0]);
-  return out;
 }
 
 /**
  * The launched processes the Fleet shows now, newest first: every live one,
  * one that ended and left its ticket open for LAUNCH_PROBLEM_SHOWN_MS, any
- * other for FLEET_ACTIVE_MS after it ended. `card` names the card it is drawn
- * on. `at` is when the state was read (what is shown), `now` the clock the
- * live words (`alive 3m`) are measured from.
+ * other for FLEET_ACTIVE_MS after it ended. Which agent a process is (never a
+ * guess: with none it gets a row of its own), what is wrong with it and
+ * whether it is shown is launch/status.ts `launchStandings`. `card` names the
+ * card it is drawn on. `at` is when the state was read (what is shown), `now`
+ * the clock the live words (`alive 3m`) are measured from.
  */
 function viewsFor(state: PaneState, cards: FleetCard[], at: number, now: number): LaunchView[] {
   const launches = state.launches ?? [];
   if (!launches.length) return [];
-  const matched = launchAgents(state, launches);
-  const who = resolver(state.fleet?.agents ?? []);
-  const events = state.fleet?.events ?? [];
-  const tickets = everyTicket(state);
-  const out: LaunchView[] = [];
-  for (const l of launches) {
-    const agent = matched.get(l)?.name;
+  return launchStandings(launches, launchBoard(state), at).map((s) => {
+    const l = s.launch;
     const target = l.for;
-    const ticket = target.kind === "task" ? tickets.find((t) => t.id === target.taskId) : undefined;
-    // A newer process for the same ticket or epic: what this one left open is that one's to answer for.
-    const newer = launches.some((o) => o !== l && o.startedAt > l.startedAt && (target.kind === "task" ? o.for.kind === "task" && o.for.taskId === target.taskId : o.for.kind === "epic" && o.for.epicId === target.epicId));
-    let problem: string | undefined;
-    if (!l.alive && l.pid === null && l.error) problem = oneLine(l.error);
-    else if (!l.alive && !newer && target.kind === "task" && ticket && LEFT_OPEN.has(ticket.state)) {
-      const worked = !!agent && events.some((e) => e.actionId === target.taskId && WORKED.has(e.verb) && actorOf(e, who) === agent);
-      if (ticket.state === "approved") problem = worked ? "exited without completing" : "exited without claiming";
-      // Executing: this process's own claim, left behind. With no agent known to be it, only what the board says.
-      else if (agent) problem = who(ticket.holder) === agent ? "exited without completing" : undefined;
-      else problem = "ticket still executing";
-    } else if (!l.alive && !newer && target.kind === "epic") {
-      const open = tickets.filter((t) => t.epicId === target.epicId && LEFT_OPEN.has(t.state)).length;
-      if (open) problem = `exited with ${open} ticket${open === 1 ? "" : "s"} open`;
-    }
-    if (!l.alive) {
-      const ended = Date.parse(l.endedAt ?? l.startedAt);
-      if (!(at - ended <= (problem ? LAUNCH_PROBLEM_SHOWN_MS : FLEET_ACTIVE_MS))) continue;
-    }
     const title = target.kind === "epic" ? oneLine(target.title) || oneLine(state.epics.find((e) => e.id === target.epicId)?.title) : "";
-    const ref = target.kind === "task" ? oneLine(target.ticketId) || oneLine(ticket?.ticketId) || `task ${target.taskId.slice(0, 8)}` : title ? `epic "${fit(title, 24)}"` : `epic ${target.epicId.slice(0, 8)}`;
-    out.push({
+    const ref = target.kind === "task" ? oneLine(target.ticketId) || oneLine(s.ticket?.ticketId) || `task ${target.taskId.slice(0, 8)}` : title ? `epic "${fit(title, 24)}"` : `epic ${target.epicId.slice(0, 8)}`;
+    return {
       launch: l,
-      ...(agent && cards.some((c) => c.name === agent) ? { card: agent } : {}),
+      ...(s.agent && cards.some((c) => c.name === s.agent) ? { card: s.agent } : {}),
       ref,
       ...(target.kind === "task" ? { taskId: target.taskId } : {}),
       word: launchWord(l, now),
-      ...(problem ? { problem } : {}),
-    });
-  }
-  return out;
+      ...(s.problem ? { problem: s.problem.text } : {}),
+      ...(s.stalled ? { stalled: true as const } : {}),
+    };
+  });
 }
 
 /**
@@ -665,14 +598,17 @@ export function launchViews(state: PaneState, opts: { now?: number } = {}): Laun
 /** The harness a process runs in, and the model it was launched with when the row has one. */
 const harnessWords = (l: Launch, model: boolean) => `${oneLine(l.harness) || "agent"}${model && l.model ? ` ${modelLabel(l.model)}` : ""}`;
 
-const launchTone = (v: LaunchView): Tone => (v.problem ? "failed" : v.launch.status === "stopping" ? "accent" : "dim");
+const launchTone = (v: LaunchView): Tone => (v.problem ? "failed" : v.stalled || v.launch.status === "stopping" ? "accent" : "dim");
+
+/** How the process is and what is wrong with it: `alive 3m`, `alive 21m · stalled`, `exit 1 · exited without completing`. */
+const launchSaid = (v: LaunchView) => `${v.word}${v.stalled ? " · stalled" : ""}${v.problem ? ` · ${v.problem}` : ""}`;
 
 /** The first of `texts` that fits `width` columns, else the last (the shortest), for the caller to cut. */
 const firstFit = (texts: string[], width: number) => texts.find((t) => visibleWidth(t) <= width) ?? texts[texts.length - 1];
 
 /** What a card's bottom border says about the process launched for its agent: `codex · alive 3m`, `claude sonnet 5.5 · exit 1 · exited without completing`. The model goes first when it does not fit. */
 function launchFooter(v: LaunchView, width: number, paint: Paint): string {
-  const tail = `${v.word}${v.problem ? ` · ${v.problem}` : ""}`;
+  const tail = launchSaid(v);
   return paint(launchTone(v), firstFit([`${harnessWords(v.launch, true)} · ${tail}`, `${harnessWords(v.launch, false)} · ${tail}`], width));
 }
 
@@ -682,7 +618,7 @@ function launchRow(v: LaunchView, o: { width: number; selected: boolean; paint: 
   const tone = launchTone(v);
   const mark = v.problem ? paint("failed", "✗") : paint(v.launch.alive ? agentTone(v.launch.name) : "dim", "◌");
   const lead = `${o.selected ? paint("accent", "▸ ") : "  "}${mark} ${paint(v.launch.alive || o.selected ? "mid" : "dim", v.ref)}`;
-  const tail = paint(tone, `${v.word}${v.problem ? ` · ${v.problem}` : ""}`);
+  const tail = paint(tone, launchSaid(v));
   const line = firstFit(
     [
       `${lead}  ${paint("dim", harnessWords(v.launch, true))}  ${tail}  ${paint("dim", v.launch.name)}`,
@@ -1120,7 +1056,7 @@ export function launchLogLines(data: LaunchLogData, o: { width: number; rows: nu
   const top: string[] = [];
   if (view) {
     const pid = view.launch.pid === null ? "" : paint("dim", ` · pid ${view.launch.pid}`);
-    const said = (model: boolean, tail: string) => `  ${paint("mid", view.ref)}${paint("dim", ` · ${harnessWords(view.launch, model)} · `)}${paint(launchTone(view), `${view.word}${view.problem ? ` · ${view.problem}` : ""}`)}${tail}`;
+    const said = (model: boolean, tail: string) => `  ${paint("mid", view.ref)}${paint("dim", ` · ${harnessWords(view.launch, model)} · `)}${paint(launchTone(view), launchSaid(view))}${tail}`;
     // What the process is and how it ended come before its model and its pid on a narrow screen.
     top.push(fit(firstFit([said(true, pid), said(false, pid), said(false, "")], width), width));
   }

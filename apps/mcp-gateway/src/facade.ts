@@ -70,6 +70,7 @@ import { folderRepos, proposalRepoWarnings, repoHandoffStep } from "./ticket-rep
 import { AGENT_LAUNCH_TOOL, agentLaunch, launchEnabled, type LaunchDeps, type LaunchTicket } from "./launch/tool.js";
 import { agentLineWarnings, agentOf, parseAgentLine } from "./launch/agent-line.js";
 import { readHarnesses } from "./launch/harness.js";
+import { launchedForBoard } from "./launch/status.js";
 import {
   RAW_TOOL_BY_NAME,
   adoptCarriedSession,
@@ -4079,10 +4080,29 @@ async function runFacadeTool(
       // actionable content goes unread.
       const returnedCount = (rollups ?? []).reduce((n, e) => n + (e.returned?.length ?? 0), 0);
 
+      // The processes agent_launch started on this board (launch/status.ts):
+      // which are alive, which ended, and which ended with their ticket still
+      // open. Undefined on a board with no launch state: that costs one stat,
+      // no read and no key, so the answer is what it was before launching
+      // existed. Shown with TANDEM_LAUNCH=0 too: turning launching off does
+      // not end a process that is already running. Nothing here closes a
+      // ticket: a dead process is reported and its ticket stays its own.
+      const launched = await launchedForBoard({
+        code: gateway.getSession().canvasCode,
+        tasks,
+        staleIds: new Set(stale.map((t) => t.id)),
+        leaseMinutes: DEFAULT_CLAIM_LEASE_MINUTES,
+        epicTitle: (id) => rollups?.find((e) => e.id === id)?.title ?? epicsRes.actions?.find((e) => e.id === id)?.payload?.title,
+        // Asked for only when there is a row to show. A server without the roster matches no agent, and the rows still say how each process is.
+        roster: () => gateway.get("/api/canvas/agents"),
+        launchOn: launchEnabled(),
+      });
+
       return {
         canvas: canvasBlock(gateway),
         tasks: { total: tasks.length, byState: countByState(tasks) },
         inFlight,
+        ...(launched ? { launched: launched.launched } : {}),
         epics,
         unassignedTasks: tasks.filter((t) => !t.payload?.epicId).length,
         ...(expansion.epic ? { expandedEpic: expansion.epic.id } : {}),
@@ -4097,6 +4117,7 @@ async function runFacadeTool(
                 `risk — do NOT complete them on the holder's behalf.`,
             }
           : {}),
+        ...(launched?._launched ? { _launched: launched._launched } : {}),
         ...(unsummarizedAll.length > 0
           ? {
               _unsummarizedEpics:
