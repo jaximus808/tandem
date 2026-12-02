@@ -182,6 +182,11 @@ function reposIn(dir: string, now = Date.now()): WorkspaceRepo[] {
   return repos;
 }
 
+/** The repo `dir` is inside, when it has a commit and a work tree; never its children. Cached like a scan. */
+export function repoAt(dir: string): WorkspaceRepo | undefined {
+  return gitTop(realDir(dir)) ? reposIn(dir)[0] : undefined;
+}
+
 /**
  * The launch folder's repos. The folder itself when it is inside a repo with a
  * commit (one entry, today's behaviour); else every direct child that is a

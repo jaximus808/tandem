@@ -153,6 +153,54 @@ The scan reads files only (`.git`, `HEAD`, the branch's ref) and is cached per
 folder for 5 seconds. A git call is made only inside a repo, or where the files
 do not settle a repo's `HEAD`.
 
+## Repo settings
+
+Each repo can have its own settings, set by the owner and kept outside the
+repos in `repos.json` in the Tandem data dir (`TANDEM_DATA_DIR`, default
+`~/.tandem`). The key is the repo's main checkout root with symlinks resolved.
+Every setting is optional. A repo with none behaves as described above.
+
+```json
+{
+  "repos": {
+    "/Users/me/northstar/larp": {
+      "base": "release-0.3.x",
+      "worktrees": "/Users/me/northstar/worktrees",
+      "name": "title",
+      "land": "ticket",
+      "check": "none"
+    }
+  }
+}
+```
+
+| Setting | Values | Default |
+|---|---|---|
+| `base` | a branch: the line finished work builds on | the branch checked out in the main checkout |
+| `worktrees` | a folder (`~` allowed, stored expanded) | `<repo>-tandem` beside the repo |
+| `name` | `ticket` (`TDM-5`) or `title` (a slug of the ticket title) | `ticket` |
+| `land` | `epic` (squash onto the epic's branch), `ticket` (one branch per ticket), `off` (leave git alone) | `epic` |
+| `check` | `ticket` (the ticket's `Check:`), `none`, or a command that replaces it | `ticket` |
+| `checkTimeout` | whole seconds | `TANDEM_VCS_CHECK_TIMEOUT_MS`, else 300 |
+| `gate` | `on` or `off`: the decision gate in this repo | `on` |
+| `adopt` | `ask` or `never`. Reserved: not read yet | `ask` |
+
+Validation is strict. An unknown key or value is an error that names the repo
+and the key. A missing file is no settings.
+
+```bash
+tandem-mcp repos show [REPO]               # effective settings, defaults marked
+tandem-mcp repos set larp base=release-0.3.x land=ticket
+tandem-mcp repos set larp land=            # back to the default
+```
+
+`REPO` is a repo's folder name (any case) or a path. `set` shows the change and
+asks before it saves. It refuses unless stdin is a terminal, and inside a Claude
+Code session, like `tandem-mcp rule`. It checks that the base branch exists
+(and lists the ones that do) and that the worktrees folder is not inside the
+repo. The write re-validates the whole file and replaces it atomically. A
+malformed file is never rewritten.
+
 ## Settings
 
 | Variable | Default | Purpose |
