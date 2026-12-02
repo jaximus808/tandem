@@ -4,6 +4,30 @@ Releases of the `tandem` binary (version: `apps/api/VERSION`, tag `v<version>`).
 The MCP gateway (`@jaximus/tandem-mcp`) has its own log in
 [`apps/mcp-gateway/CHANGELOG.md`](apps/mcp-gateway/CHANGELOG.md).
 
+## v0.2.1 — 2026-12-02
+
+Paired gateway release: `@jaximus/tandem-mcp` 3.5.0. No schema change and no
+migration: replacing the binary and restarting is enough.
+
+- **`GET` of a task returns the notes linked on its epic.** The task answer
+  now carries `epic.linked`: the notes and roadmap items linked on the
+  ticket's epic, hydrated the same way as the ticket's own links. The
+  gateway's `task_get` passes it through, so a worker reads the plan's design
+  note without the planner pasting it into every ticket. (`233ef6f`)
+- **The context bundle lists the board's document tabs.** `GET` of the
+  context bundle, which is what the gateway's `context_get` reads, now
+  includes each document tab by name. That is the name `doc_read` takes.
+  (`233ef6f`)
+- **The context hint names tools that exist on the default surface.** It
+  pointed at `canvas_state_read`. It now points at `board_status` and
+  `doc_read`. (`233ef6f`)
+- **Web: the Features page says 19 tools** and lists `agent_launch`.
+  (`398eda9`)
+
+`agent_launch` itself is in the gateway only and runs against any server from
+v0.2.0. See [`apps/mcp-gateway/CHANGELOG.md`](apps/mcp-gateway/CHANGELOG.md)
+and `docs/LAUNCH.md`.
+
 ## No server release: gateway 3.4.0 (2026-12-02)
 
 `@jaximus/tandem-mcp` 3.4.0 changes only the gateway. The server stays at

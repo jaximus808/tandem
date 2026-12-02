@@ -90,10 +90,10 @@ boundary. The full list is in `docs/LAUNCH.md`, "Known limits".
   longer has the `_surface_url_now` line that tells the agent to give the user
   the board URL. The session the user talks to still gets it.
 - `task_get` describes `epic.linked`: the notes and roadmap items linked on
-  the ticket's epic, hydrated like the ticket's own. Only with a server newer
-  than v0.2.0: the server builds the list, and v0.2.0 does not send it.
-- `context_get` lists the board's document tabs by name. Only with a server
-  newer than v0.2.0: the change is in the server, not in this package.
+  the ticket's epic, hydrated like the ticket's own. Needs server v0.2.1:
+  the server builds the list, and v0.2.0 does not send it.
+- `context_get` lists the board's document tabs by name. Needs server
+  v0.2.1: the change is in the server, not in this package.
 
 ### Fixed
 
