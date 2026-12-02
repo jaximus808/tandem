@@ -12,9 +12,10 @@
  * (`--write` appends it for you).
  *
  * `--pane` also adds a SessionStart hook that opens `tandem-mcp pane` to the
- * project's `.claude/settings.json` (merged, never under the home folder), and
- * prints a Codex hook block and a status line for the owner to add himself.
- * See docs/PANE.md.
+ * project's `.claude/settings.json` (merged, never under the home folder),
+ * writes the `/tdm` skill that opens the pane again
+ * (`.claude/skills/tdm/SKILL.md`), and prints a Codex hook block and a status
+ * line for the owner to add himself. See docs/PANE.md.
  *
  * `--gate` sets up the decision gate with no board: a git pre-commit hook that
  * runs `check --staged --hook` (gate-hook.ts), and a Claude Code `Stop` hook in
@@ -543,8 +544,70 @@ export function statusLineBlock(self: string[]): string {
   return JSON.stringify({ statusLine: { type: "command", command: statusLineCommand(self), refreshInterval: 10 } }, null, 2);
 }
 
+// ── --pane: the /tdm skill ───────────────────────────────────────────────────
+
+/** In our skill file, so a rerun updates it and a `tdm` skill the owner wrote is left alone. */
+export const TDM_SKILL_MARKER = "<!-- tandem:tdm-skill -->";
+
+/** Path of the project skill `--pane` writes: `/tdm` in Claude Code. */
+export function tdmSkillPath(dir: string): string {
+  return join(dir, ".claude", "skills", "tdm", "SKILL.md");
+}
+
+/**
+ * The `/tdm` skill: opens the pane beside the session again, for a pane closed
+ * with `q` (the session-start hook and the connect only open it once). The
+ * command is one plain command, the program that ran init, because Claude Code
+ * runs a skill's `!` command only when `allowed-tools` allows it exactly, and
+ * runs it before the model sees the skill: the model's part is one line.
+ */
+export function tdmSkill(self: string[]): string {
+  const command = shellLine(self, ["pane", "--open"]);
+  return [
+    "---",
+    "name: tdm",
+    "description: Open the Tandem pane (the board and the questions waiting on the owner) in a split beside this session. Use when the user types /tdm or asks to open, reopen or show the Tandem pane.",
+    `allowed-tools: Bash(${command})`,
+    "---",
+    "",
+    TDM_SKILL_MARKER,
+    "",
+    "This command has already run. It opens the Tandem pane in a split beside this session, and does nothing when the pane is already there:",
+    "",
+    `!\`${command}\``,
+    "",
+    "If it shows no output, answer with exactly: The Tandem pane is open beside this session.",
+    "If it printed a line, show that line as it is and add nothing.",
+    "Call no tool and say nothing else.",
+    "",
+  ].join("\n");
+}
+
+export type TdmSkillPlan = { path: string; content: string; change: "added" | "updated" | "unchanged" | "kept" };
+
+/** What to do with the skill file: ours is written or updated, the owner's own `tdm` skill is kept. */
+export function planTdmSkill(dir: string, self: string[], existing: string | null): TdmSkillPlan {
+  const path = tdmSkillPath(dir);
+  const content = tdmSkill(self);
+  const change = existing === null ? "added" : existing === content ? "unchanged" : existing.includes(TDM_SKILL_MARKER) ? "updated" : "kept";
+  return { path, content, change };
+}
+
+/** Write the skill when it is new or ours and stale, and say what happened. Nothing is said when nothing changed. */
+function applyTdmSkill(dir: string, self: string[], deps: InitDeps, shown?: string): void {
+  const plan = planTdmSkill(dir, self, deps.readFile(tdmSkillPath(dir)));
+  const name = shown ?? plan.path;
+  if (plan.change === "added" || plan.change === "updated") {
+    deps.makeDir?.(dirname(plan.path));
+    deps.writeFile(plan.path, plan.content);
+  }
+  if (plan.change === "added") deps.out(`  Wrote ${name}: type /tdm in Claude Code to open the pane again after you close it.`);
+  else if (plan.change === "updated") deps.out(`  Updated ${name} (/tdm) to run ${self.join(" ")}.`);
+  else if (plan.change === "kept") deps.out(`  ${name} is your own skill, so /tdm was not written.`);
+}
+
 /** What `--pane` will write, worked out before anything else is written. */
-type PanePlan = { path: string; merge: PaneHookMerge; self: string[] };
+type PanePlan = { dir: string; path: string; merge: PaneHookMerge; self: string[] };
 
 function planPane(opts: InitOptions, deps: InitDeps): PanePlan {
   const path = claudeSettingsPath(opts.dir);
@@ -552,7 +615,7 @@ function planPane(opts: InitOptions, deps: InitDeps): PanePlan {
   const raw = deps.readFile(path);
   // Same parse and message as .mcp.json: a file that is not valid JSON is left alone.
   const existing = raw === null ? null : (parseMcpConfig(raw, path) as ClaudeSettings);
-  return { path, self, merge: mergePaneHook(existing, claudePaneHookCommand(self), path) };
+  return { dir: opts.dir, path, self, merge: mergePaneHook(existing, claudePaneHookCommand(self), path) };
 }
 
 function applyPane(plan: PanePlan, deps: InitDeps): void {
@@ -571,6 +634,7 @@ function applyPane(plan: PanePlan, deps: InitDeps): void {
     );
     deps.out("  Start a new Claude Code session in this folder to use it. The pane opens in tmux, or in Ghostty on macOS.");
   }
+  applyTdmSkill(plan.dir, self, deps);
   deps.out("");
   deps.out("  Codex: add this to .codex/hooks.json yourself (init does not write it).");
   deps.out("  Codex runs a project's hooks only in a trusted project, after you review them in /hooks.");
@@ -646,6 +710,7 @@ function runGateInit(opts: InitOptions, deps: InitDeps): number {
   if (stop.change !== "unchanged" || (pane && pane.change !== "unchanged")) {
     deps.out("  Start a new Claude Code session in this folder to use it.");
   }
+  if (opts.pane) applyTdmSkill(opts.dir, self, deps);
   deps.out("");
   deps.out("  Codex: add this to .codex/hooks.json yourself (init does not write it).");
   deps.out("  Codex runs a project's hooks only in a trusted project, and skips a new or changed hook until you review it in /hooks.");
@@ -729,8 +794,9 @@ export function initHelp(): string {
     "  --write         Append the agent snippet to AGENTS.md / CLAUDE.md.",
     "  --force         Create a new canvas even if this project is already wired.",
     "  --pane          Also open `tandem-mcp pane` when a Claude Code session starts",
-    "                  (a hook in .claude/settings.json); prints the Codex hook and",
-    "                  a status line to add yourself.",
+    "                  (a hook in .claude/settings.json) and add the /tdm skill that",
+    "                  opens it again (.claude/skills/tdm/SKILL.md); prints the Codex",
+    "                  hook and a status line to add yourself.",
     "  --gate          Only install the decision gate's hooks, with no canvas: a git",
     "                  pre-commit hook (check --staged before every commit) and a",
     "                  Claude Code turn-end hook in .claude/settings.json (check",

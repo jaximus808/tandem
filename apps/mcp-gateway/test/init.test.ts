@@ -22,6 +22,9 @@ import {
   agentSnippet,
   appendSnippet,
   claudePaneHookCommand,
+  planTdmSkill,
+  tdmSkill,
+  TDM_SKILL_MARKER,
   decideInit,
   gateStopCommand,
   isGateStopCommand,
@@ -352,15 +355,16 @@ test("runInit surfaces a corrupt .mcp.json instead of overwriting it", async () 
 // ── --pane: the session-start hook ───────────────────────────────────────────
 
 const SETTINGS = "/proj/my-app/.claude/settings.json";
+const SKILL = "/proj/my-app/.claude/skills/tdm/SKILL.md";
 const sessionStart = (text: string) => (JSON.parse(text) as { hooks: { SessionStart: { matcher?: string; hooks: { command: string }[] }[] } }).hooks.SessionStart;
 const paneHooks = (text: string) => sessionStart(text).flatMap((g) => g.hooks).filter((h) => isPaneHookCommand(h.command));
 
-test("init --pane adds the hook once, to the project's .claude/settings.json only", async () => {
+test("init --pane adds the hook once, to the project's .claude/settings.json, and the /tdm skill beside it", async () => {
   const h = harness();
   assert.equal(await runInit(opts({ pane: true }), h.deps), 0);
 
-  assert.deepEqual(Object.keys(h.files).sort(), ["/proj/my-app/.claude/settings.json", "/proj/my-app/.mcp.json"]);
-  assert.deepEqual(h.dirs, ["/proj/my-app/.claude"], ".claude/ is created");
+  assert.deepEqual(Object.keys(h.files).sort(), ["/proj/my-app/.claude/settings.json", SKILL, "/proj/my-app/.mcp.json"]);
+  assert.deepEqual(h.dirs, ["/proj/my-app/.claude", "/proj/my-app/.claude/skills/tdm"], ".claude/ and the skill's folder are created");
   const groups = sessionStart(h.files[SETTINGS]);
   assert.equal(groups.length, 1);
   assert.equal(groups[0].matcher, "startup|resume");
@@ -372,6 +376,35 @@ test("init --pane adds the hook once, to the project's .claude/settings.json onl
   assert.match(h.text(), /"statusLine"/);
   assert.match(h.text(), /pane --line/);
   assert.doesNotMatch(h.files[SETTINGS], /statusLine/);
+});
+
+test("init --pane writes the /tdm skill: one allowed command, run before the model reads it", async () => {
+  const h = harness();
+  await runInit(opts({ pane: true }), h.deps);
+  const skill = h.files[SKILL];
+  assert.equal(skill, tdmSkill(PANE_SELF));
+  const command = "/opt/node/bin/node /opt/tandem/dist/index.js pane --open";
+  assert.ok(skill.startsWith("---\nname: tdm\ndescription: "), "frontmatter is the first line");
+  assert.ok(skill.includes(`\nallowed-tools: Bash(${command})\n---\n`), "exactly the command it runs is allowed, and nothing wider");
+  assert.ok(skill.includes(`\n!\`${command}\`\n`), "the command is run by Claude Code, on a line of its own");
+  assert.ok(skill.includes(TDM_SKILL_MARKER));
+  assert.match(h.text(), /Wrote \/proj\/my-app\/\.claude\/skills\/tdm\/SKILL\.md: type \/tdm in Claude Code/);
+});
+
+test("init --pane updates its own /tdm skill when the program moved, and keeps a tdm skill the owner wrote", async () => {
+  const stale = tdmSkill(["/old/node", "/old/index.js"]);
+  assert.deepEqual(planTdmSkill("/proj/my-app", PANE_SELF, stale).change, "updated");
+  const h = harness({ [SKILL]: stale });
+  await runInit(opts({ pane: true }), h.deps);
+  assert.equal(h.files[SKILL], tdmSkill(PANE_SELF));
+  assert.match(h.text(), /Updated .*SKILL\.md \(\/tdm\) to run \/opt\/node\/bin\/node/);
+
+  const mine = "---\nname: tdm\ndescription: my own\n---\nDo my thing.\n";
+  const kept = harness({ [SKILL]: mine });
+  await runInit(opts({ pane: true }), kept.deps);
+  assert.equal(kept.files[SKILL], mine);
+  assert.ok(!kept.writes.includes(SKILL));
+  assert.match(kept.text(), /SKILL\.md is your own skill, so \/tdm was not written/);
 });
 
 test("init --pane a second time leaves the file byte-identical, even reformatted", async () => {
@@ -572,7 +605,7 @@ test("init --pane --gate sets up the pane hook, the turn-end hook and the git ho
     h.deps.createCanvas = h.deps.connectCanvas = async () => assert.fail("no canvas for --gate");
     assert.equal(await runInit(opts({ dir: repo.dir, pane: true, gate: true }), h.deps), 0);
     const settings = `${repo.dir}/.claude/settings.json`;
-    assert.deepEqual(h.writes, [settings], "one write, no .mcp.json");
+    assert.deepEqual(h.writes, [settings, `${repo.dir}/.claude/skills/tdm/SKILL.md`], "the settings and the /tdm skill, no .mcp.json");
     assert.equal(hooksOf(h.files[settings], "SessionStart")[0].hooks[0].command, claudePaneHookCommand(PANE_SELF));
     assert.ok(isGateStopCommand(hooksOf(h.files[settings], "Stop")[0].hooks[0].command));
     assert.ok(existsSync(join(repo.hooks, "pre-commit")));

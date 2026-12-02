@@ -279,7 +279,8 @@ board on the same server for the rest of the run (Switching boards, below).
 | By hand | Run `tandem-mcp pane` (or `tdm`) in any terminal. Without a terminal it prints one snapshot instead. |
 | For a folder | `tdm PATH`: `tdm .`, `tdm ..`, `tdm ~/code/shop`, `tdm ./apps/web`. The pane runs as if started in that folder: its boards, its `.mcp.json`, its repo for the checks, the folder on home's bottom line. It is `tandem-mcp pane --dir PATH`. A word that is both a subcommand and a folder's name (`tdm rules`) is the subcommand; `tdm ./rules` is the folder. A path that does not exist or is not a folder prints one line saying so and exits 1, before any screen opens. |
 | `--open` in tmux | Splits the agent's tmux pane: the pane goes on the right, 38% wide, started in the same folder, and the focus stays on the agent. If this tmux window already has a pane that `--open` started, it does nothing. Needs tmux 3.1 or later. |
-| `--open` in Ghostty | On macOS, outside tmux, with `TERM_PROGRAM=ghostty`: splits the focused terminal to the right through Ghostty's AppleScript, titles the split `tandem pane`, and gives the focus back. If the current tab already has a split with that title, it does nothing. |
+| `--open` in Ghostty | On macOS, outside tmux, with `TERM_PROGRAM=ghostty`: splits the terminal the session runs in to the right through Ghostty's AppleScript, titles the split `tandem pane`, and gives the focus back. The session's terminal is found by its tty (asked of `ps`, for this process and then its parents), never by which tab is in front, so the pane lands beside the session that asked even while you look at another tab. If the session's tab already has a split with that title, it does nothing. If no tty or no terminal on it is found, nothing is split and the line says so. |
+| `/tdm` in Claude Code | The skill `init --pane` writes (below): opens the pane beside that session again, for a pane you closed with `q`. |
 | `--open` in Zellij, WezTerm, kitty or iTerm2 | Splits it to the right and gives the focus back (Opening by itself, below, has each command). |
 | `--open` anywhere else | Prints the command to run, on stderr. |
 | When an agent connects | The agent's MCP server opens it beside the agent's session (Opening by itself, below). |
@@ -308,7 +309,8 @@ It opens only when all of these hold:
 - `TANDEM_PANE_AUTO` is not `0`, `false`, `off` or `no`, and `CI` is not set.
 - It is the first connect of this MCP server process. After that it never
   opens again, so a pane you closed with `q` stays closed until the next
-  session. Run `tdm` in a split to bring it back.
+  session. Type `/tdm` in the session (after `init --pane`), or run `tdm` in
+  a split, to bring it back.
 - No pane is showing for this folder already, in any terminal. Two sessions in
   one folder get one pane. A pane already on another board is left alone.
 - A terminal it can split is found from the session's environment (the table
@@ -339,7 +341,7 @@ the board: URL".
 | WezTerm | `WEZTERM_PANE` | `wezterm cli split-pane --right --percent 38 --pane-id $WEZTERM_PANE --cwd DIR -- ...`, then `wezterm cli activate-pane --pane-id $WEZTERM_PANE` | its documentation only: untested |
 | kitty | `KITTY_WINDOW_ID` and `KITTY_LISTEN_ON` | `kitty @ --to $KITTY_LISTEN_ON launch --type=window --location=vsplit --keep-focus --bias=38 --match window_id:N --next-to id:N --cwd DIR --title "tandem pane" ...` | `kitty @ launch --help` of kitty 0.49.1; never run |
 | iTerm2 | `TERM_PROGRAM=iTerm.app`, macOS | AppleScript: split the session named by `ITERM_SESSION_ID` vertically, type the command, select the agent's session again | its AppleScript documentation only: untested |
-| Ghostty | `TERM_PROGRAM=ghostty`, macOS | AppleScript, as `--open` above (`focus agentTerm` at the end) | Ghostty 1.4's dictionary; never run |
+| Ghostty | `TERM_PROGRAM=ghostty`, macOS | AppleScript, as `--open` above: the terminal whose `tty` is the session's is split, then `focus agentTerm`, then focus goes back to the terminal that was in front when that was another one | Ghostty 1.4.0, run on 2026-12-02 with the session's tab in front; with another tab in front it has not been watched |
 | VS Code, Cursor | `TERM_PROGRAM=vscode` | none: a program in their terminal cannot split it. The reason says so. | |
 | Apple Terminal | `TERM_PROGRAM=Apple_Terminal` | none: it has no splits, and a new window is worse than the URL | |
 
@@ -2681,6 +2683,20 @@ Claude Code there opens the pane. It writes nothing under your home folder.
 - If the file is not valid JSON, init changes nothing at all, not even
   `.mcp.json`, and says so.
 - Without `--pane`, `init` writes and prints exactly what it did before.
+
+It also writes a Claude Code skill, `.claude/skills/tdm/SKILL.md`, so typing
+`/tdm` in a session opens the pane beside it again after you closed it.
+
+- The skill runs one command, `pane --open` with the program that ran `init`,
+  and its `allowed-tools` allows exactly that command. Claude Code runs it
+  before Claude reads the skill, and Claude answers with one line: the pane is
+  open, or the line `--open` printed when it could not open one.
+- Claude can also use it when you ask in words for the pane.
+- A second run changes nothing. A skill written from another program path is
+  updated in place. A `tdm` skill of your own (one without the
+  `<!-- tandem:tdm-skill -->` line) is kept, and init says so.
+- It costs one short model turn. `! tdm --open` typed at the prompt opens the
+  pane with no model turn, when `tdm` is on your PATH.
 
 The hook runs the same program that ran `init` (the `node` binary and the
 script path, as `pane --open` itself does), because the published

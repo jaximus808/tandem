@@ -558,7 +558,8 @@ export function paneHelp(): string {
     `\n` +
     `--open is for a session-start hook. In tmux it splits the agent's pane, 38%\n` +
     `wide on the right, and keeps the focus where it was; in Ghostty (1.3 or\n` +
-    `later, macOS) it splits the focused terminal through AppleScript. Zellij,\n` +
+    `later, macOS) it splits the terminal this session runs in (found by its\n` +
+    `tty, not by which tab is in front) through AppleScript. Zellij,\n` +
     `WezTerm, kitty (with remote control on) and iTerm2 are split too, focus\n` +
     `given back. A second --open in the same tmux window or Ghostty tab does\n` +
     `nothing. Anywhere else it prints the command to run. --code, --quiet and\n` +

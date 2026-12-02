@@ -94,7 +94,7 @@ test("decide: opens in a supported terminal with a controlling terminal, and eac
 
   // Once per process: after an open, a pane that is gone is not reopened.
   const closed = why({ before: { status: { opened: true, terminal: "ghostty" } } }) as { reason: string };
-  assert.match(closed.reason, /was closed; run tdm/);
+  assert.match(closed.reason, /was closed; \/tdm .* or tdm in a split opens it again/);
   assert.deepEqual(why({ before: { status: { opened: true, terminal: "ghostty" } }, showing: () => true }), { opened: false, already: true });
 });
 
@@ -149,9 +149,10 @@ test("iTerm2: split the agent's own session (from ITERM_SESSION_ID), type the co
   assert.ok(script.trim().endsWith(`tell agentSession to select\nend tell`), "focus goes back to the agent");
 });
 
-test("Ghostty: a split already titled in the tab is reported as already open", async () => {
-  const r = recorder(() => ({ code: 0, stdout: "already open\n", stderr: "" }));
+test("Ghostty: a split already titled in the agent's tab is reported as already open", async () => {
+  const r = recorder((c) => (c.cmd === "ps" ? { code: 0, stdout: "ttys004  4242\n", stderr: "" } : { code: 0, stdout: "already open\n", stderr: "" }));
   assert.deepEqual(await openBeside("ghostty", { env: GHOSTTY, cwd: "/w", command: CMD, exec: r.exec }), { opened: false, already: true, terminal: "ghostty" });
+  assert.deepEqual(r.calls.map((c) => c.cmd), ["ps", "osascript"]);
 });
 
 // ── presence ─────────────────────────────────────────────────────────────────

@@ -67,21 +67,54 @@ test("tmux: no second split when a pane --open started is already in the window"
   assert.deepEqual(other.calls.map((c) => c.args[0]), ["list-panes", "split-window"]);
 });
 
-test("Ghostty on macOS: one osascript that splits right, starts in the cwd and types the command", async () => {
-  const { calls, errs, deps } = openRig({ TERM_PROGRAM: "ghostty" }, "darwin");
+/** `ps -o tty=,ppid=` for a process on ttys004. */
+const PS_ON_TTY = (c: Call): OpenRan | null => (c.cmd === "ps" ? { code: 0, stdout: "ttys004   4242\n", stderr: "" } : null);
+
+test("Ghostty on macOS: finds the agent's own terminal by its tty, splits it right, starts in the cwd and types the command", async () => {
+  const { calls, errs, deps } = openRig({ TERM_PROGRAM: "ghostty" }, "darwin", (c) => PS_ON_TTY(c) ?? { code: 0, stdout: "", stderr: "" });
   assert.equal(await runPaneOpen({ code: "AB CD", quiet: true, interval: 5 }, deps), 0);
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].cmd, "osascript");
-  assert.equal(calls[0].args[0], "-e");
-  const script = calls[0].args[1];
+  assert.deepEqual(calls.map((c) => c.cmd), ["ps", "osascript"]);
+  assert.deepEqual(calls[0].args, ["-o", "tty=,ppid=", "-p", String(process.pid)]);
+  assert.equal(calls[1].args[0], "-e");
+  const script = calls[1].args[1];
   const typed = `cd '/Users/jaxon/my "odd" proj'\\''ect' && exec ${OPEN_CMD} --code 'AB CD' --quiet --interval 5`;
   const apple = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
   assert.ok(script.includes(`set initial working directory of cfg to "/Users/jaxon/my \\"odd\\" proj'ect"`), script);
   assert.ok(script.includes(`set initial input of cfg to ${apple(typed)} & linefeed`), script);
+  assert.ok(script.includes(`if ttysHere contains "/dev/ttys004" then`), "the agent's terminal is the one on its tty");
+  assert.ok(script.includes(`set agentTerm to terminal id agentId`), script);
   assert.ok(script.includes(`split agentTerm direction right with configuration cfg`));
-  assert.ok(script.includes(`if name override of x is "tandem pane" then return "already open"`), "a second --open in the tab does nothing");
-  assert.ok(script.trim().endsWith(`focus agentTerm\nend tell`), "focus goes back to the agent");
+  assert.ok(!/focused terminal of tabNow|set agentTerm to focused terminal/.test(script), "never the terminal that happens to be in front");
+  assert.ok(script.includes(`if (item i of nameLists) contains "tandem pane" then return "already open"`), "a second --open in the agent's tab does nothing");
+  assert.ok(script.includes(`if agentId is "" then return "no terminal"`), script);
+  assert.ok(
+    script.trim().endsWith(`focus agentTerm\n  if frontId is not "" and frontId is not agentId then focus (terminal id frontId)\nend tell`),
+    "focus goes back to the agent in its tab, then to where the owner was"
+  );
   assert.deepEqual(errs, []);
+});
+
+test("Ghostty: the tty is taken from a parent when this process has none", async () => {
+  const { calls, deps } = openRig({ TERM_PROGRAM: "ghostty" }, "darwin", (c) => {
+    if (c.cmd !== "ps") return { code: 0, stdout: "", stderr: "" };
+    return c.args[3] === String(process.pid) ? { code: 0, stdout: "??        777\n", stderr: "" } : { code: 0, stdout: "ttys012     1\n", stderr: "" };
+  });
+  assert.equal(await runPaneOpen(OPEN_PASS, deps), 0);
+  assert.deepEqual(calls.map((c) => `${c.cmd} ${c.cmd === "ps" ? c.args[3] : ""}`.trim()), [`ps ${process.pid}`, "ps 777", "osascript"]);
+  assert.ok(calls[2].args[1].includes(`if ttysHere contains "/dev/ttys012" then`));
+});
+
+test("Ghostty: no tty anywhere, or no terminal on it: nothing is split, and the line says why", async () => {
+  const none = openRig({ TERM_PROGRAM: "ghostty" }, "darwin", () => ({ code: 0, stdout: "??          1\n", stderr: "" }));
+  assert.equal(await runPaneOpen(OPEN_PASS, none.deps), 0);
+  assert.deepEqual(none.calls.map((c) => c.cmd), ["ps"], "the terminal in front is never split as a fallback");
+  assert.equal(none.errs.length, 1);
+  assert.match(none.errs[0], /could not tell which Ghostty terminal this session runs in.*&& \/usr\/local\/bin\/node/);
+
+  const gone = openRig({ TERM_PROGRAM: "ghostty" }, "darwin", (c) => PS_ON_TTY(c) ?? { code: 0, stdout: "no terminal\n", stderr: "" });
+  assert.equal(await runPaneOpen(OPEN_PASS, gone.deps), 0);
+  assert.equal(gone.errs.length, 1);
+  assert.match(gone.errs[0], /no Ghostty terminal is on \/dev\/ttys004/);
 });
 
 test("a plain terminal (or Ghostty off macOS): no command run, one hint line", async () => {
@@ -100,7 +133,7 @@ test("exec throwing or a command failing: exit 0 and one stderr line carrying th
   assert.match(thrown.errs[0], /spawn tmux ENOENT/);
   assert.ok(thrown.errs[0].endsWith(`&& ${OPEN_CMD}`), thrown.errs[0]);
 
-  const refused = openRig({ TERM_PROGRAM: "ghostty" }, "darwin", () => ({ code: 1, stdout: "", stderr: "execution error: Not authorized (-1743)\n" }));
+  const refused = openRig({ TERM_PROGRAM: "ghostty" }, "darwin", (c) => PS_ON_TTY(c) ?? { code: 1, stdout: "", stderr: "execution error: Not authorized (-1743)\n" });
   assert.equal(await runPaneOpen(OPEN_PASS, refused.deps), 0);
   assert.equal(refused.errs.length, 1);
   assert.match(refused.errs[0], /osascript.*Not authorized.*&& \/usr\/local\/bin\/node/);

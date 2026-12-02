@@ -240,7 +240,7 @@ export type DecisionInput = {
 export type Decision = { open: TerminalKind } | { status: PaneStatus; final: boolean };
 
 const WORKER = "a worker's connect; the pane opens on the session's own first connect";
-const CLOSED = "the pane opened for this session was closed; run tdm in a split to open it again";
+const CLOSED = "the pane opened for this session was closed; /tdm (the skill init --pane writes) or tdm in a split opens it again";
 
 /**
  * Whether to open the pane, from the rules in this file's header. `final`

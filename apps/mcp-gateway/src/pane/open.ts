@@ -6,7 +6,7 @@
  *   WezTerm ($WEZTERM_PANE)        wezterm cli split-pane --right, then focus back
  *   kitty ($KITTY_WINDOW_ID)       kitty @ launch --location=vsplit --keep-focus (remote control on)
  *   iTerm2 on macOS                osascript: split the session vertically, select it again
- *   Ghostty on macOS               osascript: split the focused terminal to the right
+ *   Ghostty on macOS               osascript: split the terminal on the agent's tty to the right
  *   anywhere else                  one line on stderr with the command to run
  *
  * A multiplexer wins over the emulator it runs in (tmux inside Ghostty).
@@ -54,6 +54,8 @@ export const GHOSTTY_PANE_TITLE = "tandem pane";
 const TMUX_BUDGET_MS = 1000;
 /** osascript takes a few hundred ms to start and load the dictionary on its own. */
 const GHOSTTY_TIMEOUT_MS = 1500;
+/** `ps` on one pid answers in a few ms. */
+const PS_TIMEOUT_MS = 400;
 /** WezTerm, kitty and Zellij answer over a local socket. */
 const OTHER_TIMEOUT_MS = 1500;
 
@@ -104,26 +106,76 @@ export function tmuxListArgs(env: Env): string[] {
 }
 
 /**
- * The Ghostty script (its 1.3+ AppleScript dictionary, a preview API): unless
- * a split titled GHOSTTY_PANE_TITLE is already in this tab, split the focused
- * terminal to the right, start it in `cwd`, type the command (exec'd, so the
- * split closes with the pane), title it, and give focus back to the agent.
+ * The terminal device the agent's session runs on (`/dev/ttys004`), or null.
+ * A gateway or a hook is started by the agent's CLI with pipes for stdio and
+ * may have no terminal of its own, so `ps` is asked about this process and
+ * then about each parent in turn, a few steps up.
  */
-export function ghosttyScript(cwd: string, command: string): string {
+export async function sessionTty(exec: OpenExec, cwd: string, pid: number = process.pid): Promise<string | null> {
+  let at = pid;
+  for (let hop = 0; hop < 8 && at > 1; hop++) {
+    const ran = await exec("ps", ["-o", "tty=,ppid=", "-p", String(at)], { cwd, timeoutMs: PS_TIMEOUT_MS });
+    if (ran.code !== 0) return null;
+    const m = ran.stdout.trim().match(/^(\S+)\s+(\d+)$/);
+    if (!m) return null;
+    if (/^(tty\w+|pts\/\d+)$/.test(m[1])) return `/dev/${m[1]}`;
+    at = Number(m[2]);
+  }
+  return null;
+}
+
+/** What the Ghostty script answers when no terminal is on the agent's tty. */
+export const GHOSTTY_NO_TERMINAL = "no terminal";
+
+/**
+ * The Ghostty script (its 1.3+ AppleScript dictionary, a preview API). It
+ * splits the terminal the agent runs in, found by its tty, and never the
+ * terminal that happens to be in front: the owner may be looking at another
+ * tab or another session when an agent connects. Unless a split titled
+ * GHOSTTY_PANE_TITLE is already in the agent's tab, it splits that terminal to
+ * the right, starts the split in `cwd`, types the command (exec'd, so the
+ * split closes with the pane) and titles it. Focus inside the agent's tab goes
+ * back to the agent, and when the owner was somewhere else, back to there.
+ *
+ * Each window is asked for its tabs' terminals in one request (a list per
+ * tab), because one request per tab or a `whose` filter takes over a second
+ * with a few dozen terminals open.
+ */
+export function ghosttyScript(cwd: string, command: string, tty: string): string {
   const typed = `cd ${shellQuote(cwd)} && exec ${command}`;
+  const agentTty = appleString(tty);
   return [
     `tell application "Ghostty"`,
-    `  set tabNow to selected tab of front window`,
-    `  repeat with x in terminals of tabNow`,
-    `    if name override of x is ${appleString(GHOSTTY_PANE_TITLE)} then return "already open"`,
+    `  set agentId to ""`,
+    `  repeat with w in windows`,
+    `    set ttyLists to tty of terminals of tabs of w`,
+    `    repeat with i from 1 to count of ttyLists`,
+    `      set ttysHere to item i of ttyLists`,
+    `      if ttysHere contains ${agentTty} then`,
+    `        set nameLists to name override of terminals of tabs of w`,
+    `        if (item i of nameLists) contains ${appleString(GHOSTTY_PANE_TITLE)} then return "already open"`,
+    `        set idLists to id of terminals of tabs of w`,
+    `        set idsHere to item i of idLists`,
+    `        repeat with j from 1 to count of ttysHere`,
+    `          if item j of ttysHere is ${agentTty} then set agentId to item j of idsHere`,
+    `        end repeat`,
+    `      end if`,
+    `    end repeat`,
+    `    if agentId is not "" then exit repeat`,
     `  end repeat`,
-    `  set agentTerm to focused terminal of tabNow`,
+    `  if agentId is "" then return ${appleString(GHOSTTY_NO_TERMINAL)}`,
+    `  set agentTerm to terminal id agentId`,
+    `  set frontId to ""`,
+    `  try`,
+    `    set frontId to id of focused terminal of selected tab of front window`,
+    `  end try`,
     `  set cfg to new surface configuration`,
     `  set initial working directory of cfg to ${appleString(cwd)}`,
     `  set initial input of cfg to ${appleString(typed)} & linefeed`,
     `  set paneTerm to split agentTerm direction right with configuration cfg`,
     `  set name override of paneTerm to ${appleString(GHOSTTY_PANE_TITLE)}`,
     `  focus agentTerm`,
+    `  if frontId is not "" and frontId is not agentId then focus (terminal id frontId)`,
     `end tell`,
   ].join("\n");
 }
@@ -275,12 +327,12 @@ export function itermScript(env: Env, cwd: string, command: string): string {
 /**
  * Open the pane beside the terminal `kind`, focus left with the agent. Never
  * throws and never waits on the pane itself: each command has a short
- * timeout. In tmux and Ghostty a pane already in the window or tab is found
- * and left alone (`already`); elsewhere the caller's presence check is all.
+ * timeout. In tmux and Ghostty a pane already in the agent's window or tab is
+ * found and left alone (`already`); elsewhere the caller's presence check is all.
  */
 export async function openBeside(
   kind: TerminalKind,
-  ctx: { env: Env; cwd: string; command: string; exec: OpenExec }
+  ctx: { env: Env; cwd: string; command: string; exec: OpenExec; /** The process whose terminal is the agent's. Default: this one. */ pid?: number }
 ): Promise<OpenOutcome> {
   const { env, cwd, command, exec } = ctx;
   const failed = (step: string, detail: string): OpenOutcome => ({ opened: false, terminal: kind, reason: `${step} failed (${detail})` });
@@ -297,8 +349,12 @@ export async function openBeside(
         return split.code === 0 ? { opened: true, terminal: kind } : failed("tmux split-window", why(split));
       }
       case "ghostty": {
-        const ran = await run("osascript", ["-e", ghosttyScript(cwd, command)], GHOSTTY_TIMEOUT_MS);
+        // Split the agent's own terminal, never the one in front: without a tty there is no telling which that is.
+        const tty = await sessionTty(exec, cwd, ctx.pid);
+        if (!tty) return { opened: false, terminal: kind, reason: "could not tell which Ghostty terminal this session runs in (this process and its parents have no tty)" };
+        const ran = await run("osascript", ["-e", ghosttyScript(cwd, command, tty)], GHOSTTY_TIMEOUT_MS);
         if (ran.code !== 0) return failed("Ghostty split (osascript)", why(ran));
+        if (ran.stdout.includes(GHOSTTY_NO_TERMINAL)) return { opened: false, terminal: kind, reason: `no Ghostty terminal is on ${tty}, so there is none of this session's to split` };
         return ran.stdout.includes("already open") ? { opened: false, already: true, terminal: kind } : { opened: true, terminal: kind };
       }
       case "iterm": {
