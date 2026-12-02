@@ -1,5 +1,17 @@
 # Changelog — @jaximus/tandem-mcp
 
+## Unreleased
+
+### The pane
+
+- An epic that starts without you is announced by a pop-up over whatever is on
+  screen: `NEW EPIC STARTED`, its title, who proposed it, what it does, its
+  ticket counts and what it changes (the state machines its tickets plan, or
+  its ticket titles). Enter opens the plan; any other key closes the pop-up.
+  Several starts queue. The bell rings once (`--quiet` turns it off). This
+  replaces the plan opening by itself, which happened only when nothing was
+  waiting on you.
+
 ## 3.6.0 (2026-12-02)
 
 Paired server release: v0.2.2. The gateway runs against v0.2.1 too; the two

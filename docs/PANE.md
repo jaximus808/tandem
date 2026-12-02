@@ -1933,13 +1933,49 @@ proposed stays, and the footer says `Another plan is waiting: "…".` A plan
 with one of its tickets open in full stays too, and so does a plan opened
 under Waiting on you. Nothing changes on a board's first read.
 
-**A plan that started without you.** An epic can arrive on the board already
-approved: on `auto` a plan that holds nothing back is born approved
+**An epic that started without you.** An epic can start with nothing having
+asked you: on `auto` a plan that holds nothing back is born approved
 (ORCHESTRATION.md §6), and an epic may be approved in the browser between two
-reads. Agents take its tickets at once, and nothing asked you anything. The
-pane opens that plan on the Board by itself and moves the focus there, so the
-work that began is on screen with its description, its machine and its
-tickets:
+reads. Agents take its tickets at once. The pane announces it with a pop-up
+over whatever is on screen, in any section and also when something waits on
+you:
+
+```text
+╭─ NEW EPIC STARTED ────────────────────────────────────────────── 1 of 2 ─╮
+│ Refunds: a customer gets money back without a support ticket             │
+│ proposed by planner-7 · 2 tickets · 1 being worked                       │
+│                                                                          │
+│ WHAT IT DOES                                                             │
+│ A customer asks for a refund on the order page. Inside 30 days it is     │
+│ paid back to the card by itself.                                         │
+│                                                                          │
+│ WHAT IT CHANGES                                                          │
+│   refund an order  2 transitions                                         │
+│                                                                          │
+│ enter open the plan   any other key closes this                          │
+╰──────────────────────────────────────────────────────────────────────────╯
+```
+
+| Part | What it shows |
+| --- | --- |
+| `WHAT IT DOES` | The first lines of the epic's description, six at most. Left out when it has none. |
+| `WHAT IT CHANGES` | The state machines its tickets plan, each with its transition count. An epic that plans none lists its ticket titles, five at most. |
+| `1 of 2` | Several epics started: they are shown one after the other, oldest first. |
+
+`Enter` or `i` opens the plan on the Board, marked started, and closes
+whatever view was open over the pane. Any other key closes the pop-up and does
+nothing else, so a key meant for the screen under it is not acted on. `Ctrl-C`
+still quits. The terminal bell rings once and a desktop notification names the
+epic; `--quiet` turns both off.
+
+What is a start: an epic that is approved with work still open on this read,
+and was not approved on the read before (it was not on the board, or was
+proposed). Not announced: an epic you approved in this pane, a finished or
+rejected epic, and anything on a board's first read, where every epic is new.
+While you type in a prompt or answer a question the pop-up waits, and shows
+when you are back.
+
+The opened plan's action block says what each ticket is doing:
 
 ```text
   STARTED  nothing here waits on you
@@ -1948,21 +1984,12 @@ tickets:
     TDM-12  done       done
 ```
 
-The footer says `Started without you: "…". This is its plan. esc for the list.`
 A ticket of it that was held back is still proposed: the block then reads
 `STARTED  1 ticket here waits on you`, names it, and `A` approves it after a
 `y` (with several, `A` approves them all, and `i` on one then `A` approves
-that one alone).
-
-It opens only when it interrupts nothing: you are browsing, nothing is waiting
-on you (a question card or a row to approve comes first, and so does an epic
-proposed in the same read), no plan is open, no row or ticket is shown in
-full, and no view is over the pane. When it cannot open, the footer says
-`Started without you: "…". Its plan is on the Board.` With several arriving in
-one read the newest opens. `Esc` closes it as any plan and it does not come
-back. A newer epic takes its place by the rule above: a proposed one is shown
-for your approval, an approved one as started. Nothing opens on a board's
-first read, where every epic is new.
+that one alone). A plan left open on the Board still gives way to a started
+epic by the rule above, with the footer line `Started without you: "…". This
+is its plan. esc for the list.`
 
 `X` in a plan rejects its epic while it is proposed, after your reason and a
 `y` (below); with one of its tickets open in full, `X` rejects that ticket

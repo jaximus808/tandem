@@ -318,7 +318,7 @@ export type PanePlan = {
   block?: { more: number; step: number };
   /** The plan's ticket opened in full, by id; absent: the plan. Its scroll is `boardScroll`. */
   open?: string;
-  /** It opened by itself for an epic that arrived already approved (withStartedPlan): its action block says STARTED. */
+  /** It is the plan of an epic that started without the owner (opened from its pop-up, startedKey, or by yieldBoardPlan): its action block says STARTED. */
   started?: true;
 };
 
@@ -380,6 +380,16 @@ export type PaneUi = {
   plan?: PanePlan;
   /** The epics whose plan was closed with Esc under "Waiting on you": their plan does not show there by itself again (`i` on the row still opens it). */
   planClosed?: string[];
+  /**
+   * The epics that started and are not yet announced, oldest first: the first
+   * is the pop-up on screen (startedShown). An epic is added by the board read
+   * that first shows it approved (startedEpics).
+   */
+  started?: string[];
+  /** The epics approved from this pane: their start is the owner's own act and is not announced. */
+  approvedHere?: string[];
+  /** The board the last applied state was read from: an epic starts only against an earlier read of the same board. */
+  seenBoard?: string;
   /**
    * Behaviour on the main view: the plan `m` was pressed on, and how many
    * times since its first machine (the screen wraps it after the last).
@@ -913,7 +923,8 @@ export function withState(ui: PaneUi, state: PaneState): PaneUi {
   // A pick stays only while its ticket is still a proposed row here.
   const rows = new Set(next.approvals.flatMap((r) => (r.kind === "ticket" ? [r.id] : [])));
   if (ui.marked.some((id) => !rows.has(id))) next.marked = ui.marked.filter((id) => rows.has(id));
-  const synced = syncBehave(syncFleet(syncBoard(withRows(withStartedPlan(ui, yieldBoardPlan(ui, next)), rowsOf(state)), ui.section === "board" ? ui.selected : undefined)));
+  const board = state.offline ? ui.seenBoard : (state.code ?? state.canvas?.code ?? ui.seenBoard);
+  const synced = syncBehave(syncFleet(syncBoard(withRows(withStarted(ui, { ...yieldBoardPlan(ui, next), ...(board ? { seenBoard: board } : {}) }), rowsOf(state)), ui.section === "board" ? ui.selected : undefined)));
   // An epic that is no longer waiting is forgotten: proposed again later, its plan shows again.
   const waiting = new Set(waitingPlanIds(synced));
   const closed = synced.planClosed?.filter((id) => waiting.has(id));
@@ -948,27 +959,52 @@ function yieldBoardPlan(was: PaneUi, next: PaneUi): PaneUi {
 }
 
 /**
- * An epic that arrives already approved (born approved under `auto`, or
- * approved somewhere else before this read) has work under way that nothing
- * put in front of the owner. Its plan opens on the Board by itself, marked
- * started, and the Board takes the focus: what the agents began, its machine
- * and its tickets, without a key. Only when nothing is interrupted: browsing,
- * nothing waiting on him (a card or a row to approve comes first, and so does
- * an epic proposed in the same read), no plan open, no row or ticket shown in
- * full, no view over the pane. Never on a board's first read (arrivedEpics).
- * With several, the newest. Esc closes it as any plan, and it does not come
- * back: an epic arrives once. A plan already open on the Board gives way by
- * yieldBoardPlan's rules instead. The screen reads the plan (index.ts).
+ * The epics this read shows started: approved with work still open, and not
+ * approved on the read before (absent then, or still proposed). Born approved
+ * under `auto`, or approved somewhere else. None on the first read of a board
+ * (everything is new then), and not one approved from this pane.
  */
-function withStartedPlan(was: PaneUi, next: PaneUi): PaneUi {
-  if (next.mode !== "browse" || next.plan || next.cards.length || next.approvals.length || next.marked.length || next.expanded || next.boardOpen) return next;
-  if (next.repos || next.boards || next.home || next.appChart || next.docs || next.settings || next.watch || next.launchLog) return next;
-  const arrived = arrivedEpics(was, next);
-  if (!arrived.length || arrived.some((e) => e.state === "proposed")) return next;
-  const started = arrived.filter((e) => e.state === "approved");
-  if (!started.length) return next;
-  const to = started[started.length - 1];
-  return { ...next, section: "board", plan: { epicId: to.id, from: "board", selected: 0, started: true }, boardScroll: 0, picked: undefined };
+export function startedEpics(was: PaneUi, next: PaneUi): BoardEpic[] {
+  if (!was.seenBoard || was.seenBoard !== next.seenBoard) return [];
+  const before = new Map(was.board.epics.map((e) => [e.id, e.state]));
+  const here = new Set(next.approvedHere ?? []);
+  return next.board.epics.filter((e) => e.state === "approved" && !e.drained && before.get(e.id) !== "approved" && !here.has(e.id));
+}
+
+/**
+ * An epic that started (startedEpics) has work under way that nothing put in
+ * front of the owner: it joins the queue of starts to announce. The pop-up for
+ * the first of them is drawn over whatever is on screen (startedShown). An
+ * epic no longer on the board, or finished before its turn, leaves the queue.
+ */
+function withStarted(was: PaneUi, next: PaneUi): PaneUi {
+  const open = new Set(next.board.epics.filter((e) => e.state === "approved" && !e.drained).map((e) => e.id));
+  const queued = (next.started ?? []).filter((id) => open.has(id));
+  const added = startedEpics(was, next).map((e) => e.id).filter((id) => !queued.includes(id));
+  const started = [...queued, ...added];
+  if (!started.length) return next.started ? { ...next, started: undefined } : next;
+  return { ...next, started };
+}
+
+/** The epic whose start is announced on screen now, and how many wait behind it. Only while browsing: a prompt or a question being answered keeps its keys. */
+export function startedShown(ui: PaneUi): { epicId: string; of: number } | undefined {
+  return ui.mode === "browse" && ui.started?.length ? { epicId: ui.started[0], of: ui.started.length } : undefined;
+}
+
+/**
+ * A key with a start announced. Enter or `i`: its plan, on the Board, marked
+ * started, whatever was open over the pane closed. Any other key: the pop-up
+ * closes and the key does nothing else. Either way the next start is shown.
+ */
+function startedKey(ui: PaneUi, name: string): KeyResult {
+  const [epicId, ...rest] = ui.started ?? [];
+  const closed: PaneUi = { ...ui, started: rest.length ? rest : undefined };
+  if (name !== "return" && name !== "enter" && name !== "i") return { ui: closed };
+  const { repos: _r, boards: _b, home: _h, appChart: _c, docs: _d, settings: _s, watch: _w, launchLog: _l, ...under } = closed;
+  return {
+    ui: syncBoard({ ...under, section: "board", plan: { epicId, from: "board", selected: 0, started: true }, boardScroll: 0, boardOpen: undefined, expanded: false, picked: undefined }),
+    intent: { type: "plan", epicId },
+  };
 }
 
 /**
@@ -1517,8 +1553,13 @@ const askApprove: Binding = (ui) => {
 const endApprove = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", approving: undefined, approvingAlways: undefined });
 
 /** `y` in `approve` mode: the approve intent for what was asked about. */
-const confirmApprove: Binding = (ui) =>
-  ui.approving ? { ui: endApprove(ui), intent: { type: "approve", target: ui.approving, ...(ui.approvingAlways ? { always: true as const } : {}) } } : { ui: endApprove(ui) };
+const confirmApprove: Binding = (ui) => {
+  if (!ui.approving) return { ui: endApprove(ui) };
+  const target = ui.approving;
+  // An epic approved here starts by the owner's own key: no pop-up tells him so.
+  const here = target.kind === "epic" ? { approvedHere: [...(ui.approvedHere ?? []).filter((id) => id !== target.id), target.id].slice(-50) } : {};
+  return { ui: { ...endApprove(ui), ...here }, intent: { type: "approve", target, ...(ui.approvingAlways ? { always: true as const } : {}) } };
+};
 
 /** Any other key in `approve` mode: nothing is approved. */
 const cancelApprove: Binding = (ui) => ({ ui: endApprove(ui) });
@@ -3006,6 +3047,8 @@ export function reduceKey(ui: PaneUi, key: PaneKey, now: number = Date.now()): K
 function keyResult(ui: PaneUi, key: PaneKey, now: number): KeyResult {
   const name = keyName(key);
   const upper = shiftedLetter(key);
+  // A start announced takes every key but Ctrl-C.
+  if (startedShown(ui)) return ANY_MODE[name] ? ANY_MODE[name](ui, key) : startedKey(ui, name);
   // The repos sit over everything; a choice open there takes every key but Ctrl-C, typed text included.
   if (ui.mode === "browse" && ui.repos) {
     if (ui.repos.said) ui = { ...ui, repos: { ...ui.repos, said: undefined } };

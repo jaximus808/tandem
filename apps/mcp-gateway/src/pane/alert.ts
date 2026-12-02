@@ -209,6 +209,17 @@ export type AlertOutputOptions = {
  * there are (inside tmux it marks the window too), then one notification per
  * line of `notifications`. "" with nothing new or with `quiet`.
  */
+/**
+ * What the live screen writes for the epics that started on one reload
+ * (keys.ts startedEpics): one bell, and a notification per epic. "" with none
+ * or with `quiet`.
+ */
+export function startedBytes(titles: string[], opts: AlertOutputOptions): string {
+  if (opts.quiet || !titles.length) return "";
+  const inTmux = Boolean(opts.env.TMUX);
+  return BELL + titles.map((t) => `New epic started: ${t}`).map((t) => (inTmux ? tmuxPassthrough(osc9(t)) : osc9(t))).join("");
+}
+
 export function alertBytes(alerts: PaneAlert[], opts: AlertOutputOptions): string {
   if (opts.quiet || !alerts.length) return "";
   const inTmux = Boolean(opts.env.TMUX);

@@ -2797,7 +2797,7 @@ export type PlanRenderView = {
    * server now says for each ticket.
    */
   approved?: "reading" | "read";
-  /** The plan opened by itself for an epic that arrived already approved (keys.ts withStartedPlan): the action block says what started. */
+  /** The plan of an epic that started without the owner (keys.ts startedKey, yieldBoardPlan): the action block says what started. */
   started?: true;
   /** A ticket of the plan opened in full: its id, its read, how far it is scrolled. */
   open?: { id: string; read?: PaneTicket | PaneTicketError; scroll?: number };
@@ -4531,6 +4531,73 @@ function isEmpty(state: PaneState): boolean {
  * the same lines drawn 4 columns narrower, and the same rules decide what gives
  * way on a short screen.
  */
+/** The start announced over the screen: which epic, and how many starts are queued with it (keys.ts startedShown). */
+export type StartedView = { epicId: string; of: number };
+
+/** The most columns the pop-up takes: wider reads as a banner, not a box. */
+const STARTED_MAX_WIDTH = 84;
+/** Its description, and the ticket titles of an epic with no chart: the first lines only. */
+const STARTED_INTRO_LINES = 6;
+const STARTED_TITLES = 5;
+
+/**
+ * The pop-up for an epic that started without the owner: its title, who
+ * proposed it, what it does (the first lines of its description), how many
+ * tickets and how many are being worked, and what it changes: the state
+ * machines its tickets plan, each with its transition count, or its ticket
+ * titles when it plans none. A frame of `width` columns at most
+ * STARTED_MAX_WIDTH wide. Nothing when the epic is not on the board.
+ */
+export function startedPopup(state: PaneState, view: StartedView, o: { width: number; height?: number; color?: Color }): string[] {
+  const epic = boardModel(state).epics.find((e) => e.id === view.epicId);
+  const width = Math.min(Math.floor(o.width), STARTED_MAX_WIDTH);
+  if (!epic || width < 20) return [];
+  const paint = painter(o.color);
+  const inner = width - BOX_INSET;
+  const lines: string[] = [];
+  wrapWords(clean(epic.title), inner, 2).forEach((l) => lines.push(paint("bold", l)));
+  const working = epic.tickets.filter((t) => t.state === "executing").length;
+  const by = clean(epic.proposedBy).replace(/^agent:/, "");
+  lines.push(paint("dim", [by ? `proposed by ${by}` : "", plural(epic.tickets.length, "ticket"), working ? `${working} being worked` : "none claimed yet"].filter(Boolean).join(" · ")));
+  const intro = clean(epic.intro);
+  if (intro) {
+    lines.push("", paint("mid", "WHAT IT DOES"));
+    lines.push(...wrapWords(intro, inner, STARTED_INTRO_LINES));
+  }
+  lines.push("", paint("mid", "WHAT IT CHANGES"));
+  const charts = epic.tickets.flatMap((t) => (t.chartText?.body && /state[\s-]?chart/i.test(t.chartText.body) ? parseStatecharts(t.chartText.body) : []));
+  if (charts.length) {
+    for (const c of charts.slice(0, STARTED_TITLES)) lines.push(fit(`  ${clean(c.name)}  ${paint("dim", plural(c.transitions.length, "transition"))}`, inner));
+    if (charts.length > STARTED_TITLES) lines.push(paint("dim", `  ${ELLIPSIS} ${charts.length - STARTED_TITLES} more`));
+  } else {
+    for (const t of epic.tickets.slice(0, STARTED_TITLES)) lines.push(fit(`  ${t.ticketId ? `${paint("dim", t.ticketId)}  ` : ""}${clean(t.title)}`, inner));
+    if (epic.tickets.length > STARTED_TITLES) lines.push(paint("dim", `  ${ELLIPSIS} ${epic.tickets.length - STARTED_TITLES} more`));
+    if (!epic.tickets.length) lines.push(paint("dim", "  No tickets yet."));
+  }
+  lines.push("", `${paint("bold", "enter")} open the plan   ${paint("dim", "any other key closes this")}`);
+  const height = o.height === undefined ? undefined : Math.max(3, Math.floor(o.height));
+  // Too tall for the screen: the description gives way first, the key line stays.
+  const body = height !== undefined && lines.length + 2 > height ? [...lines.slice(0, Math.max(0, height - 3)), lines[lines.length - 1]] : lines;
+  return box(body, { width, paint, tone: "allow", title: paint("allow", "NEW EPIC STARTED"), ...(view.of > 1 ? { right: paint("dim", `1 of ${view.of}`) } : {}) });
+}
+
+/**
+ * A pop-up laid over a drawn screen: its rows replace the screen's, centred
+ * across and a third of the way down, under the header's row. The screen keeps
+ * its length (a short one grows to hold the pop-up).
+ */
+export function overScreen(screen: string[], popup: string[], o: { width: number; height?: number }): string[] {
+  if (!popup.length) return screen;
+  const rows = o.height === undefined ? Math.max(screen.length, popup.length + 1) : Math.floor(o.height);
+  const shown = popup.slice(0, Math.max(0, rows));
+  const top = Math.max(0, Math.min(rows - shown.length, Math.max(1, Math.floor((rows - shown.length) / 3))));
+  const pad = " ".repeat(Math.max(0, Math.floor((Math.floor(o.width) - visibleWidth(shown[0] ?? "")) / 2)));
+  const out = [...screen];
+  while (out.length < top + shown.length) out.push("");
+  shown.forEach((l, i) => (out[top + i] = `${pad}${l}`));
+  return out;
+}
+
 export function renderPane(state: PaneState, opts: RenderOptions): string[] {
   const width = Math.floor(opts.width);
   if (width <= 0) return [];

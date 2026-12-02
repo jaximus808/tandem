@@ -90,7 +90,7 @@ import { answerRefusals } from "../decisions-cli.js";
 import { boardsForFolder, folderChain, folderRootSync, foldersPath, forgetBoardInFolder, readFolders } from "../folders.js";
 import { Gateway } from "../gateway.js";
 import { DEFAULT_API_URL, VERSION } from "../server.js";
-import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, type PaneMarks } from "./alert.js";
+import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, startedBytes, type PaneMarks } from "./alert.js";
 import { answerHeld, applyAnswer, describeHeld, describeOutcome, describeUndo, heldRules, matchWords, ruleScope, undoAnswer, type AnswerOutcome } from "./answer.js";
 import { acceptSuggestion, describeSuggestion, dismissSuggestion, suggestionMatches, suggestRules, type Suggestion } from "../suggest.js";
 import { SUGGESTIONS_SHOWN } from "./rules.js";
@@ -152,6 +152,7 @@ import {
   deletedBoardUi,
   withState,
   arrivedEpics,
+  startedShown,
   type PaneIntent,
   type PaneKey,
   type PaneUi,
@@ -168,6 +169,8 @@ import {
   renderPane,
   renderRuleRowView,
   ruleWords,
+  startedPopup,
+  overScreen,
   visibleWidth,
   type BehaveRenderView,
   type BoardEpic,
@@ -1462,6 +1465,15 @@ export function stopLaunchFromPane(reads: { stop(code: string, name: string): St
  * full when expanded, and a footer: the key hint, or the prompt being typed.
  */
 export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOptions): string[] {
+  const frame = frameUnder(state, ui, opts);
+  // An epic that started is announced over whatever the frame shows (keys.ts startedShown).
+  const started = state ? startedShown(ui) : undefined;
+  if (!state || !started || opts.width <= 0 || opts.height <= 0) return frame;
+  return overScreen(frame, startedPopup(state, started, { width: opts.width, height: opts.height - 1, color: opts.color }), { width: opts.width, height: opts.height });
+}
+
+/** The frame with no pop-up over it. */
+function frameUnder(state: PaneState | null, ui: PaneUi, opts: FrameOptions): string[] {
   const { width, height, color } = opts;
   if (width <= 0 || height <= 0) return [];
   const dim = (s: string) => (color ? `\x1b[2m${s}\x1b[0m` : s);
@@ -3270,7 +3282,7 @@ function runLive(opts: LiveOptions): Promise<number> {
       const before = ui;
       ui = withState(ui, next);
       // An epic arrived with a plan open on the Board: the Board now shows the arrival's plan (keys.ts yieldBoardPlan), read here, or the open one stays and a line says another is waiting.
-      // An epic that arrived already approved opens its plan there too, marked started (keys.ts withStartedPlan); when it could not, a line says it started.
+      // An epic that started is announced by its pop-up (keys.ts startedShown); a plan open on the Board that gives way to it is marked started.
       const arrived = arrivedEpics(before, ui);
       if (arrived.length) {
         const shown = ui.plan?.from === "board" ? arrived.find((e) => e.id === ui.plan?.epicId) : undefined;
@@ -3282,7 +3294,8 @@ function runLive(opts: LiveOptions): Promise<number> {
           const waiting = arrived.find((e) => e.state === "proposed");
           const started = arrived.filter((e) => e.state === "approved").pop();
           if (waiting && ui.plan?.from === "board") notice = `Another plan is waiting: "${waiting.title}". It is under Waiting on you.`;
-          else if (!waiting && started) notice = `Started without you: "${started.title}". Its plan is on the Board.`;
+          // A start is announced by its pop-up (keys.ts startedShown); the line is for a start the pop-up does not cover.
+          else if (!waiting && started && !ui.started?.includes(started.id)) notice = `Started without you: "${started.title}". Its plan is on the Board.`;
         }
       }
       // A plan waiting on the owner that this read put on screen by itself (keys.ts withWaitingPlan): read it.
@@ -3349,7 +3362,9 @@ function runLive(opts: LiveOptions): Promise<number> {
         ticketReread.refresh(opened.id, ticketStamp(next, opened.id), retry);
       }
       draw();
-      const bytes = alertBytes(alerts, { quiet: opts.quiet, env: opts.env });
+      // The epics this read added to the starts to announce: one bell and a notification each, with the alerts' own.
+      const startedNow = (ui.started ?? []).filter((id) => !before.started?.includes(id)).map((id) => ui.board.epics.find((e) => e.id === id)?.title ?? "");
+      const bytes = alertBytes(alerts, { quiet: opts.quiet, env: opts.env }) + startedBytes(startedNow.filter(Boolean), { quiet: opts.quiet, env: opts.env });
       if (bytes && !ended) stdout.write(bytes);
     };
 
