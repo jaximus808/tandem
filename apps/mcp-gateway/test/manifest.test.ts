@@ -6,6 +6,7 @@
  * carry a webhook tool.
  */
 import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)
+import "./launch-on.js"; // TANDEM_LAUNCH unset: agent_launch is advertised (the default)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
@@ -40,12 +41,14 @@ const EXPECTED_FACADE = [
   "doc_write",
   "doc_read",
   "board_status",
+  // Not with TANDEM_LAUNCH=0: test/launch-tool.test.ts pins that list.
+  "agent_launch",
 ];
 
-test("default manifest is exactly the 18-tool intent facade", () => {
+test("default manifest is exactly the 19-tool intent facade", () => {
   const names = manifestFor(false).map((t) => t.name);
   assert.deepEqual(names, EXPECTED_FACADE);
-  assert.equal(names.length, 18);
+  assert.equal(names.length, 19);
 });
 
 test("TANDEM_FULL_TOOLS adds the CRUD surface without dropping or duplicating", () => {
@@ -164,6 +167,8 @@ test("read-only facade tools are annotated read-only", () => {
     // Both review outcomes write: 'pass' approves, 'changes_requested' moves a
     // done task back to the queue (TDM-156).
     "task_review",
+    // Starts a process and writes its row.
+    "agent_launch",
   ]) {
     assert.equal(byName.get(n)!.annotations.readOnlyHint, false, `${n} writes`);
     assert.equal(byName.get(n)!.annotations.destructiveHint, false);

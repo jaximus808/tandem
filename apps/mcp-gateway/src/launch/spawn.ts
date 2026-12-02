@@ -30,7 +30,9 @@
  *
  * The limits (`canStart`): at most `maxProcesses` live processes on a board, no
  * launch from a process at depth 2, one live process per ticket and one live
- * child orchestrator per epic. They count every gateway on the machine, because
+ * child orchestrator per epic. A worker is started at depth 2 whoever launches
+ * it, so a launched worker launches nothing (`childDepthFor`). They count every
+ * gateway on the machine, because
  * a child orchestrator's gateway writes the same state.json. They stop runaway
  * launching by mistake. They are not a security boundary.
  *
@@ -97,7 +99,7 @@ export type LaunchRow = {
   pid: number | null;
   /** The registered agent that launched it, when it had one. */
   parentAgentId: string | null;
-  /** The launched process's own depth: its launcher's depth + 1. */
+  /** The launched process's own depth, as its gateway reads it from `TANDEM_LAUNCH_DEPTH` (`childDepthFor`). */
   depth: number;
   cwd: string;
   /** The gateway process that started it. */
@@ -362,6 +364,18 @@ export function readLaunches(code: string, env: Env = process.env): Launch[] {
 
 // ── The limits ───────────────────────────────────────────────────────────────
 
+/**
+ * The depth a launched process is given. A worker (one ticket) gets
+ * MAX_LAUNCH_DEPTH whatever its launcher's depth, so its gateway refuses every
+ * launch with `too_deep`: a launched worker launches nothing. A child
+ * orchestrator (one epic) gets its launcher's depth + 1, so the one the main
+ * orchestrator starts is at depth 1 and can launch workers, and one started
+ * from depth 1 is at depth 2 and cannot launch.
+ */
+export function childDepthFor(target: LaunchFor, launcherDepth: number): number {
+  return target.kind === "task" ? MAX_LAUNCH_DEPTH : launcherDepth + 1;
+}
+
 /** This process's own depth: 0 for the main orchestrator, else what its launcher set in `TANDEM_LAUNCH_DEPTH`. */
 export function launchDepth(env: Env = process.env): number {
   const n = Number(env.TANDEM_LAUNCH_DEPTH);
@@ -405,10 +419,11 @@ export type StartCheck =
  * the time of the start, and the start then refuses with the same codes.
  */
 export function canStart(launches: readonly Launch[], target: LaunchFor, limits: LaunchLimits): StartCheck {
-  // The one depth comparison. The main orchestrator is depth 0. What it
-  // launches is depth 1, and a depth-1 process may launch depth 2. A process
-  // at MAX_LAUNCH_DEPTH (2) launches nothing. Written as "not less than" so a
-  // depth that is not a number refuses too.
+  // The one depth comparison. The main orchestrator is depth 0. A child
+  // orchestrator it launches is depth 1 and may launch. A process at
+  // MAX_LAUNCH_DEPTH (2) launches nothing: that is every launched worker, and a
+  // child orchestrator started from depth 1 (`childDepthFor`). Written as "not
+  // less than" so a depth that is not a number refuses too.
   if (!(limits.depth < MAX_LAUNCH_DEPTH)) {
     return {
       ok: false,
@@ -454,7 +469,7 @@ export type StartInput = {
   self: string[];
   /** The registered agent that launches. The child registers under it. */
   parentAgentId?: string | null;
-  /** The depth of this process, the one that launches (`launchDepth()`). The child gets this + 1. */
+  /** The depth of this process, the one that launches (`launchDepth()`). The child's depth is `childDepthFor(target, depth)`. */
   depth: number;
   /** The owner's limit (`readHarnesses(env).maxProcesses`). */
   maxProcesses: number;
@@ -483,7 +498,8 @@ const message = (err: unknown) => (err instanceof Error ? err.message : String(e
  * In order: check the limits and write a `starting` row in one write of
  * state.json, start the process, then write the pid (`running`) or the reason
  * the spawn failed (`exited`). The child's stdout and stderr go to the launch's
- * log file. The child gets `TANDEM_LAUNCH_DEPTH` (this process's depth + 1) and
+ * log file. The child gets `TANDEM_LAUNCH_DEPTH` (`childDepthFor`: 2 for a
+ * worker, this process's depth + 1 for a child orchestrator) and
  * `TANDEM_PARENT_AGENT_ID`, both in its Tandem MCP entry and in its own
  * environment.
  *
@@ -506,7 +522,7 @@ export async function startProcess(input: StartInput): Promise<StartResult> {
   }
 
   const parentAgentId = input.parentAgentId?.trim() || null;
-  const childDepth = input.depth + 1;
+  const childDepth = childDepthFor(target, input.depth);
   let spec: LaunchSpec;
   try {
     spec = launchSpec(input.harness, {

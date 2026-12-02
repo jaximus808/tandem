@@ -19,6 +19,7 @@ import {
   MAX_EXITED_ROWS,
   MAX_LAUNCH_DEPTH,
   canStart,
+  childDepthFor,
   launchDepth,
   launchLogPath,
   launchStatePath,
@@ -159,7 +160,7 @@ test("a started process writes its log and a state row, and its exit code is rec
   assert.equal(launch.harness, "fake");
   assert.equal(launch.model, "sonnet");
   assert.equal(launch.parentAgentId, "agent-main");
-  assert.equal(launch.depth, 1);
+  assert.equal(launch.depth, 2, "a worker is at depth 2 whoever launches it");
   assert.equal(launch.cwd, board.dir);
   assert.equal(launch.launcherPid, process.pid);
   assert.equal(launch.exitCode, null);
@@ -182,12 +183,12 @@ test("a started process writes its log and a state row, and its exit code is rec
   const text = fs.readFileSync(log, "utf8");
   assert.match(text, /^\[tandem\] .* starting tdm-1-fake-[0-9a-f]{4}: harness fake for TDM-1 in /);
   assert.ok(text.includes(`arg=${JSON.stringify(prompt)}\n`), "the prompt arrives as one argument, unchanged");
-  assert.ok(text.includes("TANDEM_LAUNCH_DEPTH=1\n"));
+  assert.ok(text.includes("TANDEM_LAUNCH_DEPTH=2\n"));
   assert.ok(text.includes("TANDEM_PARENT_AGENT_ID=agent-main\n"));
   assert.ok(text.includes("on stderr\n"), "stderr goes to the same log");
   // The depth also travels in the child's Tandem MCP entry, which is what its gateway reads.
   const mcp = JSON.parse(text.split("\n").find((line) => line.startsWith('{"mcpServers"')) ?? "{}");
-  assert.deepEqual(mcp.mcpServers.tandem.env, { TANDEM_DATA_DIR: board.dir, TANDEM_LAUNCH_DEPTH: "1", TANDEM_PARENT_AGENT_ID: "agent-main" });
+  assert.deepEqual(mcp.mcpServers.tandem.env, { TANDEM_DATA_DIR: board.dir, TANDEM_LAUNCH_DEPTH: "2", TANDEM_PARENT_AGENT_ID: "agent-main" });
 });
 
 test("a command that cannot be started is a refusal, an exited row with the reason, and a line in the log", async (t) => {
@@ -281,7 +282,16 @@ test("depth: 0 and 1 may launch, 2 may not", async (t) => {
   assert.equal(!refused.started && refused.refusal, "too_deep");
   assert.deepEqual(fs.readdirSync(board.dir), [], "a start at depth 2 writes nothing");
 
-  // A depth-1 process may launch, and what it launches is told it is at depth 2. With no
+  // What a launched process is told its depth is. A worker is at depth 2 whoever launches it,
+  // so its gateway refuses every launch. A child orchestrator is one deeper than its launcher.
+  assert.equal(childDepthFor(taskTdm11(1), 0), 2);
+  assert.equal(childDepthFor(taskTdm11(1), 1), 2);
+  assert.equal(childDepthFor({ kind: "epic", epicId: "e1" }, 0), 1);
+  assert.equal(childDepthFor({ kind: "epic", epicId: "e1" }, 1), 2);
+  assert.equal(canStart([], taskTdm11(2), limits(childDepthFor(taskTdm11(1), 0))).ok, false, "a launched worker launches nothing");
+  assert.equal(canStart([], taskTdm11(2), limits(childDepthFor({ kind: "epic", epicId: "e1" }, 0))).ok, true, "a child orchestrator launches workers");
+
+  // A depth-1 process may launch, and the worker it launches is told it is at depth 2. With no
   // parent agent given, the child does not inherit the one its launcher was started under.
   const harness = fakeTdm11("--env", "TANDEM_LAUNCH_DEPTH", "--env", "TANDEM_PARENT_AGENT_ID");
   const env = { ...board.env, TANDEM_LAUNCH_DEPTH: "1", TANDEM_PARENT_AGENT_ID: "agent-above" };
@@ -328,6 +338,7 @@ test("one live orchestrator per epic, and an epic does not block a ticket", asyn
   if (!first.started) return;
   assert.match(first.launch.name, /^epic-agent-launch-the-orchest-codex-[0-9a-f]{4}$/);
   assert.deepEqual(first.launch.for, epic);
+  assert.equal(first.launch.depth, 1, "a child orchestrator is one deeper than its launcher");
 
   const second = await startTdm11(board, { target: { kind: "epic", epicId: epic.epicId } });
   assert.equal(second.started, false);

@@ -1,0 +1,357 @@
+/**
+ * agent_launch: the tool an orchestrator calls to start one agent process as a
+ * worker on one ready ticket.
+ *
+ * This file is the tool's logic and its manifest entry. facade.ts holds only
+ * the wiring: the name in FACADE_NAMES, the entry in the advertised list and a
+ * dispatch case that calls `agentLaunch` with the four things it borrows from
+ * the facade (`LaunchDeps`). They are passed in, not imported, because the
+ * facade imports this file.
+ *
+ * Launching is dispatching. The caller claims nothing and completes nothing.
+ * The worker's prompt is the ticket's handoff, the same block queue_next
+ * attaches to a ready ticket: the board code, the ticket and the caller's
+ * agent id as `parentAgentId`. The caller's `session` handle is in none of it.
+ * Nothing here reads the handle: the prompt is built from the handoff, the
+ * child's Tandem MCP entry from harness.ts `PASSED_ENV`, and the child's
+ * environment from this gateway's own, which never holds a handle.
+ *
+ * A call goes through these checks in order, and each one that fails answers
+ * `{ launched: false, refusal, reason, _next }` (data, never a throw):
+ *   launch_off       TANDEM_LAUNCH=0
+ *   too_deep         this gateway belongs to a launched worker (spawn.ts `childDepthFor`)
+ *   not_registered   the caller has no agent id on this board
+ *   task_not_found   `task` names no task here
+ *   human_ticket     the ticket is assigned to a human
+ *   not_ready        the ticket is not approved, is claimed, or is held by an `After:` line
+ *   unknown_harness  no harness has that name
+ *   and what spawn.ts `startProcess` refuses with (`LaunchRefusal`), unchanged:
+ *   already_launched, at_limit, bad_model, bad_board_code, state_unavailable,
+ *   spawn_failed (and too_deep and epic_already_launched).
+ * Anything else that goes wrong (the API is down, the token expired) throws
+ * like in every other tool.
+ *
+ * Two later tickets plug in here. TDM-13 adds the `epic` form (a child
+ * orchestrator): a second plan beside `workerPlan`, chosen in `agentLaunch`.
+ * TDM-14 reads the ticket's `Agent:` line in `harnessForTicket`.
+ */
+import type { Gateway } from "../gateway.js";
+import { folderRoot } from "../folders.js";
+import { selfCommand } from "../pane/open.js";
+import type { RawTaskAction, RawTool } from "../tools.js";
+import { launchDir } from "../workspace.js";
+import { harnessesPath, readHarnesses, workerPrompt, type Harness, type WorkerHandoff } from "./harness.js";
+import { canStart, launchDepth, launchLogPath, startProcess, type LaunchFor, type LaunchRefusal } from "./spawn.js";
+
+type Env = Record<string, string | undefined>;
+type Args = Record<string, unknown>;
+
+/** The harness a worker runs in when neither the call nor (TDM-14) the ticket names one. */
+export const DEFAULT_HARNESS = "claude";
+
+/** On unless TANDEM_LAUNCH is 0, false, off or no, like vcs.ts `vcsEnabled`. Off: not advertised, and a call answers `launch_off`. */
+export function launchEnabled(env: Env = process.env): boolean {
+  return !["0", "false", "off", "no"].includes((env.TANDEM_LAUNCH ?? "").trim().toLowerCase());
+}
+
+/**
+ * The manifest entry. Kept short on purpose: every session pays for these
+ * words whether or not it ever launches anything.
+ */
+export const AGENT_LAUNCH_TOOL: RawTool = {
+  name: "agent_launch",
+  description:
+    "Start one agent process as a worker on ONE ready ticket: pass `task`. The worker connects under you, " +
+    "claims the ticket and completes it itself, so never claim or complete it for the worker; board_status " +
+    "shows where it stands. You need a registered `session` (canvas_connect with a `role`), and the handle " +
+    "itself never reaches the worker. A refusal comes back as data, { launched: false, refusal, reason, _next }, " +
+    "not as an error.",
+  inputSchema: {
+    type: "object" as const,
+    properties: {
+      task: { type: "string", description: "The ticket: its ref ('TDM-12', '#12', '12') or uuid. It must be one queue_next lists as ready." },
+      harness: { type: "string", description: "The agent CLI to run it in: 'claude' (the default), 'codex', or a name the owner defined. A name, never a command." },
+      model: { type: "string", description: "Optional model name for that harness." },
+    },
+    required: ["task"],
+  },
+};
+
+// ── What the facade lends ────────────────────────────────────────────────────
+
+/** A task as `GET /api/canvas/actions/{id}` returns it. */
+export type LaunchTicket = RawTaskAction & {
+  /** `task` or `epic`. */
+  type?: string;
+  payload?: RawTaskAction["payload"] & { body?: unknown };
+};
+
+/** The four things agent_launch borrows from facade.ts, so neither file copies the other's rules. */
+export type LaunchDeps = {
+  /** A ticket ref as written ("TDM-21", "tdm-21", "#21", "21") in its one form, or undefined when the text is not a ref (facade.ts `asTicketRef`). */
+  ticketRef(text: string): string | undefined;
+  /** The parent check queue_next makes before it writes a handoff (facade.ts `verifyParentAgentId`): no `parentAgentId` means the session's agent id names nobody on this board. */
+  verifyParent(): Promise<{ parentAgentId?: string }>;
+  /** Why the queue keeps this approved ticket out of queue_next (facade.ts `orderQueue`), or undefined when it does not. `blocked`: waiting will not change it. */
+  heldBack(ticket: LaunchTicket): Promise<{ line: string; blocked: boolean } | undefined>;
+  /** The handoff queue_next attaches to this ticket (facade.ts `buildHandoff`), with `parentAgentId` as its parent. */
+  handoff(ticket: LaunchTicket, parentAgentId: string): WorkerHandoff;
+};
+
+// ── Answers ──────────────────────────────────────────────────────────────────
+
+/** Every `refusal` agent_launch answers with. Stable: an orchestrator may branch on them. */
+export type AgentLaunchRefusal = "launch_off" | "not_registered" | "task_not_found" | "human_ticket" | "not_ready" | "unknown_harness" | LaunchRefusal;
+
+export type AgentLaunchRefused = {
+  launched: false;
+  refusal: AgentLaunchRefusal;
+  /** One or two plain sentences: what is in the way. */
+  reason: string;
+  /** What the caller does now. */
+  _next: string;
+};
+
+export type AgentLaunchStarted = {
+  launched: true;
+  /** The launch's name on this board, also its log file's name. */
+  name: string;
+  harness: string;
+  model?: string;
+  pid: number | null;
+  /** The file the process's stdout and stderr are appended to. */
+  log: string;
+  ticketId?: string;
+  /** Only for a task that has no ticket id. */
+  taskId?: string;
+  _next: string;
+};
+
+export type AgentLaunchAnswer = AgentLaunchStarted | AgentLaunchRefused;
+
+const refuse = (refusal: AgentLaunchRefusal, reason: string, next: string): AgentLaunchRefused => ({ launched: false, refusal, reason, _next: next });
+
+const OWN_SUBAGENTS = "your harness's own subagents (give each one a ticket's `handoff` from queue_next)";
+
+/** What to do about each thing `startProcess` refuses with. A new code in spawn.ts does not compile until it has a line here. */
+const START_NEXT: Record<LaunchRefusal, string> = {
+  too_deep: `Do not retry: nothing changes this process's depth. Do the work you were launched for, or dispatch with ${OWN_SUBAGENTS}.`,
+  already_launched: "Do not launch this ticket again while that process is alive. board_status shows where the ticket stands.",
+  epic_already_launched: "Do not launch this epic again while that orchestrator is alive. board_status shows where its tickets stand.",
+  at_limit:
+    "Wait for a launched worker to finish its ticket (board_status shows them move), then call agent_launch again. " +
+    "The limit is the owner's (`maxProcesses` in harnesses.json): do not work around it.",
+  bad_board_code: "Call canvas_connect with the board's code again, then retry with the new `session`.",
+  bad_model: "Pass a model name without spaces (for example 'sonnet'), or leave `model` out for the harness's default.",
+  state_unavailable: `Tell the user: that file is the owner's to fix or move away. Until then dispatch with ${OWN_SUBAGENTS}.`,
+  spawn_failed: `Tell the user the command could not be started (is that CLI installed and on PATH?). Try another \`harness\`, or dispatch with ${OWN_SUBAGENTS}.`,
+};
+
+// ── The harness ──────────────────────────────────────────────────────────────
+
+const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+
+/**
+ * Which harness and model a ticket's worker runs in: the call's `harness` and
+ * `model`, else DEFAULT_HARNESS with its own default model.
+ *
+ * TDM-14 PLUGS IN HERE. When the call names no harness, the ticket's `Agent:`
+ * line (`Agent: codex`, `Agent: claude sonnet`: a harness, then an optional
+ * model) is read from `ticket.payload.body` before the default applies. The
+ * body is not read yet, which is why `ticket` is unused.
+ */
+export function harnessForTicket(args: Args, _ticket: LaunchTicket): { harness: string; model?: string } {
+  const model = text(args.model);
+  return { harness: text(args.harness).toLowerCase() || DEFAULT_HARNESS, ...(model ? { model } : {}) };
+}
+
+type FoundHarness = { name: string; harness: Harness; maxProcesses: number };
+
+/** The named harness, from the built-ins and the owner's file only, or the `unknown_harness` refusal that names the ones that exist. */
+function findHarness(name: string, env: Env): FoundHarness | AgentLaunchRefused {
+  const { harnesses, maxProcesses, problem } = readHarnesses(env);
+  const harness = harnesses.get(name);
+  if (harness) return { name, harness, maxProcesses };
+  return refuse(
+    "unknown_harness",
+    `No harness is named ${JSON.stringify(name)}. The harnesses here: ${[...harnesses.keys()].sort().join(", ")}.${problem ? ` ${problem}` : ""}`,
+    `Call agent_launch again with one of those names as \`harness\`, or with none for ${DEFAULT_HARNESS}. ` +
+      `A new harness is the owner's to define in ${harnessesPath(env)}: an agent names a harness and never supplies a command.`
+  );
+}
+
+// ── The worker's plan ────────────────────────────────────────────────────────
+
+/** Everything `startProcess` needs that depends on what is launched, and the words of the success answer. */
+type LaunchPlan = {
+  target: LaunchFor;
+  prompt: string;
+  found: FoundHarness;
+  model?: string;
+  /** `ticketId`, or `taskId` for a task without one. */
+  ids: { ticketId: string } | { taskId: string };
+  /** The success answer's `_next`. */
+  next: string;
+};
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const NOT_FOUND_NEXT = "queue_next lists the tickets that are ready here, each with its `ticketId`. task_find looks one up by title.";
+
+/** Why this ticket cannot be handed to a worker now, with what to do, or undefined when queue_next would list it. */
+async function notReady(ticket: LaunchTicket, label: string, deps: LaunchDeps): Promise<AgentLaunchRefused | undefined> {
+  const holder = text(ticket.claimedBy);
+  const by = holder ? `, claimed by ${JSON.stringify(holder)}` : "";
+  if (ticket.state === "proposed") {
+    return refuse("not_ready", `${label} is proposed, not approved.`, "A human approves it on the board first. queue_wait returns when it is approved: launch it then.");
+  }
+  if (ticket.state === "executing" || (ticket.state === "approved" && holder)) {
+    return refuse(
+      "not_ready",
+      `${label} is ${ticket.state === "executing" ? "already executing" : "approved but already held"}${by}.`,
+      "Somebody is working it, so do not launch it. board_status shows who holds it and their last progress."
+    );
+  }
+  if (ticket.state !== "approved") {
+    return refuse("not_ready", `${label} is ${ticket.state}, not approved.`, "There is nothing to launch for it. queue_next lists what is ready.");
+  }
+  const held = await deps.heldBack(ticket);
+  if (!held) return undefined;
+  return held.blocked
+    ? refuse(
+        "not_ready",
+        `${label} is blocked by its After: line: ${held.line}.`,
+        "Waiting will not change that. Report which ticket it is stuck on: the predecessor or the After: line is the owner's to fix."
+      )
+    : refuse(
+        "not_ready",
+        `${label} is held back by its After: line: ${held.line}.`,
+        "queue_next lists it once what it waits on is done, and queue_wait returns then. Launch it then, not before."
+      );
+}
+
+/**
+ * The plan for a worker on one ticket: resolve `task`, check the ticket is one
+ * queue_next would hand out, pick the harness and build the prompt from the
+ * ticket's handoff.
+ */
+async function workerPlan(gateway: Gateway, args: Args, parentAgentId: string, deps: LaunchDeps, env: Env): Promise<LaunchPlan | AgentLaunchRefused> {
+  const given = text(args.task);
+  if (!given) throw new Error('`task` (string) is required: the ticket\'s ref (e.g. "TDM-21") or its uuid.');
+  // The API resolves a ticket ref on this route, as it does for task_get. Text
+  // that is neither a ref nor a uuid can name nothing, so it is not sent.
+  const ref = deps.ticketRef(given) ?? (UUID.test(given) ? given : undefined);
+  const hit = ref ? await gateway.getIfAvailable<{ action?: LaunchTicket }>(`/api/canvas/actions/${encodeURIComponent(ref)}`) : null;
+  const ticket = hit?.action;
+  if (!ticket?.id) {
+    return refuse(
+      "task_not_found",
+      ref
+        ? `No task ${ref} on this board. Either the ref is wrong or you are connected to a different board than the one it belongs to.`
+        : `${JSON.stringify(given)} is not a ticket ref (like 'TDM-21') or a task's uuid.`,
+      NOT_FOUND_NEXT
+    );
+  }
+  const label = ticket.ticketId || `task ${ticket.id}`;
+  if (ticket.type && ticket.type !== "task") {
+    return refuse("task_not_found", `${JSON.stringify(given)} names ${ticket.type === "epic" ? "an epic" : `a ${ticket.type}`}, not a ticket. \`task\` takes one ticket.`, NOT_FOUND_NEXT);
+  }
+  if (ticket.payload?.assignee === "human") {
+    return refuse("human_ticket", `${label} is assigned to a human, and a human's ticket is never launched.`, "Leave it to the human. Launch a ticket queue_next lists instead.");
+  }
+  const blocked = await notReady(ticket, label, deps);
+  if (blocked) return blocked;
+
+  const choice = harnessForTicket(args, ticket);
+  const found = findHarness(choice.harness, env);
+  if ("launched" in found) return found;
+
+  return {
+    target: { kind: "task", taskId: ticket.id, ...(ticket.ticketId ? { ticketId: ticket.ticketId } : {}) },
+    prompt: workerPrompt(deps.handoff(ticket, parentAgentId)),
+    found,
+    ...(choice.model ? { model: choice.model } : {}),
+    ids: ticket.ticketId ? { ticketId: ticket.ticketId } : { taskId: ticket.id },
+    next:
+      `The worker runs on its own: it connects under you, claims ${label} and completes it itself. ` +
+      `Do NOT claim or complete ${label} for it. board_status shows where the ticket stands, and the process's output is in \`log\`. ` +
+      "If the ticket stays approved and unclaimed, the process ended early: read `log` before you launch it again.",
+  };
+}
+
+// ── The call ─────────────────────────────────────────────────────────────────
+
+/**
+ * One agent_launch call. Never throws for a refusal (see the list at the top of
+ * this file). `env` is this gateway's environment: the flag, the depth, the
+ * data dir and the launch folder are read from it, and the child inherits it.
+ */
+export async function agentLaunch(gateway: Gateway, args: Args, deps: LaunchDeps, env: Env = process.env): Promise<AgentLaunchAnswer> {
+  if (!launchEnabled(env)) {
+    return refuse(
+      "launch_off",
+      "Launching is turned off on this gateway (TANDEM_LAUNCH=0).",
+      `Do not retry. Dispatch with ${OWN_SUBAGENTS}, or tell the user that launching is off.`
+    );
+  }
+
+  // A process that is too deep launches nothing whatever the ticket, so it is
+  // told before any read. spawn.ts keeps the one depth comparison: with no
+  // launches and room for one, the depth is all this `canStart` can refuse for.
+  const depth = launchDepth(env);
+  const deep = canStart([], { kind: "task", taskId: "" }, { maxProcesses: 1, depth });
+  if (!deep.ok) return refuse(deep.refusal, deep.reason, START_NEXT[deep.refusal]);
+
+  const REGISTER = 'Call canvas_connect with the board\'s code, role "planner" and a name, then call agent_launch again with the `session` it returns.';
+  if (!gateway.isConnected()) return refuse("not_registered", "This session is not connected to a board.", REGISTER);
+  const session = gateway.getSession();
+  if (!session.agentId) {
+    return refuse("not_registered", "This session has no agent id, so a launched worker would have no agent to register under.", REGISTER);
+  }
+  const { parentAgentId } = await deps.verifyParent();
+  if (!parentAgentId) {
+    return refuse(
+      "not_registered",
+      `This session's agent id (${session.agentId}) is not a registered agent on this board. The usual cause is a \`session\` handle that was cut or changed on the way.`,
+      REGISTER
+    );
+  }
+
+  // TDM-13 PLUGS IN HERE: an `epic` argument takes a second plan (a child
+  // orchestrator's target, prompt and answer) in place of `workerPlan`.
+  const plan = await workerPlan(gateway, args, parentAgentId, deps, env);
+  if ("launched" in plan) return plan;
+
+  const started = await startProcess({
+    code: session.canvasCode,
+    target: plan.target,
+    harnessName: plan.found.name,
+    harness: plan.found.harness,
+    prompt: plan.prompt,
+    ...(plan.model ? { model: plan.model } : {}),
+    // The folder this board is used from: the same root folders.ts records the board against.
+    cwd: await folderRoot(launchDir(env)),
+    self: selfCommand(),
+    parentAgentId,
+    depth,
+    maxProcesses: plan.found.maxProcesses,
+    // A copy: the process's exit is recorded later, in the data dir this launch was started with.
+    env: { ...env },
+  });
+  if (!started.started) {
+    const holderLog = started.holder ? launchLogPath(session.canvasCode, started.holder.name, env) : undefined;
+    return refuse(started.refusal, started.reason, `${START_NEXT[started.refusal]}${holderLog ? ` Its output is in ${holderLog}.` : ""}`);
+  }
+
+  const { launch, log } = started;
+  return {
+    launched: true,
+    name: launch.name,
+    harness: launch.harness,
+    ...(launch.model ? { model: launch.model } : {}),
+    pid: launch.pid,
+    log,
+    ...plan.ids,
+    _next: plan.next,
+  };
+}

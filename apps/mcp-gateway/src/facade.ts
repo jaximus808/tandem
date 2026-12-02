@@ -67,6 +67,7 @@ import {
   type ProposalText,
 } from "./vcs.js";
 import { folderRepos, proposalRepoWarnings, repoHandoffStep } from "./ticket-repos.js";
+import { AGENT_LAUNCH_TOOL, agentLaunch, launchEnabled, type LaunchDeps, type LaunchTicket } from "./launch/tool.js";
 import {
   RAW_TOOL_BY_NAME,
   adoptCarriedSession,
@@ -2340,6 +2341,38 @@ function tellHumanReminder(gateway: Gateway, epicId: string): string {
   );
 }
 
+// ── agent_launch (launch/tool.ts) ────────────────────────────────────────────
+
+/**
+ * What agent_launch borrows from this file, so a launched worker gets the
+ * handoff queue_next would have attached, checked the same way: the ref
+ * forms, the parent check, the After: order and `buildHandoff` itself.
+ */
+function launchDeps(gateway: Gateway): LaunchDeps {
+  return {
+    ticketRef: asTicketRef,
+    verifyParent: () => verifyParentAgentId(gateway),
+    heldBack: async (ticket: LaunchTicket) => {
+      if (!vcsEnabled()) return undefined;
+      const q = await orderQueue(gateway, [ticket]);
+      if (q.held.length) return { line: orderLines(q.held, "waitsOn"), blocked: false };
+      if (q.blocked.length) return { line: orderLines(q.blocked, "blockedBy"), blocked: true };
+      return undefined;
+    },
+    handoff: (ticket: LaunchTicket, parentAgentId: string) =>
+      buildHandoff(
+        { id: ticket.id, ...(ticket.ticketId ? { ticketId: ticket.ticketId } : {}), title: ticket.payload?.title ?? "" },
+        gateway.getSession().canvasCode,
+        parentAgentId,
+        // Always with the shared-checkout step. One call launches one worker, but nothing
+        // here can know it is alone: its launcher and the other workers it starts use the
+        // same folder, and a worker that gets its own worktree skips the step anyway.
+        true,
+        repoHandoffSteps([ticket])?.get(ticket.id)
+      ),
+  };
+}
+
 /** `## title` + blank line + body, when a title was given. */
 function composeMarkdown(title: unknown, body: unknown): string {
   const t = typeof title === "string" ? title.trim() : "";
@@ -2455,6 +2488,8 @@ const FACADE_NAMES = new Set([
   "doc_write",
   "doc_read",
   "board_status",
+  // Routed also with TANDEM_LAUNCH=0, when it is not advertised: the call then answers `launch_off`.
+  "agent_launch",
 ]);
 
 /**
@@ -4012,6 +4047,9 @@ async function runFacadeTool(
       };
     }
 
+    case "agent_launch":
+      return agentLaunch(gateway, args, launchDeps(gateway));
+
     default:
       throw new Error(`Unknown tool: ${toolName}`);
   }
@@ -4670,4 +4708,6 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
       },
     },
   },
+  // Not advertised with TANDEM_LAUNCH=0, read when this file is imported like TANDEM_VCS above.
+  ...(launchEnabled() ? [AGENT_LAUNCH_TOOL] : []),
 ];
