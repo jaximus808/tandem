@@ -376,6 +376,8 @@ export type PaneUi = {
   boardScroll: number;
   /** A proposed epic's plan; absent: none open. */
   plan?: PanePlan;
+  /** The epics whose plan was closed with Esc under "Waiting on you": their plan does not show there by itself again (`i` on the row still opens it). */
+  planClosed?: string[];
   /**
    * Behaviour on the main view: the plan `m` was pressed on, and how many
    * times since its first machine (the screen wraps it after the last).
@@ -672,6 +674,36 @@ function openPlan(ui: PaneUi, epicId: string, from: PanePlan["from"]): KeyResult
 
 const withPlan = (ui: PaneUi, plan: PanePlan | undefined): PaneUi => ({ ...ui, plan });
 
+/** The proposed epics waiting for approval, as their rows list them, that the Board has. */
+function waitingPlanIds(ui: PaneUi): string[] {
+  const known = new Set(ui.board.epics.map((e) => e.id));
+  return ui.approvals.flatMap((r) => (r.kind === "epic" && known.has(r.id) ? [r.id] : []));
+}
+
+/**
+ * A proposed epic waiting on the owner is shown as its plan without a key: what
+ * he is asked to approve is its description, its machine and its tickets, not
+ * a row with a title. Only with "Waiting on you" focused and nothing but
+ * plans waiting there: no card to answer (a question holds work in flight and
+ * comes first), no ticket row (the plan would hide it), no row shown in full,
+ * no prompt, no view over the pane, no plan already open anywhere. With
+ * anything else waiting the rows stay, each epic's row with the start of its
+ * description under it (render.ts). The selected row's epic when it is one,
+ * else the first. An epic whose plan was closed with Esc is not shown by
+ * itself again. The screen reads the plan it finds open (index.ts followPlan).
+ */
+export function withWaitingPlan(ui: PaneUi): PaneUi {
+  if (ui.mode !== "browse" || ui.section !== "waiting" || ui.plan || ui.cards.length || ui.marked.length || ui.expanded) return ui;
+  if (ui.approvals.some((r) => r.kind !== "epic")) return ui;
+  if (ui.repos || ui.boards || ui.home || ui.appChart || ui.docs || ui.settings || ui.watch || ui.launchLog) return ui;
+  const closed = new Set(ui.planClosed ?? []);
+  const ids = waitingPlanIds(ui).filter((id) => !closed.has(id));
+  if (!ids.length) return ui;
+  const row = ui.approvals[ui.selected];
+  const epicId = row?.kind === "epic" && ids.includes(row.id) ? row.id : ids[0];
+  return { ...ui, plan: { epicId, from: "waiting", selected: 0 }, selected: Math.max(0, ui.approvals.findIndex((r) => r.kind === "epic" && r.id === epicId)), picked: undefined };
+}
+
 /**
  * What the screen last drew of the plan's block at a landmark (render.ts
  * PaneLayout `planBlock`): kept on the plan so j knows whether the block goes
@@ -851,7 +883,11 @@ export function withState(ui: PaneUi, state: PaneState): PaneUi {
   // A pick stays only while its ticket is still a proposed row here.
   const rows = new Set(next.approvals.flatMap((r) => (r.kind === "ticket" ? [r.id] : [])));
   if (ui.marked.some((id) => !rows.has(id))) next.marked = ui.marked.filter((id) => rows.has(id));
-  return syncBehave(syncFleet(syncBoard(withRows(yieldBoardPlan(ui, next), rowsOf(state)), ui.section === "board" ? ui.selected : undefined)));
+  const synced = syncBehave(syncFleet(syncBoard(withRows(yieldBoardPlan(ui, next), rowsOf(state)), ui.section === "board" ? ui.selected : undefined)));
+  // An epic that is no longer waiting is forgotten: proposed again later, its plan shows again.
+  const waiting = new Set(waitingPlanIds(synced));
+  const closed = synced.planClosed?.filter((id) => waiting.has(id));
+  return withWaitingPlan(closed?.length === synced.planClosed?.length ? synced : { ...synced, planClosed: closed?.length ? closed : undefined });
 }
 
 /** The epics on `next`'s Board that `was`'s Board did not have. None on a board's first read: everything is new then. */
@@ -1225,7 +1261,8 @@ const back: Binding = (ui) => {
   // In a plan: close the ticket open from it, else the plan, back on the row it was opened from.
   const p = planOpen(ui);
   if (p?.open) return { ui: { ...withPlan(ui, { ...p, open: undefined }), boardScroll: 0 } };
-  if (p) return { ui: withPlan(ui, undefined) };
+  // Closed under "Waiting on you": the rows are back, and this plan does not show by itself again.
+  if (p) return { ui: { ...withPlan(ui, undefined), ...(p.from === "waiting" ? { planClosed: [...new Set([...(ui.planClosed ?? []), p.epicId])] } : {}) } };
   // Under Waiting on you: drop every pick first.
   if (ui.section === "waiting" && ui.marked.length) return { ui: { ...ui, marked: [] } };
   // On the Board: close the open ticket, else clear the filter.
@@ -1241,6 +1278,16 @@ const back: Binding = (ui) => {
 /** Show the card `by` away, wrapping at both ends. Only in "Waiting on you": the card's keys belong to it. */
 const flip = (by: number): Binding => (ui) => {
   const n = ui.cards.length;
+  // A plan open under "Waiting on you" (not a ticket of it): the next waiting plan, wrapping at both ends.
+  const p = planOpen(ui);
+  if (p && p.from === "waiting" && !p.open) {
+    const ids = waitingPlanIds(ui);
+    const at = ids.indexOf(p.epicId);
+    if (ids.length < 2 || at < 0) return { ui };
+    const to = ids[(at + by + ids.length) % ids.length];
+    const out = openPlan(ui, to, "waiting");
+    return { ...out, ui: { ...out.ui, selected: Math.max(0, ui.approvals.findIndex((r) => r.kind === "epic" && r.id === to)) } };
+  }
   if (ui.section !== "waiting" || planOpen(ui) || n < 2) return { ui };
   return { ui: { ...ui, card: (ui.card + by + n) % n, picked: undefined } };
 };
@@ -2885,7 +2932,8 @@ const shiftedLetter = (key: PaneKey): string | undefined =>
 export function reduceKey(ui: PaneUi, key: PaneKey, now: number = Date.now()): KeyResult {
   const out = keyResult(ui, key, now);
   // Whatever the key did, a machine position set on a plan that is no longer the one shown goes.
-  const synced = syncBehave(out.ui);
+  // And a plan waiting on the owner shows by itself once "Waiting on you" has the focus and nothing else is there.
+  const synced = withWaitingPlan(syncBehave(out.ui));
   return synced === out.ui ? out : { ...out, ui: synced };
 }
 

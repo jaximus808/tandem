@@ -151,8 +151,17 @@ test("i on a proposed epic opens its plan from the Board and from Waiting on you
   const closed = press(back, "escape").ui;
   assert.deepEqual([closed.plan, closed.section, closed.boardKey], [undefined, "board", "epic:e-bill"]);
 
-  // The same plan from its row under Waiting on you.
-  const fromWaiting = press(ui, "i");
+  // Under Waiting on you the plan shows by itself, with no key: nothing but this plan waits there. A approves from it.
+  assert.deepEqual(ui.plan, { epicId: "e-bill", from: "waiting", selected: 0 });
+  assert.deepEqual(press(ui, SHIFT_A, "y").intent, EPIC_TARGET);
+  // esc gives the rows back, and neither a board read nor a key shows it by itself again; i on its row opens it.
+  const rows = press(ui, "escape").ui;
+  assert.deepEqual([rows.plan, rows.selected, rows.planClosed], [undefined, 0, ["e-bill"]]);
+  assert.equal(withState(rows, planState()).plan, undefined);
+  assert.equal(press(rows, "j").ui.plan, undefined);
+  // Once it no longer waits it is forgotten: proposed again, it shows again.
+  assert.equal(withState(rows, planState(undefined, "approved")).planClosed, undefined);
+  const fromWaiting = press(rows, "i");
   assert.deepEqual([fromWaiting.intent, fromWaiting.ui.plan?.from], [{ type: "plan", epicId: "e-bill" }, "waiting"]);
   assert.deepEqual(press(fromWaiting.ui, SHIFT_A, "y").intent, EPIC_TARGET);
   assert.deepEqual([press(fromWaiting.ui, "escape").ui.plan, press(fromWaiting.ui, "escape").ui.selected], [undefined, 0]);
@@ -169,8 +178,10 @@ test("with a plan open under Waiting on you the answer keys do nothing: the card
     { taskId: "t-a", ids: ["q-a1", "q-a2"] },
     { taskId: "t-b", ids: ["q-b1"] },
   ];
-  const ui = { ...withState(initialUi(), planState()), cards };
+  // With cards to answer the plan does not show by itself (the state here has none, so the plan it opened is dropped).
+  const ui = { ...withState(initialUi(), planState()), plan: undefined, cards };
   assert.deepEqual(press(ui, "y").intent, { type: "answer", ids: ["q-a1", "q-a2"], answer: { verdict: "allow" } }, "without the plan, y answers");
+  assert.equal(press(ui, "j").ui.plan, undefined, "a card to answer comes first: no plan by itself");
   const planned = press(ui, "i").ui;
   for (const k of ["y", "n", "return", "1", "2", "right", "left", "l", "h"]) {
     const r = press(planned, k);
@@ -319,7 +330,8 @@ test("before the bodies arrive a charted ticket says one dim line and the header
   assert.equal(early.match(/a statechart, reading it…/g)?.length, 1, "the open ticket's; the folded one is one line");
   assert.doesNotMatch(early, /Statechart:|problem/);
   const plain = renderPane(planState(), { width: 62, section: "board", plan: { epicId: "e-bill", read: planRead(), decisions: { hits: [] } } }).join("\n");
-  assert.doesNotMatch(plain, /chart|HOW IT WILL BEHAVE/i);
+  // A plan with no chart says so, in the machine's place: before the decisions and the tickets.
+  assert.match(plain, /│ HOW IT WILL BEHAVE\n {2}│ {3}No state machine in this plan: neither the epic nor a\n {2}│ {3}ticket of it carries a Statechart block\.\n {2}│\n {2}│ DECISIONS/);
 });
 
 test("taller entries still scroll ticket by ticket: the first ticket shows the plan's top, a later one its whole entry, and the hints count the lines left out", () => {

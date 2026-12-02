@@ -976,6 +976,9 @@ function approveHint(rows: ApprovalRow[], blocked: string | undefined, keys: boo
   return `${paint("bold", "A")} ${paint("dim", "approves the selected one, after a y · or approve on the board")}`;
 }
 
+/** Lines of its description under a proposed epic's row in "Waiting on you". */
+const EPIC_ROW_INTRO_LINES = 2;
+
 /** The held-back count: `3 held back`, and with tickets grouped under their epic, `1 plan with 17 held back`. */
 function heldPart(state: PaneState): string {
   const entries = heldEntries(state);
@@ -1076,6 +1079,9 @@ function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint, lev
     const mark = rowMark(i === selected, paint) + pickMark(r);
     if (r.kind === "epic") {
       lines.push(fit(`${mark}${paint("dim", "epic")}  ${freshRow(r.id)}${r.title || r.id}${r.proposed ? paint("dim", `  ${plural(r.proposed, "task")}`) : ""}`, width));
+      // What it is for, under its title: the start of its description, so the row is never a title alone. `i` opens the plan.
+      const intro = clean(state.tickets?.epics.find((e) => e.id === r.id)?.intro ?? "");
+      if (intro) lines.push(...wrapWords(intro, Math.max(1, width - 10), EPIC_ROW_INTRO_LINES).map((l) => fit(`        ${paint("dim", l)}`, width)));
     } else if (r.kind === "ticket") {
       // A ticket an agent proposed for the owner himself says so: approving it puts it in his todos, not the agents' queue.
       lines.push(fit(`${mark}${paint("dim", r.yours ? "todo" : "task")}  ${freshRow(r.id)}${paint("bold", r.ref)}  ${r.title}${r.yours ? paint("dim", "  for you") : ""}`, width));
@@ -2780,8 +2786,22 @@ export type PlanRenderView = {
 const PLAN_DONE_LINES = 3;
 const PLAN_CHECK_LINES = 2;
 const PLAN_TITLE_LINES = 2;
-/** Lines the epic's first paragraph may take. */
-const PLAN_INTRO_LINES = 6;
+/** Lines the epic's description may take, its heading aside. */
+const PLAN_INTRO_LINES = 12;
+
+/**
+ * An epic's body as the plan describes it: its paragraphs, each on one line,
+ * without the statechart blocks (HOW IT WILL BEHAVE draws those) and without
+ * fenced code.
+ */
+export function planDescription(body: string | undefined): string[] {
+  return (body ?? "")
+    .replace(/```[\s\S]*?```/g, "")
+    .split(/\r?\n[ \t]*\r?\n/)
+    .filter((p) => !/^\s*state[\s-]?chart\s*:/i.test(p))
+    .map((p) => clean(p.replace(/\s+/g, " ")).trim())
+    .filter(Boolean);
+}
 
 /** The words a plan uses for a verdict, in its colour. */
 const verdictWord = (paint: Paint, v: Verdict) => paint(v === "deny" ? "deny" : "ask", v.toUpperCase());
@@ -3112,13 +3132,22 @@ function planHeadBlock(c: PlanCtx, width: number): string[] {
   ];
 }
 
-/** The first paragraph of the epic's body; a read of the epic that failed says so. */
+/**
+ * WHAT IT DOES: the epic's description, which is what the owner approves. The
+ * whole body once the epic is read (its statecharts aside), its first paragraph
+ * from the board's list before that; at most PLAN_INTRO_LINES lines, and a line
+ * saying how many were cut. A read of the epic that failed says so.
+ */
 function planIntroBlock(c: PlanCtx, width: number): string[] {
   const { wrap } = c.text(width);
+  const { paint } = c;
   const epicRead = c.read?.epic.ok ? c.read.epic : undefined;
-  const intro = (epicRead ? firstParagraph(epicRead.body) : undefined) ?? c.epic.intro;
-  const out = intro ? wrap(clean(intro), 0, PLAN_INTRO_LINES) : !c.read ? wrap("…", 0, 1, "dim") : [];
-  if (c.read && !c.read.epic.ok) out.push(...wrap(`Could not read the epic itself: ${firstSentence(c.read.epic.error)}`, 0, 2, "yellow"));
+  const paras = epicRead ? planDescription(epicRead.body) : c.epic.intro ? [clean(c.epic.intro)] : [];
+  const all = paras.flatMap((para, i) => [...(i ? [""] : []), ...wrap(para, 2)]);
+  const cut = all.length > PLAN_INTRO_LINES ? all.length - (PLAN_INTRO_LINES - 1) : 0;
+  const lines = cut ? [...all.slice(0, PLAN_INTRO_LINES - 1), ...wrap(`… ${plural(cut, "more line")} of the epic's text`, 2, 1, "dim")] : all;
+  const out = [paint("bold", "WHAT IT DOES"), ...(lines.length ? lines : wrap(!c.read ? "…" : "The epic has no description.", 2, 1, "dim"))];
+  if (c.read && !c.read.epic.ok) out.push(...wrap(`Could not read the epic itself: ${firstSentence(c.read.epic.error)}`, 2, 2, "yellow"));
   return out;
 }
 
@@ -3174,6 +3203,8 @@ function planBehaveBlock(c: PlanCtx, width: number): string[] {
     const reading = wrap(c.epic.charts === 1 ? "the epic's statechart, reading it…" : `the epic's ${c.epic.charts} statecharts, reading them…`, 2, 1, "dim");
     return out.length ? [...out, "", ...reading] : [behave, ...reading];
   }
+  // Nothing to draw, and nothing still being read that could change that: said, so a plan without a machine is not taken for one whose machine is elsewhere.
+  if (!out.length && !c.tickets.some((t) => t.charts)) return [behave, ...wrap("No state machine in this plan: neither the epic nor a ticket of it carries a Statechart block.", 2, 2, "dim")];
   return out;
 }
 
@@ -3428,7 +3459,7 @@ function planTicketsBlock(c: PlanCtx, width: number): string[] {
 /** The plan's blocks in order. */
 const PLAN_BLOCKS: PlanBlock[] = [
   { name: "PLAN", draw: planHeadBlock },
-  { name: "PLAN", draw: planIntroBlock },
+  { name: "WHAT IT DOES", draw: planIntroBlock },
   { name: "HOW IT WILL BEHAVE", draw: planBehaveBlock },
   { name: "DECISIONS", draw: planDecisionsBlock },
   { name: "TOUCHES", draw: planTouchesBlock },
@@ -3544,7 +3575,11 @@ function planSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLin
     });
     return [head, ...scrolledView(body, maxLines - 1, view.open.scroll ?? 0, opts, paint)];
   }
-  const head = onBoard ? boardHeading(model, true, paint, width, "", "plan") : fit(heading("Waiting on you", waitingParts(state).join(" · "), true, paint), width);
+  // Several plans wait: which one this is, and the keys that show the others.
+  const waitingPlans = approvalRows(state).flatMap((r) => (r.kind === "epic" ? [r.id] : []));
+  const nth = waitingPlans.indexOf(view.epicId);
+  const which = !onBoard && waitingPlans.length > 1 && nth >= 0 ? `plan ${nth + 1} of ${waitingPlans.length}${opts.keys === false ? "" : " · ←/→ the others"}` : "";
+  const head = onBoard ? boardHeading(model, true, paint, width, "", "plan") : fit(heading("Waiting on you", [which, ...waitingParts(state)].filter(Boolean).join(" · "), true, paint), width);
   const { body, action, selected, landmarks } = renderPlanView(state, view, opts);
   /** The block a line is in: the landmark the scroll hint names. */
   const blockAt = (line: number) => [...landmarks].reverse().find((m) => m.line <= line)?.name;

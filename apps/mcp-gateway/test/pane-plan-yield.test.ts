@@ -83,7 +83,8 @@ test("with no arrival nothing moves: the same board read again, a ticket changin
   // A first read has nothing to compare with: no epic counts as an arrival.
   const first = withState(initialUi(), yieldState([OLD_DONE, NEW_PROPOSED]));
   assert.deepEqual(arrivedEpics(initialUi(), first), []);
-  assert.equal(first.plan, undefined);
+  // Nothing yields on the Board. Under Waiting on you, which has the focus and nothing but this plan, the plan shows by itself.
+  assert.deepEqual(first.plan, { epicId: "e-new", from: "waiting", selected: 0 });
 });
 
 test("with no plan open an arrival changes nothing but the Board's rows", () => {

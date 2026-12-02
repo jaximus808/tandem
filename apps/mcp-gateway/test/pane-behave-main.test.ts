@@ -241,7 +241,11 @@ test("which plan: the epic the selection is on, else the first waiting on the ow
   assert.equal(behavePlan(model(done), { section: "board", boardKey: "ticket:bm-15" })?.id, "be-launch");
 
   // On screen: the waiting epic's one machine, with no key to name (there is no next one).
-  const ui = behaveMainUi(waiting);
+  // With Waiting on you focused and nothing but this plan waiting, the plan itself is on screen (it draws its machines); Esc gives the rows back, and Behaviour.
+  const shown = behaveMainUi(waiting);
+  assert.deepEqual(shown.plan, { epicId: "be-share", from: "waiting", selected: 0 });
+  assert.equal(behaveMainHead(behaveMainFrame(waiting, shown, 80, 60, {})), undefined, "not drawn over an open plan");
+  const ui = behaveMainPress(shown, "escape");
   assert.equal(behavePlanOf(ui)?.id, "be-share");
   const lines = behaveMainFrame(waiting, ui, 80, 60, {});
   assert.match(behaveMainHead(lines)!, /Behaviour {2}Share a note by email · machine 1 of 1 ─/);

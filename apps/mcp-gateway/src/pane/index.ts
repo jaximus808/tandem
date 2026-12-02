@@ -2270,6 +2270,13 @@ function runLive(opts: LiveOptions): Promise<number> {
     });
   };
 
+  /** A plan the keys or a board read opened without an intent (keys.ts withWaitingPlan): read it, once. */
+  const followPlan = () => {
+    if (!ui.plan || plan?.epicId === ui.plan.epicId) return;
+    plan = { epicId: ui.plan.epicId };
+    readPlan(ui.plan.epicId);
+  };
+
   return new Promise<number>((resolve) => {
     const finish = (code: number) => {
       if (ended) return;
@@ -3259,6 +3266,8 @@ function runLive(opts: LiveOptions): Promise<number> {
           if (waiting) notice = `Another plan is waiting: "${waiting.title}". It is under Waiting on you.`;
         }
       }
+      // A plan waiting on the owner that this read put on screen by itself (keys.ts withWaitingPlan): read it.
+      followPlan();
       // The process whose log was open is gone from the state: its read loop stops.
       syncLaunchLog();
       // A board just on screen: its policy, once, for the offer.
@@ -3431,6 +3440,7 @@ function runLive(opts: LiveOptions): Promise<number> {
         appReads++;
       }
       if (out.intent) handleIntent(out.intent);
+      followPlan();
       draw();
     }
     function onResize() {
