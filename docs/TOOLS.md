@@ -1,13 +1,13 @@
 # Tandem MCP tools — per-tool reference
 
-The **intent facade** is Tandem's default MCP surface: 18 tools shaped like the
+The **intent facade** is Tandem's default MCP surface: 19 tools shaped like the
 things an agent session actually does, in the order it does them. It is defined
 in `apps/mcp-gateway/src/facade.ts` (`FACADE_RAW_TOOLS`, gated by
 `FACADE_NAMES`); several tools borrow their schema and/or handler from the ~80-tool
 CRUD surface in `apps/mcp-gateway/src/tools.ts`, so the two can never drift.
 
 The CRUD surface is still callable but only *advertised* behind
-`TANDEM_FULL_TOOLS=1` (or `tandem-mcp --full-tools`). Write against the 18 names
+`TANDEM_FULL_TOOLS=1` (or `tandem-mcp --full-tools`). Write against the 19 names
 below.
 
 The happy path:
@@ -23,10 +23,11 @@ It dispatches; the workers claim. Waiting for approval is `queue_wait`, not
 ending your turn.
 
 Companion docs: `docs/ORCHESTRATION.md` (the live/webhook orchestration recipes,
-the four approval policies, and the full refusal tables) and the `tandem-watch`
-skill in `.claude/skills/tandem-watch/`.
+the four approval policies, and the full refusal tables), `docs/LAUNCH.md`
+(`agent_launch`: harnesses, limits, every refusal code, where its state is) and
+the `tandem-watch` skill in `.claude/skills/tandem-watch/`.
 
-## The 18 tools
+## The 19 tools
 
 | Tool | One line |
 |---|---|
@@ -48,6 +49,11 @@ skill in `.claude/skills/tandem-watch/`.
 | [`doc_write`](#doc_write) | Leave markdown context on a document tab. |
 | [`doc_read`](#doc_read) | Read one document tab back, budgeted and paged. |
 | [`board_status`](#board_status) | Where the project stands: counts, epics, who holds what. |
+| [`agent_launch`](#agent_launch) | Start one agent process: a worker on one ticket, or a child orchestrator on one epic. |
+
+`agent_launch` is the one tool that can be missing from the manifest: it is not
+advertised with `TANDEM_LAUNCH=0` or on the HTTP gateway (`docs/LAUNCH.md`). It
+is still routed there, and a call answers `launch_off`.
 
 ---
 
@@ -232,6 +238,7 @@ under one batch).
 
 ```
 { tasks: [{ id, ticketId?, title, state, claimedBy?, epicId?,
+            agent?: { harness, model? },
             handoff: { canvasCode, taskId, ticketId?, title,
                        parentAgentId, steps: [...] } }],
   truncated?, lostByYou?, _lostByYou?, _warning?, _dispatch | _next }
@@ -256,6 +263,13 @@ steps also carry the shared-checkout conventions.
   list ships the handoff as-is.
 - An empty answer means nothing is approved; `_next` says who can open the gate,
   and it differs on a `peer` canvas (a reviewer agent is also a way through).
+- **`agent`** is on a row only when its ticket's body has an `Agent:` line that
+  could be launched as written (`Agent: codex`, `Agent: claude sonnet`). It is
+  the harness and model `agent_launch` picks when the call names no `harness`.
+  The row shows the name as the ticket says it: whether that harness exists is
+  `agent_launch`'s answer. The line is on the row, not in the `handoff`. A
+  ticket with no line has no `agent` key, and no row has one where launching is
+  off. See `docs/LAUNCH.md`, "The `Agent:` line".
 
 ```json
 { "limit": 5, "epicId": "d18eac2d-738f-4136-9caf-d8ab4aab2ede" }
@@ -278,7 +292,7 @@ only for one batch — e.g. the id `epic_propose` just returned), `limit`
 
 | `status` | Meaning |
 |---|---|
-| `ready` | Approved tasks, each with the same `handoff` block `queue_next` gives. Claim (alone) or dispatch (with subagents). |
+| `ready` | Approved tasks, each with the same `handoff` block `queue_next` gives, and the same `agent` field on a ticket that has an `Agent:` line. Claim (alone) or dispatch (with subagents). |
 | `rejected` | Nothing approved, but tickets you proposed came BACK, each with the decider's `reason` **verbatim and uncapped**. Work, not an error. |
 | `timeout` | Nothing approved inside the window. **Not an error and not a failure** — call `queue_wait` again immediately. |
 | `busy` | Canvas is at its waiter cap; the call read the queue instead of waiting. Try again. |
@@ -534,10 +548,19 @@ via `tasks`.
 
 **Returns** — the created row(s) plus **`tellHuman`**: a paste-ready line naming
 what is waiting, the ticket range and the board URL. Relay it in your very next
-message.
+message. When a proposed ticket has an `Agent:` line `agent_launch` would
+refuse, also `agentWarnings` and `_agentWarnings` (below).
 
 **Refusals / edges**
 
+- **`agentWarnings`** is a list of strings, one per problem, each naming the
+  ticket: an `Agent:` line that is not a harness name and an optional model, a
+  harness that does not exist here (the warning lists the ones that do), a
+  model that is not a model name, `Agent: human`, or a second `Agent:` line.
+  Nothing is refused: the ticket is written as proposed. `_agentWarnings` says
+  to fix the line with `task_amend` while the ticket is still proposed, or tell
+  the human. Neither key is there when no line has a problem, or where
+  launching is off. See `docs/LAUNCH.md`.
 - Every item in `tasks` needs a non-empty `title` — `tasks[i] needs a \`title\``
   is thrown before any write. Neither `title` nor `tasks`? Also rejected.
 - Proposals land `proposed` and a **human** approves them on the board before any
@@ -550,7 +573,7 @@ message.
 ```json
 { "epicId": "d18eac2d-…", "tasks": [
   { "title": "docs/TOOLS.md — per-tool facade reference",
-    "body": "Surface: NEW file docs/TOOLS.md. DONE: 18/18 tools covered.",
+    "body": "Surface: NEW file docs/TOOLS.md. DONE: 19/19 tools covered.",
     "linkedIds": ["note-uuid"] }
 ] }
 ```
@@ -683,7 +706,8 @@ tickets in the same call, so the human approves once instead of task by task.
 | `tasks` | The plan, created under the new epic in one write. Same item shape as `task_propose` (`title` required, `body`, `linkedIds`, `assignee`, `requiresApproval`); any item `epicId` is overridden with the new epic's id. **Two or more.** |
 
 **Returns** — `{ created: true, epicId, state: "proposed", tasks: [{ id,
-ticketId?, title, state }], warnings?, _warnings?, url, tellHuman, _next }`.
+ticketId?, title, state }], warnings?, _warnings?, agentWarnings?,
+_agentWarnings?, url, tellHuman, _next }`.
 Pass `epicId` to later `task_propose` calls to add work to the same batch.
 
 **Refusals / edges**
@@ -696,6 +720,9 @@ Pass `epicId` to later `task_propose` calls to add work to the same batch.
 - The soft half rides back as non-blocking `warnings`, each naming a ticket
   (`taskId` / `ticketId`) and what it is missing. Amend with `task_amend` while
   they are still `proposed`. Warnings never block approval.
+- **`agentWarnings`** is the same list `task_propose` answers with: one string
+  per ticket whose `Agent:` line `agent_launch` would refuse. Nothing is
+  refused, and the key is absent when no line has a problem.
 - The epic lands `proposed` and **a human approves it** — epics stay human-only
   on every policy, `peer` included, and the server refuses agent approval of an
   epic. Under the default `epic` policy that one approval **cascades** to every
@@ -713,8 +740,8 @@ Pass `epicId` to later `task_propose` calls to add work to the same batch.
 { "title": "MCP docs pass",
   "body": "Repo-side reference docs for the facade. Markdown only, no code changes.",
   "tasks": [
-    { "title": "docs/TOOLS.md — per-tool reference for the 18-tool facade",
-      "body": "Surface: NEW docs/TOOLS.md. DONE: 18/18 tools, each with params, returns, refusals, example." },
+    { "title": "docs/TOOLS.md — per-tool reference for the 19-tool facade",
+      "body": "Surface: NEW docs/TOOLS.md. DONE: 19/19 tools, each with params, returns, refusals, example." },
     { "title": "docs/FEATURES.md — what Tandem does, by surface",
       "body": "Surface: NEW docs/FEATURES.md. DONE: board, queue, docs and fleet view each documented." }
   ] }
@@ -754,7 +781,7 @@ noteId, documentId?, url }`. **Keep the `noteId`** if you will revise the note.
 
 ```json
 { "document": "Findings", "title": "Facade audit",
-  "body": "FACADE_NAMES is exactly 18; ORCHESTRATION.md still says 17." }
+  "body": "FACADE_NAMES is exactly 19; agent_launch is the newest name." }
 ```
 
 ---
@@ -823,10 +850,13 @@ per-ticket account — its id, or enough of its title to name it alone ("E15",
   tasks: { total, byState },
   inFlight: [{ id, ticketId?, title, state, claimedBy, claimedAt?,
                claimAgeMinutes?, staleClaim?, lastProgress? }],
+  launched?: [{ name, for, harness, model?, agent?, state, exit?, minutes?,
+                endedMinutesAgo?, ticket?, openTickets?,
+                needsAttention?, note?, log? }],
   epics: [ compact rows | one expanded ],
   unassignedTasks, expandedEpic?, unsummarizedEpics?,
-  _epicNotExpanded?, _staleClaims?, _unsummarizedEpics?, _returned?, _epics?,
-  _next }
+  _epicNotExpanded?, _staleClaims?, _launched?, _unsummarizedEpics?,
+  _returned?, _epics?, _next }
 ```
 
 Each compact epic row carries `{ id, title, state, tasks: { total, byState },
@@ -847,6 +877,18 @@ returned?, … }`.
   the ticket has the whole thing.
 - **`doneOmitted` / `_epics`** — the per-ticket account is one argument away, not
   something every read pays for. Each row says how many lines it is holding back.
+- **`launched`** is one row per process `agent_launch` started on this board:
+  every live one, one that ended with a `note` for 24 hours, any other for 30
+  minutes after it ended. `state` is `starting`, `running`, `stalled`,
+  `stopping` or `exited`. `stalled` is a running process whose ticket's claim
+  is marked `staleClaim`; it is worked out on the read and is a label only. A
+  row with `needsAttention: true` carries a `note` (why) and `log` (the file to
+  read), and the answer then carries `_launched`: read the log, tell the human,
+  and do NOT complete or fail a ticket on a process's behalf. The block holds
+  no session handle, environment, command line, pid or working folder. A board
+  with no launch state gets no `launched` key, for one `stat` and no other
+  read. It is shown with `TANDEM_LAUNCH=0` too. Every key and note is in
+  `docs/LAUNCH.md`, "Watching".
 - An `epic` ref matching nothing (or several batches) expands nothing and says so
   in `_epicNotExpanded`; the rest of the board read still answers.
 - Cheap by default, and it never dumps canvas contents. For work you can start,
@@ -858,13 +900,81 @@ returned?, … }`.
 
 ---
 
+<a id="agent_launch"></a>
+## `agent_launch`
+
+**Purpose:** Start one agent process in a named harness (an agent CLI): a
+worker on ONE ready ticket, or a child orchestrator that dispatches ONE
+approved epic's tickets. The process connects under the caller, and a worker
+claims and completes its own ticket. The full reference is `docs/LAUNCH.md`.
+
+**Key parameters**
+
+| Param | Notes |
+|---|---|
+| `task` | For a worker: the ticket's ref (`TDM-12`, `#12`, `12`) or uuid. It must be one `queue_next` lists as ready. |
+| `epic` | For a child orchestrator: the epic's id, or enough of its title to name it alone. Not together with `task`. |
+| `harness` | `claude`, `codex`, or a name the owner defined in `~/.tandem/harnesses.json`. A name, never a command. Left out: the ticket's `Agent:` line, else `claude`. |
+| `model` | Optional model name for that harness. |
+
+Exactly one of `task` and `epic`. The schema requires neither, and the call
+checks it.
+
+**Returns**
+
+```
+{ launched: true, name, harness, model?, chosenBy?, pid, log,
+  ticketId? | taskId? | epicId + epicTitle, _next }
+```
+
+`name` is the launch's name on this board and its log file's name. `log` is
+the file the process's stdout and stderr are appended to. `chosenBy` (`ticket`,
+`argument` or `ticket+argument`) is there only for a ticket that has an
+`Agent:` line.
+
+**Refusals / edges**
+
+- **Launching is dispatching.** The caller claims nothing and completes
+  nothing, and its `session` handle is in nothing the process is given. Never
+  claim or complete a launched worker's ticket, and leave a launched epic's
+  tickets to its orchestrator. `board_status` shows where each process stands
+  (`launched`).
+- You need a registered `session`: `canvas_connect` with a `role`.
+- A refusal is data: `{ launched: false, refusal, reason, _next }`. The codes:
+  `launch_off`, `too_deep`, `bad_target`, `not_registered`, `task_not_found`,
+  `human_ticket`, `not_ready`, `bad_agent_line`, `bad_model`, `epic_not_found`,
+  `epic_not_approved`, `nothing_ready`, `unknown_harness`, `bad_board_code`,
+  `already_launched`, `epic_already_launched`, `at_limit`, `state_unavailable`,
+  `spawn_failed`. `docs/LAUNCH.md`, "Refusals", has the condition and the
+  `_next` of each.
+- The gateway enforces the limits: 3 live processes per board unless the owner
+  set another number, one live process per ticket, one live orchestrator per
+  epic, and depth (a child orchestrator launches workers only, a launched
+  worker launches nothing).
+- A process that dies is reported, not closed. Nobody completes or fails its
+  ticket for it.
+- Not advertised with `TANDEM_LAUNCH=0` or on the HTTP gateway without
+  `TANDEM_LAUNCH=1`. A call there answers `launch_off`.
+- No real agent has been run through it yet. The built-in `claude` and `codex`
+  commands pass no `--dangerously-*` flag (`docs/LAUNCH.md`, "Harnesses").
+
+```json
+{ "task": "TDM-12", "harness": "codex" }
+```
+
+```json
+{ "epic": "MCP docs pass", "harness": "claude", "model": "sonnet" }
+```
+
+---
+
 ## Coverage
 
-18/18 of `FACADE_NAMES` (`apps/mcp-gateway/src/facade.ts`) documented above, in
+19/19 of `FACADE_NAMES` (`apps/mcp-gateway/src/facade.ts`) documented above, in
 manifest order: `canvas_connect`, `canvas_create`, `agent_register`,
 `context_get`, `queue_next`, `queue_wait`, `task_find`, `task_get`, `task_claim`,
 `task_progress`, `task_complete`, `task_propose`, `task_amend`, `task_review`,
-`epic_propose`, `doc_write`, `doc_read`, `board_status`.
+`epic_propose`, `doc_write`, `doc_read`, `board_status`, `agent_launch`.
 
 Not documented, on purpose:
 

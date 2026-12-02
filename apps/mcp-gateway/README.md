@@ -146,6 +146,7 @@ pnpm --filter @jaximus/tandem-mcp build
 | `TANDEM_PANE_AUTO`  | _(unset = on)_             | Set to `0` (or `false`, `off`, `no`) to stop the pane opening beside an agent's session when it connects to a board, and to make `up`, `open` and `setup` open the browser. |
 | `TANDEM_TOKEN`      | _(unset)_                  | Personal access token, for a **self-hosted** Tandem running with sign-in (`TANDEM_AUTH=google`) — lets the agent act as **you** on private and shared canvases. Mint one at `<API_URL>/me`. Locally there are no accounts and it is never needed. |
 | `TANDEM_VCS`        | _(unset = on)_             | Ticket worktrees, landing and the decision gate. Set to `0` (or `false`, `off`, `no`) to turn them off. See the upgrade note above.                  |
+| `TANDEM_LAUNCH`     | _(unset = on)_             | The `agent_launch` tool. Set to `0` (or `false`, `off`, `no`) to turn it off: it is then not advertised and a call answers `launch_off`. On the HTTP gateway it is off unless set to `1`. Harnesses and the per-board process limit are in `~/.tandem/harnesses.json`. See [`docs/LAUNCH.md`](https://github.com/jaximus808/tandem/blob/main/docs/LAUNCH.md). |
 | `TANDEM_FULL_TOOLS` | _(unset)_                  | Set to `1` to also advertise the full CRUD surface (documents, notes, roadmap items, raw actions, …) alongside the default intent facade. Same as `--full-tools`.    |
 | `TANDEM_CANVAS_CODE` | _(unset)_                 | This project's canvas code, written by `init`. Named in the `canvas_connect` tool description so the agent knows which canvas it belongs to, and used as the default when it calls `canvas_connect` without one. |
 | `MCP_TRACE`         | _(unset)_                  | Per-tool-call timing on stderr, plus a session summary on exit. `1` for human-readable lines, `json` for one JSON object per line. See [Tracing](#tracing). |
@@ -225,7 +226,7 @@ Same fields, one JSON object per line, so the numbers can be scraped straight ou
 
 ## Tools
 
-The default surface is an **18-tool intent facade** shaped like the work loop, not like the API:
+The default surface is a **19-tool intent facade** shaped like the work loop, not like the API:
 
 | Tool             | Purpose                                                                                                     |
 | ---------------- | ----------------------------------------------------------------------------------------------------------- |
@@ -247,6 +248,7 @@ The default surface is an **18-tool intent facade** shaped like the work loop, n
 | `doc_write`      | Leave context behind as a markdown note; names a tab and creates it if new.                                  |
 | `doc_read`       | Read one document tab back — `document` is the tab's name (case-insensitive) or id; returns its notes with their markdown and `noteId`s, scoped server-side so it never pulls the rest of the canvas. Never creates a tab; an unknown name comes back naming the ones that exist. |
 | `board_status`   | Board-shaped overview — counts by state, epics, and every in-flight task as a report line (holder, claim age, last progress note, `staleClaim` past the lease) — without dumping the canvas. Compact by default: each epic is counts plus the first line of what it achieved, and `doneOmitted` says how many finished-ticket lines it is holding back. Pass `epic` (id, or enough of the title to name it) to expand exactly ONE batch into its per-ticket account. |
+| `agent_launch`   | Start one agent process in a named harness (`claude`, `codex`, or one the owner defined in `~/.tandem/harnesses.json`): `task` for a worker on one ready ticket, `epic` for a child orchestrator on one approved epic. The process connects under the caller and claims its own ticket; the caller claims and completes nothing. A refusal comes back as data: `{ launched: false, refusal, reason, _next }`. Not advertised with `TANDEM_LAUNCH=0` or on the HTTP gateway. See [`docs/LAUNCH.md`](https://github.com/jaximus808/tandem/blob/main/docs/LAUNCH.md). |
 
 The loop: `canvas_connect` → `queue_next` → `task_get` → `task_claim` → work (`task_progress`, `doc_write`) → `task_complete`.
 

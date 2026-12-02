@@ -34,12 +34,12 @@ local instance (imported from the old hosted one with `cmd/import-supabase`);
 if the MCP server cannot reach it, the local server is simply not running —
 say so, don't hunt for a hosted URL.
 
-The tool names below are the **default MCP surface** — the 18-tool intent facade
+The tool names below are the **default MCP surface** — the 19-tool intent facade
 (`FACADE_NAMES` in `apps/mcp-gateway/src/facade.ts`): `canvas_connect`,
 `canvas_create`, `agent_register`, `context_get`, `queue_next`, `queue_wait`,
 `task_find`, `task_get`, `task_claim`, `task_progress`, `task_complete`,
 `task_propose`, `task_amend`, `task_review`, `epic_propose`, `doc_write`,
-`doc_read`, `board_status`. The old ~80-tool
+`doc_read`, `board_status`, `agent_launch`. The old ~80-tool
 `canvas_*` CRUD surface is still callable but is only *advertised* behind
 `TANDEM_FULL_TOOLS=1`, so write against these names.
 
@@ -97,6 +97,14 @@ subagents to work the queue, you are the orchestrator, and steps 3–6 above are
    a task still `executing` is something you report, not something you close.
    When the batch drains and more approvals are expected, `queue_wait` rather
    than ending your turn.
+
+**Launching in place of subagents.** In step 3 an orchestrator may call
+`agent_launch` instead of spawning its own subagent: `task` starts a worker on
+one ready ticket as a separate process in a named harness (`claude`, `codex`, or
+one the owner defined), and `epic` starts a child orchestrator for one approved
+epic. Step 4 holds as written: you claim nothing, complete nothing, and your
+`session` handle does not travel. `board_status` lists the processes under
+`launched`. The harnesses, limits and refusal codes are in `docs/LAUNCH.md`.
 
 The full recipes: `docs/ORCHESTRATION.md` — the live session that waits on
 `queue_wait` (§0) and the webhook-triggered relaunch (§1–4) — and the

@@ -2068,7 +2068,8 @@ control characters are taken out before a line reaches the terminal.
 A process that `agent_launch` started on this board shows in the Fleet: on its
 agent's card when the pane can tell which agent it is, else as a row of its
 own under the cards. A board with no launches draws as it did before, and
-costs one `stat` of `launches/<CODE>/state.json` per board read.
+costs one `stat` of `launches/<CODE>/state.json` per board read. The tool, its
+limits and the state file are in [LAUNCH.md](LAUNCH.md).
 
 ```text
 │ ╭─ ● tdm-13-worker · sonnet 5.5 ────── TDM-13 stalled ─╮ │
@@ -2098,6 +2099,12 @@ costs one `stat` of `launches/<CODE>/state.json` per board read.
   `ended SIGKILL` (ended by a signal), `stopped` (ended after a stop, no exit
   code seen), `ended` (gone, exit code not seen), `not started` (it could not
   be started; the error follows).
+- **Stalled.** `alive 26m · stalled`, in the accent tone: the process is
+  running and the claim on its ticket has outlived its lease with no
+  heartbeat. It is the flag the ticket's Working row calls `stalled` and
+  `board_status` calls `staleClaim`. It is worked out on each read and is a
+  label only: nothing is stopped or released. A heartbeat takes it away.
+  `stopping` is in the accent tone too.
 - **Ended with work open**, in red, and the card is drawn before the others:
 
   | It says | When |
@@ -2110,11 +2117,13 @@ costs one `stat` of `launches/<CODE>/state.json` per board read.
   A newer launch for the same ticket or epic takes these over: the older one
   shows only how it ended. The heading counts them: `1 exited early`.
 - **How long it shows.** A live process always. One that ended with work open,
-  for 24 hours or until the work closes. Any other, for 30 minutes after it
-  ended.
-- **Which agent a process is.** The state file does not record it, so the pane
-  works it out from the roster and shows a process on a card only when exactly
-  one agent fits and that agent fits no other process. For a ticket: the
+  for 24 hours or until the work closes. One that could not be started, for 24
+  hours. Any other, for 30 minutes after it ended.
+- **Which agent a process is.** The state file does not record it, so it is
+  worked out from the roster, by the one rule `board_status` also answers from
+  (`launchStandings` in `launch/status.ts`). The pane shows a process on a card
+  only when exactly one agent fits and that agent fits no other process, and
+  `board_status` names its `agent` only then. For a ticket: the
   agent registered under the launcher, during the process's life (5 seconds'
   slack either side), that holds the ticket or has a claim, progress note,
   completion or release on it. For an epic: the planner registered under the

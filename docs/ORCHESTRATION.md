@@ -13,9 +13,10 @@ that command is a Claude orchestrator that pulls the queue and fans the work out
 to subagents — it dispatches; each subagent claims its own task.
 
 That is the whole loop: **approve → webhook → exec → fleet.** Nothing polls, and
-Tandem never launches an agent itself — it hands your runner a signed nudge and
-gets out of the way (SPEC.md §2: *launchable-FROM every launcher, never the
-launcher*).
+on this path Tandem starts no agent itself: it hands your runner a signed nudge
+and gets out of the way. Tandem starts an agent process in one case only: when
+an orchestrator calls `agent_launch` (§8, [LAUNCH.md](LAUNCH.md)). It never
+launches on its own.
 
 ```
   board (tandem on :7891)           same machine
@@ -949,14 +950,58 @@ they are not actually in the ready queue. `board_status` answers the last one.
 
 ---
 
+## 8. Launching processes: `agent_launch`
+
+An orchestrator that would start one subagent per ready ticket can start a
+separate process per ticket instead. `agent_launch` with `task` starts a worker
+on one ready ticket. With `epic` it starts a child orchestrator that dispatches
+one approved epic's tickets. `harness` names the agent CLI (`claude`, `codex`,
+or one the owner defined), so a batch can run across harnesses and models.
+
+```json
+{ "task": "TDM-101", "harness": "codex" }
+```
+
+The rules of dispatching do not change:
+
+- The caller claims nothing and completes nothing. The worker's prompt is the
+  ticket's `handoff` block (§3), so it connects with the board code, registers
+  under the caller and claims its own ticket.
+- The caller's `session` handle is in nothing the process is given.
+- A refusal is data: `{ launched: false, refusal, reason, _next }`.
+- To report, read `board_status`: its `launched` list has one row per process.
+  A process that died is a row with `needsAttention` and a `log` path. Nobody
+  completes or fails its ticket for it.
+
+What differs from a subagent:
+
+- A launched process is headless. It cannot ask the owner a question, and it
+  has the permissions its harness command gives it.
+- It is detached, so it keeps running after the orchestrator's turn ends.
+- The gateway limits it: 3 live processes per board by default, one per
+  ticket, one orchestrator per epic, and a launched worker launches nothing.
+- `TANDEM_LAUNCH=0` turns the tool off, and it is off on the HTTP gateway
+  unless the host's owner sets `TANDEM_LAUNCH=1`.
+
+A ticket can name its harness with an `Agent:` line (`Agent: codex`,
+`Agent: claude sonnet`). `queue_next` then shows it as `agent` on the row, and
+`agent_launch` uses it when the call names no `harness`.
+
+No real agent has been run through it yet. The commands the built-in harnesses
+run, `~/.tandem/harnesses.json`, every refusal code, where the logs and the
+state file are, and the known limits: [LAUNCH.md](LAUNCH.md).
+
+---
+
 ## Notes on the tool surface
 
-Everything the prompt above uses is on the **default** manifest — the 17-tool
-intent facade: `canvas_connect`, `agent_register`, `context_get`, `queue_next`,
-`queue_wait`, `task_find`, `task_get`, `task_claim`, `task_progress`,
-`task_complete`, `task_propose`, `task_amend`, `task_review`, `epic_propose`,
-`doc_write`, `doc_read`, `board_status`. No `TANDEM_FULL_TOOLS=1` needed; that
-env var opens the full CRUD surface, which orchestration does not require.
+Everything the prompt above uses is on the **default** manifest — the 19-tool
+intent facade: `canvas_connect`, `canvas_create`, `agent_register`,
+`context_get`, `queue_next`, `queue_wait`, `task_find`, `task_get`, `task_claim`,
+`task_progress`, `task_complete`, `task_propose`, `task_amend`, `task_review`,
+`epic_propose`, `doc_write`, `doc_read`, `board_status`, `agent_launch`. No
+`TANDEM_FULL_TOOLS=1` needed; that env var opens the full CRUD surface, which
+orchestration does not require.
 
 `doc_read` is `doc_write`'s twin and closes the last gap that used to send
 sessions around the facade: reading a document tab back — a plan, a thesis, the
