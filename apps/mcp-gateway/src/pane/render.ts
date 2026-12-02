@@ -139,6 +139,8 @@ export type PaneLayout = {
   settingsScrollMax?: number;
   /** With the app chart open (`c`): the largest scroll of its diagram, or of a ticket opened from its legend. */
   appScrollMax?: number;
+  /** With the repos open (`v`): the largest scroll of the selected repo's "In this repo now". */
+  reposScrollMax?: number;
   /**
    * With a plan open at a landmark: how many lines of that block are still
    * below the view (`more`), and how far one j scrolls (`step`). j scrolls

@@ -308,8 +308,8 @@ The pane starts in browse mode. Ctrl-C quits from any mode.
 
 Moving works the same way in every list and every scrolling view: the main
 screen's sections, the Board, a ticket in full, a plan, the board list,
-home's menu, the documents and an open one, the settings, the app chart, an
-agent's session and Your rules.
+home's menu, the documents and an open one, the settings, the app chart, the
+repos, an agent's session and Your rules.
 
 | Key | Moves |
 |---|---|
@@ -538,6 +538,7 @@ and Esc (or `H`) goes back to everything as it was. On a terminal of 80 by 24:
                    All boards                                 b
                    New board                                  n
                    Your rules                                 r
+                   Repos                                      v
                    Quit                                       q
 
   tandem-mcp 3.2.0  ·  127.0.0.1:7891  ● live  ·  ~/work/garden
@@ -556,8 +557,9 @@ and Esc (or `H`) goes back to everything as it was. On a terminal of 80 by 24:
   one on screen says `on screen`); then `b` all boards (the board list,
   Switching boards, below), `n` new board (the board list's `N`: its name,
   Enter, then `y` or `e`), `r` your rules (the pane with Your rules focused, which
-  works with no board) and `q` quit. Documents and settings belong to a board,
-  so they are not here.
+  works with no board), `v` the repos (Repos, below; over home, and it works
+  with no board) and `q` quit. Documents and settings belong to a board, so
+  they are not here.
 - With no board for this folder, one dim line over the menu says so, naming
   the repo's main checkout (or the folder outside a repo), and the menu leads
   with `b` All boards and `n` New board. Opening one from there makes it this
@@ -570,6 +572,7 @@ and Esc (or `H`) goes back to everything as it was. On a terminal of 80 by 24:
                    New board                                  n
 
                    Your rules                                 r
+                   Repos                                      v
                    Quit                                       q
 ```
 
@@ -604,6 +607,7 @@ Home's keys are the only ones while it is open:
 | `b` | The board list, over home. Esc there comes back to home. |
 | `n` | A new board: its name (prompt mode), Enter, then `y` for approve by exception or `e` for epic (board mode). |
 | `r` | Close home onto Your rules. |
+| `v` | The repos, over home. Esc there comes back to home. |
 | `w` | Close home onto Waiting on you. |
 | Esc, `H` | Close home. |
 | `q` | Quit. |
@@ -1272,6 +1276,172 @@ writes the board's code to `pane-offers.json` in the Tandem data dir
 (`TANDEM_DATA_DIR`, else `~/.tandem`) and does not offer it for that board
 again. The policy can still be changed with `s` then `P`. A board on `auto` or
 `peer` shows no offer, nor does `--once`.
+
+## Repos
+
+`v` shows the workspace's repos over the whole screen, from any section, with
+or without a board on screen, and from home. The workspace is the repo the
+pane runs in, or the repos directly inside the folder it runs in or the
+nearest folder above that holds repos (workspace.ts; `TANDEM_VCS_REPO`, when
+set, is the one repo). On the left each repo, the branch checked out and one
+word: `default` (no settings), `set`, or `off` (`land: off`), with a `!` and
+a few words under the row when something is wrong. On the right the selected
+repo: its warnings in full, its settings, and what Tandem has in it now. On a
+screen under 110 columns the list is one line instead, `‹ VRTeleop ›  main ·
+set · 4 of 4`, and j/k move it. At 120 columns:
+
+```text
+▸ Repos  ~/northstar · 4 repos
+
+  LARP               v1.2  ! default     VRTeleop  ~/northstar/VRTeleop
+    on v1.2, no base set                 ! main is 2 commits behind origin/main as of the last fetch, so new work starts
+  northstar-console  main    default     from the older tip. Tandem never fetches or pulls.
+  sim                main        off
+› VRTeleop           main      ! set     Settings
+    main behind origin/main                base          main
+                                           worktrees     ~/northstar/worktrees
+                                           name          title
+                                           land          ticket
+                                           check         none
+                                           checkTimeout  300s                   default
+                                           gate          on                     default
+                                           adopt         ask                    default
+
+                                         In this repo now  3 worktrees · 1 branch to push
+                                         Ticket worktrees
+                                           TDM-12  held by worker-3
+                                             ~/northstar/worktrees/stream-the-wrist-camera
+                                           TDM-14  held by opus-executor-2
+                                             ~/northstar/worktrees/add-haptics-to-the-left-glove
+                                           TDM-16  missing: its folder was removed
+                                             ~/northstar/worktrees/pin-the-ik-solver
+
+                                         Branches not merged into main
+                                           tandem/fix-the-login-redirect  3 ahead · one ticket
+                                             Log dropped frames per second
+                                             Retry the headset handshake
+                                             Fix the login redirect
+                                             $ git -C ~/northstar/VRTeleop push -u origin \
+                                               tandem/fix-the-login-redirect
+j/k repo · enter settings · tab next · esc close · q quit
+```
+
+- Settings: `base`, `worktrees`, `name`, `land`, `check`, `checkTimeout`,
+  `gate` and `adopt`, as `tandem-mcp repos show` lists them (VCS.md). A value at its
+  default is dim and says `default`, and says what the default is here (`v1.2,
+  the checked-out branch`, `~/northstar/LARP-tandem`); a value that is set is
+  plain. With the focus on the settings, the selected row says what its value
+  does, in plain words (`land: ticket`: each ticket becomes its own branch off
+  main, one commit, for its own PR).
+- In this repo now: the ticket worktrees Tandem has open (the ticket, its
+  folder, who holds the ticket when the board on screen says so; one whose
+  folder is gone says `missing`, and nothing offers to clean it up), then
+  Tandem's branches not merged into the base (epic branches and `land: ticket`
+  branches): how many commits ahead and behind, one line per commit (each a
+  ticket's title, 8 at most), and the command that pushes it, shown and never
+  run. Tandem does not push. When this part is taller than the screen it
+  scrolls under the settings (tab to it, then j/k).
+- `TANDEM_VCS=0` in the pane's environment: one line at the top says `Git
+  handling is off here: TANDEM_VCS=0. Settings are kept and take effect when
+  it is on.` The settings still show and can still be changed.
+- A folder with no repo says so, and that `tdm <path>` opens another folder.
+
+The warnings, each one line under the repo's row and in full above its
+settings (nothing is fetched: what git already knows):
+
+| Under the row | In full |
+|---|---|
+| `on v1.2, no base set` | `Checked out: v1.2. Work will build on v1.2 unless you set the line this repo develops on.` Shown when no `base` is set and the branch checked out is not the repo's usual line: what `origin/HEAD` points at, else `main`, else `master`. A detached HEAD says `a detached HEAD`. |
+| `release-0.3.x behind origin/release-0.3.x` | `release-0.3.x is 3 commits behind origin/release-0.3.x as of the last fetch, so new work starts from the older tip. Tandem never fetches or pulls.` |
+| `base x is missing` | `The base branch x does not exist here, so a claim in this repo makes no worktree until base names a branch that does.` |
+| `worktrees inside the repo` | `The worktrees folder ... is inside the repo; worktrees go outside it.` |
+| `repos.json has an error` | `repos.json has an error, so no repo's settings can be shown or changed until it is fixed:` then the error, the file, the repo and the setting it names. Nothing can be changed from the view until the file reads. |
+
+A repo with `land: off` shows none of the first three: Tandem does nothing
+with git there.
+
+### Changing a repo's setting
+
+Tab to the settings, move to one, Enter. Its choices open in the footer, and
+until they close no other key acts:
+
+- `name`, `land`, `check`, `gate` and `adopt`: a numbered list, each choice
+  with what it means here. `1` to `3` picks; any other key cancels. `check` 3 is a command
+  you type.
+- `base`: the repo's local branches (read once, when the picker first opens),
+  the checked-out branch first (picking it clears `base`), then the repo's
+  usual line, then the rest. j/k move, Enter picks, `/` filters as you type
+  (Enter keeps the filter, Esc clears it); any other key cancels.
+- `worktrees` (a folder; `~` works, a relative path is taken from the
+  workspace folder), `checkTimeout` (seconds) and a check command: a prompt.
+  Enter with nothing puts the setting back to its default; Esc cancels.
+
+Picking a value equal to the default removes the setting, so the row shows
+`default` again. A value `repos set` would refuse (`checkTimeout=1x`, a
+worktrees folder inside the repo) is refused here with the same reason and
+nothing is written. Otherwise the change is asked once:
+
+```text
+VRTeleop · land now: ticket. Change it to:
+1 epic (default): each ticket lands as one commit on its epic's branch, off main.
+2 ticket: each ticket becomes its own branch off main, one commit, for its own PR.
+3 off: Tandem leaves git alone in VRTeleop: no worktree, no branch, no landing.
+1-3 pick one  · any other key cancels
+```
+
+```text
+LARP  ~/northstar/LARP
+  base: (default) -> release-0.3.x
+For tickets claimed from now on: new epic and ticket branches start from the tip
+of release-0.3.x. Nothing is checked out or moved.
+Tickets already claimed keep the settings they were claimed under.
+Saves to ~/.tandem/repos.json.
+y saves  · any other key cancels
+```
+
+`y` saves it the way `tandem-mcp repos set` does: refused inside a Claude Code
+session and without a terminal; repos.json read again first, and refused if
+the setting is no longer what the question showed; the value validated again
+(the base branch must exist); then the file written whole (a temp file renamed
+over it, never over a malformed one). The footer says `Saved to
+~/.tandem/repos.json: LARP base: (default) -> release-0.3.x. Claims from now
+on use them; a ticket already claimed lands under the settings it was claimed
+with.`, or `Not saved: ... Nothing was written.`, and the view reads the file
+and the repo again.
+
+| Key | What it does |
+|---|---|
+| `v` | Open the repos; in them, close them. |
+| j / k, down / up | The repo, the setting, or the scroll of In this repo now, by the focus. The movement keys (Keys, above) too. |
+| tab, shift-tab | The focus: the repos, the settings, In this repo now. |
+| Enter | On the repos, to the settings; on a setting, its choices. |
+| Esc | Close the repos, back to what was under them. |
+| `q` | Quit. |
+| Anything else | Nothing. No answer, approve, reject or move key acts from here. |
+
+What it costs: nothing while closed, and no timer while open. Settings are one
+read of repos.json (no git). Git is read:
+
+- when the view opens: one `git for-each-ref` per repo listed (the base, its
+  upstream as last fetched, and the usual-line refs: `main`, `master`,
+  `origin/HEAD`), and the full read of the selected repo;
+- the full read of one repo: `git config --local --get-regexp ^tandem\.` (the
+  records Tandem keeps there for each ticket and epic, VCS.md), one `git
+  for-each-ref` over the base and Tandem's branches with how far each is
+  ahead and behind, and one `git log` per branch not merged into the base:
+  2 calls plus one per unmerged branch (one more, plus one per branch, on a
+  git older than 2.41, which has no `ahead-behind`). Whether a ticket's
+  worktree is still there is a file check. `git worktree list` is never run,
+  so a repo with 300 linked worktrees of its own costs the same 3 calls as one
+  with none (test/pane-repos.test.ts);
+- again for a repo the selection moves to that was not read yet (each repo
+  once while the view is open), for the selected repo after a board read
+  while the view is open (a claim or a landing changes it), and for the repo
+  just saved;
+- `git for-each-ref` over the local branches once, when the base picker first
+  opens for a repo.
+
+An answer that arrives after the view closed is dropped.
 
 ## Board
 

@@ -557,7 +557,7 @@ test("home with no board used from this folder says so and leads with all boards
     for (const l of lines) assert.ok(visibleWidth(l) <= width, l);
     const text = lines.join("\n");
     assert.match(text, /No board has been used from ~\/code\/shop yet\./);
-    assert.match(text, /All boards +b\n+ +New board +n\n\n +Your rules +r\n+ +Quit +q/);
+    assert.match(text, /All boards +b\n+ +New board +n\n\n +Your rules +r\n+ +Repos +v\n+ +Quit +q/);
     assert.doesNotMatch(text, /link/i);
   }
   assert.deepEqual(reduceKey(home, k("return")).intent, { type: "boards" }, "Enter on the first row lists every board");
@@ -982,7 +982,7 @@ test("home: its keys are the only ones while it is open; a number or Enter switc
 
   // Up and down over the rows, stopping at both ends; Enter does the selected row's action.
   assert.equal(press(home, k("k")).home?.selected, 0);
-  assert.equal(press(home, k("down"), k("down"), k("down"), k("down"), k("down"), k("down"), k("down")).home?.selected, 5, "2 boards and 4 actions");
+  assert.equal(press(home, k("down"), k("down"), k("down"), k("down"), k("down"), k("down"), k("down"), k("down")).home?.selected, 6, "2 boards and 5 actions");
   assert.deepEqual(reduceKey(press(home, k("j")), k("return")).intent, { type: "switch", code: "BIRD5678", name: "Bird survey" });
   assert.deepEqual(reduceKey(home, k("2")).intent, { type: "switch", code: "BIRD5678", name: "Bird survey" });
   assert.ok(reduceKey(home, k("2")).ui.home, "home stays until the switch is in, so a refusal shows on it");

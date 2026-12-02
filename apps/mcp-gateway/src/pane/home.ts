@@ -3,7 +3,7 @@
  * to open (none recorded for this folder, or several), and what `H` brings up
  * from the board. The Tandem art large in the middle, one line saying what
  * Tandem is, and a short menu under it: this folder's boards, numbered, then
- * all boards, a new board, your rules and quit, each with its key on the
+ * all boards, a new board, your rules, the repos and quit, each with its key on the
  * right. With no board used from this folder (or the folders above it, up to
  * its workspace) a dim line says so over the menu, which then leads with all
  * boards and a new board. A line at the bottom says the version, the server
@@ -24,12 +24,12 @@ export const HOME_BOARDS_MAX = 5;
 /** One row of the menu: what Enter on it (or its key) does. */
 export type HomeItem =
   | { kind: "board"; key: string; code: string; name: string }
-  | { kind: "boards" | "new" | "rules" | "quit"; key: string; label: string };
+  | { kind: "boards" | "new" | "rules" | "repos" | "quit"; key: string; label: string };
 
 /**
  * The menu's rows, top to bottom: this folder's boards (its own first, then
- * those of the folders above it, 5 at most), then the four actions. With none:
- * every board and a new board first, then his rules and quit.
+ * those of the folders above it, 5 at most), then the five actions. With none:
+ * every board and a new board first, then his rules, the repos and quit.
  */
 export function homeItems(boards: readonly HomeBoard[]): HomeItem[] {
   if (!boards.length)
@@ -37,6 +37,7 @@ export function homeItems(boards: readonly HomeBoard[]): HomeItem[] {
       { kind: "boards", key: "b", label: "All boards" },
       { kind: "new", key: "n", label: "New board" },
       { kind: "rules", key: "r", label: "Your rules" },
+      { kind: "repos", key: "v", label: "Repos" },
       { kind: "quit", key: "q", label: "Quit" },
     ];
   return [
@@ -44,6 +45,7 @@ export function homeItems(boards: readonly HomeBoard[]): HomeItem[] {
     { kind: "boards", key: "b", label: "All boards" },
     { kind: "new", key: "n", label: "New board" },
     { kind: "rules", key: "r", label: "Your rules" },
+    { kind: "repos", key: "v", label: "Repos" },
     { kind: "quit", key: "q", label: "Quit" },
   ];
 }

@@ -1143,7 +1143,7 @@ test("home: the title, what Tandem is, the menu with its keys and the bottom lin
     const text = at(width, height).join("\n");
     assert.match(text, /████████╗ {2}█████╗ {2}███╗ {3}██╗ ██████╗ {2}███████╗ ███╗ {3}███╗/, "the six-row wordmark");
     assert.match(text, /A shared task board that humans and AI agents co-edit in real time\./);
-    assert.match(text, /▸ Garden planner {2}GARD1234 +1\n+ +Kitchen remodel {2}KITC3456 +2\n\n +All boards +b\n+ +New board +n\n+ +Your rules +r\n+ +Quit +q/);
+    assert.match(text, /▸ Garden planner {2}GARD1234 +1\n+ +Kitchen remodel {2}KITC3456 +2\n\n +All boards +b\n+ +New board +n\n+ +Your rules +r\n+ +Repos +v\n+ +Quit +q/);
     assert.match(text, /tandem-mcp 3\.2\.0 {2}· {2}127\.0\.0\.1:7891 {2}● live {2}· {2}~\/work\/shop/);
     assert.ok(!text.includes("\x1b"), "no colour: no escapes");
   }
@@ -1152,12 +1152,13 @@ test("home: the title, what Tandem is, the menu with its keys and the bottom lin
   assert.ok(at(120, 40).join("\n").includes("    ▄▄▄█▀▀▀ ▄███▄"));
   // A smaller screen: the three-row wordmark; a short one: one line. Every row of the menu still shows.
   for (const [w, h, title] of [
-    [50, 16, /▀▀█▀▀ {2}▄▀▀▀▄ {2}█▄ {2}█/],
+    // One row more than before the Repos row joined the menu.
+    [50, 17, /▀▀█▀▀ {2}▄▀▀▀▄ {2}█▄ {2}█/],
     [50, 12, /○╱● {2}Tandem {2}3\.2\.0/],
   ] as const) {
     const small = at(w, h).join("\n");
     assert.match(small, title, `${w}x${h}`);
-    for (const key of ["1", "2", "b", "n", "r", "q"]) assert.match(small, new RegExp(` ${key}\\n`), `${w}x${h}: ${key}`);
+    for (const key of ["1", "2", "b", "n", "r", "v", "q"]) assert.match(small, new RegExp(` ${key}\\n`), `${w}x${h}: ${key}`);
   }
   // Questions waiting: one line in the accent, and the key that shows them.
   assert.match(renderHome({ width: 80, height: 24, color: false, boards, selected: 0, info, questions: 2 }).join("\n"), /2 questions wait on you {2}· {2}w shows them/);

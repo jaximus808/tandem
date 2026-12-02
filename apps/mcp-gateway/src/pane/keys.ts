@@ -132,6 +132,7 @@ import { MOVE_NOTE_MAX, movesFor, type MoveOption, type MoveTarget } from "./mov
 import { REJECT_REASON_MAX, type RejectTarget } from "./reject.js";
 import { BOARD_NAME_MAX, type BoardContents } from "./boards.js";
 import { homeItems, type HomeBoard } from "./home.js";
+import { cycleFocus, emptyReposView, enterRepos, moveRepo, moveRow, reposStepKey, scrollNow, type ReposAsk, type ReposView } from "./repos.js";
 import { POLICIES, typedToConfirm, type ApprovalPolicy, type PolicyOffer, type SettingsRead, type SettingsView } from "./settings.js";
 import {
   approvalRows,
@@ -370,6 +371,8 @@ export type PaneUi = {
   settings?: SettingsView;
   /** The app chart, open over the whole screen (`c`); absent: closed. */
   appChart?: AppChartView;
+  /** The workspace's repos, open over the whole screen (`v`), over everything else; absent: closed. */
+  repos?: ReposView;
   /** What `seed` mode asks to add: one task per region, to chart what is already built (`S` on an empty app chart). */
   seeding?: { regions: SeedRegion[] };
   /** What `policy` mode lists (no `to` yet: the four policies) or asks about (`to`: a `y` sends it). */
@@ -455,6 +458,10 @@ export type PaneIntent =
   | { type: "create"; draft: TaskDraft; assignee: TaskAssignee }
   /** Read the board's settings: they were just opened (`s`), or the policy just changed. */
   | { type: "settings" }
+  /** List the workspace's repos and read them: the view was just opened (`v`). */
+  | { type: "repos" }
+  /** A full read of one repo, its local branches for the base picker, or a setting saved (the owner pressed y). */
+  | ReposAsk
   /** Change the approval policy from `from` to `to` (the owner pressed P, a number, then y or typed its name). */
   | { type: "policy"; from: ApprovalPolicy; to: ApprovalPolicy }
   /** The name typed to confirm was not the policy's: nothing is sent, and the footer says so. */
@@ -1759,6 +1766,58 @@ export const SETTINGS_KEYS: Record<string, Binding> = {
   q: quit,
 };
 
+// ── the repos ──
+
+/** `v`: open the workspace's repos over the screen, and ask the screen to list and read them. What was open under it stays as it was. */
+const openRepos: Binding = (ui) => ({ ui: { ...ui, repos: emptyReposView() }, intent: { type: "repos" } });
+
+/** Esc or `v` in the repos: close them. Nothing under them changed. */
+const closeRepos: Binding = (ui) => {
+  const { repos: _closed, ...rest } = ui;
+  return { ui: rest };
+};
+
+/** A change to the repos view, and what it asks the screen for. */
+const onRepos =
+  (f: (v: ReposView) => { view: ReposView; ask?: ReposAsk } | ReposView): Binding =>
+  (ui) => {
+    if (!ui.repos) return { ui };
+    const out = f(ui.repos);
+    const r = "view" in out ? out : { view: out };
+    return { ui: { ...ui, repos: r.view }, ...(r.ask ? { intent: r.ask } : {}) };
+  };
+
+/** j/k by the focus: the repo, the setting row, or the scroll of what the repo has now. */
+const reposBy = (n: number): Binding =>
+  onRepos((v) => (v.focus === "repos" ? moveRepo(v, n) : v.focus === "settings" ? moveRow(v, n) : scrollNow(v, n)));
+
+/** The ui with the repos view changed by `f`, if it is still open. */
+export function withRepos(ui: PaneUi, f: (v: ReposView) => ReposView): PaneUi {
+  return ui.repos ? { ...ui, repos: f(ui.repos) } : ui;
+}
+
+/** The repos' keys: while they are open in browse mode with no choice open, the only ones. */
+export const REPOS_KEYS: Record<string, Binding> = {
+  ...motionKeys(clampedMotion(reposBy)),
+  j: reposBy(1),
+  down: reposBy(1),
+  k: reposBy(-1),
+  up: reposBy(-1),
+  tab: onRepos((v) => cycleFocus(v, 1)),
+  "shift-tab": onRepos((v) => cycleFocus(v, -1)),
+  return: onRepos(enterRepos),
+  enter: onRepos(enterRepos),
+  escape: closeRepos,
+  v: closeRepos,
+  q: quit,
+};
+
+/** A key while a choice, a prompt or the confirmation is open in the repos: the only key that acts. */
+const reposStep = (ui: PaneUi, key: PaneKey): KeyResult => {
+  const text = key.sequence && !key.ctrl && !key.meta ? key.sequence : undefined;
+  return onRepos((v) => reposStepKey(v, keyName(key), text))(ui, key);
+};
+
 // ── the documents ──
 
 /** The documents' list filter right now: the prompt's text while it is being typed, else the one kept. */
@@ -2213,6 +2272,8 @@ const homeAction = (ui: PaneUi, index: number): KeyResult => {
       return openBoards(here, {});
     case "new":
       return { ui: openPrompt(here, "New board name", { kind: "boardName" }) };
+    case "repos":
+      return openRepos(here, {});
     case "rules": {
       const { home: _closed, ...rest } = here;
       return { ui: { ...rest, section: "rules", selected: 0, expanded: false } };
@@ -2234,7 +2295,7 @@ export const HOME_KEYS: Record<string, Binding> = {
   up: moveHome(-1),
   return: (ui) => homeAction(ui, ui.home?.selected ?? -1),
   enter: (ui) => homeAction(ui, ui.home?.selected ?? -1),
-  ...Object.fromEntries(["1", "2", "3", "4", "5", "b", "n", "r", "q"].map((k) => [k, homeKey(k)])),
+  ...Object.fromEntries(["1", "2", "3", "4", "5", "b", "n", "r", "v", "q"].map((k) => [k, homeKey(k)])),
   w: (ui) => {
     // The questions line's key: the pane with Waiting on you focused, where the cards are.
     const { home: _closed, ...rest } = ui;
@@ -2484,6 +2545,7 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     d: openDocs,
     s: openSettings,
     c: openAppChart,
+    v: openRepos,
     N: heldOr(rejectHeld(true), askCompose),
     // On a landing card Y stays what y is, as before it was bound.
     Y: heldOr(approveHeld(true), answerCard({ verdict: "allow" })),
@@ -2584,10 +2646,17 @@ const shiftedLetter = (key: PaneKey): string | undefined =>
 export function reduceKey(ui: PaneUi, key: PaneKey, now: number = Date.now()): KeyResult {
   const name = keyName(key);
   const upper = shiftedLetter(key);
-  // The board list, home, the documents, the settings, or a session open over the Fleet, has its own table and no fallback.
+  // The repos sit over everything; a choice open there takes every key but Ctrl-C, typed text included.
+  if (ui.mode === "browse" && ui.repos) {
+    if (ui.repos.said) ui = { ...ui, repos: { ...ui.repos, said: undefined } };
+    if (ui.repos?.step) return ANY_MODE[name] ? ANY_MODE[name](ui, key) : reposStep(ui, key);
+  }
+  // The repos, the board list, home, the documents, the settings, or a session open over the Fleet, has its own table and no fallback.
   const over =
     ui.mode === "browse"
-      ? ui.boards
+      ? ui.repos
+        ? REPOS_KEYS
+        : ui.boards
         ? BOARD_LIST_KEYS
         : ui.home
           ? HOME_KEYS

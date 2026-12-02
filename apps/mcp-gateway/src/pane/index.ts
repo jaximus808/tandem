@@ -136,6 +136,7 @@ import {
   withDocTab,
   withPlanBlock,
   withSettings,
+  withRepos,
   withOffer,
   askDeleteBoard,
   deletedBoardUi,
@@ -169,6 +170,23 @@ import { runPaneOpen, selfCommand, spawnExec } from "./open.js";
 import { startWatch, type WatchData, type Watcher } from "./watch.js";
 import { spawn } from "node:child_process";
 import { everyBoardTicket, boardModel } from "./render.js";
+import {
+  describeRepoSave,
+  listRepos,
+  readRepoNow,
+  readRepoRefs,
+  renderRepos,
+  reposHint,
+  reposStepLines,
+  runGit,
+  saveRepoSetting,
+  selectedRepo,
+  withRepoBranches,
+  withRepoNow,
+  withRepoReading,
+  withRepoRefs,
+  withReposData,
+} from "./repos.js";
 import { appChartHint, chartTickets, describeSeeded, focusedEntry, loadAppChart, regionsOfText, regionsText, renderAppChart, repoRegions, seedAppChart, seedQuestion } from "./appview.js";
 import { appView, type StoredAppChart } from "../appchart.js";
 import { openChartFile, writeChartHtml } from "../charthtml.js";
@@ -373,8 +391,8 @@ export function paneHelp(): string {
     `up/down to themselves. i shows the selected row in full (esc hides it), q\n` +
     `or Ctrl-C quits.\n` +
     `Moving is the same in every list and scrolling view (sections, the Board, a\n` +
-    `ticket, a plan, the board list, home, documents, settings, the app chart, a\n` +
-    `session, your rules):\n` +
+    `ticket, a plan, the board list, home, documents, settings, the app chart, the\n` +
+    `repos, a session, your rules):\n` +
     `  j/k, up/down                a row or a line\n` +
     `  gg, Home                    to the first row or the top\n` +
     `  G, End                      to the last row or the end\n` +
@@ -387,8 +405,8 @@ export function paneHelp(): string {
     `nearest folder holding git repos), so a pane in ~/ws/repo has those of ~/ws.\n` +
     `Home is the start screen when there is no single board to open (none for\n` +
     `this folder, or several): the Tandem title, then this folder's boards\n` +
-    `(1-5), b all boards, n a new board, r your rules, q quit; up/down and enter\n` +
-    `work too. H opens it from the board, esc or H closes it.\n` +
+    `(1-5), b all boards, n a new board, r your rules, v the repos, q quit;\n` +
+    `up/down and enter work too. H opens it from the board, esc or H closes it.\n` +
     `--no-splash skips its reveal, not the screen.\n` +
     `b lists the boards on this server (local mode only), grouped: this folder's,\n` +
     `used from each folder above it, used from each other folder, then the rest\n` +
@@ -427,6 +445,19 @@ export function paneHelp(): string {
     `j/k scroll, esc goes back. P there changes the approval policy: 1-4 picks\n` +
     `one, then y for strict or epic, or the policy's name typed out and Enter\n` +
     `for auto or peer. The same checks as A.\n` +
+    `v shows the workspace's repos (this folder's repo, or the repos in it or in\n` +
+    `the nearest folder above that holds some), with or without a board: each\n` +
+    `repo's checked-out branch and a warning when work would build on the wrong\n` +
+    `line; the selected repo's settings (defaults dim) and what Tandem has there\n` +
+    `now: its ticket worktrees and the branches not merged into the base, each\n` +
+    `with its commits and the command that pushes it (shown, never run). tab\n` +
+    `moves between the repos, the settings and that list. Enter on a setting\n` +
+    `offers its choices (a number, the branches with / to filter, or a prompt),\n` +
+    `then says what changes for tickets claimed from now on: y saves it to\n` +
+    `repos.json, as \`tandem-mcp repos set\` does: from your own terminal only,\n` +
+    `never inside a Claude Code session.\n` +
+    `Git is read when the view opens, when you move to a repo not yet read, and\n` +
+    `after a board read while it is open; never on a timer, never while closed.\n` +
     `A board on strict or epic shows one row under Waiting on you offering\n` +
     `approve by exception (auto): P switches to it after you type auto, x hides\n` +
     `the offer for that board for good.\n` +
@@ -660,13 +691,13 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number, at?: n
 /** What an owner call on its way is, in words. */
 const OWNER_CALL_WORD = { approve: "an approval", reject: "a rejection", move: "a move", batch: "a batch", create: "a new task", edit: "a note's save", policy: "a policy change", board: "a board change" } as const;
 
-/** The browse hint. The answer keys are listed on the question card itself. On a narrow screen `q quit` goes first, then `H home`, then `s settings`. */
-const KEY_HINT = "↑↓ move · tab section · i details · b boards · d docs · c chart · s settings · H home · q quit";
+/** The browse hint. The answer keys are listed on the question card itself. On a narrow screen `q quit` goes first, then `H home`, then `v repos`, then `s settings`. */
+const KEY_HINT = "↑↓ move · tab section · i details · b boards · d docs · c chart · s settings · v repos · H home · q quit";
 /** The browse hint; with `M move` after `i details` when the selected row is a ticket the server allows a move on, and `w watch` on a Fleet card. */
 const keyHint = (width: number, ui?: PaneUi) => {
   let hint = ui && movable(ui) ? KEY_HINT.replace("i details", "i details · M move") : KEY_HINT;
   if (ui && ui.section === "working" && ui.fleet[ui.selected]) hint = hint.replace(" · b boards", " · w watch · b boards");
-  for (const drop of [" · q quit", " · H home", " · s settings", " · c chart"]) if (visibleWidth(hint) > width) hint = hint.replace(drop, "");
+  for (const drop of [" · q quit", " · H home", " · v repos", " · s settings", " · c chart"]) if (visibleWidth(hint) > width) hint = hint.replace(drop, "");
   return hint;
 };
 /** `M` has a move to offer here: a ticket is selected and its state has one. */
@@ -1068,6 +1099,8 @@ function noticeLines(notice: string, width: number): string[] {
 export type FrameOptions = {
   width: number;
   height: number;
+  /** The pane's environment, for the repos view (the worktrees and check time defaults). Absent: process.env. */
+  env?: Env;
   /** false: no escapes; true: the 16 basic colours; or the depth the terminal takes (theme.ts colorDepth). */
   color: Color;
   /** The live screen's look (renderPane `frames`): the header bar, a box per section, the key hint as key caps. */
@@ -1123,7 +1156,12 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
   const dim = (s: string) => (color ? `\x1b[2m${s}\x1b[0m` : s);
   const bold = (s: string) => (color ? `\x1b[1m${s}\x1b[0m` : s);
   let footer: string[];
-  if (ui.mode === "prompt") {
+  if (ui.repos && ui.mode === "browse") {
+    // The repos sit over everything: a choice, a prompt or the confirmation open there, else their hint.
+    const hint = reposHint(ui.repos, width);
+    const said = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), ...(ui.repos.said ? noticeLines(ui.repos.said, width).map(bold) : [])];
+    footer = ui.repos.step ? reposStepLines(ui.repos, width, color, opts.env) : [...said, opts.frames ? keyCaps(hint, width, color) : fit(dim(hint), width)];
+  } else if (ui.mode === "prompt") {
     const purpose = ui.prompt?.purpose;
     const above = purpose?.kind === "say" ? [fit(dim(WORDS_HINT), width)] : purpose?.kind === "reason"
           ? wrap(oneLine(`${reasonPromptLine(purpose.target)}${purpose.always ? " It is also saved as a deny rule's sentence." : ""}`), width).slice(0, 4)
@@ -1245,6 +1283,15 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
           ...(opts.frames ? { frames: true } : {}),
         })
       : [fit(dim("Tandem  reading the board…"), width)];
+  // The repos take the whole screen above the footer, over home and everything else.
+  if (ui.repos && ui.mode === "browse") {
+    const shared = { width, color, ...(opts.frames ? { frames: true } : {}), ...(opts.feed ? { feed: opts.feed } : {}), ...(opts.layout ? { layout: opts.layout } : {}), ...(opts.folder !== undefined ? { folder: opts.folder } : {}), ...(opts.env ? { env: opts.env } : {}) };
+    if (height < 3) return renderRepos(state, ui.repos, { ...shared, height }).slice(0, height);
+    const h = Math.max(0, height - footer.length);
+    const body = renderRepos(state, ui.repos, { ...shared, height: h });
+    while (body.length < h) body.push("");
+    return [...body.slice(0, h), ...footer];
+  }
   // Home takes the whole screen; its own bottom lines (and any notice) in browse mode, the prompt or question under it otherwise.
   if (ui.home && !ui.boards) {
     const home = {
@@ -1528,6 +1575,10 @@ function runLive(opts: LiveOptions): Promise<number> {
   let boardGone = false;
   /** Bumped by each settings read and by a switch: an answer for an older one is dropped. */
   let settingsReads = 0;
+  /** Bumped when the repos view opens and when it closes: a git read for an older opening is dropped. */
+  let reposOpen = 0;
+  /** The debounced re-read of the selected repo after a board read, while the repos are open. */
+  let reposTimer: ReturnType<typeof setTimeout> | undefined;
   /** The main checkout of the folder the pane runs in, for the held-back tickets' reasons; undefined outside a repo, or until it is known. */
   let repoRoot: string | undefined;
   /** The held-back tickets' reasons, per ticket, with the text and rules they were worked out from. */
@@ -1657,6 +1708,7 @@ function runLive(opts: LiveOptions): Promise<number> {
       width: stdout.columns || 80,
       height: stdout.rows || 24,
       color,
+      env: opts.env,
       frames: true,
       notice,
       suggested: suggestions.length,
@@ -1696,6 +1748,11 @@ function runLive(opts: LiveOptions): Promise<number> {
       if (v.open && v.open.scroll > layout.appScrollMax) ui = { ...ui, appChart: { ...v, open: { ...v.open, scroll: layout.appScrollMax } } };
       else if (!v.open && v.scroll > layout.appScrollMax) ui = { ...ui, appChart: { ...v, scroll: layout.appScrollMax } };
     }
+    // The same for what a repo has now, scrolled past its end.
+    if (ui.repos && layout.reposScrollMax !== undefined && ui.repos.scroll > layout.reposScrollMax) {
+      const max = layout.reposScrollMax;
+      ui = withRepos(ui, (v) => ({ ...v, scroll: max }));
+    }
     // The same for the settings scrolled past their last line.
     if (ui.settings && layout.settingsScrollMax !== undefined && ui.settings.scroll > layout.settingsScrollMax) ui = { ...ui, settings: { ...ui.settings, scroll: layout.settingsScrollMax } };
     // A plan at a landmark: whether its block goes on below the view, so j scrolls through it first.
@@ -1729,6 +1786,20 @@ function runLive(opts: LiveOptions): Promise<number> {
     void loadDocTab(docGet, id).then((read) => {
       if (ended || ui.docs?.open?.id !== id) return;
       ui = withDocTab(ui, id, read);
+      draw();
+    });
+  };
+
+  /** The full git read of one repo of the repos view (repos.ts readRepoNow); its answer fills the view if it is still open. `refs`: its row's read too, from the same answer. */
+  const readRepo = (root: string, refs = false) => {
+    const n = reposOpen;
+    const e = ui.repos?.data?.entries.find((x) => x.repo.mainRoot === root);
+    if (!e) return;
+    ui = withRepos(ui, (v) => withRepoReading(v, root));
+    void readRepoNow(e, opts.env, runGit).then((now) => {
+      if (ended || n !== reposOpen) return;
+      ui = withRepos(ui, (v) => withRepoNow(v, root, now));
+      if (refs && !("error" in now)) ui = withRepos(ui, (v) => withRepoRefs(v, root, now.refs));
       draw();
     });
   };
@@ -1827,6 +1898,7 @@ function runLive(opts: LiveOptions): Promise<number> {
       if (planTimer) clearTimeout(planTimer);
       if (docTimer) clearTimeout(docTimer);
       if (appTimer) clearTimeout(appTimer);
+      if (reposTimer) clearTimeout(reposTimer);
       if (fleetTimer) clearTimeout(fleetTimer);
       fleetTimer = undefined;
       watcher?.loop.stop();
@@ -1852,8 +1924,8 @@ function runLive(opts: LiveOptions): Promise<number> {
       onKey,
       stopTimers: () => {
         endSplash();
-        for (const t of [fleetTimer, rereadTimer, planTimer, docTimer, appTimer]) if (t) clearTimeout(t);
-        fleetTimer = rereadTimer = planTimer = docTimer = appTimer = undefined;
+        for (const t of [fleetTimer, rereadTimer, planTimer, docTimer, appTimer, reposTimer]) if (t) clearTimeout(t);
+        fleetTimer = rereadTimer = planTimer = docTimer = appTimer = reposTimer = undefined;
       },
       ended: () => ended,
       redraw: () => {
@@ -2406,6 +2478,48 @@ function runLive(opts: LiveOptions): Promise<number> {
             });
           return;
         }
+        case "repos": {
+          // Listed now (the file system and repos.json), then git: one for-each-ref per repo for its row, and the selected repo in full.
+          const n = ++reposOpen;
+          ui = withRepos(ui, (v) => withReposData(v, listRepos(opts.cwd, opts.env)));
+          const entries = ui.repos?.data?.entries ?? [];
+          for (const e of entries) {
+            void readRepoRefs(e, runGit).then((refs) => {
+              if (ended || n !== reposOpen) return;
+              ui = withRepos(ui, (v) => withRepoRefs(v, e.repo.mainRoot, refs));
+              draw();
+            });
+          }
+          const sel = ui.repos ? selectedRepo(ui.repos) : undefined;
+          if (sel) readRepo(sel.repo.mainRoot);
+          return;
+        }
+        case "repoRead":
+          readRepo(intent.root);
+          return;
+        case "repoBranches": {
+          const n = reposOpen;
+          void runGit(intent.root, ["for-each-ref", "--format=%(refname:short)", "refs/heads/"]).then((out) => {
+            if (ended || n !== reposOpen) return;
+            const branches = (out ?? "").split("\n").filter(Boolean).sort();
+            ui = withRepos(ui, (v) => withRepoBranches(v, intent.root, branches));
+            draw();
+          });
+          return;
+        }
+        case "repoSave": {
+          // The command's own checks and save (repos.ts saveRepoSetting); then everything is read again.
+          const v = ui.repos;
+          const e = v?.data?.entries.find((x) => x.repo.mainRoot === intent.root);
+          if (!v?.data || !e) return;
+          const out = saveRepoSetting({ repo: e.repo, key: intent.key, word: intent.word, from: intent.from, cwd: v.data.root, check: answerRefusals, env: opts.env });
+          notice = describeRepoSave(out);
+          if (out.ok) {
+            ui = withRepos(ui, (view) => withReposData(view, listRepos(opts.cwd, opts.env)));
+            readRepo(intent.root, true);
+          }
+          return;
+        }
         case "settings": {
           // Read once, now: the policy, the gate record, the webhooks. Nothing about them is read on a board read.
           const n = ++settingsReads;
@@ -2767,6 +2881,18 @@ function runLive(opts: LiveOptions): Promise<number> {
           }
         }, TICKET_REREAD_MS);
       }
+      // A board read with the repos open: the selected repo's git again, once the changes settle (a claim or a landing changes it).
+      if (ui.repos) {
+        if (reposTimer) clearTimeout(reposTimer);
+        reposTimer = setTimeout(() => {
+          reposTimer = undefined;
+          const sel = ui.repos ? selectedRepo(ui.repos) : undefined;
+          if (sel) {
+            readRepo(sel.repo.mainRoot, true);
+            draw();
+          }
+        }, TICKET_REREAD_MS);
+      }
       // The board changed with a ticket open: read it again, once the changes settle.
       if (opened && opened.id === openTicketId(ui)) {
         if (rereadTimer) clearTimeout(rereadTimer);
@@ -2854,6 +2980,7 @@ function runLive(opts: LiveOptions): Promise<number> {
       // A key means the owner is here: what he could see is no longer new.
       marks = seenOnKey(marks, ui.cards[ui.card]?.taskId);
       // What Ctrl-d (half) and Ctrl-f (a page) move by: the rows the screen shows, its header and footer aside.
+      const wasRepos = !!ui.repos;
       const out = reduceKey(withViewRows(ui, (stdout.rows || 24) - 4), key);
       ui = out.ui;
       // Back to the list: the read is dropped, so opening it again reads it fresh.
@@ -2866,6 +2993,12 @@ function runLive(opts: LiveOptions): Promise<number> {
       if (docTimer && !ui.docs?.open) {
         clearTimeout(docTimer);
         docTimer = undefined;
+      }
+      // The repos closed: their pending re-read goes too, and any git answer on its way is dropped.
+      if (!ui.repos && (reposTimer || wasRepos)) {
+        if (reposTimer) clearTimeout(reposTimer);
+        reposTimer = undefined;
+        reposOpen++;
       }
       // The app chart closed: its pending re-read goes too, and an answer on its way is dropped.
       if (!ui.appChart) {
