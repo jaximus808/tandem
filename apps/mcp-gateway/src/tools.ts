@@ -367,11 +367,13 @@ export async function projectTaskRows(
 
 // ── the pane beside the session (pane/auto.ts) ──────────────────────────────
 
+/** A connect that names the planner that spawned it: a worker's, not the session the user is talking to. */
+const isWorkerConnect = (args: Args) => typeof args.parentAgentId === "string" && args.parentAgentId.trim() !== "";
+
 /** Start the pane's open for this connect, on a gateway that has an opener. Never throws. */
 function startPane(gateway: Gateway, code: string, args: Args) {
   try {
-    const worker = typeof args.parentAgentId === "string" && args.parentAgentId.trim() !== "";
-    return gateway.pane?.onConnect({ code, worker });
+    return gateway.pane?.onConnect({ code, worker: isWorkerConnect(args) });
   } catch {
     return undefined;
   }
@@ -485,7 +487,10 @@ async function runTool(
         ...(agent ? { agent } : {}),
         ...(pane ? { pane } : {}),
         session: gateway.exportSession(),
-        _surface_url_now: surfaceNow("connect", pane),
+        // A worker (a connect carrying parentAgentId) has no user to tell: its
+        // planner did that. The line would cost it tokens and tell it to do
+        // something that is not its job.
+        ...(isWorkerConnect(args) ? {} : { _surface_url_now: surfaceNow("connect", pane) }),
         _session_note:
           "Pass `session` back as the `session` argument on EVERY later canvas_* call. The hosted " +
           "MCP connection can reset between calls; carrying this handle keeps your edits on this " +

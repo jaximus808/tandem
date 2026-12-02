@@ -28,6 +28,8 @@ import (
 type qualityFakeStore struct {
 	store.Store
 	byID map[uuid.UUID]*store.Action
+	// links are the notes / roadmap items a linkedIds entry can resolve to.
+	links map[uuid.UUID]store.TaskLink
 }
 
 func (f *qualityFakeStore) GetAction(_ context.Context, _ uuid.UUID, id uuid.UUID) (*store.Action, error) {
@@ -37,8 +39,17 @@ func (f *qualityFakeStore) GetAction(_ context.Context, _ uuid.UUID, id uuid.UUI
 	return nil, store.ErrActionNotFound
 }
 
-func (f *qualityFakeStore) GetLinkedEntities(_ context.Context, _ uuid.UUID, _ []uuid.UUID) ([]store.TaskLink, error) {
-	return nil, nil
+func (f *qualityFakeStore) GetLinkedEntities(_ context.Context, _ uuid.UUID, ids []uuid.UUID) ([]store.TaskLink, error) {
+	if f.links == nil {
+		return nil, nil
+	}
+	out := []store.TaskLink{}
+	for _, id := range ids {
+		if l, ok := f.links[id]; ok {
+			out = append(out, l)
+		}
+	}
+	return out, nil
 }
 
 func qualityAction(id uuid.UUID, typ string, payload map[string]any) *store.Action {

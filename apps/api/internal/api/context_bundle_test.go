@@ -316,6 +316,7 @@ type contextFakeStore struct {
 	epics  []*store.Action
 	action *store.Action
 	links  []store.TaskLink
+	docs   []*store.Document
 
 	docErr    error
 	actionErr error
@@ -340,6 +341,11 @@ func (f *contextFakeStore) GetDocument(_ context.Context, _, _ uuid.UUID) (*stor
 		return nil, f.docErr
 	}
 	return f.doc, nil
+}
+
+func (f *contextFakeStore) ListDocuments(context.Context, uuid.UUID) ([]*store.Document, error) {
+	f.note("ListDocuments")
+	return f.docs, nil
 }
 
 func (f *contextFakeStore) ListNotesByDocument(_ context.Context, _, _ uuid.UUID) ([]*store.Note, error) {
@@ -536,8 +542,61 @@ func TestGetContext_NoPerTaskQueries(t *testing.T) {
 	if n := strings.Count(msg.Markdown, "epic: E1 Context spine"); n != 25 {
 		t.Fatalf("every task should name its epic, got %d", n)
 	}
-	// Three reads total for 25 tasks: the canvas, the queue, the epics.
-	if calls := fake.callNames(); len(calls) != 3 {
-		t.Fatalf("expected 3 store calls, got %d: %v", len(calls), calls)
+	// Four reads total for 25 tasks: the canvas, the document tabs, the queue, the epics.
+	if calls := fake.callNames(); len(calls) != 4 {
+		t.Fatalf("expected 4 store calls, got %d: %v", len(calls), calls)
+	}
+}
+
+// The bundle names the document tabs, because a name is what doc_read takes and
+// a worker that is not told the names has to guess them. Names only: no note is
+// read for this section.
+func TestGetContext_ListsDocumentTabsByName(t *testing.T) {
+	fake := newContextFake()
+	fake.docs = []*store.Document{
+		{ID: uuid.New(), Name: "Demo plan", Type: "notes"},
+		{ID: uuid.New(), Name: "Proposed rules", Type: "notes"},
+		{ID: uuid.New(), Name: "Budget", Type: "sheet"},
+	}
+	code, msg := getContext(t, fake, "")
+	if code != 200 {
+		t.Fatalf("status = %d", code)
+	}
+	for _, want := range []string{
+		"## Documents\n",
+		"3 document tabs. Names only. Read one with doc_read (document: its name).",
+		"- Demo plan\n", "- Proposed rules\n", "- Budget (sheet)\n",
+	} {
+		if !strings.Contains(msg.Markdown, want) {
+			t.Fatalf("missing %q\n---\n%s", want, msg.Markdown)
+		}
+	}
+	if b, d := strings.Index(msg.Markdown, "## Briefing"), strings.Index(msg.Markdown, "## Documents"); b < 0 || d < b {
+		t.Fatalf("Documents should follow Briefing\n---\n%s", msg.Markdown)
+	}
+	if msg.Counts["documents"] != 3 {
+		t.Fatalf("counts[documents] = %d, want 3", msg.Counts["documents"])
+	}
+	for _, c := range fake.callNames() {
+		if c == "ListNotesByDocument" {
+			t.Fatal("listing the tabs must not read their notes")
+		}
+	}
+	// The hint names tools an agent on the default surface actually has.
+	if strings.Contains(msg.Hint, "canvas_state_read") {
+		t.Fatalf("hint names a tool that is not on the default surface: %q", msg.Hint)
+	}
+	for _, want := range []string{"board_status", "doc_read"} {
+		if !strings.Contains(msg.Hint, want) {
+			t.Fatalf("hint should name %s: %q", want, msg.Hint)
+		}
+	}
+}
+
+// A canvas with no document tabs has no Documents section: nothing to read, nothing said.
+func TestGetContext_NoDocumentTabsNoSection(t *testing.T) {
+	_, msg := getContext(t, newContextFake(), "")
+	if strings.Contains(msg.Markdown, "## Documents") {
+		t.Fatalf("unexpected Documents section\n---\n%s", msg.Markdown)
 	}
 }

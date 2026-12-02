@@ -282,6 +282,11 @@ test("connect answer: opened says the board is beside them and keeps the url as 
     const made = (await handleTool(gw, "canvas_create", { name: "New" })) as Record<string, string>;
     assert.match(made._surface_url_now, /^STOP — your NEXT output is TEXT to the user, not another tool call: tell the user in ONE line that the board is open in the Tandem pane/);
 
+    // A worker's connect carries no line about telling the user: its planner did that.
+    const worker = (await handleTool(gw, "canvas_connect", { code: "AB12CD34", parentAgentId: "443a3a4a-63e5-47c6-959d-0018b9cf7ce0" })) as Record<string, string>;
+    assert.equal("_surface_url_now" in worker, false);
+    assert.match(worker.url, /\/c\/AB12CD34$/, "the url itself is still there");
+
     const there = new Gateway({ apiUrl: "http://api.test", pane: fixedHost({ opened: false, already: true }) });
     const seen = (await handleTool(there, "canvas_connect", { code: "AB12CD34" })) as Record<string, string>;
     assert.match(seen._surface_url_now, /the Tandem pane already open beside this session shows the board live \(if it is on another board, b there switches\)/);

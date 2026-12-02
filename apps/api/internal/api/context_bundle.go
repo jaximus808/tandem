@@ -52,6 +52,10 @@ type contextBundle struct {
 	// batch-level "what has this board achieved" section (TDM-93). The same rows
 	// EpicTitles is built from, so this costs no extra read.
 	Epics []*store.Action
+	// Documents are the canvas's document tabs in board order. Rendered as
+	// names only: a name is what doc_read takes, and an agent that is not told
+	// the names has to guess them.
+	Documents []*store.Document
 	// Task and TaskLinks are populated only for a ?taskId= request: that one
 	// task hydrated with its linked notes / roadmap items.
 	Task      *store.Action
@@ -95,6 +99,7 @@ func renderContextMarkdown(b contextBundle, now time.Time) string {
 		now.UTC().Format(time.RFC3339))
 
 	renderBriefingSection(&sb, b, now)
+	renderDocumentsSection(&sb, b)
 	renderEpicsSection(&sb, b)
 	renderQueueSection(&sb, b)
 	if b.Task != nil {
@@ -171,6 +176,30 @@ func renderEpicsSection(sb *strings.Builder, b contextBundle) {
 		if by := strings.TrimSpace(sum.SummaryBy); by != "" {
 			fmt.Fprintf(sb, "\n_— %s_\n", by)
 		}
+	}
+}
+
+// renderDocumentsSection lists the document tabs by name, one line each, with
+// no note bodies: this is the "what could I read" view, and the reading itself
+// is doc_read, scoped to one tab. The briefing document is marked, since its
+// notes are already above. With no tabs the section is left out: there is
+// nothing to read and nothing to say.
+func renderDocumentsSection(sb *strings.Builder, b contextBundle) {
+	if len(b.Documents) == 0 {
+		return
+	}
+	sb.WriteString("\n## Documents\n\n")
+	fmt.Fprintf(sb, "%s. Names only. Read one with doc_read (document: its name).\n\n",
+		plural(len(b.Documents), "document tab", "document tabs"))
+	for _, d := range b.Documents {
+		name := orFallback(strings.TrimSpace(d.Name), "(unnamed)")
+		note := ""
+		if b.BriefingDoc != nil && d.ID == b.BriefingDoc.ID {
+			note = " (the briefing, shown above)"
+		} else if t := strings.TrimSpace(d.Type); t != "" && t != "document" && t != "notes" {
+			note = " (" + t + ")"
+		}
+		fmt.Fprintf(sb, "- %s%s\n", name, note)
 	}
 }
 
@@ -362,6 +391,7 @@ func contextCounts(b contextBundle, now time.Time) map[string]int {
 		"briefingNotes": len(b.BriefingNotes),
 		"approvedTasks": len(b.ApprovedTasks),
 		"linkedItems":   len(b.TaskLinks),
+		"documents":     len(b.Documents),
 		"stale":         0,
 		"aging":         0,
 	}

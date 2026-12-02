@@ -113,3 +113,62 @@ func TestReadActionEpicBlockKeepsItsExistingFields(t *testing.T) {
 		t.Errorf("epic block must not ship the linked id list, got %#v", epic["linkedIds"])
 	}
 }
+
+// The context a planner links ONCE on the batch reaches every worker on the one
+// read the handoff sends it through. hasLinkedContext alone said "there is
+// context" and gave no way to reach it, so workers started without it or went
+// reading whole document tabs by a guessed name.
+func TestReadActionHydratesEpicLinkedContext(t *testing.T) {
+	canvasID := uuid.New()
+	epicID, taskID := uuid.New(), uuid.New()
+	plan, rules, own := uuid.New(), uuid.New(), uuid.New()
+	s := &qualityFakeStore{
+		byID: map[uuid.UUID]*store.Action{
+			epicID: qualityAction(epicID, "epic", map[string]any{
+				"title": "E5", "linkedIds": []string{plan.String(), rules.String(), own.String()},
+			}),
+			taskID: qualityAction(taskID, "task", map[string]any{
+				"title": "A ticket under the batch", "epicId": epicID.String(),
+				"linkedIds": []string{own.String()},
+			}),
+		},
+		links: map[uuid.UUID]store.TaskLink{
+			plan:  {ID: plan, Kind: "note", Body: "## Demo plan"},
+			rules: {ID: rules, Kind: "note", Body: "## Proposed rules"},
+			own:   {ID: own, Kind: "note", Body: "the ticket's own note"},
+		},
+	}
+
+	epic := readActionEpicBlock(t, s, canvasID, taskID)
+	linked, ok := epic["linked"].([]any)
+	if !ok {
+		t.Fatalf("epic.linked missing or not a list: %#v", epic["linked"])
+	}
+	var bodies []string
+	for _, l := range linked {
+		bodies = append(bodies, l.(map[string]any)["body"].(string))
+	}
+	// The epic's two notes, in the epic's order; the one the task links itself
+	// arrives on the task's own `linked` and is not repeated here.
+	if len(bodies) != 2 || bodies[0] != "## Demo plan" || bodies[1] != "## Proposed rules" {
+		t.Fatalf("epic.linked bodies = %q", bodies)
+	}
+	if epic["hasLinkedContext"] != true {
+		t.Fatalf("hasLinkedContext = %#v, want true", epic["hasLinkedContext"])
+	}
+}
+
+// An epic that links nothing still answers with the key, as an empty list.
+func TestReadActionEpicLinkedIsEmptyNotAbsent(t *testing.T) {
+	canvasID := uuid.New()
+	epicID, taskID := uuid.New(), uuid.New()
+	s := &qualityFakeStore{byID: map[uuid.UUID]*store.Action{
+		epicID: qualityAction(epicID, "epic", map[string]any{"title": "E5"}),
+		taskID: qualityAction(taskID, "task", map[string]any{"title": "A ticket", "epicId": epicID.String()}),
+	}}
+	epic := readActionEpicBlock(t, s, canvasID, taskID)
+	linked, ok := epic["linked"].([]any)
+	if !ok || len(linked) != 0 {
+		t.Fatalf("epic.linked = %#v, want an empty list", epic["linked"])
+	}
+}

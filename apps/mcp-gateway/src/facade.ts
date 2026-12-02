@@ -2351,7 +2351,7 @@ function composeMarkdown(title: unknown, body: unknown): string {
 async function taskGet(gateway: Gateway, args: Args): Promise<unknown> {
   const got = (await handleTool(gateway, "canvas_task_get", args)) as {
     action?: { state?: string; payload?: unknown };
-    epic?: { id?: string; body?: string; hasLinkedContext?: boolean };
+    epic?: { id?: string; body?: string; hasLinkedContext?: boolean; linked?: unknown[] };
     review?: ReviewFeedback;
   };
   // WHY IT CAME BACK, if it did (TDM-161). The API attaches `review` — a
@@ -4186,7 +4186,8 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
       "referenced roadmap items and notes (title, body, status), which is where the real brief " +
       "lives, and `epic` says which batch it belongs to — including the epic's own `body`, which " +
       "is where the contracts shared by every ticket in the batch are written once instead of " +
-      "copied into each one, so read it before you start. Call this on the task you chose from " +
+      "copied into each one, and `epic.linked`, the notes and roadmap items linked once on the " +
+      "batch, hydrated the same way — so read both before you start. Call this on the task you chose from " +
       "queue_next; it is all the context you need to start, so you never have to read the whole " +
       "canvas. Progress reported via task_progress comes back here too. THIS IS ALSO WHERE WORK " +
       "THAT CAME BACK EXPLAINS ITSELF: a ticket a human rejected, or finished work a reviewer " +

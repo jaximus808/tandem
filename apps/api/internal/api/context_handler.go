@@ -122,6 +122,16 @@ func (h *Handler) GetContext(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 
+	// The document tabs, by name: what doc_read takes. One list, no notes.
+	fetches = append(fetches, func() error {
+		docs, err := h.store.ListDocuments(ctx, canvasID)
+		if err != nil {
+			return err
+		}
+		bundle.Documents = docs
+		return nil
+	})
+
 	if taskID != uuid.Nil {
 		fetches = append(fetches, func() error {
 			task, err := h.store.GetAction(ctx, canvasID, taskID)
@@ -164,8 +174,8 @@ func (h *Handler) GetContext(w http.ResponseWriter, r *http.Request) {
 		Markdown:    renderContextMarkdown(bundle, now),
 		GeneratedAt: now,
 		Counts:      contextCounts(bundle, now),
-		Hint: "One-call connect bundle: briefing + approved queue (+ one task with ?taskId=). " +
+		Hint: "One-call connect bundle: briefing + document tabs + approved queue (+ one task with ?taskId=). " +
 			"Freshness is annotated inline — a [stale] item is shown, not hidden, so weigh it before citing it. " +
-			"For the whole board use canvas_state_read.",
+			"For where the board stands use board_status; read one document tab with doc_read.",
 	})
 }

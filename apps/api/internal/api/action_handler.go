@@ -576,10 +576,42 @@ func (h *Handler) ReadAction(w http.ResponseWriter, r *http.Request) {
 				// This does not reopen the id-list question: a body is the
 				// batch's own text, already written to be read with the ticket,
 				// where linkedIds would be a list of things to go and fetch.
+				//
+				// linked is the context linked once on the BATCH, hydrated here
+				// like the task's own. hasLinkedContext alone told a worker that
+				// context existed and gave it no way to reach it: no ids, no
+				// names. A planner that linked its notes on the epic (the
+				// documented way to share heavy context across a batch) had
+				// workers start without them, or go and read whole document tabs
+				// by a name they had to guess. Hydrating on this read is the
+				// other answer to the id-list question above: it is still one
+				// read, and there is still nothing for a client to go and fetch.
+				// Items the task links itself are left out, so nothing arrives
+				// twice. Always present, empty when there is nothing more.
+				epicOnly := make([]uuid.UUID, 0, len(ep.LinkedIDs))
+				seen := make(map[uuid.UUID]bool, len(p.LinkedIDs))
+				for _, id := range p.LinkedIDs {
+					seen[id] = true
+				}
+				for _, id := range ep.LinkedIDs {
+					if !seen[id] {
+						seen[id] = true
+						epicOnly = append(epicOnly, id)
+					}
+				}
+				epicLinked, err := h.store.GetLinkedEntities(r.Context(), canvasID, epicOnly)
+				if err != nil {
+					writeError(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				if epicLinked == nil {
+					epicLinked = []store.TaskLink{}
+				}
 				resp["epic"] = map[string]any{
 					"id": epic.ID, "title": ep.Title, "state": epic.State,
 					"body":             ep.Body,
 					"hasLinkedContext": len(ep.LinkedIDs) > 0,
+					"linked":           epicLinked,
 				}
 			}
 		}
