@@ -1,0 +1,327 @@
+/**
+ * TDM-47: keep/decide.ts, the keeper's decision for one tick.
+ *
+ * `decide` is pure, so nothing here touches a file, the network or a clock, and
+ * no process is started: a snapshot is built by hand and the answer is read.
+ * The launch rows are plain objects of the shape spawn.ts `readLaunches`
+ * returns, and a claim's lease is the `ClaimLease` `LaunchDeps.claimLease`
+ * would give. Every snapshot is frozen, so a `decide` that changed its input
+ * would throw.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import { decide, type KeepDecision, type KeepEntry, type KeepInFlight, type KeepSnapshot } from "../src/keep/decide.js";
+import type { Launch, LaunchFor } from "../src/launch/spawn.js";
+import type { ClaimLease, LaunchTicket } from "../src/launch/tool.js";
+
+const NOW_TDM47 = Date.parse("2026-12-02T12:00:00Z");
+const EPIC_TDM47 = "00000900-aaaa-4bbb-8ccc-ffffffffffff";
+
+const uuidTdm47 = (n: number) => `${String(n).padStart(8, "0")}-aaaa-4bbb-8ccc-ffffffffffff`;
+
+/** One agent ticket. `holder` holds its claim. */
+function ticketTdm47(n: number, state: "approved" | "executing", o: { holder?: string; assignee?: string; body?: string; epicId?: string } = {}): LaunchTicket {
+  return {
+    id: uuidTdm47(n),
+    type: "task",
+    state,
+    ticketId: `TDM-${n}`,
+    proposedBy: "agent:planner",
+    createdAt: "2026-12-02T00:00:00Z",
+    ...(o.holder ? { claimedBy: o.holder } : {}),
+    payload: {
+      title: `Ticket number ${n}`,
+      assignee: o.assignee ?? "agent",
+      body: o.body ?? `Surface: file-${n}.ts\n\nDone when: it works.`,
+      ...(o.epicId ? { epicId: o.epicId } : {}),
+    },
+  };
+}
+
+const readyTdm47 = (n: number, o: Parameters<typeof ticketTdm47>[2] = {}) => ticketTdm47(n, "approved", o);
+
+/** A claim with its last heartbeat `age` minutes ago, against the 15 minute lease. No `age`: the claim's time is not known. */
+const leaseTdm47 = (age?: number): ClaimLease => ({ leaseMinutes: 15, ...(age === undefined ? {} : { ageMinutes: age }), stale: age !== undefined && age >= 15 });
+
+/** An executing ticket whose claim last had a heartbeat `age` minutes ago. */
+const flightTdm47 = (n: number, age: number | undefined, o: Parameters<typeof ticketTdm47>[2] = {}): KeepInFlight => ({
+  ticket: ticketTdm47(n, "executing", { holder: `worker-${n}`, ...o }),
+  lease: leaseTdm47(age),
+});
+
+/** A launch row for ticket `n`, or for an epic. `ago` is how many minutes ago it started, so a smaller one is newer. */
+function rowTdm47(target: number | LaunchFor, status: Launch["status"], ago = 30): Launch {
+  const forWhat: LaunchFor = typeof target === "number" ? { kind: "task", taskId: uuidTdm47(target), ticketId: `TDM-${target}` } : target;
+  const exited = status === "exited";
+  return {
+    name: `${typeof target === "number" ? `tdm-${target}` : "epic"}-fake-${ago}m`,
+    for: forWhat,
+    harness: "fake",
+    pid: 40_000 + ago,
+    parentAgentId: null,
+    depth: 2,
+    cwd: "/work",
+    launcherPid: 4_000,
+    startedAt: new Date(NOW_TDM47 - ago * 60_000).toISOString(),
+    status,
+    exitCode: exited ? 1 : null,
+    ...(exited ? { endedAt: new Date(NOW_TDM47 - (ago - 1) * 60_000).toISOString() } : {}),
+    alive: !exited,
+  };
+}
+
+function freezeTdm47<T>(value: T): T {
+  if (typeof value === "object" && value !== null && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const v of Object.values(value)) freezeTdm47(v);
+  }
+  return value;
+}
+
+/** A snapshot with room for three processes and three starts per ticket, at NOW, with no time limit. */
+const snapshotTdm47 = (o: Partial<KeepSnapshot>): KeepSnapshot => freezeTdm47({ ready: [], inFlight: [], launches: [], starts: {}, maxProcesses: 3, maxStarts: 3, now: NOW_TDM47, ...o });
+
+const LISTS_TDM47 = ["start", "startAgain", "giveUp", "leftAlone"] as const;
+
+const refsTdm47 = (entries: KeepEntry[]) => entries.map((e) => e.ticketId);
+
+/** Which list ticket `n` is in and why. A ticket in no list, or in two, fails here. */
+function whereTdm47(d: KeepDecision, n: number): { list: (typeof LISTS_TDM47)[number]; entry: KeepEntry } {
+  const hits = LISTS_TDM47.flatMap((list) => d[list].filter((e) => e.taskId === uuidTdm47(n)).map((entry) => ({ list, entry })));
+  assert.equal(hits.length, 1, `TDM-${n} is in exactly one list`);
+  assert.equal(hits[0].entry.ticketId, `TDM-${n}`, "an entry names its ticket by ref as well as by id");
+  assert.ok(hits[0].entry.reason.trim().length > 0, "an entry says why in words as well as by code");
+  return hits[0];
+}
+
+const whyTdm47 = (d: KeepDecision, n: number) => {
+  const { list, entry } = whereTdm47(d, n);
+  return `${list}:${entry.why}`;
+};
+
+test("TDM-47 ready tickets are started only up to the room left", () => {
+  // Three may be alive. One is: the worker on TDM-1, which holds a fresh claim.
+  const d = decide(
+    snapshotTdm47({
+      ready: [readyTdm47(2), readyTdm47(3), readyTdm47(4)],
+      inFlight: [flightTdm47(1, 2)],
+      launches: [rowTdm47(1, "running")],
+    })
+  );
+  assert.deepEqual(refsTdm47(d.start), ["TDM-2", "TDM-3"], "two places are left, and the queue's order is kept");
+  assert.equal(whyTdm47(d, 2), "start:ready");
+  assert.equal(whyTdm47(d, 4), "leftAlone:no_room");
+  assert.equal(whyTdm47(d, 1), "leftAlone:live_process");
+  assert.equal(d.start[0].starts, 0);
+  assert.equal(d.stop, undefined);
+
+  // A board that is full starts nothing.
+  const full = decide(snapshotTdm47({ ready: [readyTdm47(2)], maxProcesses: 1, launches: [rowTdm47({ kind: "epic", epicId: EPIC_TDM47 }, "running")] }));
+  assert.deepEqual(full.start, []);
+  assert.equal(whyTdm47(full, 2), "leftAlone:no_room");
+
+  // A restart takes room too, and takes it first.
+  const both = decide(snapshotTdm47({ ready: [readyTdm47(2), readyTdm47(3)], inFlight: [flightTdm47(1, 40)], launches: [rowTdm47(1, "exited")], starts: { [uuidTdm47(1)]: 1 }, maxProcesses: 2 }));
+  assert.deepEqual(refsTdm47(both.startAgain), ["TDM-1"]);
+  assert.deepEqual(refsTdm47(both.start), ["TDM-2"]);
+  assert.equal(whyTdm47(both, 3), "leftAlone:no_room");
+});
+
+test("TDM-47 a ticket that has a live process is never started", () => {
+  const d = decide(
+    snapshotTdm47({
+      // TDM-1: launched and not yet claimed. TDM-2: its process is being started.
+      ready: [readyTdm47(1), readyTdm47(2)],
+      // TDM-3: its claim went quiet and its process is still there. TDM-4: its process is being stopped.
+      inFlight: [flightTdm47(3, 40), flightTdm47(4, 40)],
+      launches: [rowTdm47(1, "running", 1), rowTdm47(2, "starting", 0), rowTdm47(3, "running", 50), rowTdm47(4, "stopping", 50), rowTdm47(3, "exited", 90)],
+      starts: { [uuidTdm47(3)]: 2 },
+      maxProcesses: 10,
+    })
+  );
+  assert.deepEqual(d.start, []);
+  assert.deepEqual(d.startAgain, []);
+  assert.deepEqual(d.giveUp, []);
+  for (const n of [1, 2, 3, 4]) assert.equal(whyTdm47(d, n), "leftAlone:live_process");
+  assert.equal(whereTdm47(d, 3).entry.launch, "tdm-3-fake-50m", "the live process is named, not the older one that exited");
+  assert.equal(d.stop, undefined);
+
+  // A live orchestrator on the ticket's epic dispatches it, so the keeper does not.
+  const epic = decide(snapshotTdm47({ ready: [readyTdm47(5, { epicId: EPIC_TDM47 })], launches: [rowTdm47({ kind: "epic", epicId: EPIC_TDM47 }, "running")] }));
+  assert.equal(whyTdm47(epic, 5), "leftAlone:epic_orchestrator");
+});
+
+test("TDM-47 a ticket is started again only when its launched process exited and its claim is stale", () => {
+  const d = decide(
+    snapshotTdm47({
+      inFlight: [
+        flightTdm47(1, 40), // exited, stale
+        flightTdm47(2, 5), // exited, claim still inside the lease
+        flightTdm47(3, 40), // stale, process alive
+        flightTdm47(4, undefined), // exited, and nobody knows when its claim last had a heartbeat
+        flightTdm47(5, 3), // somebody is working it, and nothing launched it
+      ],
+      launches: [rowTdm47(1, "exited", 45), rowTdm47(1, "exited", 90), rowTdm47(2, "exited"), rowTdm47(3, "running"), rowTdm47(4, "exited")],
+      starts: { [uuidTdm47(1)]: 2, [uuidTdm47(2)]: 1, [uuidTdm47(3)]: 1, [uuidTdm47(4)]: 1 },
+      maxProcesses: 10,
+    })
+  );
+  assert.deepEqual(refsTdm47(d.startAgain), ["TDM-1"]);
+  assert.deepEqual(d.start, []);
+  const again = whereTdm47(d, 1).entry;
+  assert.equal(again.why, "exited_claim_stale");
+  assert.equal(again.taskId, uuidTdm47(1));
+  assert.equal(again.launch, "tdm-1-fake-45m", "the newest process that ended, for the restart to follow");
+  assert.equal(again.holder, "worker-1");
+  assert.equal(again.starts, 2);
+  assert.equal(whyTdm47(d, 2), "leftAlone:claim_fresh");
+  assert.equal(whyTdm47(d, 3), "leftAlone:live_process");
+  assert.equal(whyTdm47(d, 4), "leftAlone:claim_fresh");
+  assert.equal(whyTdm47(d, 5), "leftAlone:claim_fresh");
+});
+
+test("TDM-47 a stale claim with no launch row is left alone", () => {
+  const d = decide(snapshotTdm47({ inFlight: [flightTdm47(1, 600, { holder: "somebody-else" })], launches: [rowTdm47(2, "exited")], starts: {} }));
+  assert.deepEqual(d.startAgain, []);
+  assert.deepEqual(d.giveUp, []);
+  const { list, entry } = whereTdm47(d, 1);
+  assert.equal(list, "leftAlone");
+  assert.equal(entry.why, "not_launched");
+  assert.equal(entry.holder, "somebody-else");
+  assert.equal(entry.launch, undefined);
+  assert.equal(d.stop, undefined, "it is still in flight, so the run is not drained");
+});
+
+test("TDM-47 a ticket at maxStarts is given up on once and never started again", () => {
+  const stale = { inFlight: [flightTdm47(1, 40)], launches: [rowTdm47(1, "exited", 45)], starts: { [uuidTdm47(1)]: 3 } };
+
+  const first = decide(snapshotTdm47(stale));
+  assert.deepEqual(first.startAgain, []);
+  assert.deepEqual(refsTdm47(first.giveUp), ["TDM-1"]);
+  const gone = whereTdm47(first, 1).entry;
+  assert.equal(gone.why, "no_starts_left");
+  assert.equal(gone.starts, 3);
+  assert.equal(gone.launch, "tdm-1-fake-45m", "the process whose log says what went wrong");
+
+  // The next ticks are told what was given up on (keep.json `gaveUp`), and the ticket is not listed again.
+  const gaveUp = first.giveUp.map((e) => ({ taskId: e.taskId, ticketId: e.ticketId, starts: e.starts, log: `${e.launch}.log` }));
+  for (const later of [decide(snapshotTdm47({ ...stale, gaveUp })), decide(snapshotTdm47({ ...stale, gaveUp, now: NOW_TDM47 + 3_600_000 }))]) {
+    assert.deepEqual(later.giveUp, []);
+    assert.deepEqual(later.start, []);
+    assert.deepEqual(later.startAgain, []);
+    assert.equal(whyTdm47(later, 1), "leftAlone:gave_up");
+  }
+
+  // The same when the owner released it: it is ready, has room, and is still not started.
+  const released = { ready: [readyTdm47(1)], launches: [rowTdm47(1, "exited", 45)], starts: { [uuidTdm47(1)]: 3 } };
+  assert.equal(whyTdm47(decide(snapshotTdm47(released)), 1), "giveUp:no_starts_left");
+  const after = decide(snapshotTdm47({ ...released, gaveUp }));
+  assert.deepEqual(after.start, []);
+  assert.equal(whyTdm47(after, 1), "leftAlone:gave_up");
+
+  // One start short of the limit, it is started once more. A higher limit lets it go on.
+  assert.equal(whyTdm47(decide(snapshotTdm47({ ...stale, starts: { [uuidTdm47(1)]: 2 } })), 1), "startAgain:exited_claim_stale");
+  assert.equal(whyTdm47(decide(snapshotTdm47({ ...stale, maxStarts: 4 })), 1), "startAgain:exited_claim_stale");
+});
+
+test("TDM-47 a worker that exited before claiming counts as a start", () => {
+  // TDM-1 never left `approved`: each worker started for it ended without a claim. The count is of workers started.
+  const unclaimed = (starts: number) => ({ ready: [readyTdm47(1)], launches: [rowTdm47(1, "exited", 10)], starts: { [uuidTdm47(1)]: starts } });
+
+  const second = whereTdm47(decide(snapshotTdm47(unclaimed(1))), 1);
+  assert.equal(second.list, "start");
+  assert.equal(second.entry.why, "ready_again");
+  assert.equal(second.entry.starts, 1);
+  assert.match(second.entry.reason, /start 2 of 3/);
+
+  assert.equal(whyTdm47(decide(snapshotTdm47(unclaimed(2))), 1), "start:ready_again");
+
+  const third = decide(snapshotTdm47(unclaimed(3)));
+  assert.deepEqual(third.start, []);
+  assert.equal(whyTdm47(third, 1), "giveUp:no_starts_left");
+});
+
+test("TDM-47 drained only when nothing is ready, nothing is in flight and no process is alive", () => {
+  assert.equal(decide(snapshotTdm47({})).stop, "drained");
+  assert.equal(decide(snapshotTdm47({ launches: [rowTdm47(1, "exited"), rowTdm47(2, "exited")], starts: { [uuidTdm47(1)]: 1 } })).stop, "drained", "processes that ended do not hold it open");
+
+  // Something is ready: it is started, and the run goes on.
+  assert.equal(decide(snapshotTdm47({ ready: [readyTdm47(1)] })).stop, undefined);
+  // Something is ready and held by somebody.
+  assert.equal(decide(snapshotTdm47({ ready: [readyTdm47(1, { holder: "somebody-else" })] })).stop, undefined);
+  // Something is in flight: under a fresh claim, under a stale claim nobody launched, or about to be started again.
+  assert.equal(decide(snapshotTdm47({ inFlight: [flightTdm47(1, 2)] })).stop, undefined);
+  assert.equal(decide(snapshotTdm47({ inFlight: [flightTdm47(1, 40)] })).stop, undefined);
+  assert.equal(decide(snapshotTdm47({ inFlight: [flightTdm47(1, 40)], launches: [rowTdm47(1, "exited")] })).stop, undefined);
+  // A process is alive with no ticket listed: a worker that completed and has not ended yet, or a child orchestrator.
+  assert.equal(decide(snapshotTdm47({ launches: [rowTdm47(1, "running")] })).stop, undefined);
+  assert.equal(decide(snapshotTdm47({ launches: [rowTdm47(1, "stopping")] })).stop, undefined);
+  assert.equal(decide(snapshotTdm47({ launches: [rowTdm47({ kind: "epic", epicId: EPIC_TDM47 }, "running")] })).stop, undefined);
+
+  // A ticket the keeper gave up on needs its owner and no longer holds the run open, on the tick it gives up and after.
+  const broken = { ready: [readyTdm47(1)], launches: [rowTdm47(1, "exited")], starts: { [uuidTdm47(1)]: 3 } };
+  const gives = decide(snapshotTdm47(broken));
+  assert.deepEqual(refsTdm47(gives.giveUp), ["TDM-1"]);
+  assert.equal(gives.stop, "drained");
+  assert.equal(decide(snapshotTdm47({ ...broken, gaveUp: [{ taskId: uuidTdm47(1) }] })).stop, "drained");
+  // With another ticket still in flight beside it, the run goes on.
+  assert.equal(decide(snapshotTdm47({ ...broken, inFlight: [flightTdm47(2, 2)] })).stop, undefined);
+});
+
+test("TDM-47 time_up at until, with nothing started on that tick", () => {
+  const work = {
+    ready: [readyTdm47(1), readyTdm47(2)],
+    inFlight: [flightTdm47(3, 40), flightTdm47(4, 40)],
+    launches: [rowTdm47(3, "exited"), rowTdm47(4, "exited")],
+    starts: { [uuidTdm47(3)]: 1, [uuidTdm47(4)]: 3 },
+    maxProcesses: 10,
+  };
+
+  // A minute before the limit the tick works as any other.
+  const before = decide(snapshotTdm47({ ...work, until: NOW_TDM47 + 60_000 }));
+  assert.deepEqual(refsTdm47(before.start), ["TDM-1", "TDM-2"]);
+  assert.deepEqual(refsTdm47(before.startAgain), ["TDM-3"]);
+  assert.equal(before.stop, undefined);
+
+  // At the limit, and past it.
+  for (const until of [NOW_TDM47, NOW_TDM47 - 60_000]) {
+    const d = decide(snapshotTdm47({ ...work, until }));
+    assert.equal(d.stop, "time_up");
+    assert.deepEqual(d.start, []);
+    assert.deepEqual(d.startAgain, []);
+    for (const n of [1, 2, 3]) assert.equal(whyTdm47(d, n), "leftAlone:time_up");
+    assert.equal(whyTdm47(d, 4), "giveUp:no_starts_left", "giving up starts nothing, so it is still reported");
+  }
+
+  // No limit: a far later tick still starts.
+  assert.deepEqual(refsTdm47(decide(snapshotTdm47({ ...work, now: NOW_TDM47 + 86_400_000 })).start), ["TDM-1", "TDM-2"]);
+  // Nothing left at the limit is a run that finished.
+  assert.equal(decide(snapshotTdm47({ until: NOW_TDM47 })).stop, "drained");
+});
+
+test("TDM-47 a human's ticket is never started", () => {
+  const d = decide(
+    snapshotTdm47({
+      ready: [
+        readyTdm47(1, { assignee: "human" }),
+        readyTdm47(2, { body: "Record the voice-over.\n\nAgent: human" }),
+        readyTdm47(3, { body: "Agent: fake\n\nSurface: file-3.ts" }),
+      ],
+      // Left executing by a launched process, stale: an agent's ticket would be started again.
+      inFlight: [flightTdm47(4, 40, { assignee: "human" })],
+      launches: [rowTdm47(4, "exited")],
+      starts: { [uuidTdm47(4)]: 1 },
+    })
+  );
+  assert.deepEqual(refsTdm47(d.start), ["TDM-3"], "an Agent: line that names a harness is an agent's ticket");
+  assert.deepEqual(d.startAgain, []);
+  assert.deepEqual(d.giveUp, []);
+  for (const n of [1, 2, 4]) assert.equal(whyTdm47(d, n), "leftAlone:human_ticket");
+
+  // Out of starts, it is still a human's ticket and not one the keeper gave up on.
+  const spent = decide(snapshotTdm47({ ready: [readyTdm47(1, { assignee: "human" })], starts: { [uuidTdm47(1)]: 3 } }));
+  assert.equal(whyTdm47(spent, 1), "leftAlone:human_ticket");
+  // Alone on the board it does not keep the run going: no agent will ever work it.
+  assert.equal(spent.stop, "drained");
+});
