@@ -22,6 +22,21 @@
 - `task_get` carries `alsoInFlight`: the other epics being worked on the
   board, 3 at most, so a worker knows what else is changing around its ticket.
 
+### A finished epic gets a shipped map, computed from git
+
+- The `task_complete` that finishes an epic computes the epic's shipped map
+  and writes it as one note in the board's `Shipped` tab: its ship state (`not
+  committed`, `committed, not pushed`, `pushed, in no release`, `released in
+  <tags>`), each ticket's commits, what changed by area, the state machines
+  the tickets state against the ones they planned, tests and docs, and checks.
+  No agent writes it; the same history gives the same text. The epic's
+  `epicSummary` is quoted last and labelled. The answer carries `shipped: {
+  made, noteId, state, tickets, commits, files }`, or `made: false` with the
+  reason (no project folder, no repo); the completion succeeds either way.
+- `tandem-mcp shipped [EPIC]` computes it again and rewrites the same note, so
+  the ship state is current after a push or a release. `--print` prints it and
+  writes nothing; `--list` lists the finished epics.
+
 ## 3.6.0 (2026-12-02)
 
 Paired server release: v0.2.2. The gateway runs against v0.2.1 too; the two

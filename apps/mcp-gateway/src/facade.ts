@@ -47,6 +47,7 @@ import { existsSync } from "node:fs";
 import type { Gateway } from "./gateway.js";
 import { WORKER_AGENT_NAME, workerAgentPath } from "./init.js";
 import { parseStatecharts } from "./statechart.js";
+import { SHIPPED_TAB, gatewayShippedIO, renderShipped, shipStateLine, shippedMap, shippedTicketsOf, writeShipped, type ShippedIO, type ShippedMap } from "./shipped.js";
 import {
   APP_CHART_TAB,
   appChartOnComplete,
@@ -62,6 +63,8 @@ import {
   VCS_COMPLETE_STEP,
   VCS_HANDOFF_STEP,
   VCS_WORKSPACE_PROP,
+  findRepo,
+  gitReader,
   vcsAfterClaim,
   vcsComplete,
   vcsEnabled,
@@ -2891,6 +2894,76 @@ function appChartIO(gateway: Gateway): AppChartIO {
   });
 }
 
+// ── The shipped map (TDM-43) ─────────────────────────────────────────────────
+
+/** The `Shipped` tab through this gateway; a new note goes in through doc_write, which makes the tab. */
+export function shippedIO(gateway: Gateway): ShippedIO {
+  return gatewayShippedIO(gateway, async (body) => {
+    const out = (await runFacadeTool(gateway, "doc_write", { document: SHIPPED_TAB, body })) as { noteId?: unknown };
+    if (typeof out?.noteId !== "string" || !out.noteId) throw new Error("the note was not created");
+    return { noteId: out.noteId };
+  });
+}
+
+/**
+ * One epic's shipped map, computed in `dir`'s repo and written to the Shipped
+ * tab (or only returned, with `write: false`). Throws when `dir` is in no
+ * repo or the board cannot be read: the callers say why.
+ */
+export async function makeShippedMap(
+  gateway: Gateway,
+  epic: { id: string; title: string; summary?: string },
+  dir: string,
+  opts: { write?: boolean } = {}
+): Promise<{ map: ShippedMap; text: string; noteId?: string; wrote?: "created" | "updated" | "unchanged"; linked?: boolean }> {
+  if (!(await findRepo(dir))) throw new Error(`${dir} is not in a git repository`);
+  const res = (await gateway.get("/api/canvas/actions?type=task")) as { actions?: unknown[] };
+  const map = await shippedMap(gitReader(dir), { epic, tickets: shippedTicketsOf(res.actions ?? [], epic.id) });
+  const text = renderShipped(map);
+  if (opts.write === false) return { map, text };
+  const note = await writeShipped(shippedIO(gateway), epic.id, text);
+  // An unchanged note was linked when it was written.
+  const linked = note.wrote === "unchanged" ? undefined : await linkShippedNote(gateway, epic.id, note.noteId).catch(() => false);
+  return { map, text, ...note, ...(linked === undefined ? {} : { linked }) };
+}
+
+/** The note on the epic's `linkedIds`, so reading the epic leads to its map. True when it is there after this. */
+async function linkShippedNote(gateway: Gateway, epicId: string, noteId: string): Promise<boolean> {
+  const { action } = (await gateway.get(`/api/canvas/actions/${encodeURIComponent(epicId)}`)) as { action?: { type?: string; payload?: Record<string, unknown> } };
+  if (!action || action.type !== "epic") return false;
+  const ids = Array.isArray(action.payload?.linkedIds) ? (action.payload.linkedIds as unknown[]).filter((v): v is string => typeof v === "string") : [];
+  if (ids.includes(noteId)) return true;
+  await gateway.patch(`/api/canvas/actions/${encodeURIComponent(epicId)}`, { payload: { ...(action.payload ?? {}), linkedIds: [...ids, noteId] }, agentName: gateway.claimant() });
+  return true;
+}
+
+/**
+ * `shipped` on the completion that finishes an epic. It never fails the
+ * completion: with no project folder (the HTTP gateway), no repo, or a read
+ * that fails, the answer says the map was not made and why.
+ */
+async function shippedOnDrain(gateway: Gateway, epic: { id: string; title: string; summary?: string }): Promise<Record<string, unknown>> {
+  const dir = gateway.projectDir;
+  if (!dir) return { made: false, reason: "This gateway runs in no project folder, so there is no git history to read. `tandem-mcp shipped` in the repo makes the map." };
+  try {
+    const { map, noteId, wrote, linked } = await makeShippedMap(gateway, epic, dir);
+    return {
+      made: true,
+      noteId,
+      wrote,
+      ...(linked === undefined ? {} : { linkedOnEpic: linked }),
+      document: SHIPPED_TAB,
+      state: shipStateLine(map.state),
+      tickets: map.tickets.length,
+      commits: map.totals.commits,
+      files: map.totals.files,
+      _shipped: `The epic's shipped map is in the \`${SHIPPED_TAB}\` tab, computed from git: tell the human its ship state. After a push or a release, \`tandem-mcp shipped\` computes it again.`,
+    };
+  } catch (err) {
+    return { made: false, reason: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 // ── Dispatch ─────────────────────────────────────────────────────────────────
 
 const FACADE_NAMES = new Set([
@@ -3619,9 +3692,12 @@ async function dispatchFacadeTool(
       const rollup = await fetchEpicRollup(gateway, epicId);
       if (!rollup) return leanCompletion({ ...done, ...(written ? { epicSummary: written } : {}) });
       const open = rollup.tasks.total - terminalCount(rollup);
+      // The completion that finishes the epic: its shipped map, computed from git and written to the Shipped tab (shipped.ts).
+      const shipped = open === 0 ? await shippedOnDrain(gateway, { id: epicId, title: rollup.title, summary: epicSummary || rollup.summary }) : undefined;
       return leanCompletion({
         ...done,
         ...(written ? { epicSummary: written } : {}),
+        ...(shipped ? { shipped } : {}),
         epic: { ...epicSnapshot(rollup), openTasks: open },
         ...(rollup.summaryNeeded
           ? {

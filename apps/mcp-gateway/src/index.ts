@@ -37,6 +37,7 @@ import {
 } from "./init.js";
 import { runCheckCli } from "./check-cli.js";
 import { runChartCli } from "./chart-cli.js";
+import { runShippedCli } from "./shipped-cli.js";
 import { runDecisionsCli, runRuleCli, runRulesCli } from "./decisions-cli.js";
 import { ListenUsageError, listenHelp, parseListenArgs, runListen } from "./listen/index.js";
 import { runPane } from "./pane/index.js";
@@ -93,6 +94,8 @@ function printHelp() {
       `                             ticket: --staged (default), --worktree, or\n` +
       `                             <base>..<head>. Exit 0 clean, 1 refused, 2 asked.\n` +
       `                             (\`tandem-mcp check --help\` for its options.)\n` +
+      `  tandem-mcp shipped [EPIC]  An epic's shipped map, computed from git history\n` +
+      `                             and written to the board's "Shipped" tab.\n` +
       `  tandem-mcp chart           Print the board's app chart: regions, then\n` +
       `                             machines. --code CODE picks the board, --check\n` +
       `                             exits 1 on a stored machine with an error.\n` +
@@ -169,9 +172,10 @@ const RULES_MODE = cliArgs[0] === "rules";
 const PANE_MODE = cliArgs[0] === "pane";
 const CHECK_MODE = cliArgs[0] === "check";
 const CHART_MODE = cliArgs[0] === "chart";
+const SHIPPED_MODE = cliArgs[0] === "shipped";
 const REPOS_MODE = cliArgs[0] === "repos";
 const LAUNCHER_MODE = UP_MODE || OPEN_MODE || DOWN_MODE;
-const SUBCOMMAND = INIT_MODE || LISTEN_MODE || SETUP_MODE || LAUNCHER_MODE || DECISIONS_MODE || RULE_MODE || RULES_MODE || PANE_MODE || CHECK_MODE || CHART_MODE || REPOS_MODE;
+const SUBCOMMAND = INIT_MODE || LISTEN_MODE || SETUP_MODE || LAUNCHER_MODE || DECISIONS_MODE || RULE_MODE || RULES_MODE || PANE_MODE || CHECK_MODE || CHART_MODE || SHIPPED_MODE || REPOS_MODE;
 if (!SUBCOMMAND && (cliArgs.includes("--version") || cliArgs.includes("-v"))) {
   process.stdout.write(`@jaximus/tandem-mcp ${VERSION}\n`);
   process.exit(0);
@@ -329,6 +333,7 @@ async function main() {
   if (CHECK_MODE) process.exit(await runCheckCli(cliArgs.slice(1)));
   // The board's app chart as text: one read of the App chart tab, no writes.
   if (CHART_MODE) process.exit(await runChartCli(cliArgs.slice(1)));
+  if (SHIPPED_MODE) process.exit(await runShippedCli(cliArgs.slice(1)));
   // The workspace's repos: local files and git only, no API.
   if (REPOS_MODE) process.exit(await runReposCli(cliArgs.slice(1)));
   const server = createTandemServer(gateway, VERSION, { fullTools: FULL_TOOLS });

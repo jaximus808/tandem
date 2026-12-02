@@ -98,6 +98,14 @@ function run(
 
 const git = (cwd: string, args: string[], input?: string) => run("git", args, { cwd, input });
 
+/** Git in `cwd` as a plain reader takes it (shipped.ts): the exit code and stdout of one command. */
+export const gitReader =
+  (cwd: string) =>
+  async (args: string[]): Promise<{ code: number; stdout: string }> => {
+    const r = await git(cwd, args);
+    return { code: r.code, stdout: r.stdout };
+  };
+
 /** Run git and return trimmed stdout, or throw with git's own message. */
 async function gitOut(cwd: string, args: string[], input?: string): Promise<string> {
   const r = await git(cwd, args, input);

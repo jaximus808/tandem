@@ -616,7 +616,8 @@ tasks are left (or that the batch has drained with no summary). When
 `epicSummary` was passed it echoes `epicSummary: { written: true, epicId, title
 }`. The ticket's body and the result you just wrote are not echoed back. With
 `TANDEM_FULL_TOOLS=1` the server's whole `action` is in the answer instead of
-`completed`, `ticketId`, `state` and `links`.
+`completed`, `ticketId`, `state` and `links`. The completion that finishes an
+epic also carries `shipped` (next section).
 
 **Refusals / edges**
 
@@ -638,6 +639,75 @@ tasks are left (or that the batch has drained with no summary). When
   "result": "Wrote docs/TOOLS.md — per-tool reference for all 18 facade tools. Commit abc1234.",
   "links": ["https://github.com/jaximus808/tandem/commit/abc1234"] }
 ```
+
+---
+
+<a id="shipped"></a>
+## `shipped`: a finished epic's map, computed from git
+
+The completion that finishes an epic (no open ticket left in it) computes the
+epic's **shipped map** and writes it as one note in the board's `Shipped`
+document tab. No agent writes it. Every line is read from git history in the
+folder the gateway runs in and from the board's ticket rows, so the same
+history gives the same text, and it can be computed again at any time.
+
+`task_complete` then answers with:
+
+```json
+"shipped": {
+  "made": true, "noteId": "…", "wrote": "created", "linkedOnEpic": true,
+  "document": "Shipped",
+  "state": "committed, not pushed: 0 of 2 commits on origin/main",
+  "tickets": 2, "commits": 2, "files": 13
+}
+```
+
+Tell the human the `state` line. `doc_read` with `document: "Shipped"` reads
+the note. When no map was made the completion still succeeds and says why:
+`{ "made": false, "reason": "…" }` (the gateway runs in no project folder, as
+the HTTP gateway does; the folder is in no git repository; a read failed).
+
+**The note's parts, in this order**
+
+| Part | Computed from |
+|---|---|
+| Ship state | One of `not committed`, `committed, not pushed`, `pushed, in no release`, `released in <tags>`. Pushed means every commit is an ancestor of the remote's default branch as this checkout last fetched it. Released means one tag contains every commit. |
+| Tickets | Ref, title, state, commits. A commit is a ticket's when its subject carries the ref before a colon (`TDM-45: …`, `launch/TDM-45: …`) and it is not older than the ticket, or when one of the completion's `links` names it (`…/commit/<hash>`). A done ticket with none reads `no commit found`. |
+| What changed, by area | `git show --numstat` of those commits. An area is a file's top two folders. Files, lines added and removed, new and deleted files, and the tickets that touched the area. A file that two or more tickets changed is listed by itself. |
+| Behaviour | The `Statechart:` blocks in each ticket's result against the ones in its body: `built as planned`, `built, differs from the plan` with the counts, `built, not in the plan`, or `planned, not stated as built`. |
+| Tests and docs | Test files changed, with the test cases the commits add (added lines that open `test(`, `it(`, `func Test…` or `def test_…`). Doc files changed (`.md`, `.mdx`), as paths. |
+| Checks | For each ticket with a `Check:` line: whether its result records that the gate ran the check and it passed. |
+| In the agent's words | The epic's `epicSummary`, quoted, last, and labelled as the one part that is not computed. Left out when there is none. |
+
+The note is found again by a marker on its last line, so a second run rewrites
+it in place and never adds a copy. It is also linked on the epic
+(`linkedIds`).
+
+**Computing it again: `tandem-mcp shipped`**
+
+```
+tandem-mcp shipped                  the epic that finished last, on this folder's board
+tandem-mcp shipped "Refunds"        the epic with that id or title
+tandem-mcp shipped --list           the finished epics, newest first
+tandem-mcp shipped --print          print the map and write nothing
+tandem-mcp shipped --code ABCD1234  that board
+```
+
+Run it after a push or a release and the note's ship state is current. It
+reads git and writes nothing to the repo. Exit codes: 0 done, 1 no such epic
+(or the name fits several), 3 the board or the repo could not be read, 64
+usage.
+
+**What the map does not know**
+
+- Work that was never committed, and commits whose subject does not carry the
+  ticket's ref and that no completion link names.
+- A push made from another checkout: it reads `origin/<default>` as this
+  checkout last fetched it, and does not fetch.
+- A repo other than the one the gateway (or the command) runs in. A ticket's
+  `Repo:` lines are not followed yet.
+- Whether the behaviour works. It reports what the tickets state and what the
+  history holds.
 
 ---
 

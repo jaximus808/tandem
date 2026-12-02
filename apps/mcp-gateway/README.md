@@ -55,6 +55,7 @@ claude mcp add --scope user tandem -- npx -y @jaximus/tandem-mcp   # just the re
 | `tandem-mcp down`            | Stop the server `up` started.                                                           |
 | `tandem-mcp pane`            | The board, the fleet and your open decision questions, live in this terminal. `--once` prints one snapshot, `--line` one summary line. |
 | `tdm [FOLDER]`               | The short command. With no subcommand it opens the pane (for `FOLDER` when given). `tdm <subcommand>` is `tandem-mcp <subcommand>`. |
+| `tandem-mcp shipped [EPIC]`  | Compute a finished epic's shipped map from git history (ship state, each ticket's commits, what changed by area, behaviour, tests, docs, checks) and write it to the board's `Shipped` tab. `--print` writes nothing, `--list` lists the finished epics. |
 | `tandem-mcp chart`           | Print the board's app chart. `--check` exits 1 on a stored machine with an error, `--html [FILE]` writes it as one HTML file. |
 | `tandem-mcp decisions`       | List the decision gate's open questions. `decisions answer <id> allow\|deny\|use <text>` answers one as a rule. |
 | `tandem-mcp rule "<sentence>" --deny\|--ask\|--allow ...` | Write a rule, checked against its example and replayed over git history before it is saved. |
