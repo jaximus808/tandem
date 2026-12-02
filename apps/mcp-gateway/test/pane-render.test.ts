@@ -579,7 +579,7 @@ for (const width of [100, 50]) {
   });
 }
 
-test("the owner's own todos: their own group at the top of the Board, out of the agent counts, M on them; absent when there are none", () => {
+test("the owner's own todos: their own group on the Board under the epic in motion, out of the agent counts, M on them; absent when there are none", () => {
   const todo = (n: number, state: string, title: string, extra: Partial<PaneTicketRow> = {}): PaneTicketRow => ({ id: `t-${n}`, ticketId: `TDM-${n}`, title, state, hasCheck: false, ...extra });
   const todos = [todo(60, "approved", "Call the bank about the card fees"), todo(61, "executing", "Renew the domain", { holder: "human" }), todo(62, "done", "Pay the invoice")];
   const state = paneRenderBoard({ todos });
@@ -593,13 +593,15 @@ test("the owner's own todos: their own group at the top of the Board, out of the
   assert.match(text, /Your todos {2}2 open · 1 finished · yours, not the agents'\n +□ TDM-60 +● approved +Call the bank/);
   assert.match(text, /□ TDM-61 +● executing +Renew the domain/);
   assert.ok(!/TDM-62/.test(text), "a finished todo is counted, not listed");
-  assert.ok(text.indexOf("Your todos") < text.indexOf("Decision gate"), "at the top");
+  const places = ["The board in the pane", "Your todos", "Board export", "Decision gate"].map((t) => text.indexOf(t));
+  assert.deepEqual([...places].sort((a, b) => a - b), places, "under the epic in motion, above the proposed and the finished ones");
   // Without the focus, the summary says so in one line.
   assert.match(renderPane(state, { width: 80, color: false, now: NOW }).join("\n"), /Board {2}3 epics · 4\/11 tickets done[^]*\n {4}Your todos {2}2 open · 1 finished/);
   // M on a todo lists the server's moves for its state: start, then mark done.
   let ui = withState(initialUi(), state);
   ui = reduceKey(ui, { name: "tab" }).ui;
-  for (let i = 0; i < 30 && ui.boardKey !== "ticket:t-60"; i++) ui = reduceKey(ui, { name: "k" }).ui;
+  // The selection starts in the epic in motion; the todos are the rows under its last ticket.
+  for (let i = 0; i < 30 && ui.boardKey !== "ticket:t-60"; i++) ui = reduceKey(ui, { name: "j" }).ui;
   const moving = reduceKey(ui, { name: "m", sequence: "M", shift: true }).ui;
   assert.deepEqual([moving.moving?.target.ref, moving.moving?.moves.map((m) => m.label)], ["TDM-60", ["start", "send back to proposed"]]);
   ui = reduceKey(ui, { name: "j" }).ui;
@@ -614,8 +616,8 @@ test("the owner's own todos: their own group at the top of the Board, out of the
 test("i on a ticket opens it in full in place of the list, wrapped, with its check and newest progress; Esc returns to the same row", () => {
   const state = paneRenderBoard();
   let ui = withState(initialUi(), state);
-  for (const key of ["tab", "j", "j"]) ui = reduceKey(ui, { name: key }).ui;
-  assert.deepEqual([ui.section, ui.boardKey], ["board", "ticket:t-32"], "from the first open epic, two rows down");
+  ui = reduceKey(ui, { name: "tab" }).ui;
+  assert.deepEqual([ui.section, ui.boardKey, ui.selected], ["board", "ticket:t-32", 2], "the Board starts on the first executing ticket, two rows under its epic's heading");
   const atRow = ui.selected;
   const opened = reduceKey(ui, { name: "i" });
   assert.deepEqual(opened.intent, { type: "ticket", id: "t-32" }, "the screen is asked to read it");
@@ -647,7 +649,8 @@ test("i on a ticket opens it in full in place of the list, wrapped, with its che
 test("an open ticket scrolls with j/k inside the height; a ticket that came back shows the reason; a failed read says why in a sentence", () => {
   const state = paneRenderBoard();
   let ui = withState(initialUi(), state);
-  for (const key of ["tab", "j", "j", "i"]) ui = reduceKey(ui, { name: key }).ui;
+  // The Board starts on TDM-32, the first executing ticket.
+  for (const key of ["tab", "i"]) ui = reduceKey(ui, { name: key }).ui;
   const layout: { ticketScrollMax?: number } = {};
   const top = renderFrame(state, ui, { width: 50, height: 24, color: false, now: Date.parse(NOW), ticket: paneRenderRead, layout });
   assert.equal(top.length, 24);

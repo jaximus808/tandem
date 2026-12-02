@@ -62,9 +62,10 @@ test("inside a ticket open in full, a plan or a card with a picked line, up/down
   const state = paneKeysBoard();
   const board = press(withState(initialUi(), state), "tab").ui;
   const first = press(board, "k", "k", "k", "k").ui;
-  assert.equal(first.boardKey, "epic:e-open", "the Board's first row: the epic in progress, before the finished one");
+  assert.equal(first.boardKey, "epic:e-open", "the Board's first row: the epic in motion, before the finished one");
   assert.equal(press(first, "k").ui.section, "waiting", "up from the Board's first row goes back to Waiting on you");
-  const open = press(board, "j", "j", "i").ui;
+  // The Board starts on TDM-4, the executing ticket.
+  const open = press(board, "i").ui;
   assert.equal(open.boardOpen, "t-4");
   const scrolled = press(open, "down", "down", "down", "up").ui;
   assert.deepEqual([scrolled.section, scrolled.boardOpen, scrolled.boardScroll], ["board", "t-4", 2], "down and up scroll the open ticket");
@@ -324,10 +325,8 @@ const paneKeysType = (ui: PaneUi, text: string) => [...text].reduce((u, ch) => r
 test("on the Board j/k move over epic headings and tickets; a finished epic unfolds while selected; i folds an epic; the selection survives a state replace", () => {
   const state = paneKeysBoard();
   let ui = press(withState(initialUi(), state), "tab").ui;
-  assert.equal(ui.boardKey, "epic:e-open", "it starts on the first unfinished epic");
-  assert.deepEqual(boardTarget(ui), { kind: "epic", id: "e-open", state: "approved", title: "Open work" });
-  ui = press(ui, "j", "j").ui;
-  assert.deepEqual([ui.boardKey, ui.selected], ["ticket:t-4", 2], "open heading, TDM-3, TDM-4; the finished epic is listed after");
+  assert.deepEqual([ui.boardKey, ui.selected], ["ticket:t-4", 2], "it starts on the executing ticket: open heading, TDM-3, TDM-4; the finished epic is listed after");
+  assert.deepEqual(boardTarget(press(ui, "k", "k").ui), { kind: "epic", id: "e-open", state: "approved", title: "Open work" });
   assert.deepEqual(boardTarget(ui), { kind: "ticket", id: "t-4", state: "executing", ref: "TDM-4", title: "Reject with a reason" });
   const screen = (u: PaneUi) => renderPane(state, { width: 60, section: "board", board: { selected: u.boardKey, folds: u.boardFolds }, color: false }).join("\n");
   assert.ok(!screen(ui).includes("TDM-1"), "the finished epic is folded");
@@ -372,7 +371,9 @@ test("/ on the Board filters the tickets as typed, by ref, title or holder; Esc 
 
   const kept = press(typing, "return").ui;
   assert.deepEqual([kept.mode, kept.boardFilter], ["browse", "plan"]);
-  const open = press(kept, "j", "i").ui;
+  // TDM-4, where the selection was, does not match: the selection is on the first ticket listed.
+  assert.equal(kept.boardKey, "ticket:t-3");
+  const open = press(kept, "i").ui;
   assert.equal(open.boardOpen, "t-3");
   const first = press(open, "escape").ui;
   assert.deepEqual([first.boardOpen, first.boardFilter, first.boardKey], [undefined, "plan", "ticket:t-3"], "the first Esc closes the ticket");

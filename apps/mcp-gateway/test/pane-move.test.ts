@@ -112,8 +112,8 @@ test("the moves offered are the server's matrix, per state; proposed has none", 
 
 test("M lists the moves, a number asks for the note, Enter asks, y sends; any other key cancels; the confirm names the holder", () => {
   const board = press(withState(initialUi(), moveState()), "tab").ui;
-  // The Board: the epic heading, then TDM-13, TDM-14.
-  const listed = press(board, "j", "j", "M").ui;
+  // The Board: the epic heading, then TDM-13 (executing, where the selection starts), TDM-14.
+  const listed = press(board, "j", "M").ui;
   assert.equal(listed.mode, "move");
   assert.deepEqual(listed.moving?.moves.map((m) => m.label), ["mark done", "mark failed", "release"]);
   const frame = (u: PaneUi, w: number) => renderFrame(moveState(), u, { width: w, height: 30, color: false, frames: true });
@@ -130,7 +130,7 @@ test("M lists the moves, a number asks for the note, Enter asks, y sends; any ot
   assert.deepEqual([sent.type, sent.target, sent.move.label, sent.note], ["move", { ...STALLED, title: "Ticket 14" }, "release", "lease dead"]);
 
   // No note: Enter goes on. A live claim says so.
-  const live = press(board, "j", "M", "3", "return").ui;
+  const live = press(board, "M", "3", "return").ui;
   assert.match(frame(live, 80).join("\n"), /Still live: worker-receipts has held it for 12m/);
   // Any other key cancels, at the list and at the question; a number past the list cancels too.
   for (const other of ["n", "escape", "return", "q", "M"]) {
@@ -143,20 +143,20 @@ test("M lists the moves, a number asks for the note, Enter asks, y sends; any ot
   assert.deepEqual([press(listed, "1", "escape").ui.mode, press(listed, "1", "escape").intent], ["browse", undefined]);
 
   // A proposed ticket: no move, and why.
-  const proposed = press(board, "j", "j", "j", "j", "M").ui;
+  const proposed = press(board, "j", "j", "j", "M").ui;
   assert.deepEqual([proposed.mode, proposed.moving?.moves.length], ["move", 0]);
   assert.match(frame(proposed, 80).join("\n"), /TDM-16 is proposed: no move takes it out/);
   assert.equal(press(proposed, "1").ui.mode, "browse");
   // Working: the selected row's ticket. An epic heading, and a blocked pane: nothing.
   assert.equal(press(withState(initialUi(), moveState()), "tab", "tab", "M").ui.moving?.target.id, "t-13");
   // The epic heading: the epic's moves, with its approved tickets counted.
-  const epicMoves = press(board, "M").ui.moving;
+  const epicMoves = press(board, "k", "M").ui.moving;
   assert.deepEqual([epicMoves?.target.kind, epicMoves?.target.approved, epicMoves?.moves.map((m) => m.label)], ["epic", 1, ["send back to proposed"]]);
   const blocked = withState(initialUi({ answerBlocked: "stdin is not a terminal" }), moveState());
   assert.equal(press(blocked, "tab", "j", "M").ui.mode, "browse");
   assert.doesNotMatch(frame(press(blocked, "tab", "j").ui, 80).join("\n"), /M move/);
   assert.match(frame(press(board, "j").ui, 80).join("\n"), /M move/);
-  assert.doesNotMatch(frame(press(board, "j", "j", "j", "j").ui, 80).join("\n"), /M move/, "not on a proposed ticket");
+  assert.doesNotMatch(frame(press(board, "j", "j", "j").ui, 80).join("\n"), /M move/, "not on a proposed ticket");
 });
 
 test("release and re-queue post {to, note} to /move after a fresh read, with the owner cookie and no agent header", async () => {

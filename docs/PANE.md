@@ -34,7 +34,7 @@ From the top:
 | `OFFLINE` banner | Only when a canvas code was found but the board could not be read. It says why, then `Showing local questions and rule fires only.` The pane keeps polling until the server is back. |
 | Problems | One `!` entry per local file that could not be read (a malformed questions or rules file, a `.mcp.json` that is not JSON), wrapped over up to 4 lines so the bad rule's id is never cut off. |
 | Waiting on you | Your open decision questions as cards (below), then the proposed epics and the proposed tickets outside a proposed epic, one row each (8 tickets at most, then `and N more`). An epic's row has the start of its description under it (2 lines at most), and `i` on it opens its plan (below). When nothing but proposed epics waits there and the section has the focus, the first one's plan is drawn in the section's place without a key (A plan waiting on you, below). Last, on a board on `strict` or `epic`, the offer of approve by exception (Approve by exception, below), until you take it or hide it. Not in `--once`. |
-| Board | Your own todos, then every epic and its tickets (below). Without the focus: how many epics and tickets are done, a line counting your todos when you have any, one line per unfinished epic with a count per ticket state (on the live screen its bar and done out of total first, the bars in one column), and a count of the finished epics. In a `--once` snapshot a proposed epic's line also says how many decisions its plan has (`3 decisions`), counted from the ticket text the board read already holds. A board with no tickets (no canvas, offline, empty) leaves it out. |
+| Board | The epics with a ticket executing, then your own todos, then every other epic, each epic with its tickets (below). Without the focus: how many epics and tickets are done, one line per unfinished epic with a count per ticket state (on the live screen its bar and done out of total first, the bars in one column), a line counting your todos when you have any (under the epics with a ticket executing, first when there is none), and a count of the finished epics. In a `--once` snapshot a proposed epic's line also says how many decisions its plan has (`3 decisions`), counted from the ticket text the board read already holds. A board with no tickets (no canvas, offline, empty) leaves it out. |
 | Behaviour | Live screen only, and only on a board where an epic or one of its tickets carries a statechart: one machine of one plan, drawn as the plan draws it (Behaviour, below). `m` shows the next machine. |
 | Working | Every claimed ticket: ref, holder, minutes held, title and the newest progress line. A claim past its lease with no heartbeat is marked `stalled`. On the live screen this is the Fleet instead: one card per agent, and the processes `agent_launch` started (Fleet, below). |
 | Recent | The landings and checks your rules fired on, from the newest 20 rule fires, newest first: one row per landing or check (below). |
@@ -1574,22 +1574,47 @@ An answer that arrives after the view closed is dropped.
 
 ## Board
 
-Your own todos first, then every epic on the board (the order is below), each
-with its tickets by ticket number, then the tickets outside an epic under
-`Outside an epic`. Tab to it and it takes the screen: Waiting on you shrinks to its heading
-line above it, and Working, Recent and Your rules to theirs below it.
+The epics with a ticket executing first, then your own todos, then every other
+epic on the board (the order is below), then the tickets outside an epic under
+`Outside an epic`. Each epic has its tickets under it by ticket number. With no
+ticket executing, your todos are first. Tab to it and it takes the screen:
+Waiting on you shrinks to its heading line above it, and Working, Recent and
+Your rules to theirs below it.
 
 ```text
 ▸ Board  2 epics · 2/9 tickets done · 1 stalled
+  ▾ Billing  approved  ████▓▓▓▒▒▒ 2/6
+    2 approved · 2 executing · 2 done
+    TDM-11  ● done       Invoices as PDF
+    TDM-12  ● done       Card fees on the invoice
+›   TDM-13  ● executing  Receipts by email  worker-receipts · 12m
+    TDM-14  ● executing  Refunds from the admin page
+                         worker-refunds · 47m · STALLED
+    TDM-15  ● approved   Tax lines
+    TDM-16  ● approved   Dunning emails
+
     Your todos  2 open · 1 finished · yours, not the agents'
-› □ TDM-60  ● approved   Call the bank about the card fees
+  □ TDM-60  ● approved   Call the bank about the card fees
   □ TDM-61  ● executing  Renew the domain  human
 
-  ▾ Billing  approved  ████▓▓▓▒▒▒ 2/6
+  ▾ Exports  approved  ▒▒▒▒▒▒▒▒▒▒ 0/3
+    3 approved
+    TDM-20  ● approved   Export the board as CSV
+    TDM-21  ● approved   Export one epic
+    TDM-22  ● approved   Export on a schedule
 ```
 
+- **Where the selection starts.** On the first executing ticket of the first
+  epic that has one (`TDM-13` above), or on that epic's heading when you folded
+  it. With no ticket executing, on the first unfinished epic's heading, so not
+  on a todo while an unfinished epic exists. With a filter, on the first ticket
+  it lists.
 - **Your todos** are the tasks you wrote for yourself (assignee `human`: `h`
-  when adding one, below, or `For me` on the web board). The group heading counts
+  when adding one, below, or `For me` on the web board). Their group is under
+  the last epic with a ticket executing and above every other epic, so the work
+  going on now is the first thing listed and your own list is next; with no
+  ticket executing it is first. A todo of yours that is executing does not move
+  an epic or the group: only the agents' tickets count. The group heading counts
   the open ones and the finished ones; each unfinished one is a row with a `□`
   before its ref, its state and its title, and the finished ones are only
   counted. They are kept out of everything counted for the agents: the Board's
@@ -1619,21 +1644,22 @@ line above it, and Working, Recent and Your rules to theirs below it.
   ▹ Terminal pane  approved  4/4
 ```
 
-- **The order of the epics.** What is being worked on is at the top:
+- **The order of the epics.** What is being worked on now is at the top:
 
   | group | an epic is in it when |
   | --- | --- |
-  | 1. in progress | it is approved, and a ticket of it is executing, or some of its tickets are finished and some are not |
+  | 1. in motion | it is approved, and a ticket of it is executing |
   | 2. proposed | it waits on you |
-  | 3. approved | it is approved and nothing of it has started |
+  | 3. approved | it is approved, its work is not finished and no ticket of it is executing: nothing started, or some tickets done and nobody on the rest |
   | 4. finished | every ticket is done, rejected or failed (folded to one line) |
   | 5. rejected | you rejected it |
 
-  Within a group the epics keep the board's own order, oldest first. The same
-  order is used wherever the pane lists epics: the focused Board, its summary
-  rows while another section has the focus, and two columns. When a board read
-  moves an epic to another group (a worker takes its first ticket), the
-  selection stays on the row it was on, which moves with its epic.
+  Your todos are listed between group 1 and group 2. Within a group the epics
+  keep the board's own order, oldest first. The same order is used wherever the
+  pane lists epics: the focused Board, its summary rows while another section
+  has the focus, and two columns. When a board read moves an epic to another
+  group (a worker takes a ticket of it, or finishes the only one executing),
+  the selection stays on the row it was on, which moves with its epic.
 
 - The heading counts the epics, the tickets done out of all of them, and the
   stalled claims, then names the oldest open ticket and how long it has been
@@ -3143,8 +3169,8 @@ most; Enter with none goes on), then says what will be added:
 Add "Refunds from the admin page" under the epic "Billing"?
 Body: "With a reason field and a confirmation step before money moves."
 It is born approved. y: for agents, in the ready queue now, so an agent waiting
-on the queue takes it at once. h: your own todo, at the top of the Board, which
-no agent takes.
+on the queue takes it at once. h: your own todo, under Your todos on the Board,
+which no agent takes.
 y for agents · h your todo  · any other key cancels
 ```
 
@@ -3174,8 +3200,9 @@ characters replaced by a space. A step that refuses makes no later request.
 
 The footer then names it, with the ref the server gave it: `Added TDM-61
 "Refunds from the admin page" under "Billing" for agents: it is in the ready
-queue now.`, or `Added your todo TDM-62 "Call the bank", at the top of the
-Board. No agent takes it.`, or why it was not added. The board is read again.
+queue now.`, or `Added your todo TDM-62 "Call the bank", under Your todos on
+the Board. No agent takes it.`, or why it was not added. The board is read
+again.
 
 ## Alerts
 

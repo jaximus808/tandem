@@ -1834,9 +1834,10 @@ export type BoardEpic = {
 };
 
 /**
- * What the Board shows: the owner's own todos (every one, finished included),
- * the epics in board order with their tickets, then the tickets outside an
- * epic. Everything counted for the agents (`allTickets`) leaves the todos out.
+ * What the Board holds: the owner's own todos (every one, finished included),
+ * the epics in board order with their tickets, and the tickets outside an
+ * epic. `boardRows` says where each is listed. Everything counted for the
+ * agents (`allTickets`) leaves the todos out.
  */
 export type BoardModel = { epics: BoardEpic[]; loose: PaneTicketRow[]; todos?: PaneTicketRow[] };
 
@@ -1844,18 +1845,21 @@ export type BoardModel = { epics: BoardEpic[]; loose: PaneTicketRow[]; todos?: P
 export const EMPTY_BOARD: BoardModel = Object.freeze({ epics: [], loose: [] }) as BoardModel;
 
 /**
- * Where an epic stands, as the Board orders them: 0 in progress (a ticket of
- * it is executing, or some are finished and some are not), 1 proposed and
- * waiting on the owner, 2 approved with nothing started, 3 finished, 4
- * rejected.
+ * Where an epic stands, as the Board orders them: 0 in motion (a ticket of it
+ * is executing), 1 proposed and waiting on the owner, 2 approved with work not
+ * finished (started or not: one with some tickets done and none executing is
+ * here, since nobody is on it now), 3 finished, 4 rejected. A rejected, a
+ * finished and a proposed epic keep their rank whatever their tickets say.
  */
 export function epicRank(e: BoardEpic): 0 | 1 | 2 | 3 | 4 {
   if (e.state === "rejected") return 4;
   if (e.drained) return 3;
   if (e.state === "proposed") return 1;
-  const started = e.tickets.some((t) => t.state === "executing") || (e.tickets.some((t) => FINISHED.has(t.state)) && e.tickets.some((t) => !FINISHED.has(t.state)));
-  return started ? 0 : 2;
+  return e.tickets.some((t) => t.state === "executing") ? 0 : 2;
 }
+
+/** An agent is working a ticket of this epic right now: the epics the Board lists before everything else. */
+const inMotion = (e: BoardEpic): boolean => epicRank(e) === 0;
 
 /** The epics in the Board's order: by `epicRank`, and within one rank in the order the board read gave them. */
 function byProgress(epics: BoardEpic[]): BoardEpic[] {
@@ -1905,7 +1909,7 @@ export type BoardRenderView = BoardView & {
 /** One row `j` and `k` move over: an epic heading, or a ticket. */
 export type BoardRow =
   | { kind: "epic"; id: string; epic: BoardEpic; folded: boolean; /** Its tickets the filter leaves. */ tickets: PaneTicketRow[] }
-  | { kind: "ticket"; id: string; ticket: PaneTicketRow; /** Absent for a ticket outside an epic. */ epicId?: string; /** One of the owner's own todos, listed in their group at the top. */ todo?: true };
+  | { kind: "ticket"; id: string; ticket: PaneTicketRow; /** Absent for a ticket outside an epic. */ epicId?: string; /** One of the owner's own todos, listed in their group under the epics in motion. */ todo?: true };
 
 /** A row's identity across reloads: "epic:<id>" or "ticket:<id>". */
 export const boardRowKey = (r: { kind: "epic" | "ticket"; id: string }): string => `${r.kind}:${r.id}`;
@@ -1921,34 +1925,48 @@ export function ticketMatches(t: PaneTicketRow, filter: string | undefined): boo
 }
 
 /**
- * The rows of the Board, top to bottom: each epic's heading, then its tickets
- * unless it is folded, then the tickets outside an epic. A finished epic is
- * folded unless the selection is on it or inside it; `i` folds or unfolds one
- * by hand, which wins. With a filter, only matching tickets are listed, an epic
- * with none is left out, and nothing is folded but by hand.
+ * The rows of the Board, top to bottom: the epics in motion (`epicRank` 0),
+ * then the owner's open todos, then every other epic, then the tickets outside
+ * an epic. What is being worked now is above the owner's own list, and the
+ * todos are above the work that waits or is finished; with no epic in motion
+ * the todos are the first rows. An epic is its heading, then its tickets
+ * unless it is folded. A finished epic is folded unless the selection is on it
+ * or inside it; `i` folds or unfolds one by hand, which wins. With a filter,
+ * only matching tickets are listed (todos included), an epic with none is left
+ * out, and nothing is folded but by hand.
  */
 export function boardRows(model: BoardModel, view: BoardView = {}): BoardRow[] {
   const f = clean(view.filter);
   const out: BoardRow[] = [];
-  // The owner's own todos first: the unfinished ones (the finished are only counted).
-  for (const t of openTodos(model)) if (ticketMatches(t, f)) out.push({ kind: "ticket", id: t.id, ticket: t, todo: true });
-  for (const e of model.epics) {
+  const epicRowsOf = (e: BoardEpic) => {
     const tickets = f ? e.tickets.filter((t) => ticketMatches(t, f)) : e.tickets;
-    if (f && !tickets.length) continue;
+    if (f && !tickets.length) return;
     const here = view.selected === `epic:${e.id}` || tickets.some((t) => view.selected === `ticket:${t.id}`);
     const byHand = view.folds && Object.hasOwn(view.folds, e.id) ? view.folds[e.id] : undefined;
     const folded = byHand ?? (!f && e.drained && !here);
     out.push({ kind: "epic", id: e.id, epic: e, folded, tickets });
     if (!folded) for (const t of tickets) out.push({ kind: "ticket", id: t.id, ticket: t, epicId: e.id });
-  }
+  };
+  // Asked of each epic, not read off the model's order: a model built by hand may not be sorted.
+  for (const e of model.epics) if (inMotion(e)) epicRowsOf(e);
+  // The owner's own todos: the unfinished ones (the finished are only counted).
+  for (const t of openTodos(model)) if (ticketMatches(t, f)) out.push({ kind: "ticket", id: t.id, ticket: t, todo: true });
+  for (const e of model.epics) if (!inMotion(e)) epicRowsOf(e);
   for (const t of model.loose) if (ticketMatches(t, f)) out.push({ kind: "ticket", id: t.id, ticket: t });
   return out;
 }
 
-/** Where the selection starts: the first unfinished epic (with a filter, the first ticket), else the first row. */
+/**
+ * Where the selection starts: the first executing ticket of the first epic in
+ * motion (its heading when that epic is folded by hand). With none in motion,
+ * the first unfinished epic, so never a todo while one exists. With a filter,
+ * the first ticket listed. Else the first row.
+ */
 export function defaultBoardKey(model: BoardModel, view: BoardView = {}): string | undefined {
   const rows = boardRows(model, { ...view, selected: undefined });
-  const first = clean(view.filter) ? rows.find((r) => r.kind === "ticket") : rows.find((r) => r.kind === "epic" && !r.epic.drained);
+  const moving = rows.find((r) => r.kind === "epic" && inMotion(r.epic));
+  const working = moving && rows.find((r) => r.kind === "ticket" && r.epicId === moving.id && r.ticket.state === "executing");
+  const first = clean(view.filter) ? rows.find((r) => r.kind === "ticket") : (working ?? moving ?? rows.find((r) => r.kind === "epic" && !r.epic.drained));
   const row = first ?? rows[0];
   return row ? boardRowKey(row) : undefined;
 }
@@ -2288,18 +2306,23 @@ export const BOARD_SUMMARY_EPICS = 6;
 
 /**
  * The Board without the focus: its heading, one line per unfinished epic with
- * its count per ticket state, and a dim line counting the finished epics and
- * the open tickets outside an epic. Nothing at all when the board has no epic
- * and no ticket (no canvas, offline, or an empty board).
+ * its count per ticket state, the line counting the owner's todos under the
+ * last epic in motion (first when none is), and a dim line counting the
+ * finished epics and the open tickets outside an epic. Nothing at all when
+ * the board has no epic and no ticket (no canvas, offline, or an empty board).
  */
 function boardSummary(state: PaneState, opts: RenderOptions, paint: Paint): string[] {
   const { width } = opts;
   const model = boardModel(state);
   if (!model.epics.length && !model.loose.length && !model.todos?.length) return [];
   const lines = [boardHeading(model, false, paint, width, "", undefined, toMs(opts.now ?? state.readAt))];
-  if (model.todos?.length) lines.push(todosHeading(model, paint, width));
   const open = model.epics.filter((e) => !e.drained);
   const shown = open.slice(0, BOARD_SUMMARY_EPICS);
+  // The todos' one line goes where the focused Board has their group: under the last epic in motion listed here.
+  const todosAfter = shown.filter(inMotion).length;
+  const todosLine = (n: number) => {
+    if (model.todos?.length && n === todosAfter) lines.push(todosHeading(model, paint, width));
+  };
   const sep = paint("dim", " · ");
   const titleOf = (e: BoardEpic) => clean(e.title) || clean(e.id).slice(0, 8);
   /** A proposed epic's plan, when the read counted its decisions: how many of the owner's rules it touches. */
@@ -2317,7 +2340,8 @@ function boardSummary(state: PaneState, opts: RenderOptions, paint: Paint): stri
     const beside = shown.every((e) => visibleWidth(lead(e)) + 2 + visibleWidth(countsOf(e).join(sep)) <= width);
     const under = BOARD_LEAD + titleCol + 2;
     const now = toMs(opts.now ?? state.readAt);
-    for (const e of shown) {
+    for (const [n, e] of shown.entries()) {
+      todosLine(n);
       const parts = countsOf(e);
       const first = lines.length;
       if (!e.tickets.length) lines.push(fit(`${lead(e)}${parts.join(sep)}`, width));
@@ -2338,7 +2362,8 @@ function boardSummary(state: PaneState, opts: RenderOptions, paint: Paint): stri
       }
     }
   } else {
-    for (const e of shown) {
+    for (const [n, e] of shown.entries()) {
+      todosLine(n);
       const title = titleOf(e);
       const parts = countsOf(e);
       const counts = parts.join(sep);
@@ -2351,6 +2376,7 @@ function boardSummary(state: PaneState, opts: RenderOptions, paint: Paint): stri
       }
     }
   }
+  todosLine(shown.length);
   const finished = model.epics.length - open.length;
   const looseOpen = model.loose.filter((t) => !FINISHED.has(t.state)).length;
   const tail = [
@@ -2400,8 +2426,9 @@ export function windowBlocks(blocks: { lines: string[]; row: number }[], at: num
 }
 
 /**
- * The Board with the focus: every epic heading and, unless folded, its tickets,
- * then the tickets outside an epic, scrolled to keep the selected row in view.
+ * The Board with the focus: the rows of `boardRows` in its order (the epics in
+ * motion, the owner's todos under `Your todos`, every other epic, the tickets
+ * outside an epic), scrolled to keep the selected row in view.
  * With a ticket open, that ticket in full instead (renderTicketView).
  *
  * `focused` false (the two-column screen, where the Board has room without the
@@ -2442,12 +2469,19 @@ function boardSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
   const blocks: { lines: string[]; row: number }[] = [];
   let lastOpen = false;
   let looseHeading = false;
-  // The owner's todos first, under their own heading, even when every one is finished (then the heading alone counts them).
-  if (model.todos?.length && (!filter || rows.some((r) => r.kind === "ticket" && r.todo))) {
+  // The owner's todos under their own heading, even when every one is finished (then the heading alone counts them).
+  // It goes where `boardRows` lists them: under the last epic in motion, so before the first row that is not one's.
+  const moving = new Set(rows.flatMap((r) => (r.kind === "epic" && inMotion(r.epic) ? [r.id] : [])));
+  const hasTodos = !!model.todos?.length && (!filter || rows.some((r) => r.kind === "ticket" && r.todo));
+  const afterMoving = rows.findIndex((r) => !moving.has(r.kind === "epic" ? r.id : (r.epicId ?? "")));
+  const todosAt = afterMoving < 0 ? rows.length : afterMoving;
+  const todosBlock = () => {
+    if (blocks.length) blocks.push({ lines: [""], row: -1 });
     blocks.push({ lines: [todosHeading(model, paint, width)], row: -1 });
     lastOpen = true;
-  }
+  };
   rows.forEach((r, i) => {
+    if (hasTodos && i === todosAt) todosBlock();
     if (r.kind === "ticket" && r.todo) {
       blocks.push({ lines: ticketLines(r.ticket, focused && i === at, cols, width, paint, undefined, false, true), row: i });
       return;
@@ -2469,6 +2503,8 @@ function boardSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
     if (flash && opts.layout) opts.layout.fleetTick = true;
     blocks.push({ lines: ticketLines(r.ticket, focused && i === at, cols, width, paint, flash, !!opts.fresh?.board.includes(r.ticket.id)), row: i });
   });
+  // Every row is an epic in motion's: the heading closes the list.
+  if (hasTodos && todosAt === rows.length) todosBlock();
   lines.push(...windowBlocks(blocks, at, maxLines - lines.length, width, paint));
   return lines;
 }
