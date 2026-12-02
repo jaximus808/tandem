@@ -243,8 +243,19 @@ test("reading a repo with 300 linked worktrees of its own costs the same few git
   assert.equal(calls.length, 1, "the row: one for-each-ref");
   const now = await readRepoNow(e, ENV, counted);
   assert.ok(!("error" in now));
-  assert.equal(calls.length - 1, 3, "the full read: the config, one for-each-ref, one log for the one unmerged branch");
-  assert.equal(now.calls, 3);
+  // git 2.41 and later count ahead/behind in the for-each-ref; an older git takes the fallback:
+  // the for-each-ref with ahead-behind fails, a plain one, and one rev-list for the branch.
+  const aheadBehind = (() => {
+    try {
+      execFileSync("git", ["for-each-ref", "--format=%(ahead-behind:refs/heads/main)", "refs/heads/main"], { cwd: big, stdio: "ignore" });
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+  const expected = aheadBehind ? 3 : 5;
+  assert.equal(calls.length - 1, expected, "the full read: the config, one for-each-ref, one log for the one unmerged branch (plus two on git before 2.41)");
+  assert.equal(now.calls, expected);
   assert.ok(calls.every((a) => !a.includes("worktree")), "never git worktree");
   assert.deepEqual(now.worktrees.map((w) => [w.ticket, w.missing]), [["TDM-7", true]], "only Tandem's worktree, missing: it was recorded but never made");
   assert.deepEqual(now.branches.map((b) => [b.name, b.ahead]), [["tandem/haptics", 1]]);
