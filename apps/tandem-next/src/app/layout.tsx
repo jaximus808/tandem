@@ -3,20 +3,22 @@ import { Inter, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
 import { SITE_URL } from "@/lib/site";
 
-// Inter carries the prose; JetBrains Mono is for commands, tool names and
-// ticket ids only. Both are self-hosted by next/font at build time, so nothing
-// is fetched from Google at runtime. The page is dark-only (color-scheme: dark).
+// JetBrains Mono carries the landing page, which is set like the terminal pane,
+// and commands, tool names and ticket ids everywhere; 700 is the bold the
+// hero's terminal draws. Inter carries the docs' prose. Both are self-hosted by
+// next/font at build time, so nothing is fetched from Google at runtime. The
+// page is dark-only (color-scheme: dark).
 const sans = Inter({ subsets: ["latin"], weight: "variable", variable: "--font-sans", display: "swap" });
 const mono = JetBrains_Mono({
   subsets: ["latin"],
-  weight: ["400", "500"],
+  weight: ["400", "500", "700"],
   variable: "--font-mono",
   display: "swap",
 });
 
-const TITLE = "Tandem · a task queue for parallel agent sessions";
+const TITLE = "Tandem · trust the code your agents write";
 const DESCRIPTION =
-  "One task queue your parallel Claude Code, Codex and Cursor sessions claim work from. Agents propose, you approve once, claims are atomic. Runs locally: one Go binary and one SQLite file in ~/.tandem, no accounts.";
+  "Agents write code faster than you can read it. Tandem checks every commit by script before it lands: your rules and the ticket's own check, with no model deciding. Runs locally: one Go binary and one SQLite file in ~/.tandem, no accounts.";
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
@@ -56,16 +58,17 @@ const JSON_LD = {
       "@type": "SoftwareApplication",
       name: "Tandem",
       applicationCategory: "DeveloperApplication",
-      applicationSubCategory: "Agent task queue / MCP server",
+      applicationSubCategory: "Checks and rules for coding agents / MCP server",
       operatingSystem: "macOS, Linux, Windows",
       url: `${SITE_URL}/`,
       description: DESCRIPTION,
       featureList: [
-        "One task queue every agent session on the machine claims from",
+        "Your rules (deny, ask, allow) are checked by script on every commit an agent finishes",
+        "A ticket's own check command runs on the commit before it lands",
+        "Rules suggested from what the repo already uses",
+        "One git worktree per claimed ticket, and one commit when it lands",
         "Atomic claims: when two sessions go for the same task exactly one wins",
-        "Agents propose an epic; one human approval releases its tasks",
-        "Expiring claims, so a dead session does not hold a task forever",
-        "Every finished task carries a result and a commit link",
+        "The board in your terminal: tdm",
         "Model Context Protocol server: Claude Code, Codex, Cursor, or any stdio MCP client",
         "Runs locally: one Go binary and one SQLite file, no accounts",
       ],

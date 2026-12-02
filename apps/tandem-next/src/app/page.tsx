@@ -1,38 +1,150 @@
+import type { ReactNode } from "react";
 import CopyButton from "@/components/CopyButton";
-import SchedulerHero from "@/components/hero/SchedulerHero";
+import SpiralHero from "@/components/hero/SpiralHero";
+import TerminalHero, { type HeroStep } from "@/components/hero/TerminalHero";
+import GateDiagram from "@/components/gate/GateDiagram";
 import SiteFooter from "@/components/SiteFooter";
 import SiteNav from "@/components/SiteNav";
-import { SETUP_CMD } from "@/lib/site";
+import { GLOBAL_INSTALL_CMD, PANE_CMD, REPO_URL, SETUP_CMD, TALK_URL } from "@/lib/site";
+
+const ext = { target: "_blank", rel: "noopener noreferrer" } as const;
+
+/* The four steps under the window. TerminalHero marks the one its recording
+   is in, and choosing one moves the recording there, so the order here is the
+   order of `phases` in scripts/hero-frames.mts. */
+const STEPS: HeroStep[] = [
+  { title: "Set the rules once", body: <>Suggested from what the repo already uses.</> },
+  { title: "Understand the build fast", body: <>A state machine shows how it will behave, at a glance. Work starts without you.</> },
+  { title: "A rule trips", body: <>That one ticket waits on you. The rest keep going.</> },
+  { title: "Answer once", body: <>Your answer becomes a rule, and the ticket lands.</> },
+];
+
+type Point = { title: string; body: ReactNode };
+
+/* What goes wrong when agents write faster than anyone reads. The first,
+   second and fifth are lessons from Lauren Tan's talk (TALK_URL); the third is
+   from her pstack plugin (docs/PSTACK.md); the fourth is our own. Paraphrased,
+   not quoted. */
+const BREAKS: Point[] = [
+  { title: "A workaround becomes the pattern", body: <>The next agent copies it.</> },
+  { title: "Written rules get skipped", body: <>Nothing fails when an agent ignores one.</> },
+  { title: "The author grades its own work", body: <>An agent passes its own review, and an advisory review blocks nothing.</> },
+  { title: "Agents lie", body: <>It says it finished. The SDK you asked for was never used.</> },
+  { title: "More agents multiply it", body: <>Ten copies of a faulty loop make ten times the repairs.</> },
+];
+
+const points = (list: Point[]) =>
+  list.map((m, i) => (
+    <li key={m.title}>
+      <h3>
+        <span aria-hidden="true">{i + 1}</span>
+        {m.title}
+      </h3>
+      <p>{m.body}</p>
+    </li>
+  ));
 
 export default function Page() {
   return (
-    <>
+    <div className="landing">
       <SiteNav />
 
-      <main>
+      <main className="tty">
         <section className="hero">
+          <div className="container hero-grid">
+            <div className="hero-copy">
+              <h1>Trust the code your agents write.</h1>
+              <p className="sub">
+                Agents write code faster than you can read it. Tandem checks every commit by script before it lands, and
+                keeps the result as proof.
+              </p>
+              <div className="actions">
+                <div className="cmd">
+                  <code>
+                    <span className="prompt" aria-hidden="true">
+                      $
+                    </span>
+                    {SETUP_CMD}
+                  </code>
+                  <CopyButton text={SETUP_CMD} />
+                </div>
+                <a className="btn-link" href="/docs">
+                  Read the docs <span aria-hidden="true">→</span>
+                </a>
+              </div>
+            </div>
+          </div>
+          <SpiralHero className="hero-mark" anchor={0.74} />
+        </section>
+
+        <section className="section" aria-labelledby="breaks">
           <div className="container">
-            <div className="hero-window">
-              <SchedulerHero />
-            </div>
-            <h1>One task queue your parallel agent sessions claim work from.</h1>
-            <p className="sub">
-              Agents propose the work, you approve it once, and every session on the machine pulls from the same
-              queue. It all runs locally: one binary, one SQLite file, no accounts.
-            </p>
-            <div className="actions">
-              <a className="btn btn-primary" href="#install">
-                Install
-              </a>
-              <a className="btn-link" href="/docs">
-                Read the docs <span aria-hidden="true">→</span>
-              </a>
-            </div>
+            <h2 className="rule" id="breaks">
+              Stop shipping slop
+            </h2>
+            <ol className="method breaks">{points(BREAKS)}</ol>
           </div>
         </section>
 
-        <section className="install" id="install" aria-label="Install">
+        <section className="section stage" aria-labelledby="tdm">
           <div className="container">
+            <h2 className="rule" id="tdm">
+              /tdm
+            </h2>
+            <TerminalHero steps={STEPS} />
+          </div>
+        </section>
+
+        <section className="section" aria-labelledby="gate">
+          <div className="container">
+            <h2 className="rule" id="gate">
+              The gate
+            </h2>
+            <p className="lede">
+              Every commit an agent finishes goes through two deterministic checks before it lands. No model decides.
+            </p>
+            <GateDiagram />
+            <p className="after">
+              The last line is the proof, written by Tandem and not by the agent.{" "}
+              <a className="tlink" href={`${REPO_URL}/blob/main/docs/DECISIONS.md`} {...ext}>
+                How the gate works <span aria-hidden="true">→</span>
+              </a>
+            </p>
+          </div>
+        </section>
+
+        <section className="section" aria-labelledby="stack">
+          <div className="container">
+            <h2 className="rule" id="stack">
+              The stack
+            </h2>
+            <dl className="legend">
+              <dt>Board</dt>
+              <dd>Epics, tickets and claims in one SQLite file.</dd>
+              <dt>Worktrees</dt>
+              <dd>One per claimed ticket, and one commit when it lands.</dd>
+              <dt>Checks</dt>
+              <dd>The ticket&apos;s own command, run on the commit.</dd>
+              <dt>Rules</dt>
+              <dd>
+                <span className="st st-failed">deny</span> <span className="st st-proposed">ask</span>{" "}
+                <span className="st st-done">allow</span>
+              </dd>
+              <dt>Pane</dt>
+              <dd>
+                <code>tdm</code>: the board in your terminal.
+              </dd>
+              <dt>MCP</dt>
+              <dd>19 tools for any MCP client: Claude Code, Codex, Cursor.</dd>
+            </dl>
+          </div>
+        </section>
+
+        <section className="section install" id="install" aria-labelledby="install-h">
+          <div className="container">
+            <h2 className="rule" id="install-h">
+              Install
+            </h2>
             <div className="cmd">
               <code>
                 <span className="prompt" aria-hidden="true">
@@ -47,46 +159,34 @@ export default function Page() {
               <code>127.0.0.1:7891</code> and opens the board; restart Claude Code to pick it up. Other MCP clients run{" "}
               <code>npx -y @jaximus/tandem-mcp</code> directly.
             </p>
-          </div>
-        </section>
-
-        <section className="section" aria-labelledby="how">
-          <div className="container">
-            <h2 id="how">How it works</h2>
-            <p className="lede">
-              When several agent sessions work on one repo, they usually share a TODO.md. A file can&apos;t track who
-              is working on what. Tandem keeps tasks, claims and results in a queue that every session reads.
+            <div className="cmd">
+              <code>
+                <span className="prompt" aria-hidden="true">
+                  $
+                </span>
+                {PANE_CMD}
+              </code>
+              <CopyButton text={PANE_CMD} label="Copy the pane command" />
+            </div>
+            <p className="note">
+              Opens the board in the terminal you are in. After <code>{GLOBAL_INSTALL_CMD}</code> the same thing is{" "}
+              <code>tdm</code>.
             </p>
-            <ol className="steps">
-              <li>
-                <h3>An agent proposes an epic</h3>A named batch of tasks, each with a <code>TDM-n</code> ticket. Nothing
-                runs yet.
-              </li>
-              <li>
-                <h3>You approve it once</h3>On the board. That approves every task in it, and agents waiting on{" "}
-                <code>queue_wait</code> start working.
-              </li>
-              <li>
-                <h3>Sessions claim, atomically</h3>
-                <code>queue_next</code>, then <code>task_claim</code>. A claim is one conditional{" "}
-                <code>UPDATE … WHERE state = &apos;approved&apos;</code>. If two sessions claim the same task, one gets
-                it and the other is told who has it and takes the next one. A claim with no progress for 15 minutes
-                expires.
-              </li>
-              <li>
-                <h3>Each task completes with a commit</h3>The session reports a result and links the commit. The board
-                updates live.
-              </li>
-            </ol>
             <p className="stack">
-              It all runs on your machine: one Go binary and one SQLite file in <code>~/.tandem</code>. No
-              accounts. Any MCP client works: Claude Code, Codex, Cursor, or a script of your own.
+              It all runs on your machine: one Go binary and one SQLite file in <code>~/.tandem</code>. No accounts.
+            </p>
+            <p className="credit">
+              Several of the ideas on this page come from Lauren Tan&apos;s talk{" "}
+              <a className="tlink" href={TALK_URL} {...ext}>
+                All Code Is Slop (Except Mine)
+              </a>
+              .
             </p>
           </div>
         </section>
       </main>
 
       <SiteFooter />
-    </>
+    </div>
   );
 }

@@ -1,0 +1,22 @@
+/* Reserve the scene before hydration. The page can position this full-width
+   wrapper behind its headline with className; the canvas never takes input. */
+.root {
+  position: relative;
+  width: 100%;
+  height: min(62vh, 640px);
+  min-height: 340px;
+  overflow: hidden;
+  contain: layout paint;
+  pointer-events: none;
+}
+
+.canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  /* Every painted square is already an integer number of device pixels. */
+  image-rendering: pixelated;
+}

@@ -1,23 +1,40 @@
-/* tandemcanvas.com — one dark page.
+/* tdmcli.dev — one dark page, set like the terminal pane.
 
-   Grey ramp and the shape of things follow ghostty.org: near-black ground,
-   hairline borders doing all the depth, Inter for prose, JetBrains Mono only
-   for things a machine would print, one calm blue for the primary outline,
-   focus rings and hovered links. Nothing is filled unless it is being hovered. */
+   The landing page takes its look from `tdm` itself (apps/mcp-gateway/src/
+   pane/theme.ts): the pane's grey ramp, its frame grey for every border, amber
+   for the focus and for what waits on you, one colour per ticket state, mono
+   type throughout, a section heading drawn as the pane draws a rule line and
+   a box with its title set into the top border. The docs keep Inter for their
+   prose. Nothing is filled unless it is a key cap or being hovered. */
 
 :root {
   color-scheme: dark;
 
   --bg: #0f0f11;
   --panel: #16161a;
+  /* a terminal's own background, a step under the page */
+  --screen: #0b0b0d;
   --line: #242428;
   --line-strong: #3a3a40;
+  /* the pane's frame grey: box borders and rule lines */
+  --frame: #3e3e46;
   --fg: #c6c6cc;
   --fg-dim: #8f8f97;
   --fg-faint: #66666d;
   --heading: #f0f0f4;
-  --accent: #4c6ef5;
+  /* the pane's one accent: the focus, and what waits on you */
+  --amber: #d2a553;
+  --accent: var(--amber);
   --accent-ink: #9db0ff;
+  /* a key cap's ground */
+  --key: #28282e;
+
+  /* ticket states, as the pane paints them */
+  --st-proposed: #d2a553;
+  --st-approved: #6d8df8;
+  --st-executing: #5cb8c4;
+  --st-done: #5fbf8a;
+  --st-failed: #e26d64;
 
   --sans: var(--font-sans), Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: var(--font-mono), "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -119,9 +136,9 @@ li code {
   align-items: center;
   gap: 9px;
   color: var(--heading);
+  font-family: var(--mono);
   font-weight: 500;
-  font-size: 15px;
-  letter-spacing: -0.01em;
+  font-size: 14px;
 }
 
 .brand img {
@@ -135,50 +152,12 @@ li code {
   gap: 26px;
   list-style: none;
   padding: 0;
-  font-size: 14px;
+  font-family: var(--mono);
+  font-size: 13px;
   color: var(--fg-dim);
 }
 
-/* ---- hero ------------------------------------------------------------ */
-
-.hero {
-  padding: 20px 0 0;
-  text-align: center;
-}
-
-.hero-window {
-  /* The full container width, so its edges line up with the nav's. The hero
-     sets its own height from the viewport (SchedulerHero.module.css). */
-  width: 100%;
-  margin: 0 auto;
-}
-
-.hero h1 {
-  margin: 26px auto 0;
-  max-width: 760px;
-  color: var(--heading);
-  font-size: 28px;
-  font-weight: 500;
-  line-height: 1.3;
-  letter-spacing: -0.02em;
-  text-wrap: balance;
-}
-
-.hero .sub {
-  margin: 12px auto 0;
-  max-width: 760px;
-  color: var(--fg-dim);
-  font-size: 16px;
-  text-wrap: pretty;
-}
-
-.actions {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  gap: 22px;
-  margin-top: 22px;
-}
+/* ---- buttons (the copy button, and the docs' code blocks) ---------------- */
 
 .btn {
   display: inline-flex;
@@ -206,31 +185,12 @@ li code {
   color: #fff;
 }
 
-/* Hero actions: a solid light Install and a plain text Docs link, rather
-   than two outlined boxes. */
-.btn-primary {
-  min-width: 0;
-  height: 38px;
-  padding: 0 18px;
-  border-color: var(--heading);
-  background: var(--heading);
-  color: var(--bg);
-  font-size: 14px;
-}
-
-.btn-primary:hover {
-  border-color: #fff;
-  background: #fff;
-  color: var(--bg);
-}
-
 .btn-link {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   color: var(--fg-dim);
-  font-size: 14px;
-  font-weight: 500;
+  font-size: 13.5px;
   transition: color 160ms ease;
 }
 
@@ -246,27 +206,111 @@ li code {
   transform: translateX(2px);
 }
 
-/* ---- install --------------------------------------------------------- */
+/* ---- the landing page: mono, like the pane -------------------------------- */
 
-.install {
-  padding: 88px 0 0;
-  scroll-margin-top: 40px;
+/* Wider than the docs, so the pane in the window has room for its two
+   columns at a readable size. */
+.landing {
+  --container: 1240px;
+  /* Mono type reads thinner than the docs' sans, so the landing's greys sit a step lighter. */
+  --fg: #dedee4;
+  --fg-dim: #b6b6be;
+  --fg-faint: #8c8c95;
 }
 
-.install .container {
+.tty {
+  font-family: var(--mono);
+  font-size: 14px;
+  line-height: 1.65;
+  font-feature-settings: normal;
+  font-variant-ligatures: none;
+}
+
+.tty code {
+  font-size: 1em;
+}
+
+/* a key, as the pane's footer draws one: bright letters on a small grey cap */
+.tty kbd {
+  padding: 1px 0.7ch;
+  border-radius: 3px;
+  background: var(--key);
+  color: var(--heading);
+  font: inherit;
+  font-size: 0.93em;
+}
+
+/* ---- hero ------------------------------------------------------------ */
+
+/* The first screen: the mark's scene runs the full width, and the headline
+   sits over its calmer left half. */
+.hero {
+  position: relative;
   display: flex;
-  flex-direction: column;
   align-items: center;
-  text-align: center;
+  min-height: min(74vh, 700px);
 }
+
+.hero-grid {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+}
+
+.hero-copy {
+  max-width: 600px;
+}
+
+/* Over SpiralHero's own box: behind the whole section, never wider than the scene reads well. */
+.hero .hero-mark {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: min(100%, 1680px);
+  height: 100%;
+  min-height: 0;
+  transform: translateX(-50%);
+}
+
+.hero h1 {
+  max-width: 34ch;
+  color: var(--heading);
+  font-size: 30px;
+  font-weight: 500;
+  line-height: 1.25;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+
+.hero .sub {
+  margin-top: 14px;
+  max-width: 78ch;
+  color: var(--fg-dim);
+  font-size: 14.5px;
+  text-wrap: pretty;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px 24px;
+  margin-top: 24px;
+}
+
+.actions .cmd {
+  flex: 0 1 520px;
+}
+
+/* ---- a command line with its copy button ------------------------------ */
 
 .cmd {
   display: flex;
   align-items: stretch;
   width: 100%;
-  max-width: 560px;
-  background: var(--panel);
-  border: 1px solid var(--line-strong);
+  max-width: 520px;
+  background: var(--screen);
+  border: 1px solid var(--frame);
   border-radius: 6px;
   overflow: hidden;
 }
@@ -276,9 +320,9 @@ li code {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 16px;
-  height: 46px;
-  font-size: 14px;
+  padding: 0 14px;
+  height: 42px;
+  font-size: 13.5px;
   color: var(--heading);
   text-align: left;
   white-space: nowrap;
@@ -293,114 +337,229 @@ li code {
 .cmd .btn {
   min-width: 0;
   height: auto;
-  padding: 0 16px;
+  padding: 0 14px;
   border: 0;
-  border-left: 1px solid var(--line-strong);
+  border-left: 1px solid var(--frame);
   border-radius: 0;
   color: var(--fg-dim);
-  font-size: 13px;
+  font-size: 12.5px;
+  font-weight: 400;
 }
 
 .cmd .btn:hover {
-  background: var(--line);
+  background: var(--key);
   color: var(--heading);
 }
 
 .cmd .btn.is-done {
-  color: var(--accent-ink);
+  color: var(--st-done);
 }
 
-.install .note {
-  margin-top: 18px;
-  max-width: 640px;
-  color: var(--fg-dim);
-  font-size: 14px;
-  text-wrap: pretty;
+/* ---- the window ------------------------------------------------------- */
+
+/* the terminal: a session and the pane, under its own heading */
+.stage .rule {
+  margin-bottom: 22px;
 }
 
 /* ---- sections ------------------------------------------------------- */
 
 .section {
-  padding-top: 104px;
+  padding-top: 88px;
+  scroll-margin-top: 24px;
 }
 
-.section h2 {
+/* A heading as the pane draws a section shrunk to one line:
+   `── Board ──────────────`, in the frame grey. */
+.rule {
+  display: flex;
+  align-items: center;
+  gap: 1.2ch;
   color: var(--heading);
-  font-size: 20px;
+  font-size: 14px;
   font-weight: 500;
-  letter-spacing: -0.015em;
-  line-height: 1.3;
+  line-height: 1.4;
+}
+
+.rule::before,
+.rule::after {
+  content: "";
+  border-top: 1px solid var(--frame);
+}
+
+.rule::before {
+  flex: 0 0 2ch;
+}
+
+.rule::after {
+  flex: 1;
 }
 
 .section .lede {
-  margin-top: 10px;
-  max-width: 720px;
+  margin-top: 18px;
+  max-width: 84ch;
   color: var(--fg-dim);
   text-wrap: pretty;
 }
 
-/* how it works */
-
-.steps {
-  list-style: none;
-  padding: 0;
-  margin-top: 40px;
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 40px 32px;
-  counter-reset: step;
-}
-
-.steps li {
-  counter-increment: step;
-  position: relative;
-  padding-top: 18px;
-  border-top: 1px solid var(--line);
-  font-size: 14.5px;
+.section .after {
+  margin-top: 22px;
+  max-width: 84ch;
   color: var(--fg-dim);
+  text-wrap: pretty;
 }
 
-.steps li::before {
-  content: counter(step);
-  position: absolute;
-  top: -9px;
-  left: 0;
-  padding-right: 10px;
-  background: var(--bg);
-  font-family: var(--mono);
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--fg-faint);
+.tlink {
+  color: var(--heading);
+  white-space: nowrap;
+  text-decoration: underline;
+  text-decoration-color: var(--frame);
+  text-underline-offset: 4px;
 }
 
-.steps h3 {
+.tlink:hover {
+  text-decoration-color: var(--heading);
+}
+
+/* the method: six short rules, three across */
+
+.method {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 30px 4ch;
+  margin: 28px 0 0;
+  padding: 0;
+}
+
+.method h3 {
+  display: flex;
+  gap: 1.5ch;
   color: var(--heading);
   font-size: 15px;
   font-weight: 500;
-  margin-bottom: 8px;
+  line-height: 1.4;
 }
 
-.steps code {
-  font-size: 0.9em;
+.method h3 span {
+  color: var(--amber);
+}
+
+/* what breaks: five across, numbered in the failure colour */
+.method.breaks {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 30px 3ch;
+}
+
+.method.breaks h3 span {
+  color: var(--st-failed);
+}
+
+.method p {
+  margin-top: 6px;
+  padding-left: 2.5ch;
+  color: var(--fg-dim);
+  text-wrap: pretty;
+}
+
+/* the stack's parts: a name, then what it does */
+
+.legend {
+  display: grid;
+  grid-template-columns: 13ch minmax(0, 1fr);
+  gap: 0 3ch;
+  margin: 26px 0 0;
+  max-width: 76ch;
+}
+
+.legend dt,
+.legend dd {
+  margin: 0;
+  padding: 11px 0;
+  border-top: 1px solid var(--line);
+}
+
+.legend dt {
+  color: var(--heading);
+}
+
+.legend dd {
+  color: var(--fg-dim);
+  text-wrap: pretty;
+}
+
+/* a ticket state: a dot and the word, in the state's colour */
+.st {
+  white-space: nowrap;
+  margin-right: 1ch;
+}
+
+.st::before {
+  content: "●";
+  margin-right: 0.7ch;
+}
+
+.st-proposed {
+  color: var(--st-proposed);
+}
+
+.st-approved {
+  color: var(--st-approved);
+}
+
+.st-executing {
+  color: var(--st-executing);
+}
+
+.st-done {
+  color: var(--st-done);
+}
+
+.st-failed {
+  color: var(--st-failed);
+}
+
+/* install */
+
+.install .cmd {
+  margin-top: 26px;
+}
+
+.install .note {
+  margin-top: 12px;
+  max-width: 84ch;
+  color: var(--fg-dim);
+  font-size: 13.5px;
+  text-wrap: pretty;
 }
 
 .stack {
-  margin-top: 48px;
-  padding-top: 20px;
+  margin-top: 36px;
+  padding-top: 18px;
   border-top: 1px solid var(--line);
   color: var(--fg-dim);
-  font-size: 14.5px;
   text-wrap: pretty;
+}
+
+.credit {
+  margin-top: 14px;
+  color: var(--fg-faint);
+  font-size: 12.5px;
+}
+
+.credit .tlink {
+  color: var(--fg-dim);
 }
 
 /* ---- footer ---------------------------------------------------------- */
 
 .footer {
-  margin-top: 104px;
-  padding: 28px 0 36px;
+  margin-top: 96px;
+  padding: 26px 0 36px;
   border-top: 1px solid var(--line);
   color: var(--fg-dim);
-  font-size: 14px;
+  font-family: var(--mono);
+  font-size: 13px;
 }
 
 .footer .container {
@@ -431,7 +590,29 @@ li code {
 /* ---- responsive ------------------------------------------------------ */
 
 @media (max-width: 960px) {
-  .steps {
+  /* No room beside the headline: the mark first, the headline under it. */
+  .hero {
+    flex-direction: column;
+    align-items: stretch;
+    min-height: 0;
+  }
+
+  .hero-copy {
+    max-width: none;
+  }
+
+  .hero .hero-mark {
+    position: relative;
+    order: -1;
+    left: auto;
+    width: 100%;
+    height: min(50vh, 440px);
+    min-height: 300px;
+    transform: none;
+  }
+
+  .method,
+  .method.breaks {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
@@ -450,64 +631,62 @@ li code {
   }
 
   .nav-links {
-    gap: 18px;
-    font-size: 13px;
+    gap: 16px;
+    font-size: 12.5px;
+  }
+
+  .tty {
+    font-size: 13.5px;
   }
 
   .hero {
-    padding-top: 12px;
-  }
-
-  .hero-window {
-    width: 100%;
+    padding-top: 0;
   }
 
   .hero h1 {
-    margin-top: 28px;
     font-size: 23px;
   }
 
   .hero .sub {
-    font-size: 15px;
-  }
-
-  .actions {
-    gap: 10px;
-  }
-
-  .actions .btn {
-    min-width: 0;
-    flex: 1;
-    max-width: 180px;
-  }
-
-  .install {
-    padding-top: 64px;
+    font-size: 13.5px;
   }
 
   .cmd code {
-    height: 42px;
     padding: 0 12px;
     gap: 8px;
-    font-size: 12.5px;
+    font-size: 12px;
   }
 
   .cmd .btn {
     padding: 0 12px;
-    font-size: 12.5px;
+    font-size: 12px;
   }
 
   .section {
-    padding-top: 80px;
+    padding-top: 68px;
   }
 
-  .steps {
-    grid-template-columns: 1fr;
-    gap: 28px;
+  .method,
+  .method.breaks {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 22px;
+  }
+
+  .legend {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .legend dd {
+    padding-top: 0;
+    border-top: 0;
+  }
+
+  .legend dt {
+    padding-bottom: 4px;
   }
 
   .footer {
-    margin-top: 88px;
+    margin-top: 80px;
   }
 }
 

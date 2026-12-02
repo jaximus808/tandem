@@ -1,0 +1,258 @@
+/* GateDiagram — four boxes, three arrows, and the way back.
+   Boxes are drawn as the pane draws one: a rounded frame with its title set
+   into the top border. Colours are the page's tokens (globals.css). */
+
+.root {
+  --wire: 44px;
+  --rail: 30px;
+  margin-top: 28px;
+  font-family: var(--mono);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.head {
+  margin: 0 0 22px;
+  color: var(--fg-dim);
+}
+.ticket {
+  margin-right: 1ch;
+  color: var(--heading);
+}
+.attempt {
+  float: right;
+  color: var(--fg-faint);
+}
+
+/* ---- the row ------------------------------------------------------------ */
+
+.flow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--wire) minmax(0, 1fr) var(--wire) minmax(0, 1fr) var(--wire) minmax(0, 1fr);
+  grid-template-rows: auto var(--rail) auto;
+  align-items: stretch;
+}
+
+.node {
+  position: relative;
+  padding: 18px 1.6ch 14px;
+  border: 1px solid var(--frame);
+  border-radius: 8px;
+  transition: border-color 0.25s;
+}
+.node[data-tone="on"] {
+  border-color: var(--amber);
+}
+.node[data-tone="pass"] {
+  border-color: var(--st-done);
+}
+.node[data-tone="fail"] {
+  border-color: var(--st-failed);
+}
+
+.nodeTitle {
+  position: absolute;
+  top: 0;
+  left: 1ch;
+  margin: 0;
+  padding: 0 0.8ch;
+  transform: translateY(-50%);
+  background: var(--bg);
+  color: var(--heading);
+  font-size: 13px;
+  line-height: 1;
+  white-space: nowrap;
+}
+.nodeMark {
+  margin-right: 0.8ch;
+  color: var(--fg-faint);
+  transition: color 0.25s;
+}
+.node[data-tone="on"] .nodeMark {
+  color: var(--amber);
+}
+.node[data-tone="pass"] .nodeMark {
+  color: var(--st-done);
+}
+.node[data-tone="fail"] .nodeMark {
+  color: var(--st-failed);
+}
+
+.main {
+  margin: 0;
+  color: var(--heading);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sub {
+  margin: 2px 0 0;
+  color: var(--fg-faint);
+  font-size: 12.5px;
+}
+.deny {
+  color: var(--st-failed);
+}
+.ask {
+  color: var(--amber);
+}
+.allow {
+  color: var(--st-done);
+}
+
+/* an arrow between two boxes */
+.wire {
+  position: relative;
+  align-self: center;
+  height: 1px;
+  margin: 0 6px 0 4px;
+  background: var(--frame);
+  color: var(--frame);
+  transition:
+    background-color 0.25s,
+    color 0.25s;
+}
+.wire::after {
+  content: "";
+  position: absolute;
+  right: -5px;
+  top: -4px;
+  border: 4.5px solid transparent;
+  border-left: 7px solid currentColor;
+  border-right: 0;
+}
+.wire[data-on="true"] {
+  background: var(--st-done);
+  color: var(--st-done);
+}
+
+/* The way back. Each is three sides of a box under the row, from the middle
+   of the gate that refused to the middle of the agent, ending in an arrow up.
+   The insets put its ends on the boxes' centres: a quarter (rules) or a sixth
+   (check) of the span, less the arrows' width. */
+.back {
+  position: relative;
+  grid-row: 2;
+  grid-column-start: 1;
+  border: 1px solid var(--line-strong);
+  border-top: 0;
+  border-radius: 0 0 8px 8px;
+  color: var(--line-strong);
+  transition:
+    border-color 0.25s,
+    color 0.25s;
+}
+.backRules {
+  grid-column-end: 4;
+  margin: 0 calc((100% - var(--wire)) / 4);
+  margin-bottom: 12px;
+}
+.backCheck {
+  grid-column-end: 6;
+  margin: 0 calc((100% - 2 * var(--wire)) / 6);
+}
+.back::before {
+  content: "";
+  position: absolute;
+  left: -5px;
+  top: -1px;
+  border: 4.5px solid transparent;
+  border-bottom: 7px solid currentColor;
+  border-top: 0;
+}
+.back[data-on="true"] {
+  z-index: 1;
+  border-color: var(--st-failed);
+  color: var(--st-failed);
+}
+.backLabel {
+  grid-row: 3;
+  grid-column: 1 / 6;
+  margin-top: 8px;
+  text-align: center;
+  color: var(--fg-faint);
+  font-size: 12.5px;
+  transition: color 0.25s;
+}
+.backLabel[data-on="true"] {
+  color: var(--st-failed);
+}
+
+/* ---- what Tandem said --------------------------------------------------- */
+
+.log {
+  display: flex;
+  gap: 1.2ch;
+  min-height: 4.5em;
+  margin: 22px 0 0;
+  padding: 12px 1.6ch;
+  border: 1px solid var(--frame);
+  border-radius: 8px;
+  background: var(--screen);
+  color: var(--fg);
+}
+.log code {
+  color: var(--heading);
+}
+.log b {
+  font-weight: 700;
+}
+.prompt {
+  flex: none;
+  color: var(--fg-faint);
+}
+.log[data-tone="fail"] .prompt,
+.log[data-tone="fail"] b {
+  color: var(--st-failed);
+}
+.log[data-tone="pass"] {
+  color: var(--st-done);
+}
+.log[data-tone="pass"] .prompt {
+  color: var(--st-done);
+}
+
+/* ---- narrow: top to bottom ---------------------------------------------- */
+
+@media (max-width: 860px) {
+  .flow {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+  }
+  .wire {
+    justify-self: center;
+    width: 1px;
+    height: 26px;
+    margin: 4px 0 8px;
+  }
+  .wire::after {
+    right: -4px;
+    top: auto;
+    bottom: -5px;
+    border: 4.5px solid transparent;
+    border-top: 7px solid currentColor;
+    border-bottom: 0;
+  }
+  /* No room for the way back: the line under the diagram says it. */
+  .back,
+  .backLabel {
+    display: none;
+  }
+  .attempt {
+    float: none;
+    display: block;
+  }
+  .log {
+    min-height: 6em;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .node,
+  .nodeMark,
+  .wire,
+  .back,
+  .backLabel {
+    transition: none;
+  }
+}

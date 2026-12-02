@@ -1,7 +1,7 @@
 /* SchedulerHero — tokens, header strip, separate windows, flights.
-   Each pane is its own small window on the page's dark ground. Dark is the
-   native scene (long sessions, dim rooms); light is a real override. Every
-   colour is a variable on .root; sizing responds to the container. */
+   Each pane is its own small window on the page's dark ground. The page is
+   dark only, so this is too. Every colour is a variable on .root; sizing
+   responds to the container. */
 
 .root {
   --sh-panel: #141417;
@@ -35,26 +35,6 @@
   font-variant-ligatures: none;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
-}
-
-@media (prefers-color-scheme: light) {
-  .root {
-    --sh-panel: #ffffff;
-    --sh-edge: rgba(0, 0, 0, 0.11);
-    --sh-line: rgba(0, 0, 0, 0.07);
-    --sh-fg: #1b1c1f;
-    --sh-mid: #4b4c52;
-    --sh-mute: #7d7e86;
-    --sh-dim: #b4b5bc;
-    --sh-blue: #3b5bdb;
-    --sh-green: #2b8a57;
-    --sh-violet: #6f47e0;
-    --sh-teal: #1f8a99;
-    --sh-rose: #b5456c;
-    --sh-clay: #b4582f;
-    --sh-amber: #b07a1a;
-    --sh-shadow: 0 18px 40px -30px rgba(20, 20, 30, 0.35);
-  }
 }
 
 .tone_blue {
@@ -147,9 +127,7 @@
   display: grid;
   grid-template-columns: minmax(0, 45fr) minmax(0, 55fr);
   gap: var(--sh-gap);
-  /* Height follows the viewport so the headline and both buttons stay above
-     a laptop fold; the page's other fold content is ~400px. */
-  height: clamp(250px, calc(100svh - 410px), 400px);
+  height: 400px;
   min-height: 0;
 }
 
