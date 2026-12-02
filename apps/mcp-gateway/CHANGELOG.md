@@ -1,5 +1,108 @@
 # Changelog — @jaximus/tandem-mcp
 
+## 3.5.0 (2026-12-02)
+
+### What changes when you upgrade, and how to turn it off
+
+The default surface has a 19th tool, `agent_launch`. An agent that calls it
+starts another agent as a separate process on your machine. Nothing starts by
+itself: a process starts only when an agent calls the tool.
+
+- Turn it off with `TANDEM_LAUNCH=0` (or `false`, `off`, `no`) in the MCP
+  server's env. The tool is then not advertised and a call answers
+  `launch_off`.
+- On the HTTP gateway it is off unless the host's owner sets `TANDEM_LAUNCH=1`.
+- On a board where nothing was launched and no ticket has an `Agent:` line,
+  `queue_next`, `queue_wait` and `board_status` answer as in 3.4.1.
+
+### Launching agents: `agent_launch`
+
+Gateway only. It needs no server newer than v0.2.0. Every form, refusal and
+limit: `docs/LAUNCH.md`.
+
+- A worker: `agent_launch { task: "TDM-12", harness?, model? }` starts one
+  process for one ready ticket. The process connects under the caller, claims
+  the ticket itself and completes it. The caller claims nothing and completes
+  nothing, and its `session` handle is in nothing the process is given. A
+  launched worker that loses its claim stops. It takes no other ticket.
+- A child orchestrator: `agent_launch { epic: "<id or title>" }` starts one
+  process for one approved epic. It connects as a planner under the caller and
+  dispatches that epic's ready tickets until none is ready and none is in
+  flight. While it is alive, only its own gateway launches that epic's tickets.
+- A relaunch: `agent_launch` with `task` also takes a ticket a dead process
+  left `executing`, once its claim has had no heartbeat for 15 minutes and no
+  launched process for it is alive. The new worker's own `task_claim` takes
+  the claim over. The answer carries `takesOverFrom` and, when a launched
+  process for the ticket ended before, `relaunchOf`. Before the 15 minutes the
+  answer is `not_ready` with the minutes that remain.
+- Harnesses: `claude` and `codex` are built in. Others, and replacements for
+  the two, go in `~/.tandem/harnesses.json`, which only the owner writes. A
+  call or a ticket names a harness and can never supply a command. A process
+  is started from an argv array, never through a shell. The built-ins give the
+  process the Tandem MCP server on its command line, so it needs no setup of
+  its own. No built-in passes a `--dangerously` flag.
+- An `Agent:` line in a ticket body (`Agent: codex`, `Agent: claude sonnet`)
+  names the harness and an optional model for that ticket. The call's
+  `harness` wins over it. `task_propose` and `epic_propose` answer
+  `agentWarnings` for a line `agent_launch` would refuse, and a row of
+  `queue_next` or `queue_wait` carries `agent` for a line it would take.
+- Limits, enforced in the gateway: 3 live processes per board (`maxProcesses`
+  in `harnesses.json`), one live process per ticket, one live orchestrator per
+  epic. The main orchestrator launches both forms, a child orchestrator
+  launches workers for its own epic only, and a launched worker launches
+  nothing. Tickets assigned to a human are never launched.
+- A refusal is data, not an error: `{ launched: false, refusal, reason, _next }`
+  with a stable code.
+- Each process's output goes to `~/.tandem/launches/<code>/<name>.log`, and
+  `~/.tandem/launches/<code>/state.json` has one row per process.
+- `board_status` gains a `launched` list: each process, what it was launched
+  for, whether it is running, stalled or exited, and its ticket's state. A row
+  that left work open carries `needsAttention`, a `note` and the `log` path. A
+  row of `queue_next` or `queue_wait` carries `launched` while a process for
+  its ticket is alive.
+- The pane's Fleet shows launched processes, on the agent's card or as a row
+  of their own. With one selected, `o` opens the tail of its log and `T`
+  (capital) stops it after asking. Stop sends SIGTERM to the process and
+  everything it started. See `docs/PANE.md`, "Launched processes".
+- A process that dies is reported and nothing is closed for it. Its ticket
+  stays `executing` until another agent's `task_claim` takes the claim over or
+  the owner releases it. Nothing returns it to the queue by itself.
+
+No real agent run has been done yet with the built-in `claude` and `codex`
+templates. Every test starts a fake harness, and the templates were written
+against the `--help` output of claude 2.1.334 and codex-cli 0.172.0. A
+headless Claude worker is refused any shell command the owner's Claude
+settings do not already allow, so a ticket that needs a build or a test run
+needs those commands allowed first. The Codex built-in passes no sandbox flag,
+so the owner's own codex config decides what the agent may write. Tandem does
+not sandbox a launched process, and the limits above are not a security
+boundary. The full list is in `docs/LAUNCH.md`, "Known limits".
+
+### Added
+
+- The pane's main view draws one statechart of one plan in a Behaviour
+  section, on a board where an epic or one of its tickets carries a chart. `m`
+  shows the plan's next machine. See `docs/PANE.md`, "Behaviour".
+
+### Changed
+
+- A worker's `canvas_connect` answer (one that carries `parentAgentId`) no
+  longer has the `_surface_url_now` line that tells the agent to give the user
+  the board URL. The session the user talks to still gets it.
+- `task_get` describes `epic.linked`: the notes and roadmap items linked on
+  the ticket's epic, hydrated like the ticket's own. Only with a server newer
+  than v0.2.0: the server builds the list, and v0.2.0 does not send it.
+- `context_get` lists the board's document tabs by name. Only with a server
+  newer than v0.2.0: the change is in the server, not in this package.
+
+### Fixed
+
+- Escape did nothing in every view of the pane. It works again.
+- In the pane, a plan left open on the Board gives way to a newer epic. When
+  another epic arrives and the open plan is no longer proposed, the Board
+  shows the new plan. A plan that is still proposed stays, and the footer says
+  another is waiting.
+
 ## 3.4.1 (2026-12-02)
 
 ### Fixed

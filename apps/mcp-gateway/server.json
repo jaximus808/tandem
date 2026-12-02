@@ -9,13 +9,13 @@
     "id": "1247991269",
     "subfolder": "apps/mcp-gateway"
   },
-  "version": "3.4.1",
+  "version": "3.5.0",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@jaximus/tandem-mcp",
-      "version": "3.4.1",
+      "version": "3.5.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
@@ -43,6 +43,12 @@
         {
           "name": "TANDEM_PANE_AUTO",
           "description": "Opens the board in a terminal pane beside the agent's session when it connects. On by default; set to 0 to turn it off.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "TANDEM_LAUNCH",
+          "description": "The agent_launch tool, which starts another agent as a separate process. On by default; set to 0 to turn it off.",
           "isRequired": false,
           "isSecret": false
         },

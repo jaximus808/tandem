@@ -551,16 +551,22 @@ function paneStateTdm15(board: BoardTdm15, answer: AnswerTdm15, launches: Launch
 
 test("the pane's Fleet and board_status say the same about every row: one rule (launch/status.ts), two readers", async (t) => {
   const { env } = dataTdm15(t);
+  // One clock for every row, and no two rows with the same start. The rows are read newest
+  // start first, and the five ended workers used to take "20 minutes ago" each from its own
+  // Date.now(): when the clock ticked between two of them, the later row was a millisecond
+  // newer and the order below was not the order read. They now start a second apart.
+  const from = Date.now();
+  const startedAt = (min: number, sec = 0) => new Date(from - min * 60_000 - sec * 1000).toISOString();
   const rows = [
-    rowTdm15({ name: "tdm-31-claude-aa31", for: forTdm15(31), harness: "claude", startedAt: agoTdm15(26) }),
-    rowTdm15({ name: "tdm-12-codex-3f9a", for: forTdm15(12), harness: "codex" }),
-    endedTdm15(21, "claude"),
-    endedTdm15(22, "claude", { exitCode: 1 }),
-    endedTdm15(23, "codex", { exitCode: 7 }),
-    endedTdm15(24, "codex", { exitCode: null, signal: "SIGKILL" }),
-    endedTdm15(25, "claude", { exitCode: null }),
-    endedTdm15(26, "claude", { pid: null, exitCode: null, startedAt: agoTdm15(3), endedAt: agoTdm15(3), error: "claude could not be started: spawn claude ENOENT" }),
-    rowTdm15({ name: "epic-a-batch-codex-e001", for: { kind: "epic", epicId: EPIC_TDM15, title: "A batch" }, harness: "codex", depth: 1, pid: 999_999, status: "exited", exitCode: 0, startedAt: agoTdm15(50), endedAt: agoTdm15(45) }),
+    rowTdm15({ name: "tdm-31-claude-aa31", for: forTdm15(31), harness: "claude", startedAt: startedAt(26) }),
+    rowTdm15({ name: "tdm-12-codex-3f9a", for: forTdm15(12), harness: "codex", startedAt: startedAt(7) }),
+    endedTdm15(21, "claude", { startedAt: startedAt(20, 0) }),
+    endedTdm15(22, "claude", { exitCode: 1, startedAt: startedAt(20, 1) }),
+    endedTdm15(23, "codex", { exitCode: 7, startedAt: startedAt(20, 2) }),
+    endedTdm15(24, "codex", { exitCode: null, signal: "SIGKILL", startedAt: startedAt(20, 3) }),
+    endedTdm15(25, "claude", { exitCode: null, startedAt: startedAt(20, 4) }),
+    endedTdm15(26, "claude", { pid: null, exitCode: null, startedAt: startedAt(3), endedAt: agoTdm15(3, from), error: "claude could not be started: spawn claude ENOENT" }),
+    rowTdm15({ name: "epic-a-batch-codex-e001", for: { kind: "epic", epicId: EPIC_TDM15, title: "A batch" }, harness: "codex", depth: 1, pid: 999_999, status: "exited", exitCode: 0, startedAt: startedAt(50), endedAt: agoTdm15(45, from) }),
   ];
   writeStateTdm15(env, rows);
   const board: BoardTdm15 = {

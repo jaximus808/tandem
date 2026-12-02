@@ -352,7 +352,9 @@ test("what an ended process says: by its ticket's state and who worked it, and f
     agents: [paneLaunchWorker("d", "worker-done", 19), paneLaunchWorker("w", "worker-left", 19)],
     tasks: [
       { n: 51, state: "done", holder: "worker-done" },
-      // Back in the queue after its lease ran out: the progress note still says who worked it.
+      // Back in the queue because the owner released it or it was sent back (a lease running out
+      // returns nothing: the ticket stays executing until another claim takes it over). The
+      // progress note still says who worked it.
       { n: 52, state: "approved", worked: "worker-left" },
       { n: 53, state: "approved" },
       { n: 54, state: "approved" },
