@@ -6,8 +6,8 @@
   "type": "module",
   "main": "./dist/index.js",
   "bin": {
-    "tandem-mcp": "./dist/index.js",
-    "tdm": "./dist/tdm.js"
+    "tandem-mcp": "dist/index.js",
+    "tdm": "dist/tdm.js"
   },
   "files": [
     "dist",
