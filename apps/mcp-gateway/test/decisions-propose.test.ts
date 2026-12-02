@@ -76,7 +76,8 @@ async function recorded<T>(run: (calls: Recorded[]) => Promise<T>, policy: "epic
       id: isTask ? "task-1" : "epic-1",
       ...(isTask ? { ticketId: "TDM-1" } : {}),
       type: body?.type,
-      state: "proposed",
+      // 'auto' births the epic approved too, unless its plan holds something back (and a lone task, as the batch).
+      state: policy === "auto" && !body?.payload?.requiresApproval ? "approved" : "proposed",
       payload: body?.payload,
     });
   }) as typeof globalThis.fetch;
@@ -314,12 +315,16 @@ test("under auto, tellHuman asks only about the held ticket, and says nothing wh
   await withRules(true, null, async () => {
     const res = await propose([plain, { title: "Charge cards", body: "Add `stripe` to package.json and charge in src/db.ts." }]);
     assert.deepEqual(res.tasks.map((t: any) => t.state), ["approved", "proposed"]);
-    assert.match(res.tellHuman, /^1 task in epic "Billing" \(TDM-2\) is waiting for YOUR approval/);
-    assert.match(res.tellHuman, /the other 1 started without you/);
+    assert.equal(res.state, "proposed", "one held ticket holds the epic: it is the one thing to approve");
+    assert.match(res.tellHuman, /^Epic "Billing": 1 task started without you, and 1 is held back for YOUR approval \(TDM-2\)\. Approving the epic on the board: \S+ releases it in one go/);
     assert.match(res.tellHuman, /Heads up: TDM-2: New dependency stripe: no manifest in .* lists it\.$/);
+    assert.match(res._next, /ONE human approval of the epic releases all of them/);
 
     const quiet = await propose([plain, { ...plain, title: "Price badge" }]);
-    assert.equal("tellHuman" in quiet, false, "nothing waits on the owner");
+    assert.equal(quiet.state, "approved", "nothing held: the epic is born approved");
+    assert.match(quiet.tellHuman, /^Epic "Billing" started under this board's policy: 2 tasks \(TDM-1\.\.TDM-2\) are in the ready queue\. Nothing waits on you\. Watch it on the board: /);
+    assert.doesNotMatch(quiet.tellHuman, /YOUR approval/);
     assert.match(quiet._next, /born APPROVED/);
+    assert.match(quiet._next, /do not wait for an approval/);
   }, repoWith(SQLITE_REPO));
 });

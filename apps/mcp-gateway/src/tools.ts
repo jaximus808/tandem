@@ -918,6 +918,8 @@ async function runTool(
           title: args.title,
           body: args.body,
           linkedIds: args.linkedIds,
+          // The proposer holds the plan: on an 'auto' canvas the epic is born approved without it.
+          ...(args.requiresApproval ? { requiresApproval: true } : {}),
         },
         proposedBy: gateway.getSession().agentId,
       });

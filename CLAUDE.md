@@ -166,7 +166,10 @@ table: `docs/ORCHESTRATION.md` §6.
 exactly one of **four** approval policies (`strict | epic | auto | peer`,
 migrations 0033 + 0041), and only the OWNER sets it: `strict` lands every
 agent-proposed task `proposed`; `epic` (the default) births a task approved when
-its epic is already approved; `auto` births everything approved; `peer` is the
+its epic is already approved; `auto` births everything approved, the epic
+included, unless the plan holds something back (`requiresApproval` on the
+`epic_propose` call holds the whole plan, on one ticket holds that ticket and
+the epic; one approval of the epic releases them); `peer` is the
 review loop's policy — nothing is born approved, the epic cascade is **off**, and
 each task is gated by a **reviewer agent** instead of by Jaxon.
 

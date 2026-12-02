@@ -1368,7 +1368,10 @@ cross-model setting is not sent, so the server leaves it as it was.
 ### Approve by exception
 
 The server's `auto` policy births every agent ticket approved, and a ticket
-proposed with `requiresApproval` still waits. The gateway's proposal check
+proposed with `requiresApproval` still waits. An epic an agent proposes is born
+approved there too, so a plan with nothing held back is never under Waiting on
+you; a plan that holds a ticket back (or that its proposer held as a whole)
+is born proposed, and approving it releases what it holds. The gateway's proposal check
 (DECISIONS.md, Proposal-time matching, unless `TANDEM_VCS=0`) sets that on a
 ticket that trips one of your rules or names a new dependency, datastore or
 service, or secret. Together: agents start at once, and a ticket waits for you

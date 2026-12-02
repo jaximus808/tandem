@@ -160,6 +160,12 @@ in `supabase/migrations/0033_approval_policy.sql` and was widened to four in
   `internal/shared/src/index.ts`). Approving the epic it is under releases it
   with the rest of the plan (`ApproveEpicTasks`,
   `apps/api/internal/store/sqlite/actions.go`).
+- **An agent-proposed epic is born `approved` on `auto`** (`epicPolicyApproval`,
+  `apps/api/internal/api/action_handler.go`), stamped `policy:auto`, unless its
+  own payload carries `requiresApproval: true`. `epic_propose` sets that when a
+  ticket of the plan is held or the call asks to hold the whole plan
+  (`apps/mcp-gateway/src/facade.ts`). On the other three policies the epic is
+  born `proposed`.
 - **An unreadable policy falls back to `strict`** — fail closed, keep the human
   gate (`apps/api/internal/api/action_handler.go`).
 - **Born-approved via `state:"approved"` is human-only**, independent of policy, on

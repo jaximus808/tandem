@@ -212,6 +212,27 @@ func policyApproval(policy string, payload json.RawMessage, epicApproved func(uu
 	}
 }
 
+// epicPolicyApproval decides whether an agent-proposed EPIC is born approved.
+// Only 'auto' does it: that policy has no gate, so an epic left `proposed`
+// there is a plan that reads "waiting on the owner" while its tickets are
+// already being worked. The one thing that holds it is the proposer's own
+// flag — requiresApproval:true on the epic payload, which the gateway sets
+// when a ticket of the plan is held back or the planner asks for sign-off on
+// the whole plan. Every other policy keeps the epic as the human's gate:
+// 'epic' (and legacy empty) because the epic IS the approval, 'strict' and
+// 'peer' because nothing is born approved under them.
+func epicPolicyApproval(policy string, payload json.RawMessage) string {
+	if policy != "auto" {
+		return ""
+	}
+	var f taskPolicyFields
+	_ = json.Unmarshal(payload, &f)
+	if f.RequiresApproval {
+		return ""
+	}
+	return "policy:auto"
+}
+
 // policyResolver applies policyApproval for a request, lazily loading the
 // canvas policy and epic states at most once each (the batch path may resolve
 // many tasks). Store failures fail CLOSED — the task lands proposed.
@@ -223,17 +244,28 @@ type policyResolver struct {
 	epics    map[uuid.UUID]bool
 }
 
-func (pr *policyResolver) stamp(payload json.RawMessage) string {
+// canvasPolicy loads the canvas approval policy once per request. A store
+// failure reads as 'strict': can't read the policy → keep the human gate.
+func (pr *policyResolver) canvasPolicy() string {
 	if pr.policy == nil {
 		policy := ""
 		if canvas, err := pr.h.store.GetCanvasByID(pr.ctx, pr.canvasID); err == nil {
 			policy = canvas.ApprovalPolicy
 		} else {
-			policy = "strict" // can't read the policy → keep the human gate
+			policy = "strict"
 		}
 		pr.policy = &policy
 	}
-	return policyApproval(*pr.policy, payload, func(epicID uuid.UUID) bool {
+	return *pr.policy
+}
+
+// stampEpic is the epic's side of the policy: see epicPolicyApproval.
+func (pr *policyResolver) stampEpic(payload json.RawMessage) string {
+	return epicPolicyApproval(pr.canvasPolicy(), payload)
+}
+
+func (pr *policyResolver) stamp(payload json.RawMessage) string {
+	return policyApproval(pr.canvasPolicy(), payload, func(epicID uuid.UUID) bool {
 		if pr.epics == nil {
 			pr.epics = map[uuid.UUID]bool{}
 		}
@@ -336,6 +368,15 @@ func (h *Handler) ProposeAction(w http.ResponseWriter, r *http.Request) {
 	if action.Type == "task" && action.State == "proposed" {
 		pr := &policyResolver{h: h, ctx: r.Context(), canvasID: canvasID}
 		if stamp := pr.stamp(action.Payload); stamp != "" {
+			action.State = "approved"
+			action.ApprovedBy = &stamp
+		}
+	}
+	// An epic on an 'auto' canvas is born approved too, unless its proposer
+	// holds the plan (requiresApproval on the epic): see epicPolicyApproval.
+	if action.Type == "epic" && action.State == "proposed" {
+		pr := &policyResolver{h: h, ctx: r.Context(), canvasID: canvasID}
+		if stamp := pr.stampEpic(action.Payload); stamp != "" {
 			action.State = "approved"
 			action.ApprovedBy = &stamp
 		}
@@ -457,6 +498,13 @@ func (h *Handler) ProposeActionsBatch(w http.ResponseWriter, r *http.Request) {
 		// proposed and flow when the human approves the epic.
 		if action.Type == "task" && action.State == "proposed" {
 			if stamp := pr.stamp(action.Payload); stamp != "" {
+				action.State = "approved"
+				action.ApprovedBy = &stamp
+			}
+		}
+		// The epic's side of 'auto', as in ProposeAction.
+		if action.Type == "epic" && action.State == "proposed" {
+			if stamp := pr.stampEpic(action.Payload); stamp != "" {
 				action.State = "approved"
 				action.ApprovedBy = &stamp
 			}

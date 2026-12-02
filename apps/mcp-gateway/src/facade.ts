@@ -2022,30 +2022,64 @@ function bornApprovedSplit(tasks: Array<Record<string, unknown>>): BornSplit {
   };
 }
 
-/** The ask when the policy started some tasks and the proposal check held the rest back. */
+/**
+ * The ask when the policy started some tasks and the rest are held back (by the
+ * proposal check, or by the proposer's own flag). One approval of the epic
+ * releases every ticket still proposed under it.
+ */
 function heldAsk(title: string, born: BornSplit, url: string, pane?: boolean): string {
   const refs = born.waiting.map((t) => (typeof t.ticketId === "string" ? t.ticketId : `"${t.title}"`)).join(", ");
   const n = born.waiting.length;
   return (
-    `${n} task${n === 1 ? "" : "s"} in epic "${title}" (${refs}) ${n === 1 ? "is" : "are"} waiting for YOUR ` +
-    `approval ${approvePlace(url, pane)} — the other ${born.ready.length} started without you. I'll wait ` +
-    `here; the moment you approve, ${n === 1 ? "it gets" : "they get"} picked up and worked ` +
-    `automatically, no second prompt needed.`
+    `Epic "${title}": ${born.ready.length} task${born.ready.length === 1 ? "" : "s"} started without you, and ` +
+    `${n} ${n === 1 ? "is" : "are"} held back for YOUR approval (${refs}). Approving the epic ` +
+    `${approvePlace(url, pane)} releases ${n === 1 ? "it" : "all of them"} in one go — I'll wait here; the moment you ` +
+    `approve, ${n === 1 ? "it gets" : "they get"} picked up and worked automatically, no second prompt needed.`
   );
 }
 
-function bornApprovedNext(born: BornSplit): string {
-  const ready =
-    `${born.ready.length} task(s) were born APPROVED under this canvas's approval policy and are in the ` +
-    "ready queue now: call queue_next and work them, or dispatch one subagent per task with the " +
-    "`handoff` blocks it hands back. ";
-  if (!born.waiting.length) return ready + "Nothing here waits on the human, so there is nothing to relay.";
+/**
+ * The line for a plan that started by itself: the policy approved it, so it is
+ * news for the human, not a question. It says what started and where to watch.
+ */
+function startedTell(title: string, born: BornSplit, tasks: Array<Record<string, unknown>>, url: string, pane?: boolean): string {
+  const range = ticketRange(tasks.map((t) => t.ticketId as string | undefined));
+  const where = pane ? `Watch it in the Tandem pane beside this session or on the board: ${url}` : `Watch it on the board: ${url}`;
+  if (!tasks.length) return `Epic "${title}" is approved under this board's policy and has no tickets yet. Nothing waits on you. ${where}`;
+  const n = born.ready.length;
+  const held = born.waiting.length
+    ? ` ${born.waiting.length} more ${born.waiting.length === 1 ? "is" : "are"} still proposed (${born.waiting
+        .map((t) => (typeof t.ticketId === "string" ? t.ticketId : `"${t.title}"`))
+        .join(", ")}): approve ${born.waiting.length === 1 ? "it" : "them"} ${approvePlace(url, pane)}.`
+    : " Nothing waits on you.";
+  return (
+    `Epic "${title}" started under this board's policy: ${n} task${n === 1 ? "" : "s"}${range ? ` (${range})` : ""} ` +
+    `${n === 1 ? "is" : "are"} in the ready queue.${held}${born.waiting.length ? "" : ` ${where}`}`
+  );
+}
+
+function bornApprovedNext(born: BornSplit, epicState = "proposed"): string {
+  const ready = born.ready.length
+    ? `${born.ready.length} task(s) were born APPROVED under this canvas's approval policy and are in the ` +
+      "ready queue now: call queue_next and work them, or dispatch one subagent per task with the " +
+      "`handoff` blocks it hands back. "
+    : "The epic was born APPROVED under this canvas's approval policy. Add its tickets with task_propose and this `epicId`. ";
+  if (!born.waiting.length) {
+    return (
+      ready +
+      "Nothing here waits on the human, so do not wait for an approval. `tellHuman` is news, not " +
+      "a question: say it once so they know the work started, and carry on."
+    );
+  }
   return (
     "RELAY `tellHuman` TO THE HUMAN NOW, in your very next message: the held tickets cannot be " +
     "worked until they approve them, and they cannot approve what nobody told them about. " +
     ready +
-    `The other ${born.waiting.length} ticket(s) were held back for the owner (see \`decisionWarnings\`): each needs ` +
-    "its own human approval, which you must not give yourself. After dispatching the ready ones, " +
+    `The other ${born.waiting.length} ticket(s) were held back for the owner` +
+    (epicState === "proposed"
+      ? ", and so was the epic: ONE human approval of the epic releases all of them, which you must not give yourself. "
+      : ": each waits for a human approval, which you must not give yourself. ") +
+    "After dispatching the ready ones, " +
     "queue_wait with this `epicId` returns when they are approved; 'timeout' means not yet, so call it again."
   );
 }
@@ -3805,10 +3839,20 @@ async function runFacadeTool(
       const peerCanvas = canvasAllowsPeerApproval(gateway);
       const check = await proposalDecisions(many, { title, body: args.body });
 
+      // What the plan holds back for the owner. `requiresApproval` on the CALL holds the whole
+      // plan: the epic and every ticket carry the flag. Otherwise a ticket is held by its own
+      // flag or by the proposal check, and one held ticket holds the EPIC too, so that on an
+      // 'auto' canvas (where an unheld epic is born approved) there is one thing to approve
+      // and approving it releases what waits.
+      const holdAll = args.requiresApproval === true;
+      const heldAt = (i: number) => holdAll || many[i]?.requiresApproval === true || check?.held.has(i) === true;
+      const holdEpic = holdAll || many.some((_, i) => heldAt(i));
+
       const epic = (await handleTool(gateway, "canvas_epic_add", {
         title,
         body: args.body,
         linkedIds: args.linkedIds,
+        ...(holdEpic ? { requiresApproval: true } : {}),
       })) as { id?: string; state?: string };
       if (!epic?.id) throw new Error("The epic was not created — no id came back");
 
@@ -3817,7 +3861,7 @@ async function runFacadeTool(
       let tasks: Array<Record<string, unknown>> = [];
       if (many.length > 0) {
         const batch = (await handleTool(gateway, "canvas_task_add_batch", {
-          tasks: many.map((t, i) => ({ ...t, epicId: epic.id, ...gateDenied(check, i) })),
+          tasks: many.map((t, i) => ({ ...t, epicId: epic.id, ...(heldAt(i) ? { requiresApproval: true } : {}) })),
         })) as { actions?: Array<{ id: string; ticketId?: string; state: string; payload?: { title?: string } }> };
         // Project: ids and titles are what a session needs to refer back to
         // these; the bodies it just wrote are not.
@@ -3852,33 +3896,37 @@ async function runFacadeTool(
         : "The epic is 'proposed'. A HUMAN approves it once on the board and that approval " +
           "cascades to every task under it — do not try to approve it yourself. ";
 
-      // The paste-ready approval ask (TDM-186). An agent-proposed epic always
-      // lands 'proposed' — only tasks can be born approved — but read the state
-      // back rather than asserting it, so an epic that somehow arrives approved
-      // does not send the human off to approve it twice.
+      // The paste-ready line for the human, written from the states the server returned and
+      // nothing else (launch/TDM-27): the epic's, and each task's. An epic is born approved on
+      // an 'auto' canvas unless the plan holds something back, and under 'auto' a task is born
+      // approved whatever its epic's state, so neither the policy's name nor a flag of this
+      // gateway can say what waits. Three answers:
+      //   - the epic is approved: it started. Nothing to approve, nothing to wait for.
+      //   - the epic is proposed and some tasks started: say how many, name the ones that
+      //     wait, and that one approval of the epic releases them.
+      //   - the epic is proposed and nothing started: the approval ask.
       const url = canvasBlock(gateway).url;
       const epicState = epic.state ?? "proposed";
-      // With the gate on, say what actually waits (TANDEM_VCS only; off, the answer is as it was).
-      // Under 'auto' the tasks are born approved even while the epic row reads 'proposed', so
-      // the tasks' own states, not the epic's, say whether anything waits on the human.
-      const born = vcsEnabled() && tasks.length > 0 ? bornApprovedSplit(tasks) : undefined;
-      const tellHuman = born?.ready.length
-        ? born.waiting.length
-          ? heldAsk(title, born, url, paneShowingFor(gateway))
-          : undefined
-        : epicState === "proposed"
-          ? approvalAsk({
-              subject: `Epic "${title}"`,
-              detail: [
-                many.length > 0 ? `${many.length} task${many.length === 1 ? "" : "s"}` : "",
-                ticketRange(tasks.map((t) => t.ticketId as string | undefined)),
-              ]
-                .filter(Boolean)
-                .join(", "),
-              url,
-              pane: paneShowingFor(gateway),
-            })
-          : undefined;
+      const born = bornApprovedSplit(tasks);
+      const pane = paneShowingFor(gateway);
+      const started = epicState === "approved" || (born.ready.length > 0 && born.waiting.length === 0);
+      const tellHuman = started
+        ? startedTell(title, born, tasks, url, pane)
+        : born.ready.length
+          ? heldAsk(title, born, url, pane)
+          : epicState === "proposed"
+            ? approvalAsk({
+                subject: `Epic "${title}"`,
+                detail: [
+                  many.length > 0 ? `${many.length} task${many.length === 1 ? "" : "s"}` : "",
+                  ticketRange(tasks.map((t) => t.ticketId as string | undefined)),
+                ]
+                  .filter(Boolean)
+                  .join(", "),
+                url,
+                pane,
+              })
+            : undefined;
       const decided = decisionAnswer(check, tasks, tellHuman);
       const proposed = many.map((t, i) => ({ ...tasks[i], title: t.title, body: t.body }));
 
@@ -3901,8 +3949,8 @@ async function runFacadeTool(
         ...proposalAgentAnswer(proposed),
         ...(await proposalAppChartAnswer(gateway, proposed, (decided.tellHuman as string | undefined) ?? tellHuman)),
         ...proposalRepoAnswer(proposed),
-        _next: born?.ready.length
-          ? bornApprovedNext(born)
+        _next: started || born.ready.length
+          ? bornApprovedNext(born, epicState)
           : // ASK FIRST, then wait: parking on queue_wait without ever telling the
           // human the gate is open is how a plan sits unread while both sides
           // think it is the other's move.
@@ -4680,7 +4728,15 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
       "on the response, each naming a ticket and what it is missing: read them and amend with " +
       "task_amend while the tickets are still 'proposed'. Warnings never block approval. " +
       "The epic lands as 'proposed'; a HUMAN approves it ONCE on the board " +
-      "and that single approval cascades to every task under it. You must NOT try to approve " +
+      "and that single approval cascades to every task under it. The one board where it does " +
+      "not wait is one the owner set to the 'auto' policy: there the epic and its tasks are born " +
+      "approved and work starts at once, UNLESS the plan holds something back. `requiresApproval: " +
+      "true` on the CALL holds the whole plan (the epic and every ticket) for the owner's " +
+      "sign-off: use it when the plan rests on a call the owner has not made. `requiresApproval` " +
+      "on one ticket holds that ticket and the epic, and the rest start. Either way it is ONE " +
+      "approval, of the epic, that releases everything held: never flag every ticket one by one. " +
+      "The answer's `state` and each task's `state` say what the server did; believe those. " +
+      "You must NOT try to approve " +
       "it yourself — that gate is the human's on every canvas, epics included, and the server " +
       "refuses agent approval of an epic even where it allows peer review of a task (there the " +
       "cascade is off and each task is approved on its own; see task_review). " +
@@ -4689,7 +4745,9 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
       "very next message, because a gate nobody was told about is just a stall. THEN, without " +
       "ending your turn, LISTEN for the approval with queue_wait and the " +
       "returned `epicId` — one call that returns when the work is approved — so the human's " +
-      "approval on the board, not another prompt, is what starts the work. " +
+      "approval on the board, not another prompt, is what starts the work. (When the epic came " +
+      "back approved, `tellHuman` says it started and `_next` says to work it: there is no " +
+      "approval to wait for.) " +
       "Returns `epicId`: pass it as `epicId` on later task_propose calls to add work to the same " +
       "batch (once the epic is approved, those tasks are born approved).",
     inputSchema: {
@@ -4701,6 +4759,13 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
           type: "array",
           items: { type: "string" },
           description: "Ids of notes / roadmap items carrying the detailed context.",
+        },
+        requiresApproval: {
+          type: "boolean",
+          description:
+            "Hold the WHOLE plan for the owner: the epic and every ticket land 'proposed' under " +
+            "every policy, 'auto' included, and one approval of the epic releases them. Set it " +
+            "when the plan rests on a decision the owner has not made. Leave it out otherwise.",
         },
         tasks: {
           type: "array",
@@ -4732,7 +4797,12 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
                   "rather than pasting the same background into every ticket body.",
               },
               assignee: { type: "string", enum: ["agent", "human"] },
-              requiresApproval: { type: "boolean" },
+              requiresApproval: {
+                type: "boolean",
+                description:
+                  "Hold this ONE ticket (and so the epic) for the owner while the rest start. " +
+                  "To hold every ticket, set `requiresApproval` on the call instead.",
+              },
             },
             required: ["title"],
           },

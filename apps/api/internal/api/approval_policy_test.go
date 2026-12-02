@@ -283,6 +283,69 @@ func TestProposeTaskApprovalCascade(t *testing.T) {
 	}
 }
 
+// An EPIC is born approved only on 'auto', and only when its proposer holds
+// nothing back (launch/TDM-27). Under every other policy the epic is the gate.
+func TestProposeEpicBirthUnderPolicy(t *testing.T) {
+	canvasID := uuid.New()
+	tests := []struct {
+		name           string
+		policy         string
+		payload        map[string]any
+		wantState      string
+		wantApprovedBy string // "" = nil
+	}{
+		{"auto born approved", "auto", map[string]any{"title": "plan"}, "approved", "policy:auto"},
+		{"auto held by its proposer", "auto", map[string]any{"title": "plan", "requiresApproval": true}, "proposed", ""},
+		{"auto with the flag false", "auto", map[string]any{"title": "plan", "requiresApproval": false}, "approved", "policy:auto"},
+		{"epic policy stays the gate", "epic", map[string]any{"title": "plan"}, "proposed", ""},
+		{"legacy empty policy stays the gate", "", map[string]any{"title": "plan"}, "proposed", ""},
+		{"strict stays the gate", "strict", map[string]any{"title": "plan"}, "proposed", ""},
+		{"peer stays the gate", "peer", map[string]any{"title": "plan"}, "proposed", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			check := func(t *testing.T, got *store.Action) {
+				t.Helper()
+				if got.State != tc.wantState {
+					t.Fatalf("state = %q, want %q", got.State, tc.wantState)
+				}
+				switch {
+				case tc.wantApprovedBy == "" && got.ApprovedBy != nil:
+					t.Fatalf("approvedBy = %q, want nil", *got.ApprovedBy)
+				case tc.wantApprovedBy != "" && (got.ApprovedBy == nil || *got.ApprovedBy != tc.wantApprovedBy):
+					t.Fatalf("approvedBy = %v, want %q", got.ApprovedBy, tc.wantApprovedBy)
+				}
+			}
+			// One epic through the single-create door.
+			fake := &policyFakeStore{policy: tc.policy, actions: map[uuid.UUID]*store.Action{}}
+			h := NewHandler(fake, nil)
+			w := httptest.NewRecorder()
+			h.ProposeAction(w, canvasRequest(t, "POST", "/api/canvas/actions", map[string]any{"type": "epic", "payload": tc.payload}, canvasID, ""))
+			if w.Code != http.StatusCreated {
+				t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+			}
+			if len(fake.created) != 1 {
+				t.Fatalf("created %d actions, want 1", len(fake.created))
+			}
+			check(t, fake.created[0])
+
+			// The same epic through the batch door.
+			fake = &policyFakeStore{policy: tc.policy, actions: map[uuid.UUID]*store.Action{}}
+			h = NewHandler(fake, nil)
+			w = httptest.NewRecorder()
+			h.ProposeActionsBatch(w, canvasRequest(t, "POST", "/api/canvas/actions/batch",
+				map[string]any{"actions": []map[string]any{{"type": "epic", "payload": tc.payload}}}, canvasID, ""))
+			if w.Code != http.StatusCreated {
+				t.Fatalf("batch status = %d, body %s", w.Code, w.Body.String())
+			}
+			if len(fake.created) != 1 {
+				t.Fatalf("batch created %d actions, want 1", len(fake.created))
+			}
+			check(t, fake.created[0])
+		})
+	}
+}
+
 // The batch path applies the same cascade per item (one resolver for the batch).
 func TestProposeTasksBatchApprovalCascade(t *testing.T) {
 	canvasID := uuid.New()

@@ -500,8 +500,11 @@ rules)` in `decisions.ts`, which reads the repo once per root and caches it for
 30 seconds.
 
 `tellHuman` mentions approval only when something waits on you. Under `auto`
-with nothing held back, an `epic_propose` answer has no `tellHuman`; with some
-held back, it names those tickets and says the rest started.
+with nothing held back, the epic is born approved and the `epic_propose`
+answer's `tellHuman` says it started, how many tickets are in the ready queue
+and where to watch. With some held back, the epic is proposed with them: the
+line says how many started, names the tickets that wait, and that approving the
+epic releases them.
 
 - Misses: a dependency named in plain prose with no backticks and no capital
   ("add stripe"), a word the repo's code already uses (a comment saying

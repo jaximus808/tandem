@@ -22,7 +22,7 @@ type Recorded = { method: string; path: string; body: any };
 /** Swap fetch for a recorder answering the epic POST and the task batch POST. */
 function withRecordedFetch(
   run: (calls: Recorded[]) => Promise<void>,
-  opts?: { failBatch?: boolean; taskState?: string }
+  opts?: { failBatch?: boolean; taskState?: string; /** The board's policy is 'auto': what is not held is born approved, the epic included. */ auto?: boolean }
 ): Promise<void> {
   const calls: Recorded[] = [];
   const real = globalThis.fetch;
@@ -43,7 +43,7 @@ function withRecordedFetch(
         id: `task-${i + 1}`,
         ticketId: `TDM-${i + 1}`,
         type: "task",
-        state: opts?.taskState ?? "proposed",
+        state: opts?.auto ? (a.payload?.requiresApproval ? "proposed" : "approved") : opts?.taskState ?? "proposed",
         payload: a.payload,
       }));
       return new Response(JSON.stringify({ actions }), {
@@ -58,7 +58,7 @@ function withRecordedFetch(
         id: isTask ? "task-1" : "epic-1",
         ...(isTask ? { ticketId: "TDM-7" } : {}),
         type: body?.type,
-        state: isTask ? opts?.taskState ?? "proposed" : "proposed",
+        state: opts?.auto ? (body?.payload?.requiresApproval ? "proposed" : "approved") : isTask ? opts?.taskState ?? "proposed" : "proposed",
         payload: body?.payload,
       }),
       { status: 201, headers: { "content-type": "application/json" } }
@@ -307,4 +307,93 @@ test("with a Tandem pane showing beside the session, tellHuman names it first an
     const plain = (await handleFacadeTool(connectedGateway(), "task_propose", { title: "Fix the bell overlap", body: "apps/web/src/components/Header.tsx" })) as Record<string, unknown>;
     assert.match(String(plain.tellHuman), /is waiting for YOUR approval on the board: http:\/\/api\.test\/c\/TESTCODE — /);
   });
+});
+
+// ── launch/TDM-27: on an 'auto' board the answer says what the server did ──
+
+const PLAN = [
+  { title: "Token the palette", body: "Replace the hexes in apps/web/src/index.css with CSS variables. Done when pnpm build passes." },
+  { title: "Convert the chrome", body: "Point apps/web/src/components/Header.tsx at the tokens. Done when it renders unchanged." },
+  { title: "Convert the board", body: "Point apps/web/src/components/Board.tsx at the tokens. Done when it renders unchanged." },
+];
+
+test("an epic born approved has no approval ask: tellHuman says it started, _next says to work it", async () => {
+  await withRecordedFetch(
+    async (calls) => {
+      const res = (await handleFacadeTool(connectedGateway(), "epic_propose", { title: "Dark mode rollout", tasks: PLAN })) as Record<string, any>;
+      assert.equal(res.state, "approved");
+      assert.deepEqual(res.tasks.map((t: any) => t.state), ["approved", "approved", "approved"]);
+      assert.equal(
+        res.tellHuman,
+        'Epic "Dark mode rollout" started under this board\'s policy: 3 tasks (TDM-1..TDM-3) are in the ready queue. Nothing waits on you. Watch it on the board: http://api.test/c/TESTCODE'
+      );
+      assert.doesNotMatch(String(res._next), /queue_wait|A HUMAN approves|The epic is 'proposed'|RELAY/);
+      assert.match(String(res._next), /queue_next/);
+      // Nothing held: neither the epic nor a ticket carries the flag.
+      const epic = calls.find((c) => c.body?.type === "epic")!;
+      assert.equal("requiresApproval" in epic.body.payload, false);
+      const batch = calls.find((c) => c.path === "/api/canvas/actions/batch")!;
+      assert.ok(batch.body.actions.every((a: any) => !("requiresApproval" in a.payload)));
+    },
+    { auto: true }
+  );
+});
+
+test("one held ticket makes the epic proposed: tellHuman counts what started and names what waits", async () => {
+  await withRecordedFetch(
+    async (calls) => {
+      const res = (await handleFacadeTool(connectedGateway(), "epic_propose", {
+        title: "Dark mode rollout",
+        tasks: [PLAN[0], { ...PLAN[1], requiresApproval: true }, PLAN[2]],
+      })) as Record<string, any>;
+      const epic = calls.find((c) => c.body?.type === "epic")!;
+      assert.equal(epic.body.payload.requiresApproval, true, "the epic is held with its ticket");
+      assert.equal(res.state, "proposed");
+      assert.deepEqual(res.tasks.map((t: any) => t.state), ["approved", "proposed", "approved"]);
+      assert.equal(
+        res.tellHuman,
+        'Epic "Dark mode rollout": 2 tasks started without you, and 1 is held back for YOUR approval (TDM-2). Approving the epic on the board: http://api.test/c/TESTCODE releases it in one go — I\'ll wait here; the moment you approve, it gets picked up and worked automatically, no second prompt needed.'
+      );
+      assert.match(String(res._next), /^RELAY `tellHuman`/);
+      assert.match(String(res._next), /queue_next/);
+      assert.match(String(res._next), /ONE human approval of the epic releases all of them/);
+    },
+    { auto: true }
+  );
+});
+
+test("requiresApproval on the call holds the whole plan: the epic and every ticket carry the flag", async () => {
+  await withRecordedFetch(
+    async (calls) => {
+      const res = (await handleFacadeTool(connectedGateway(), "epic_propose", { title: "Dark mode rollout", requiresApproval: true, tasks: PLAN })) as Record<string, any>;
+      const epic = calls.find((c) => c.body?.type === "epic")!;
+      assert.equal(epic.body.payload.requiresApproval, true);
+      const batch = calls.find((c) => c.path === "/api/canvas/actions/batch")!;
+      assert.deepEqual(batch.body.actions.map((a: any) => a.payload.requiresApproval), [true, true, true]);
+      assert.equal(res.state, "proposed");
+      assert.deepEqual(res.tasks.map((t: any) => t.state), ["proposed", "proposed", "proposed"]);
+      // Nothing started: the plain approval ask, for the epic.
+      assert.match(String(res.tellHuman), /^Epic "Dark mode rollout" \(3 tasks, TDM-1\.\.TDM-3\) is waiting for YOUR approval on the board: /);
+      assert.match(String(res._next), /queue_wait/);
+    },
+    { auto: true }
+  );
+});
+
+test("off an 'auto' board nothing changed: the epic is proposed and the ask is the approval ask", async () => {
+  await withRecordedFetch(async (calls) => {
+    const res = (await handleFacadeTool(connectedGateway(), "epic_propose", { title: "Dark mode rollout", tasks: PLAN })) as Record<string, any>;
+    assert.equal(res.state, "proposed");
+    assert.match(String(res.tellHuman), /is waiting for YOUR approval/);
+    assert.equal("requiresApproval" in calls.find((c) => c.body?.type === "epic")!.body.payload, false);
+  });
+});
+
+test("the manifest says how a plan is held on an auto board", async () => {
+  const { FACADE_TOOLS } = await import("../src/server.js");
+  const tool = FACADE_TOOLS.find((t) => t.name === "epic_propose")!;
+  const props = (tool.inputSchema.properties ?? {}) as Record<string, any>;
+  assert.equal(props.requiresApproval?.type, "boolean");
+  assert.match(props.requiresApproval.description, /WHOLE plan/);
+  assert.match(tool.description, /never flag every ticket one by one/);
 });

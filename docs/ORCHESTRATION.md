@@ -500,6 +500,21 @@ one approval of a plan releases every proposed ticket in it, held ones included.
 A held ticket proposed into an epic that is already approved waits for its own
 approval (or for the owner approving that epic again).
 
+**The epic itself** is born `proposed` on `strict`, `epic` and `peer`: there it
+is the human's gate. On `auto` an agent-proposed epic is born `approved`
+(`approved_by: policy:auto`), because that policy has no gate and an epic left
+`proposed` there read as "waiting on you" while its tickets were already being
+worked. The one thing that holds it is `requiresApproval: true` on the epic's
+own payload. `epic_propose` sets that for the proposer in two cases: a ticket of
+the plan is held (by the proposal check, or by `requiresApproval` on that
+ticket), or the call itself carries `requiresApproval: true`, which holds the
+whole plan (the epic and every ticket). Either way one approval of the epic
+releases everything held under it. The answer is written from the states the
+server returned: an approved epic gets a `tellHuman` that says it started and a
+`_next` that says to work it; a proposed epic with tickets already started says
+how many started and names the ones that wait; a proposed epic with nothing
+started is the plain approval ask.
+
 ### The loop, end to end
 
 ```
