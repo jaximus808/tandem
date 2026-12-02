@@ -42,6 +42,7 @@ import { ListenUsageError, listenHelp, parseListenArgs, runListen } from "./list
 import { runPane } from "./pane/index.js";
 import { runReposCli } from "./repos-cli.js";
 import { selfCommand } from "./pane/open.js";
+import { createPaneHost } from "./pane/auto.js";
 import { nodeSetupDeps, parseSetupArgs, runSetup } from "./setup.js";
 import {
   UpUsageError,
@@ -66,9 +67,11 @@ function printHelp() {
       `                             start the server and open the board.\n` +
       `                             (\`tandem-mcp setup --help\` for its options.)\n` +
       `  tandem-mcp up              Start the local Tandem server (downloading the\n` +
-      `                             binary on first run) and open the board.\n` +
+      `                             binary on first run) and open the board: the\n` +
+      `                             pane beside this terminal, else the browser.\n` +
       `                             (\`tandem-mcp up --help\` for its options.)\n` +
-      `  tandem-mcp open [CODE]     Open the board — or one canvas — in the browser,\n` +
+      `  tandem-mcp open [CODE]     Open the board — or one canvas — in the pane\n` +
+      `                             beside this terminal (--web: the browser),\n` +
       `                             starting the server first if it isn't running.\n` +
       `  tandem-mcp down            Stop the server \`up\` started.\n` +
       `  tandem-mcp init            Set up this project: create a canvas, write\n` +
@@ -127,6 +130,10 @@ function printHelp() {
       `                             listening. Default: on.\n` +
       `  TANDEM_AUTOSTART_OPEN      Set to 1 to also open the browser when the MCP\n` +
       `                             server auto-starts the backend.\n` +
+      `  TANDEM_PANE_AUTO           Set to 0 (or false, off, no) to stop the pane\n` +
+      `                             opening beside an agent's session when it\n` +
+      `                             connects to a board, and to make up/open/setup\n` +
+      `                             open the browser. Default: on.\n` +
       `  ${CANVAS_CODE_ENV}       This project's canvas code (written by\n` +
       `                             \`init\`). Used as the default for canvas_connect.\n` +
       `  TANDEM_FULL_TOOLS          Set to 1 for the same effect as --full-tools.\n` +
@@ -210,6 +217,18 @@ const gateway = new Gateway({
   // first tool call (or `init`) starts the server rather than failing. Only
   // ever wired for a loopback API_URL — a self-hosted address is never spawned.
   autoStart: isLocalApiUrl(API_URL) ? () => autoStartLocal(API_URL, nodeDeps(BINARY_VERSION)) : undefined,
+  // The stdio MCP server only: the pane opens beside the agent's session on its
+  // first connect (pane/auto.ts, TANDEM_PANE_AUTO=0 turns it off). The HTTP
+  // sidecar (http.ts) builds its own Gateway without this.
+  pane: SUBCOMMAND
+    ? undefined
+    : createPaneHost({
+        env: process.env,
+        platform: process.platform,
+        cwd: process.env.TANDEM_VCS_REPO?.trim() || process.cwd(),
+        self: selfCommand(),
+        log: (line) => process.stderr.write(`${line}\n`),
+      }),
 });
 
 /**

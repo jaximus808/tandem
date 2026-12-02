@@ -57,8 +57,10 @@ export const HEALTH_POLL_MS = 250;
 export interface UpOptions {
   port: number;
   dataDir: string;
-  /** Open the browser once the server answers. */
+  /** Open the board once the server answers: the pane beside this terminal, else the browser. */
   open: boolean;
+  /** `--web`: open the board in the browser, not the pane. */
+  web: boolean;
   /** Open at /c/<CODE> rather than the dashboard. */
   code?: string;
   /** Run attached, logs on stderr, instead of detached. */
@@ -95,6 +97,7 @@ export function parseUpArgs(
     port: defaultPort(env),
     dataDir: defaultDataDir(env, home),
     open: true,
+    web: false,
     foreground: false,
     help: false,
   };
@@ -130,6 +133,9 @@ export function parseUpArgs(
         break;
       case "--no-open":
         opts.open = false;
+        break;
+      case "--web":
+        opts.web = true;
         break;
       case "--foreground":
       case "-f":
@@ -225,6 +231,12 @@ export interface UpDeps {
   /** Spawn attached, inheriting stderr; resolves with the exit code. */
   spawnForeground(bin: string, env: NodeJS.ProcessEnv): Promise<number>;
   openBrowser(url: string): void;
+  /**
+   * Open the pane beside the terminal this command runs in (pane/auto.ts
+   * openPaneFromCli), on `code` or this folder's board. Absent: the browser,
+   * as before.
+   */
+  openPane?(code: string | undefined): Promise<{ opened: true } | { opened: false; already: true } | { opened: false; reason: string }>;
   alive(pid: number): boolean;
   kill(pid: number): boolean;
   sleep(ms: number): Promise<void>;
@@ -300,6 +312,22 @@ export function nodeDeps(version: string): UpDeps {
         process.on("SIGTERM", forward);
       }),
     openBrowser: (url) => openBrowser(url),
+    openPane: async (code) => {
+      try {
+        // Loaded here: pane/auto.ts imports this file.
+        const [{ openPaneFromCli }, { selfCommand }] = await Promise.all([import("./pane/auto.js"), import("./pane/open.js")]);
+        return await openPaneFromCli({
+          code,
+          env: process.env,
+          platform: process.platform,
+          cwd: process.cwd(),
+          self: selfCommand(),
+          interactive: process.stdin.isTTY === true && process.stdout.isTTY === true,
+        });
+      } catch (e) {
+        return { opened: false, reason: e instanceof Error ? e.message : String(e) };
+      }
+    },
     alive: (pid) => {
       try {
         process.kill(pid, 0);
@@ -523,8 +551,9 @@ export function upHelp(): string {
     "Options:",
     `  --port <n>         Port to serve on. Default: $PORT or ${DEFAULT_PORT}.`,
     `  --data-dir <path>  Where the database, images and logs live. Default: $TANDEM_DATA_DIR or ~/${DEFAULT_DATA_DIR_NAME}.`,
-    "  --code <CODE>      Open the browser on this canvas instead of the dashboard.",
-    "  --no-open          Don't open the browser.",
+    "  --code <CODE>      Open the board on this canvas instead of the dashboard.",
+    "  --web              Open the board in the browser instead of the pane.",
+    "  --no-open          Open neither.",
     "  -f, --foreground   Run attached with logs on stderr (Ctrl-C stops it) instead of detached.",
     "  -h, --help         Show this help.",
     "",
@@ -539,6 +568,12 @@ export function upHelp(): string {
     "  TANDEM_AUTOSTART        Set to 0 to stop the MCP server from starting the backend itself",
     "                          when a tool call finds nothing listening locally.",
     "  TANDEM_AUTOSTART_OPEN   Set to 1 to also open the browser when the MCP server auto-starts it.",
+    "  TANDEM_PANE_AUTO        Set to 0 to open the browser instead of the pane (and to stop the pane",
+    "                          opening beside an agent's session when it connects).",
+    "",
+    "Run from a terminal a split can be opened in (tmux, Zellij, WezTerm, kitty, iTerm2, or Ghostty",
+    "on macOS), the board opens as the pane (`tandem-mcp pane`) beside it. Anywhere else, or with",
+    "--web, it opens in the browser.",
   ].join("\n");
 }
 
@@ -554,7 +589,7 @@ export async function runUp(opts: UpOptions, deps: UpDeps): Promise<number> {
     const url = localUrl(opts.port);
     if ((await deps.health(url)).ok) {
       deps.err(`Tandem is already running at ${url} — not starting a second one.`);
-      if (opts.open) deps.openBrowser(boardUrl(opts.port, opts.code));
+      if (opts.open) await showBoard(opts, deps, boardUrl(opts.port, opts.code), deps.err);
       return 0;
     }
     const bin = await resolveBinary(deps, opts.dataDir);
@@ -566,7 +601,7 @@ export async function runUp(opts: UpOptions, deps: UpDeps): Promise<number> {
         while (Date.now() < deadline) {
           await deps.sleep(HEALTH_POLL_MS);
           if ((await deps.health(url)).ok) {
-            deps.openBrowser(boardUrl(opts.port, opts.code));
+            await showBoard(opts, deps, boardUrl(opts.port, opts.code), deps.err);
             return;
           }
         }
@@ -586,12 +621,28 @@ export async function runUp(opts: UpOptions, deps: UpDeps): Promise<number> {
   deps.out(`  Board   ${target}`);
   if (result.started) deps.out(`  Logs    ${join(opts.dataDir, LOG_FILE)}`);
   deps.out(`  Stop    npx @jaximus/tandem-mcp down`);
+  if (opts.open) await showBoard(opts, deps, target, deps.out);
   deps.out("");
-  if (opts.open) deps.openBrowser(target);
   return 0;
 }
 
-/** `tandem-mcp open [CODE]` — `up` with the browser always opened. */
+/**
+ * Open the board: the pane beside this terminal when one can be opened there
+ * (one line says so, and how to get the web page), else the browser as
+ * before. `--web` goes straight to the browser.
+ */
+export async function showBoard(opts: UpOptions, deps: UpDeps, url: string, say: (line: string) => void): Promise<void> {
+  if (!opts.web && deps.openPane) {
+    const pane = await deps.openPane(opts.code);
+    if (pane.opened || "already" in pane) {
+      say(`  Pane    ${pane.opened ? "opened beside this terminal" : "already open for this folder"}; \`tandem-mcp open --web${opts.code ? ` ${opts.code}` : ""}\` opens the web page`);
+      return;
+    }
+  }
+  deps.openBrowser(url);
+}
+
+/** `tandem-mcp open [CODE]` — `up` with the board always opened (the pane, else the browser). */
 export async function runOpen(opts: UpOptions, deps: UpDeps): Promise<number> {
   if (opts.help) {
     deps.out(upHelp());

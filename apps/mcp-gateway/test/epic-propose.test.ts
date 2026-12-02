@@ -283,3 +283,28 @@ test("task_propose advertises epicId on both the single and the batch shape", as
   assert.equal(props.tasks.items.properties.epicId?.type, "string");
   assert.ok(props.tasks.items.properties.epicId.description, "batch items must document epicId too");
 });
+
+test("with a Tandem pane showing beside the session, tellHuman names it first and keeps the board URL", async () => {
+  await withRecordedFetch(async () => {
+    const gw = new Gateway({
+      apiUrl: "http://api.test",
+      pane: { onConnect: () => ({ status: { opened: false, already: true }, done: Promise.resolve({ opened: false, already: true }) }), showing: () => true },
+    });
+    gw.adoptSession(serializeSession({ token: "jwt", canvasId: "canvas-1", canvasName: "Test", canvasCode: "TESTCODE", agentName: "tester" }));
+    const res = (await handleFacadeTool(gw, "epic_propose", {
+      title: "Dark mode rollout",
+      tasks: [
+        { title: "Token the palette", body: "Replace the hexes in apps/web/src/index.css with CSS variables. Done when pnpm build passes." },
+        { title: "Convert the chrome", body: "Point apps/web/src/components/Header.tsx at the tokens. Done when it renders unchanged." },
+      ],
+    })) as Record<string, unknown>;
+    assert.match(
+      String(res.tellHuman),
+      /^Epic "Dark mode rollout" \(2 tasks, TDM-1\.\.TDM-2\) is waiting for YOUR approval in the Tandem pane beside this session \(A on it under Waiting on you, then y\) or on the board: http:\/\/api\.test\/c\/TESTCODE — I'll wait here/
+    );
+
+    // No pane showing: the sentence is the one it always was.
+    const plain = (await handleFacadeTool(connectedGateway(), "task_propose", { title: "Fix the bell overlap", body: "apps/web/src/components/Header.tsx" })) as Record<string, unknown>;
+    assert.match(String(plain.tellHuman), /is waiting for YOUR approval on the board: http:\/\/api\.test\/c\/TESTCODE — /);
+  });
+});

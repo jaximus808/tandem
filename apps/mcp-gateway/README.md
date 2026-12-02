@@ -49,9 +49,9 @@ claude mcp add --scope user tandem -- npx -y @jaximus/tandem-mcp   # just the re
 | Command                      | Effect                                                                                  |
 | ---------------------------- | --------------------------------------------------------------------------------------- |
 | `tandem-mcp setup`           | Register with Claude Code (user scope) + CLAUDE.md snippet + `up`. `--project` for one repo. |
-| `tandem-mcp up`              | Start the server (detached; logs in `~/.tandem/logs/tandem.log`) and open the board.    |
-| `tandem-mcp up --code AB3XK9QZ` | Same, opening on that canvas. `--no-open` skips the browser, `-f` runs attached.     |
-| `tandem-mcp open [CODE]`     | Open the board (or one canvas), starting the server first if needed.                    |
+| `tandem-mcp up`              | Start the server (detached; logs in `~/.tandem/logs/tandem.log`) and open the board: the pane beside this terminal, else the browser. |
+| `tandem-mcp up --code AB3XK9QZ` | Same, opening on that canvas. `--web` opens the browser instead of the pane, `--no-open` opens neither, `-f` runs attached. |
+| `tandem-mcp open [CODE]`     | Open the board (or one canvas) in the pane beside this terminal, or with `--web` in the browser, starting the server first if needed. |
 | `tandem-mcp down`            | Stop the server `up` started.                                                           |
 | `tandem-mcp pane`            | The board, the fleet and your open decision questions, live in this terminal. `--once` prints one snapshot, `--line` one summary line. |
 | `tdm [FOLDER]`               | The short command. With no subcommand it opens the pane (for `FOLDER` when given). `tdm <subcommand>` is `tandem-mcp <subcommand>`. |
@@ -60,6 +60,8 @@ claude mcp add --scope user tandem -- npx -y @jaximus/tandem-mcp   # just the re
 | `tandem-mcp rule "<sentence>" --deny\|--ask\|--allow ...` | Write a rule, checked against its example and replayed over git history before it is saved. |
 | `tandem-mcp rules`           | List your rules. `rules drop <id>` retires one, `rules restore <id>` brings it back.     |
 | `tandem-mcp check`           | Run the decision gate over a diff with no ticket: `--staged` (default), `--worktree`, or `<base>..<head>`. Exit 0 clean, 1 refused, 2 asked. |
+
+**The pane opens beside the agent by itself.** When an agent session started in a terminal connects to a board, the MCP server opens `tandem-mcp pane` on that board in a split beside the session: tmux, Zellij, WezTerm, kitty (remote control on), iTerm2, or Ghostty on macOS. Once per session, never a second pane for the same folder, never for a subagent, never in CI or over SSH without tmux or Zellij. The agent is told to point you at it, with the web URL as the alternative. `TANDEM_PANE_AUTO=0` turns it off. Details: `docs/PANE.md`, "Opening by itself beside the agent".
 
 You don't even have to run `up` yourself: the MCP server **auto-starts the backend** the first time a tool call finds nothing listening on the local port, then retries the call — so an agent's first `canvas_connect` on a cold machine brings the board up. Set `TANDEM_AUTOSTART=0` to turn that off, `TANDEM_AUTOSTART_OPEN=1` to have it open the browser too.
 
@@ -141,6 +143,7 @@ pnpm --filter @jaximus/tandem-mcp build
 | `TANDEM_BIN`        | _(unset)_                  | Path to a `tandem` binary to run instead of the downloaded one (e.g. one you built with `scripts/build.sh`).                                      |
 | `TANDEM_AUTOSTART`  | _(unset = on)_             | Set to `0` to stop the MCP server from starting the local backend itself when a tool call finds nothing listening. Only ever applies to a loopback `API_URL`. |
 | `TANDEM_AUTOSTART_OPEN` | _(unset)_              | Set to `1` to also open the browser when the MCP server auto-starts the backend.                                                                   |
+| `TANDEM_PANE_AUTO`  | _(unset = on)_             | Set to `0` (or `false`, `off`, `no`) to stop the pane opening beside an agent's session when it connects to a board, and to make `up`, `open` and `setup` open the browser. |
 | `TANDEM_TOKEN`      | _(unset)_                  | Personal access token, for a **self-hosted** Tandem running with sign-in (`TANDEM_AUTH=google`) — lets the agent act as **you** on private and shared canvases. Mint one at `<API_URL>/me`. Locally there are no accounts and it is never needed. |
 | `TANDEM_VCS`        | _(unset = on)_             | Ticket worktrees, landing and the decision gate. Set to `0` (or `false`, `off`, `no`) to turn them off. See the upgrade note above.                  |
 | `TANDEM_FULL_TOOLS` | _(unset)_                  | Set to `1` to also advertise the full CRUD surface (documents, notes, roadmap items, raw actions, …) alongside the default intent facade. Same as `--full-tools`.    |

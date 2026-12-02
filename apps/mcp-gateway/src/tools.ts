@@ -1,5 +1,6 @@
 import type { Gateway } from "./gateway.js";
 import { noteBoardUse } from "./folders.js";
+import { paneForAnswer, type PaneStatus } from "./pane/auto.js";
 import {
   alreadyFinishedMessage,
   bumpLoss,
@@ -364,6 +365,57 @@ export async function projectTaskRows(
   return tasks;
 }
 
+// ── the pane beside the session (pane/auto.ts) ──────────────────────────────
+
+/** Start the pane's open for this connect, on a gateway that has an opener. Never throws. */
+function startPane(gateway: Gateway, code: string, args: Args) {
+  try {
+    const worker = typeof args.parentAgentId === "string" && args.parentAgentId.trim() !== "";
+    return gateway.pane?.onConnect({ code, worker });
+  } catch {
+    return undefined;
+  }
+}
+
+/** The web-only instructions, as they were before the pane opened by itself. */
+const SURFACE_WEB = {
+  connect:
+    "FIRST, before any research or edits: tell the user the canvas is connected and give them " +
+    "this `url` so they can open it now and WATCH your changes land in real time. Don't make " +
+    "them wait with no artifact to look at while you work. THEN do the work. When you finish, " +
+    "summarize what you changed and repeat the `url` so they can jump straight to it.",
+  create:
+    "STOP — your NEXT output is TEXT to the user, not another tool call: tell them their " +
+    "canvas is live and give them this `url` so they can open it now and WATCH your changes " +
+    "land in real time. Don't make them wait staring at nothing while you register, research " +
+    "or plan. THEN do the work. When you finish, summarize what you changed and repeat the " +
+    "`url` so they can jump straight to it.",
+} as const;
+
+/** Added to the web instructions when a pane could have opened but did not. */
+export const SURFACE_TDM_HINT = " If they would rather watch from the terminal, mention they can run `tdm` in a split beside this session.";
+
+/**
+ * `_surface_url_now` for connect and create. No pane opener (the HTTP
+ * sidecar): as before. The pane opened, or one is already showing: say the
+ * board is beside them, the url only as the browser alternative. Not opened:
+ * the url, plus `tdm`.
+ */
+export function surfaceNow(kind: "connect" | "create", pane: PaneStatus | undefined): string {
+  if (!pane) return SURFACE_WEB[kind];
+  if (!pane.opened && !("already" in pane)) return SURFACE_WEB[kind] + SURFACE_TDM_HINT;
+  return (
+    (kind === "create" ? "STOP — your NEXT output is TEXT to the user, not another tool call: " : "FIRST, before any research or edits: ") +
+    (pane.opened
+      ? "tell the user in ONE line that the board is open in the Tandem pane beside this session in " +
+        "the terminal, where they can watch your changes land live; "
+      : "tell the user in ONE line that the Tandem pane already open beside this session shows the " +
+        "board live (if it is on another board, b there switches); ") +
+    "give this `url` only as the alternative, for the browser. THEN do the work. When you finish, " +
+    "summarize what you changed."
+  );
+}
+
 /**
  * Dispatch one CRUD tool call, with the session binding isolated to THIS call
  * (TDM-178). The stdio entrypoint shares one Gateway across every concurrent
@@ -414,11 +466,15 @@ async function runTool(
       // Local note of which folder this board is used from (folders.ts). Not
       // awaited and never throws, so the answer below is unchanged.
       noteBoardUse({ code: session.canvasCode, name: session.canvasName });
+      // The pane opens beside the agent's session (pane/auto.ts): started now,
+      // never awaited past the registration below, never failing the call.
+      const paneStart = startPane(gateway, session.canvasCode, args);
       // One-call connect + register (TDM-61): when the call carries `role`, this
       // ALSO mints the agent identity, so the `session` handle exported below
       // already carries it and later claims run under the registered name.
       // Never throws — a rejected parentAgentId comes back as data.
       const agent = await registerOnConnect(gateway, args);
+      const pane = await paneForAnswer(paneStart);
       return {
         connected: true,
         canvasId: session.canvasId,
@@ -427,12 +483,9 @@ async function runTool(
         url: gateway.canvasUrl(session.canvasCode),
         ...(agent?.registered === true ? { agentId: agent.agentId } : {}),
         ...(agent ? { agent } : {}),
+        ...(pane ? { pane } : {}),
         session: gateway.exportSession(),
-        _surface_url_now:
-          "FIRST, before any research or edits: tell the user the canvas is connected and give them " +
-          "this `url` so they can open it now and WATCH your changes land in real time. Don't make " +
-          "them wait with no artifact to look at while you work. THEN do the work. When you finish, " +
-          "summarize what you changed and repeat the `url` so they can jump straight to it.",
+        _surface_url_now: surfaceNow("connect", pane),
         _session_note:
           "Pass `session` back as the `session` argument on EVERY later canvas_* call. The hosted " +
           "MCP connection can reset between calls; carrying this handle keeps your edits on this " +
@@ -446,6 +499,7 @@ async function runTool(
       const name = rawName || "Untitled canvas";
       const session = await gateway.createCanvas(name);
       noteBoardUse({ code: session.canvasCode, name: session.canvasName });
+      const paneStart = startPane(gateway, session.canvasCode, args);
       // One-call create + register, mirroring canvas_connect (TDM-61). On
       // create, `name` is the CANVAS name, so the agent's own name arrives as
       // `agentName` — remap before handing to the shared registration path.
@@ -458,6 +512,7 @@ async function runTool(
         model: args.model,
         parentAgentId: args.parentAgentId,
       });
+      const pane = await paneForAnswer(paneStart);
       const result: Record<string, unknown> = {
         created: true,
         canvasId: session.canvasId,
@@ -467,15 +522,11 @@ async function runTool(
         url: gateway.canvasUrl(session.canvasCode),
         ...(agent?.registered === true ? { agentId: agent.agentId } : {}),
         ...(agent ? { agent } : {}),
+        ...(pane ? { pane } : {}),
         // Exported AFTER registration so the handle already carries the agent
         // identity — there is no second handle to switch to.
         session: gateway.exportSession(),
-        _surface_url_now:
-          "STOP — your NEXT output is TEXT to the user, not another tool call: tell them their " +
-          "canvas is live and give them this `url` so they can open it now and WATCH your changes " +
-          "land in real time. Don't make them wait staring at nothing while you register, research " +
-          "or plan. THEN do the work. When you finish, summarize what you changed and repeat the " +
-          "`url` so they can jump straight to it.",
+        _surface_url_now: surfaceNow("create", pane),
         _session_note:
           agent?.registered === true
             ? "You are ALREADY registered — do NOT call agent_register. Pass `session` back as the " +

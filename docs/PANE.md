@@ -280,12 +280,94 @@ board on the same server for the rest of the run (Switching boards, below).
 | For a folder | `tdm PATH`: `tdm .`, `tdm ..`, `tdm ~/code/shop`, `tdm ./apps/web`. The pane runs as if started in that folder: its boards, its `.mcp.json`, its repo for the checks, the folder on home's bottom line. It is `tandem-mcp pane --dir PATH`. A word that is both a subcommand and a folder's name (`tdm rules`) is the subcommand; `tdm ./rules` is the folder. A path that does not exist or is not a folder prints one line saying so and exits 1, before any screen opens. |
 | `--open` in tmux | Splits the agent's tmux pane: the pane goes on the right, 38% wide, started in the same folder, and the focus stays on the agent. If this tmux window already has a pane that `--open` started, it does nothing. Needs tmux 3.1 or later. |
 | `--open` in Ghostty | On macOS, outside tmux, with `TERM_PROGRAM=ghostty`: splits the focused terminal to the right through Ghostty's AppleScript, titles the split `tandem pane`, and gives the focus back. If the current tab already has a split with that title, it does nothing. |
+| `--open` in Zellij, WezTerm, kitty or iTerm2 | Splits it to the right and gives the focus back (Opening by itself, below, has each command). |
 | `--open` anywhere else | Prints the command to run, on stderr. |
+| When an agent connects | The agent's MCP server opens it beside the agent's session (Opening by itself, below). |
 | From the agent's session start | `tandem-mcp init --pane` (below) adds a hook that runs `pane --open`. |
+| `tandem-mcp up`, `open`, `setup` | Open it beside the terminal they run in, instead of the browser. `--web` opens the browser. |
 
-tmux wins when both apply (tmux inside Ghostty). `--open` prints nothing when it
-worked, one line on stderr when it did not, and exits 0 either way. Every
-command it runs has a short timeout (1 second in all for tmux, 1.5 for Ghostty).
+A multiplexer wins over the terminal it runs in: tmux first (tmux inside
+Ghostty splits the tmux window), then Zellij, then the terminal. `--open`
+prints nothing when it worked, one line on stderr when it did not, and exits 0
+either way. Every command it runs has a short timeout (1 second in all for
+tmux, 1.5 for the others).
+
+## Opening by itself beside the agent
+
+When an agent session started in a terminal connects to a board
+(`canvas_connect` or `canvas_create`), the MCP server it started opens the pane
+on that board beside the session, in the folder the session runs in: the same
+as `tdm --code CODE --open` typed there. It is on by default.
+
+It opens only when all of these hold:
+
+- It is the stdio MCP server an agent CLI started. The hosted HTTP server never
+  opens one.
+- The connect is not a worker's (one carrying `parentAgentId`). Workers share
+  the planner's server; the session's own first connect opens it.
+- `TANDEM_PANE_AUTO` is not `0`, `false`, `off` or `no`, and `CI` is not set.
+- It is the first connect of this MCP server process. After that it never
+  opens again, so a pane you closed with `q` stays closed until the next
+  session. Run `tdm` in a split to bring it back.
+- No pane is showing for this folder already, in any terminal. Two sessions in
+  one folder get one pane. A pane already on another board is left alone.
+- A terminal it can split is found from the session's environment (the table
+  below). Over SSH only tmux and Zellij count.
+- The session has a controlling terminal. An agent started by an editor or an
+  app has none.
+
+The open never fails, delays or changes the connect beyond two fields. The
+answer gets `pane`: `{ opened: true, terminal }`, `{ opened: false, already:
+true }`, or `{ opened: false, reason }`. Its `_surface_url_now` then tells the
+agent to say in one line that the board is in the pane beside the session,
+with the web `url` as the alternative; or, when it did not open, to give the
+`url` as before and mention `tdm`. The `url` field is always there. The
+terminal's command is not waited for: when it is still running as the answer
+goes back (Ghostty and iTerm2 take a few hundred milliseconds), the answer
+says `opened: true`, and a failure after that is one line on the MCP server's
+log.
+
+While a pane is showing for the folder, the ask an agent relays after
+proposing (`tellHuman`) names the pane first: "waiting for YOUR approval in the
+Tandem pane beside this session (A on it under Waiting on you, then y) or on
+the board: URL".
+
+| Terminal | Detected by | Command | Checked against |
+|---|---|---|---|
+| tmux | `TMUX` | `tmux split-window -h -d -l 38% -t $TMUX_PANE -c DIR ...` (`-d` keeps the focus) | tmux, here |
+| Zellij | `ZELLIJ` | `zellij run --direction right --cwd DIR --name "tandem pane" --close-on-exit --near-current-pane --no-focus -- ...`; a Zellij without `--no-focus` gets the same without the last two flags, then `zellij action move-focus left` | its documentation only: untested |
+| WezTerm | `WEZTERM_PANE` | `wezterm cli split-pane --right --percent 38 --pane-id $WEZTERM_PANE --cwd DIR -- ...`, then `wezterm cli activate-pane --pane-id $WEZTERM_PANE` | its documentation only: untested |
+| kitty | `KITTY_WINDOW_ID` and `KITTY_LISTEN_ON` | `kitty @ --to $KITTY_LISTEN_ON launch --type=window --location=vsplit --keep-focus --bias=38 --match window_id:N --next-to id:N --cwd DIR --title "tandem pane" ...` | `kitty @ launch --help` of kitty 0.49.1; never run |
+| iTerm2 | `TERM_PROGRAM=iTerm.app`, macOS | AppleScript: split the session named by `ITERM_SESSION_ID` vertically, type the command, select the agent's session again | its AppleScript documentation only: untested |
+| Ghostty | `TERM_PROGRAM=ghostty`, macOS | AppleScript, as `--open` above (`focus agentTerm` at the end) | Ghostty 1.4's dictionary; never run |
+| VS Code, Cursor | `TERM_PROGRAM=vscode` | none: a program in their terminal cannot split it. The reason says so. | |
+| Apple Terminal | `TERM_PROGRAM=Apple_Terminal` | none: it has no splits, and a new window is worse than the URL | |
+
+kitty needs remote control: `allow_remote_control yes` and `listen_on
+unix:/tmp/kitty` in `kitty.conf`. Without `KITTY_LISTEN_ON` it is not tried
+(talking to kitty over the agent's own terminal would cross the agent's
+screen), and the reason says how to turn it on. `--location=vsplit` places the
+pane beside the agent only in kitty's splits layout.
+
+A live pane announces itself in the Tandem data dir, so other sessions can see
+it: `panes/<key>-<pid>.json`, written when its screen starts and removed when
+it exits. `<key>` is the first 12 hex digits of the SHA-1 of the folder (the
+repo's main checkout, else the folder), the same folder `folders.json` uses.
+The file holds `pid`, `folder`, `cwd`, `code` (the board it started on, or
+null), `terminal` (`kind` and the terminal's own id, such as the tmux pane) and
+`startedAt`. A file whose pid is gone is stale: it is ignored and removed.
+While a session is opening a pane it holds `panes/<key>-opening.json` for up to
+15 seconds, until the pane's own file replaces it.
+
+`tandem-mcp up`, `open [CODE]` and `setup` open the pane the same way when run
+from a terminal it can split, print `Pane    opened beside this terminal` with
+how to get the web page, and keep the rest of their output. With `--web`, with
+`TANDEM_PANE_AUTO=0`, or where no pane can be opened, they open the browser as
+before. `up` and `setup` open the pane with no board, so it starts on this
+folder's board or on home.
+
+`init --pane`'s session-start hook still works alongside: the pane it opens
+announces itself, so the connect that follows opens no second one.
 
 | Flag | What it does |
 |---|---|
@@ -2663,7 +2745,14 @@ reads the board (a few local HTTP calls).
   Ghostty splits 50/50 (no size is set), and the duplicate check only covers
   the current tab.
 - **The tmux duplicate check only sees panes that `--open` started**, in the
-  agent's window. A pane you started by hand is not counted.
+  agent's window. A pane you started by hand is not counted by `--open`; the
+  automatic open counts every live pane through its presence file.
+- **Zellij, WezTerm and iTerm2 were written from their documentation** and kitty
+  from its `--help`; none is installed here, so none has been run. Only the
+  commands they would run are tested.
+- **The presence file names the board the pane started on.** A pane switched to
+  another board with `b` still shows its first one there. Only `code` is
+  affected; whether a pane is showing is still right.
 - **Wide characters** (emoji, CJK) count as one column, so a line holding them
   can overflow. The frame characters and the `●` dot are one column in most
   terminals; a terminal set to draw East Asian ambiguous-width characters wide
@@ -2695,7 +2784,8 @@ reads the board (a few local HTTP calls).
   list needs local mode: under `TANDEM_AUTH=google` boards are listed on the
   web page.
 - **Tested by script only.** As of this writing the live screen, the keys, the
-  bell, the notification, both `--open` paths (tmux and Ghostty), the
+  bell, the notification, every `--open` path and the automatic open on an
+  agent's connect, the
   session-start hook in Claude Code and Codex, approving, rejecting, moving, adding a task and editing a note in a real editor against a real
   server, the Board and its ticket view against a real board, the plan view
   against a real board, the board list, switching, and making, renaming and deleting a board against a real server, the documents, the settings and a policy change against a real board, the Fleet against a real fleet, watching an agent's session against a real server, and the live updates (the folder watch and the websocket against a

@@ -1823,14 +1823,34 @@ function approvalAsk(opts: {
   detail?: string;
   url: string;
   plural?: boolean;
+  /** A Tandem pane is showing beside this session: name it first (approvePlace). */
+  pane?: boolean;
 }): string {
   const detail = opts.detail ? ` (${opts.detail})` : "";
   return (
     `${opts.subject}${detail} ${opts.plural ? "are" : "is"} waiting for YOUR approval ` +
-    `on the board: ${opts.url} — I'll wait here; the moment you approve, ` +
+    `${approvePlace(opts.url, opts.pane)} — I'll wait here; the moment you approve, ` +
     `${opts.plural ? "they get" : "it gets"} picked up and worked automatically, ` +
     `no second prompt needed.`
   );
+}
+
+/**
+ * Where the human approves: the Tandem pane beside this session when one is
+ * showing for the gateway's folder (pane/auto.ts presence), else the board.
+ * The board URL stays in either case.
+ */
+function approvePlace(url: string, pane?: boolean): string {
+  return pane ? `in the Tandem pane beside this session (A on it under Waiting on you, then y) or on the board: ${url}` : `on the board: ${url}`;
+}
+
+/** A pane is showing beside this session (stdio gateway only). Never throws. */
+function paneShowingFor(gateway: Gateway): boolean {
+  try {
+    return gateway.pane?.showing() === true;
+  } catch {
+    return false;
+  }
 }
 
 /** The first instruction on any answer that carries an ask — relay it, then wait. */
@@ -1871,6 +1891,7 @@ function taskProposalAsk(
       detail: ticketRange(waiting.map((r) => r.ticketId)),
       url,
       plural: many,
+      pane: paneShowingFor(gateway),
     }),
     _next:
       RELAY_FIRST +
@@ -1957,12 +1978,12 @@ function bornApprovedSplit(tasks: Array<Record<string, unknown>>): BornSplit {
 }
 
 /** The ask when the policy started some tasks and the proposal check held the rest back. */
-function heldAsk(title: string, born: BornSplit, url: string): string {
+function heldAsk(title: string, born: BornSplit, url: string, pane?: boolean): string {
   const refs = born.waiting.map((t) => (typeof t.ticketId === "string" ? t.ticketId : `"${t.title}"`)).join(", ");
   const n = born.waiting.length;
   return (
     `${n} task${n === 1 ? "" : "s"} in epic "${title}" (${refs}) ${n === 1 ? "is" : "are"} waiting for YOUR ` +
-    `approval on the board: ${url} — the other ${born.ready.length} started without you. I'll wait ` +
+    `approval ${approvePlace(url, pane)} — the other ${born.ready.length} started without you. I'll wait ` +
     `here; the moment you approve, ${n === 1 ? "it gets" : "they get"} picked up and worked ` +
     `automatically, no second prompt needed.`
   );
@@ -2307,6 +2328,7 @@ function tellHumanReminder(gateway: Gateway, epicId: string): string {
     subject: epicId ? "A batch you proposed" : "Work you proposed",
     detail: epicId ? `epic ${epicId}` : undefined,
     url: canvasBlock(gateway).url,
+    pane: paneShowingFor(gateway),
   });
   return (
     `IF YOU HAVE NOT YET TOLD THE HUMAN this is waiting on their approval, say so NOW — in ` +
@@ -3688,7 +3710,7 @@ async function runFacadeTool(
       const born = vcsEnabled() && tasks.length > 0 ? bornApprovedSplit(tasks) : undefined;
       const tellHuman = born?.ready.length
         ? born.waiting.length
-          ? heldAsk(title, born, url)
+          ? heldAsk(title, born, url, paneShowingFor(gateway))
           : undefined
         : epicState === "proposed"
           ? approvalAsk({
@@ -3700,6 +3722,7 @@ async function runFacadeTool(
                 .filter(Boolean)
                 .join(", "),
               url,
+              pane: paneShowingFor(gateway),
             })
           : undefined;
       const decided = decisionAnswer(check, tasks, tellHuman);
@@ -4002,8 +4025,9 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
     description:
       "STEP 1 of every session: bind this session to a canvas by its code (e.g. 'TEGLQFXR'), " +
       "given to you by the human. Nothing else works until you do. Returns the shareable web " +
-      "`url` — give it to the user IMMEDIATELY, before you start work, so they can watch your " +
-      "changes land live — and a `session` handle. Pass that handle as `session` on EVERY later " +
+      "`url` and, when you run in a terminal, opens the board in a pane beside you: tell the " +
+      "user IMMEDIATELY, before you start work, where to watch your changes land live, as the " +
+      "answer's `_surface_url_now` says — and a `session` handle. Pass that handle as `session` on EVERY later " +
       "call. ALSO REGISTER HERE: pass `role` ('planner' if you'll dispatch work to subagents, " +
       "'executor' if you'll claim and do tasks yourself), a `name`, and — if an orchestrator " +
       "spawned you — the `parentAgentId` it gave you. That registers you in the SAME call and " +

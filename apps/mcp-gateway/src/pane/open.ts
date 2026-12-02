@@ -2,10 +2,16 @@
  * `tandem-mcp pane --open`: put the pane beside the agent's session.
  *
  *   inside tmux ($TMUX set)        tmux split-window to the right, focus stays put
+ *   inside Zellij ($ZELLIJ set)    zellij run --direction right --no-focus
+ *   WezTerm ($WEZTERM_PANE)        wezterm cli split-pane --right, then focus back
+ *   kitty ($KITTY_WINDOW_ID)       kitty @ launch --location=vsplit --keep-focus (remote control on)
+ *   iTerm2 on macOS                osascript: split the session vertically, select it again
  *   Ghostty on macOS               osascript: split the focused terminal to the right
  *   anywhere else                  one line on stderr with the command to run
  *
- * tmux wins when both apply (tmux inside Ghostty). It is meant for a
+ * A multiplexer wins over the emulator it runs in (tmux inside Ghostty).
+ * detectTerminal says which applies; openBeside drives it. The pane's
+ * automatic open on an agent's connect (auto.ts) uses the same two. It is meant for a
  * session-start hook, so it decides from the environment alone (a hook has no
  * TTY), never waits on the pane it opens, gives every command a short timeout,
  * prints nothing when it worked and one line on stderr when it did not, and
@@ -48,6 +54,8 @@ export const GHOSTTY_PANE_TITLE = "tandem pane";
 const TMUX_BUDGET_MS = 1000;
 /** osascript takes a few hundred ms to start and load the dictionary on its own. */
 const GHOSTTY_TIMEOUT_MS = 1500;
+/** WezTerm, kitty and Zellij answer over a local socket. */
+const OTHER_TIMEOUT_MS = 1500;
 
 /** One word for a POSIX shell: bare when that is safe, else single-quoted. */
 export function shellQuote(s: string): string {
@@ -122,34 +130,224 @@ export function ghosttyScript(cwd: string, command: string): string {
 
 const why = (r: OpenRan) => (r.stderr.trim() || r.stdout.trim() || `exit ${r.code}`).replace(/\s+/g, " ");
 
+// ── the terminals ────────────────────────────────────────────────────────────
+
+/** The terminals a pane can be opened beside, in the order they are looked for. */
+export type TerminalKind = "tmux" | "zellij" | "wezterm" | "kitty" | "iterm" | "ghostty";
+
+export type Detected = { kind: TerminalKind } | { kind: null; reason: string };
+
+const NO_TERMINAL = "no terminal a split can be opened in (tmux, Zellij, WezTerm, kitty, iTerm2, or Ghostty on macOS)";
+
+/**
+ * Which terminal this process runs in, from its environment alone. A
+ * multiplexer comes first (tmux, then Zellij), so tmux inside Ghostty splits
+ * the tmux window; then the terminal emulator. Over SSH only a multiplexer
+ * counts: an emulator's split would open on the machine the owner sits at,
+ * not this one. The reason says why not, in a few words.
+ */
+export function detectTerminal(env: Env, platform: NodeJS.Platform): Detected {
+  if (env.TMUX?.trim()) return { kind: "tmux" };
+  if (env.ZELLIJ !== undefined || env.ZELLIJ_SESSION_NAME?.trim()) return { kind: "zellij" };
+  if (env.SSH_CONNECTION?.trim() || env.SSH_TTY?.trim() || env.SSH_CLIENT?.trim()) {
+    return { kind: null, reason: "over SSH without tmux or Zellij, so there is no terminal here to split" };
+  }
+  if (env.WEZTERM_PANE?.trim()) return { kind: "wezterm" };
+  if (env.KITTY_WINDOW_ID?.trim()) return { kind: "kitty" };
+  const program = env.TERM_PROGRAM?.trim().toLowerCase();
+  if (program === "iterm.app") return platform === "darwin" ? { kind: "iterm" } : { kind: null, reason: NO_TERMINAL };
+  if (program === "ghostty") {
+    return platform === "darwin" ? { kind: "ghostty" } : { kind: null, reason: "Ghostty can be split from a program only on macOS" };
+  }
+  if (program === "vscode") {
+    return { kind: null, reason: "a VS Code or Cursor terminal cannot be split from a program; open a terminal split there and run tdm" };
+  }
+  if (program === "apple_terminal") return { kind: null, reason: "Apple Terminal has no splits" };
+  return { kind: null, reason: NO_TERMINAL };
+}
+
+/** What opening the pane beside the terminal came to. */
+export type OpenOutcome =
+  | { opened: true; terminal: TerminalKind }
+  | { opened: false; already: true; terminal: TerminalKind }
+  | { opened: false; reason: string; terminal?: TerminalKind };
+
+/** The pane runs as `sh -c 'exec <command>'` where a terminal takes a program and its arguments. */
+const shArgs = (command: string) => ["/bin/sh", "-c", `exec ${command}`];
+
+/**
+ * WezTerm (written from its documentation; not installed here, so untested):
+ * split the agent's pane (`$WEZTERM_PANE`) to the right, 38% wide, in `cwd`.
+ * `split-pane` prints the new pane's id; focus goes back with activateArgs.
+ */
+export function weztermSplitArgs(env: Env, cwd: string, command: string): string[] {
+  const target = env.WEZTERM_PANE?.trim() ? ["--pane-id", env.WEZTERM_PANE.trim()] : [];
+  return ["cli", "split-pane", "--right", "--percent", "38", ...target, "--cwd", cwd, "--", ...shArgs(command)];
+}
+
+/** WezTerm: give focus back to the agent's pane. */
+export function weztermActivateArgs(env: Env): string[] | null {
+  return env.WEZTERM_PANE?.trim() ? ["cli", "activate-pane", "--pane-id", env.WEZTERM_PANE.trim()] : null;
+}
+
+/**
+ * kitty (flags checked against `kitty @ launch --help` of kitty 0.49.1; never
+ * run here): a window in a vertical split next to the agent's, focus kept.
+ * Talks to kitty over `$KITTY_LISTEN_ON` only, never over the terminal the
+ * agent's CLI is drawing on. `vsplit` takes effect in kitty's splits layout;
+ * other layouts place the window their own way.
+ */
+export function kittyLaunchArgs(env: Env, cwd: string, command: string): string[] {
+  const win = env.KITTY_WINDOW_ID?.trim();
+  return [
+    "@",
+    "--to",
+    env.KITTY_LISTEN_ON?.trim() ?? "",
+    "launch",
+    "--type=window",
+    "--location=vsplit",
+    "--keep-focus",
+    "--bias=38",
+    ...(win ? ["--match", `window_id:${win}`, "--next-to", `id:${win}`] : []),
+    "--cwd",
+    cwd,
+    "--title",
+    GHOSTTY_PANE_TITLE,
+    ...shArgs(command),
+  ];
+}
+
+/** Why kitty cannot be driven, and how to turn its remote control on. */
+export const KITTY_REMOTE_OFF =
+  "kitty remote control is off: add `allow_remote_control yes` and `listen_on unix:/tmp/kitty` to kitty.conf and restart kitty";
+
+/**
+ * Zellij (written from its documentation; not installed here, so untested): a
+ * pane to the right of the one the command came from, named, closed with the
+ * pane, without taking focus (`--no-focus`, a recent flag).
+ */
+export function zellijRunArgs(cwd: string, command: string): string[] {
+  return ["run", "--direction", "right", "--cwd", cwd, "--name", GHOSTTY_PANE_TITLE, "--close-on-exit", "--near-current-pane", "--no-focus", "--", ...shArgs(command)];
+}
+
+/** Zellij before `--no-focus`: the same pane, then focus moved back left. */
+export function zellijRunArgsLegacy(cwd: string, command: string): string[] {
+  return ["run", "--direction", "right", "--cwd", cwd, "--name", GHOSTTY_PANE_TITLE, "--close-on-exit", "--", ...shArgs(command)];
+}
+export const ZELLIJ_FOCUS_BACK = ["action", "move-focus", "left"];
+
+/**
+ * iTerm2 on macOS (written from its AppleScript documentation; not installed
+ * here, so untested): find the agent's session by the id in
+ * `$ITERM_SESSION_ID` (else the current session), split it vertically, type
+ * the command into the new session, and select the agent's session again.
+ */
+export function itermScript(env: Env, cwd: string, command: string): string {
+  const id = env.ITERM_SESSION_ID?.trim().split(":").pop() ?? "";
+  const typed = `cd ${shellQuote(cwd)} && exec ${command}`;
+  return [
+    `tell application "iTerm2"`,
+    `  set agentSession to missing value`,
+    ...(id
+      ? [
+          `  repeat with w in windows`,
+          `    repeat with t in tabs of w`,
+          `      repeat with s in sessions of t`,
+          `        if unique ID of s is ${appleString(id)} then set agentSession to s`,
+          `      end repeat`,
+          `    end repeat`,
+          `  end repeat`,
+        ]
+      : []),
+    `  if agentSession is missing value then set agentSession to current session of current window`,
+    `  tell agentSession`,
+    `    set paneSession to (split vertically with default profile)`,
+    `  end tell`,
+    `  tell paneSession`,
+    `    set name to ${appleString(GHOSTTY_PANE_TITLE)}`,
+    `    write text ${appleString(typed)}`,
+    `  end tell`,
+    `  tell agentSession to select`,
+    `end tell`,
+  ].join("\n");
+}
+
+/**
+ * Open the pane beside the terminal `kind`, focus left with the agent. Never
+ * throws and never waits on the pane itself: each command has a short
+ * timeout. In tmux and Ghostty a pane already in the window or tab is found
+ * and left alone (`already`); elsewhere the caller's presence check is all.
+ */
+export async function openBeside(
+  kind: TerminalKind,
+  ctx: { env: Env; cwd: string; command: string; exec: OpenExec }
+): Promise<OpenOutcome> {
+  const { env, cwd, command, exec } = ctx;
+  const failed = (step: string, detail: string): OpenOutcome => ({ opened: false, terminal: kind, reason: `${step} failed (${detail})` });
+  const run = (cmd: string, args: string[], timeoutMs: number) => exec(cmd, args, { cwd, timeoutMs });
+  try {
+    switch (kind) {
+      case "tmux": {
+        const deadline = Date.now() + TMUX_BUDGET_MS;
+        const left = () => Math.max(100, deadline - Date.now());
+        const listed = await run("tmux", tmuxListArgs(env), left());
+        if (listed.code !== 0) return failed("tmux list-panes", why(listed));
+        if (listed.stdout.includes(TMUX_PANE_MARKER)) return { opened: false, already: true, terminal: kind };
+        const split = await run("tmux", tmuxSplitArgs(env, cwd, command), left());
+        return split.code === 0 ? { opened: true, terminal: kind } : failed("tmux split-window", why(split));
+      }
+      case "ghostty": {
+        const ran = await run("osascript", ["-e", ghosttyScript(cwd, command)], GHOSTTY_TIMEOUT_MS);
+        if (ran.code !== 0) return failed("Ghostty split (osascript)", why(ran));
+        return ran.stdout.includes("already open") ? { opened: false, already: true, terminal: kind } : { opened: true, terminal: kind };
+      }
+      case "iterm": {
+        const ran = await run("osascript", ["-e", itermScript(env, cwd, command)], GHOSTTY_TIMEOUT_MS);
+        return ran.code === 0 ? { opened: true, terminal: kind } : failed("iTerm2 split (osascript)", why(ran));
+      }
+      case "wezterm": {
+        const split = await run("wezterm", weztermSplitArgs(env, cwd, command), OTHER_TIMEOUT_MS);
+        if (split.code !== 0) return failed("wezterm cli split-pane", why(split));
+        const back = weztermActivateArgs(env);
+        if (back) await run("wezterm", back, OTHER_TIMEOUT_MS);
+        return { opened: true, terminal: kind };
+      }
+      case "kitty": {
+        if (!env.KITTY_LISTEN_ON?.trim()) return { opened: false, terminal: kind, reason: KITTY_REMOTE_OFF };
+        const ran = await run("kitty", kittyLaunchArgs(env, cwd, command), OTHER_TIMEOUT_MS);
+        if (ran.code === 0) return { opened: true, terminal: kind };
+        return /remote control|allow_remote_control|not allowed|disabled/i.test(why(ran))
+          ? { opened: false, terminal: kind, reason: KITTY_REMOTE_OFF }
+          : failed("kitty @ launch", why(ran));
+      }
+      case "zellij": {
+        const ran = await run("zellij", zellijRunArgs(cwd, command), OTHER_TIMEOUT_MS);
+        if (ran.code === 0) return { opened: true, terminal: kind };
+        // A Zellij older than --no-focus: open it the old way and move focus back.
+        if (!/no-focus|near-current-pane|unexpected argument|wasn't expected|Found argument/i.test(why(ran))) return failed("zellij run", why(ran));
+        const legacy = await run("zellij", zellijRunArgsLegacy(cwd, command), OTHER_TIMEOUT_MS);
+        if (legacy.code !== 0) return failed("zellij run", why(legacy));
+        await run("zellij", ZELLIJ_FOCUS_BACK, OTHER_TIMEOUT_MS);
+        return { opened: true, terminal: kind };
+      }
+    }
+  } catch (e) {
+    return failed("opening the pane", e instanceof Error ? e.message : String(e));
+  }
+}
+
 /** `pane --open`. Always 0. */
 export async function runPaneOpen(pass: OpenPassThrough, deps: OpenDeps): Promise<number> {
   const { env, cwd, exec } = deps;
   const command = paneCommand(deps.self, pass);
   const hint = openHint(cwd, command);
-  const fail = (step: string, detail: string) => deps.stderr(`tandem pane --open: ${step} failed (${detail}); ${hint.replace(/^tandem pane: /, "")}`);
-
-  try {
-    if (env.TMUX?.trim()) {
-      const deadline = Date.now() + TMUX_BUDGET_MS;
-      const left = () => Math.max(100, deadline - Date.now());
-      const listed = await exec("tmux", tmuxListArgs(env), { cwd, timeoutMs: left() });
-      if (listed.code !== 0) fail("tmux list-panes", why(listed));
-      else if (!listed.stdout.includes(TMUX_PANE_MARKER)) {
-        const split = await exec("tmux", tmuxSplitArgs(env, cwd, command), { cwd, timeoutMs: left() });
-        if (split.code !== 0) fail("tmux split-window", why(split));
-      }
-      return 0;
-    }
-    if (deps.platform === "darwin" && env.TERM_PROGRAM?.trim().toLowerCase() === "ghostty") {
-      const ran = await exec("osascript", ["-e", ghosttyScript(cwd, command)], { cwd, timeoutMs: GHOSTTY_TIMEOUT_MS });
-      if (ran.code !== 0) fail("Ghostty split (osascript)", why(ran));
-      return 0;
-    }
+  const found = detectTerminal(env, deps.platform);
+  if (!found.kind) {
     deps.stderr(hint);
-  } catch (e) {
-    fail("opening the pane", e instanceof Error ? e.message : String(e));
+    return 0;
   }
+  const outcome = await openBeside(found.kind, { env, cwd, command, exec });
+  if (!outcome.opened && "reason" in outcome) deps.stderr(`tandem pane --open: ${outcome.reason}; ${hint.replace(/^tandem pane: /, "")}`);
   return 0;
 }
 

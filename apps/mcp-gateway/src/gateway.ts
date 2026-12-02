@@ -10,6 +10,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHmac, timingSafeEqual } from "node:crypto";
 
+import type { PaneHost } from "./pane/auto.js";
 import { recordApiCall } from "./trace.js";
 
 export interface GatewayConfig {
@@ -39,6 +40,10 @@ export interface GatewayConfig {
   // server and every other command rely on. `tandem-mcp pane` passes a no-op,
   // because those lines would land on top of its screen and its snapshots.
   log?: (line: string) => void;
+  // The pane's automatic open beside the agent's session (pane/auto.ts). Only
+  // the stdio entrypoint (index.ts) wires it; the HTTP sidecar and the tests
+  // leave it unset, so nothing there ever opens a terminal split.
+  pane?: PaneHost;
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 15000;
@@ -437,6 +442,11 @@ export class Gateway {
     const session = await this.connectWithCode(canvas.code);
     session.claimToken = canvas.claimToken;
     return session;
+  }
+
+  /** The pane opener, on the stdio gateway only (GatewayConfig.pane). */
+  get pane(): PaneHost | undefined {
+    return this.config.pane;
   }
 
   /** The shareable web URL for a canvas code (public origin, not the API host). */

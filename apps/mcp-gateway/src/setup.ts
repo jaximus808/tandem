@@ -120,7 +120,7 @@ export function setupHelp(): string {
     `tandem-mcp setup — set up Claude Code for Tandem, everywhere, in one go.\n` +
     `\n` +
     `Usage:\n` +
-    `  tandem-mcp setup [--project] [--no-claude-md] [--no-open] [--port N] [--data-dir P]\n` +
+    `  tandem-mcp setup [--project] [--no-claude-md] [--web | --no-open] [--port N] [--data-dir P]\n` +
     `\n` +
     `What it does:\n` +
     `  1. Registers the \`tandem\` MCP server with Claude Code at USER scope\n` +
@@ -129,14 +129,17 @@ export function setupHelp(): string {
     `  2. Appends a short snippet to ~/.claude/CLAUDE.md teaching sessions that\n` +
     `     "sprint board" / "task board" / "canvas" mean a Tandem canvas, and the\n` +
     `     queue loop. Idempotent (marker ${SETUP_MARKER}).\n` +
-    `  3. Starts the local server and opens the board (same as \`tandem-mcp up\`).\n` +
+    `  3. Starts the local server and opens the board (same as \`tandem-mcp up\`):\n` +
+    `     the pane beside this terminal when a split can be opened here, else\n` +
+    `     the browser.\n` +
     `\n` +
     `Options:\n` +
     `  --project        Do this for the current repo only: ./.mcp.json (merged,\n` +
     `                   never clobbered) and ./CLAUDE.md. Creates no canvas —\n` +
     `                   \`tandem-mcp init\` does that.\n` +
     `  --no-claude-md   Skip the CLAUDE.md snippet.\n` +
-    `  --no-open        Don't open the browser.\n` +
+    `  --web            Open the board in the browser, not the pane.\n` +
+    `  --no-open        Open neither.\n` +
     `  --port N         Server port (default $PORT, else 7891).\n` +
     `  --data-dir P     Data directory (default $TANDEM_DATA_DIR, else ~/.tandem).\n` +
     `  -h, --help       This help.\n` +

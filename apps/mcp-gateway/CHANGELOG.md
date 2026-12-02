@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+### What changes when you upgrade, and how to turn it off
+
+The board opens in the terminal by default, not the web page.
+
+- When an agent session started in a terminal connects to a board
+  (`canvas_connect` or `canvas_create`), its MCP server opens the pane on that
+  board in a split beside the session. Once per session, not when a pane
+  already shows for the folder, not for a subagent's connect, not in CI, not
+  over SSH without tmux or Zellij. The connect answer gets a `pane` field and
+  tells the agent to point you at the pane, with the web URL as the
+  alternative.
+- `tandem-mcp up`, `open` and `setup` open the pane beside the terminal they
+  run in instead of the browser, and say so. `--web` opens the browser; where
+  no split can be opened they open the browser as before.
+- Turn it off with `TANDEM_PANE_AUTO=0` (or `false`, `off`, `no`) in the MCP
+  server's env: no automatic pane, and `up`/`open`/`setup` open the browser.
+
+Terminals: tmux, Zellij, WezTerm, kitty (remote control on), iTerm2, and
+Ghostty on macOS. Zellij, WezTerm, kitty and iTerm2 have not been run; VS Code,
+Cursor and Apple Terminal cannot be split and get a reason instead. A live pane
+writes `panes/<key>-<pid>.json` in the Tandem data dir so other sessions in the
+same folder open no second one. While a pane shows, the `tellHuman` line names
+it before the board URL. See `docs/PANE.md`, "Opening by itself beside the
+agent".
+
+### Workspaces
+
 Gateway only. Git handling for a folder holding several repos, set per repo.
 With no settings a repo behaves exactly as in 3.3.0. Setup and limits:
 `docs/WORKSPACES.md`.

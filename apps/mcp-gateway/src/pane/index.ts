@@ -79,7 +79,7 @@ import path from "node:path";
 import readline from "node:readline";
 
 import { answerRefusals } from "../decisions-cli.js";
-import { boardsForFolder, folderChain, foldersPath, forgetBoardInFolder, readFolders } from "../folders.js";
+import { boardsForFolder, folderChain, folderRootSync, foldersPath, forgetBoardInFolder, readFolders } from "../folders.js";
 import { Gateway } from "../gateway.js";
 import { DEFAULT_API_URL, VERSION } from "../server.js";
 import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, type PaneMarks } from "./alert.js";
@@ -167,6 +167,7 @@ import { createFleetLog, fleetEventOfMessage, FLEET_FRAME_MS, FLEET_SETTLE_MS, t
 import { apiHost, renderSplash, revealStepMs, splashConnecting, splashHoldMs, splashLineCount, splashWanted } from "./splash.js";
 import { HOME_REVEAL_STEPS, renderHome, type HomeBoard, type HomeInfo } from "./home.js";
 import { runPaneOpen, selfCommand, spawnExec } from "./open.js";
+import { announcePane } from "./auto.js";
 import { startWatch, type WatchData, type Watcher } from "./watch.js";
 import { spawn } from "node:child_process";
 import { everyBoardTicket, boardModel } from "./render.js";
@@ -338,7 +339,7 @@ const FLAGS: Record<string, FlagSpec> = {
   "--quiet": { help: "No bell and no desktop notification. New things are still marked.", set: (a) => (a.quiet = true) },
   "--no-splash": { help: "No splash or reveal at start; home still shows. So does TANDEM_PANE_SPLASH=0.", set: (a) => (a.noSplash = true) },
   "--open": {
-    help: "Open the pane beside this terminal (tmux, or Ghostty on macOS), then exit.",
+    help: "Open the pane beside this terminal (tmux, Zellij, WezTerm, kitty, iTerm2, or Ghostty on macOS), then exit.",
     set: (a) => (a.open = true),
   },
   "--help": { help: "Show this help.", set: (a) => (a.help = true) },
@@ -557,11 +558,17 @@ export function paneHelp(): string {
     `\n` +
     `--open is for a session-start hook. In tmux it splits the agent's pane, 38%\n` +
     `wide on the right, and keeps the focus where it was; in Ghostty (1.3 or\n` +
-    `later, macOS) it splits the focused terminal through AppleScript. A second\n` +
-    `--open in the same tmux window or Ghostty tab does nothing. Anywhere else it\n` +
-    `prints the command to run. --code, --quiet and --interval carry over to the\n` +
-    `pane. It prints nothing when it worked, one line on stderr when it did not,\n` +
-    `and exits 0 either way.\n`
+    `later, macOS) it splits the focused terminal through AppleScript. Zellij,\n` +
+    `WezTerm, kitty (with remote control on) and iTerm2 are split too, focus\n` +
+    `given back. A second --open in the same tmux window or Ghostty tab does\n` +
+    `nothing. Anywhere else it prints the command to run. --code, --quiet and\n` +
+    `--interval carry over to the pane. It prints nothing when it worked, one\n` +
+    `line on stderr when it did not, and exits 0 either way.\n` +
+    `\n` +
+    `The pane also opens by itself: when an agent session started in a terminal\n` +
+    `connects to a board, its MCP server opens the pane on that board beside it,\n` +
+    `once, and not when a pane already shows for the folder.\n` +
+    `TANDEM_PANE_AUTO=0 (or false, off, no) turns that off.\n`
   );
 }
 
@@ -3150,5 +3157,12 @@ export async function runPane(argv: string[], env: Env = process.env, cwd: strin
   }
   const start = await resolvePaneStart({ code: args.code, cwd, env, connect: (code) => gateway.connectWithCode(code), listBoards: () => loadBoardList({ apiUrl }) });
   const splash = splashWanted({ env, terminal, once: args.once, line: args.line, ...(args.noSplash ? { noSplash: true } : {}) });
-  return runLive({ env, cwd, code: args.code, intervalMs: args.interval * 1000, quiet: args.quiet, gateway, apiUrl, start, splash });
+  // Say a pane is showing for this folder (auto.ts), so an agent connecting here opens no second one.
+  const leave = announcePane({ folder: folderRootSync(cwd), cwd, code: start.kind === "board" ? start.code : args.code, env });
+  process.on("exit", leave);
+  try {
+    return await runLive({ env, cwd, code: args.code, intervalMs: args.interval * 1000, quiet: args.quiet, gateway, apiUrl, start, splash });
+  } finally {
+    leave();
+  }
 }
