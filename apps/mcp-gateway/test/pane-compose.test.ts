@@ -122,8 +122,8 @@ const typed = (s: string) => s.split("");
 
 test("N on the Board asks for a title, a body, then y for agents or h for a todo; the epic comes from the selection", () => {
   const board = press(withState(initialUi(), boardState()), "tab").ui;
-  // Rows: Billing, TDM-13, Search, TDM-21, TDM-30. On TDM-13, inside the approved Billing.
-  const inBilling = press(board, "j");
+  // Rows: Search (proposed, so first), TDM-21, Billing, TDM-13, TDM-30. On TDM-13, inside the approved Billing.
+  const inBilling = press(board, "j", "j", "j");
   const title = press(inBilling.ui, "N");
   assert.equal(title.ui.mode, "prompt");
   assert.deepEqual(title.ui.prompt?.purpose, { kind: "title", epic: { id: "e-1", title: "Billing" } });
@@ -140,7 +140,7 @@ test("N on the Board asks for a title, a body, then y for agents or h for a todo
   assert.deepEqual(press(asked.ui, "h").intent, { type: "create", draft: { title: "Refunds", body: "", epic: { id: "e-1", title: "Billing" } }, assignee: "human" });
 
   // A proposed epic, or a loose ticket: no epic.
-  assert.deepEqual(press(board, "j", "j", "N").ui.prompt?.purpose, { kind: "title" });
+  assert.deepEqual(press(board, "j", "N").ui.prompt?.purpose, { kind: "title" });
   assert.deepEqual(press(board, "j", "j", "j", "j", "N").ui.prompt?.purpose, { kind: "title" });
   const loose = press(board, "j", "j", "j", "j", "N", ...typed("Call the bank"), "return", ...typed("before noon"), "return", "h");
   assert.deepEqual(loose.intent, { type: "create", draft: { title: "Call the bank", body: "before noon" }, assignee: "human" });

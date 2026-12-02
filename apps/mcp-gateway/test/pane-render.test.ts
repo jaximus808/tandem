@@ -1394,7 +1394,8 @@ test("a folded finished epic says when it drained and what it delivered, or no s
   // Unfolded (the selection on it): the whole summary under its counts.
   const s = state(true);
   let ui = reduceKey(withState(initialUi(), s), { name: "tab" }).ui;
-  for (let i = 0; i < 12 && ui.boardKey !== "epic:e-gate"; i++) ui = reduceKey(ui, { name: "k" }).ui;
+  // The finished epics are listed after the open ones: down to it.
+  for (let i = 0; i < 24 && ui.boardKey !== "epic:e-gate"; i++) ui = reduceKey(ui, { name: "j" }).ui;
   const open = renderFrame(s, ui, { width: 80, height: 30, color: false, now: Date.parse(NOW) }).join("\n");
   assert.match(open, /▾ Decision gate/);
   assert.match(open, /3 done · drained 2d ago/);

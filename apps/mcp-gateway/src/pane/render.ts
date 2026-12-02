@@ -1843,12 +1843,31 @@ export type BoardModel = { epics: BoardEpic[]; loose: PaneTicketRow[]; todos?: P
 /** A Board with nothing on it: before the first read. */
 export const EMPTY_BOARD: BoardModel = Object.freeze({ epics: [], loose: [] }) as BoardModel;
 
+/**
+ * Where an epic stands, as the Board orders them: 0 in progress (a ticket of
+ * it is executing, or some are finished and some are not), 1 proposed and
+ * waiting on the owner, 2 approved with nothing started, 3 finished, 4
+ * rejected.
+ */
+export function epicRank(e: BoardEpic): 0 | 1 | 2 | 3 | 4 {
+  if (e.state === "rejected") return 4;
+  if (e.drained) return 3;
+  if (e.state === "proposed") return 1;
+  const started = e.tickets.some((t) => t.state === "executing") || (e.tickets.some((t) => FINISHED.has(t.state)) && e.tickets.some((t) => !FINISHED.has(t.state)));
+  return started ? 0 : 2;
+}
+
+/** The epics in the Board's order: by `epicRank`, and within one rank in the order the board read gave them. */
+function byProgress(epics: BoardEpic[]): BoardEpic[] {
+  return epics.map((e, i) => ({ e, i, rank: epicRank(e) })).sort((a, b) => a.rank - b.rank || a.i - b.i).map((x) => x.e);
+}
+
 /** The Board of `state`. A state read before the board carried tickets has none. */
 export function boardModel(state: PaneState): BoardModel {
   const tickets = state.tickets ?? { epics: [], loose: [] };
   const rollup = new Map(state.epics.map((e) => [e.id, e]));
   return {
-    epics: tickets.epics.map((e) => ({
+    epics: byProgress(tickets.epics.map((e) => ({
       id: e.id,
       title: e.title,
       state: e.state,
@@ -1861,7 +1880,7 @@ export function boardModel(state: PaneState): BoardModel {
       ...(e.summary ? { summary: e.summary } : {}),
       ...(e.drainedAt ? { drainedAt: e.drainedAt } : {}),
       ...(e.decisionHits ? { decisionHits: e.decisionHits } : {}),
-    })),
+    }))),
     loose: tickets.loose,
     ...(state.todos?.length ? { todos: state.todos } : {}),
   };

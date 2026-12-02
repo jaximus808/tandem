@@ -1574,9 +1574,9 @@ An answer that arrives after the view closed is dropped.
 
 ## Board
 
-Your own todos first, then every epic on the board, oldest first, each with its
-tickets by ticket number, then the tickets outside an epic under `Outside an
-epic`. Tab to it and it takes the screen: Waiting on you shrinks to its heading
+Your own todos first, then every epic on the board (the order is below), each
+with its tickets by ticket number, then the tickets outside an epic under
+`Outside an epic`. Tab to it and it takes the screen: Waiting on you shrinks to its heading
 line above it, and Working, Recent and Your rules to theirs below it.
 
 ```text
@@ -1605,9 +1605,6 @@ line above it, and Working, Recent and Your rules to theirs below it.
 
 ```text
 ▸ Board  4 epics · 11/18 tickets done · 1 stalled
-  ▹ Decision gate  approved  6/6
-  ▹ Terminal pane  approved  4/4
-
 › ▾ The board in the pane: every ticket, managed
     from the terminal  approved  ██▓▓▓▓▒▒░░ 1/5
     1 proposed · 1 approved · 2 executing · 1 done
@@ -1617,7 +1614,26 @@ line above it, and Working, Recent and Your rules to theirs below it.
                          board-view-worker · 12m
     TDM-33  ● executing  Plan view for a proposed epic
                          plan-worker · 47m · STALLED
+
+  ▹ Decision gate  approved  6/6
+  ▹ Terminal pane  approved  4/4
 ```
+
+- **The order of the epics.** What is being worked on is at the top:
+
+  | group | an epic is in it when |
+  | --- | --- |
+  | 1. in progress | it is approved, and a ticket of it is executing, or some of its tickets are finished and some are not |
+  | 2. proposed | it waits on you |
+  | 3. approved | it is approved and nothing of it has started |
+  | 4. finished | every ticket is done, rejected or failed (folded to one line) |
+  | 5. rejected | you rejected it |
+
+  Within a group the epics keep the board's own order, oldest first. The same
+  order is used wherever the pane lists epics: the focused Board, its summary
+  rows while another section has the focus, and two columns. When a board read
+  moves an epic to another group (a worker takes its first ticket), the
+  selection stays on the row it was on, which moves with its epic.
 
 - The heading counts the epics, the tickets done out of all of them, and the
   stalled claims, then names the oldest open ticket and how long it has been
