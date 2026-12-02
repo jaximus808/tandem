@@ -566,3 +566,101 @@ test("the Behaviour heading and the plan's HOW IT WILL BEHAVE carry the count ov
   const all = planChartLines(undefined, epic.tickets.map((t, i) => ({ num: i + 1, ref: t.ticketId!, state: t.state, title: t.title, ...(t.chartText?.body ? { body: t.chartText.body } : {}) })), { width: 100 })!;
   assert.deepEqual(all.progress, { total: 11, built: 0, building: 5 });
 });
+
+// ── tab reaches Behaviour (TDM-40) ──
+
+test("tab goes from the Board to Behaviour and on to the Fleet, shift-tab back; with no machine drawn tab passes it by, and so do the arrows", () => {
+  const state = behaveMainState();
+  let ui = behaveMainUi(state);
+  ui = behaveMainPress(ui, "tab");
+  assert.equal(ui.section, "board");
+  ui = behaveMainPress(ui, "tab");
+  assert.equal(ui.section, "behave");
+  // The plan it showed when the focus arrived is kept, at the machine it was on.
+  assert.deepEqual(ui.behave, { epicId: "be-launch", machine: 0 });
+  assert.equal(behavePlanOf(ui)?.id, "be-launch");
+  ui = behaveMainPress(ui, "tab");
+  assert.equal(ui.section, "working");
+  ui = reduceKey(ui, { name: "tab", sequence: "\x1b[Z", shift: true }).ui;
+  assert.equal(ui.section, "behave");
+  ui = reduceKey(ui, { name: "tab", sequence: "\x1b[Z", shift: true }).ui;
+  assert.equal(ui.section, "board");
+
+  // No plan carries a chart: the one line saying so is not a stop.
+  const bare = behaveMainState({ charts: false });
+  let plain = behaveMainPress(behaveMainUi(bare), "tab");
+  assert.equal(plain.section, "board");
+  plain = behaveMainPress(plain, "tab");
+  assert.equal(plain.section, "working");
+
+  // The arrows move over rows: from the Board's last row down is the Fleet, never Behaviour.
+  let arrows = behaveMainPress(behaveMainUi(state), "tab");
+  for (let i = 0; i < 40 && arrows.section === "board"; i++) arrows = behaveMainPress(arrows, "j");
+  assert.equal(arrows.section, "working");
+  // A board read that takes the plan's machine away sends the focus back to the Board.
+  const focused = behaveMainPress(behaveMainPress(behaveMainUi(state), "tab"), "tab");
+  assert.equal(withState(focused, bare).section, "board");
+});
+
+test("Behaviour focused is marked and its machine is drawn whole, where unfocused it was only a heading line", () => {
+  const state = behaveMainState();
+  const onBoard = behaveMainPress(behaveMainUi(state), "tab");
+  const focused = behaveMainPress(onBoard, "tab");
+  for (const [width, height] of [[60, 34], [130, 30]] as const) {
+    const before = behaveMainFrame(state, onBoard, width, height);
+    const after = behaveMainFrame(state, focused, width, height);
+    assert.equal(after.length, height);
+    for (const l of after) assert.ok(behaveMainVisible(l) <= width, `over ${width}: ${l}`);
+    const text = after.join("\n");
+    assert.match(behaveMainHead(after)!, /▸ Behaviour {2}/, `${width}x${height}`);
+    // Whole: from its first line to its last ticket line and the legend, with nothing left out.
+    assert.match(text, /app \/ a launched process {2}\d+\/\d+ built/);
+    assert.match(text, /\(2\) TDM-15 {2}adds 1 state and 3 transitions/);
+    assert.match(text, /solid built · ╍ being built/);
+    assert.doesNotMatch(text, /more lines? · j\/k scroll/);
+    // The other sections are their heading lines.
+    assert.doesNotMatch(text, /launch-worker ─/);
+    assert.match(after.at(-1)!, /j\/k scroll · h\/l machine · p plan/);
+    if (width === 60) assert.doesNotMatch(before.join("\n"), /\(2\) TDM-15 {2}adds/, "unfocused at this height it had no room for the machine");
+  }
+});
+
+test("with Behaviour focused h and l go round the plan's machines, j scrolls a machine taller than the screen, and p opens the plan", () => {
+  const state = behaveMainState();
+  const focused = behaveMainPress(behaveMainPress(behaveMainUi(state), "tab"), "tab");
+  const next = behaveMainPress(focused, "l");
+  assert.deepEqual([next.section, next.behave], ["behave", { epicId: "be-launch", machine: 1 }]);
+  assert.match(behaveMainFrame(state, next, 80, 50).join("\n"), /machine 2 of 3[\s\S]*pane \/ the launch prompt/);
+  const back = behaveMainPress(behaveMainPress(next, "h"), "h");
+  assert.deepEqual(back.behave, { epicId: "be-launch", machine: -1 });
+  assert.match(behaveMainHead(behaveMainFrame(state, back, 80, 50))!, /machine 3 of 3/, "before the first is the last");
+  assert.equal(behaveMainPress(focused, "m").behave?.machine, 1, "m still goes to the next one");
+
+  // 60 columns, 22 rows: the machine (a list here) is taller than the room. j scrolls it; the screen says how far it goes.
+  const draw = (scroll: number) => {
+    const layout: { behaveScrollMax?: number } = {};
+    const lines = renderPane(state, { width: 60, height: 22, frames: true, section: "behave", now: BEHAVE_MAIN_NOW, layout, behave: { at: { epicId: "be-launch", machine: 0 }, read: behaveMainRead(), ...(scroll ? { scroll } : {}) } });
+    return { text: lines.join("\n"), max: layout.behaveScrollMax ?? 0, lines };
+  };
+  const top = draw(0);
+  assert.ok(top.max > 0, "the machine does not fit");
+  assert.equal(top.lines.length, 22);
+  assert.match(top.text, /▸ Behaviour {2}/);
+  assert.match(top.text, /… \d+ more lines? · j\/k scroll/);
+  assert.match(top.text, /╍ queued {2}\(start\)/);
+  const end = draw(top.max);
+  assert.doesNotMatch(end.text, /╍ queued {2}\(start\)/, "the top scrolled off");
+  assert.match(end.text, /solid built · ╍ being built/, "the last line is on screen");
+  assert.match(end.text, /the end · k scrolls back/);
+  assert.equal(draw(top.max + 50).text, end.text, "a scroll past the end draws the end");
+  // The key: j adds a line, k takes one back and stops at the top; another machine starts at its top.
+  const scrolled = behaveMainPress(behaveMainPress(focused, "j"), "j");
+  assert.equal(scrolled.behaveScroll, 2);
+  assert.equal(behaveMainPress(behaveMainPress(behaveMainPress(scrolled, "k"), "k"), "k").behaveScroll, 0);
+  assert.equal(behaveMainPress(scrolled, "l").behaveScroll, undefined);
+
+  // p: that plan, whole, on the Board.
+  const plan = reduceKey(focused, { name: "p", sequence: "p" });
+  assert.deepEqual([plan.ui.section, plan.ui.plan?.epicId, plan.ui.plan?.from], ["board", "be-launch", "board"]);
+  assert.deepEqual(plan.intent, { type: "plan", epicId: "be-launch" });
+});

@@ -433,7 +433,7 @@ Browse:
 | Key | What it does |
 |---|---|
 | down / up, `j` / `k` | Move over the rows of the focused section. In Waiting on you these are the epic and ticket rows under the card. On the Board, the epic headings and ticket rows. In the Fleet, its cards: the planner's, then the others as the grid reads. Past a section's last row, or in a section with no rows, down moves the focus to the next section in tab order, on its first row; up past the first row moves to the previous section, on its last row. At the first section's top and the last section's bottom they stop: no wrap. A section shrunk to its heading takes the focus and opens, as it does with tab. They never leave a ticket open in full on the Board (they scroll it a line), a plan (they move through it: its landmarks, then its tickets; a block taller than the view is scrolled through before they move on), or a card with a picked line (they move over the rows under it). On the two-column screen the order is still the tab order. |
-| tab / shift-tab | Next / previous section: Waiting on you, Board, Working (the Fleet on the live screen), Recent, Your rules, and round again. The Board keeps its selected row (and an open ticket) while you are elsewhere, and the Fleet its selected card. Arrowing into the Board lands on its first or last row instead, unless a ticket or a plan is open there. |
+| tab / shift-tab | Next / previous section: Waiting on you, Board, Behaviour (while a machine is drawn there; Behaviour, below), Working (the Fleet on the live screen), Recent, Your rules, and round again. The Board keeps its selected row (and an open ticket) while you are elsewhere, and the Fleet its selected card. Arrowing into the Board lands on its first or last row instead, unless a ticket or a plan is open there. |
 | left / right, `h` / `l` | Previous / next question card (wraps around). |
 | `y` | Allow everything on the card, or the one picked line. |
 | `n` | Deny everything on the card, or the one picked line. |
@@ -2039,6 +2039,39 @@ machines is built (below) and the key: `Behaviour  Launch agents from the board
 machine count and the key are never cut; the built count shortens, then goes,
 before the epic's title is cut under 16 columns. A plan with one machine names
 no key.
+
+**Tab stops on it.** Behaviour is a section in the tab order, between the
+Board and the Fleet, whenever a machine is drawn there (the one line saying a
+plan has no machine is not a stop, and the arrows pass the section by: it has
+no rows). Focused, its heading carries the focus mark and it takes the screen
+over the whole width, two columns or not: the machine is drawn whole and the
+other sections are their heading lines.
+
+```text
+── Waiting on you ──────────────────────────────────────────────────────
+── Board  1 epic · 1/3 tickets done ────────────────────────────────────
+╭─ ▸ Behaviour  Share a note by email · machine 1 of 1 · 2/5 built ────╮
+│ app / the send form  2/5 built · 2 being built                       │
+│ …the machine, its tickets' lines and the legend, whole…              │
+╰──────────────────────────────────────────────────────────────────────╯
+── Fleet  1 agent · 1 working ──────────────────────────────────────────
+── Recent ──────────────────────────────────────────────────────────────
+── Your rules ──────────────────────────────────────────────────────────
+j/k scroll · h/l machine · p plan · tab section · q quit
+```
+
+| key | with Behaviour focused |
+| --- | --- |
+| `j` `k` (and the arrows) | scroll a machine taller than the room left; the heading stays, and the last row says `… 6 more lines · j/k scroll`, or `the end · k scrolls back` |
+| `l` `→` `m` | the next machine of the plan, wrapping |
+| `h` `←` | the one before, wrapping |
+| `p` | open the plan whole, on the Board |
+| `tab` `shift-tab` | the Fleet, the Board |
+
+The plan shown is the one that was on screen when the focus arrived, and it
+stays while Behaviour has the focus, whatever a board read does to the
+selection elsewhere. When that plan loses its machine or leaves the board, the
+focus goes back to the Board.
 
 **Which plan.** Only epics that carry a chart count (the epic's own body, or
 one of its tickets). In order:

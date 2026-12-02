@@ -53,7 +53,7 @@ import { flowLines, flowModel, type FlowTask } from "./flow.js";
 import type { OrderTask } from "../order.js";
 
 /** The pane's sections, top to bottom: what `section` can focus. */
-export const PANE_SECTIONS = ["waiting", "board", "working", "recent", "rules"] as const;
+export const PANE_SECTIONS = ["waiting", "board", "behave", "working", "recent", "rules"] as const;
 export type PaneSection = (typeof PANE_SECTIONS)[number];
 
 export type RenderOptions = {
@@ -158,6 +158,8 @@ export type PaneLayout = {
    * through the block before it moves on (keys.ts withPlanBlock).
    */
   planBlock?: { more: number; step: number };
+  /** With Behaviour focused: the largest scroll that still shows the machine's last line (0 when it fits). */
+  behaveScrollMax?: number;
 };
 
 // ── width and color ─────────────────────────────────────────────────────────
@@ -4261,7 +4263,13 @@ function piecesCost(pieces: Piece[], framed: boolean): number {
 // fit it is its heading line alone.
 
 /** Where the selection is, as far as it picks the plan to draw: the focused section, the Board's selected row, the selected row under Waiting on you. */
-export type BehaveSelection = { section?: PaneSection; boardKey?: string; approval?: ApprovalRow };
+export type BehaveSelection = {
+  section?: PaneSection;
+  boardKey?: string;
+  approval?: ApprovalRow;
+  /** With Behaviour itself focused: the epic it showed when the focus arrived (keys.ts PaneUi `behave`), which it keeps. */
+  pinned?: string;
+};
 
 /** The machine section as the live screen holds it. */
 export type BehaveRenderView = {
@@ -4269,6 +4277,8 @@ export type BehaveRenderView = {
   at?: { epicId: string; machine: number };
   /** What was read for the plan shown: the epic's own text (when its body carries a chart) and the board's app chart (when a ticket of it does). */
   read?: { epicId: string; epic?: PlanEpicRead; appChart?: StoredAppChart };
+  /** With Behaviour focused: lines of the machine scrolled off the top (j/k). Default 0. */
+  scroll?: number;
 };
 
 /** The section's title. Short, so the epic's title keeps room beside it in a narrow split. */
@@ -4311,7 +4321,8 @@ export function unchartedPlan(model: BoardModel, sel: BehaveSelection = {}): Boa
 function pickPlan(model: BoardModel, sel: BehaveSelection, charted: BoardEpic[]): BoardEpic | undefined {
   if (!charted.length) return undefined;
   let on: string | undefined;
-  if (sel.section === "board") {
+  if (sel.section === "behave") on = sel.pinned;
+  else if (sel.section === "board") {
     const [kind, id] = (sel.boardKey ?? defaultBoardKey(model) ?? "").split(/:(.*)/s);
     on = kind === "epic" ? id : kind === "ticket" ? epicOfTicket(model, id) : undefined;
   } else if ((sel.section ?? "waiting") === "waiting") {
@@ -4333,6 +4344,7 @@ function behaveSelection(state: PaneState, opts: RenderOptions): BehaveSelection
     const boardKey = opts.board?.open ? boardRowKey({ kind: "ticket", id: opts.board.open.id }) : opts.board?.selected;
     return { section, ...(boardKey ? { boardKey } : {}) };
   }
+  if (section === "behave") return { section, ...(opts.behave?.at ? { pinned: opts.behave.at.epicId } : {}) };
   const approval = section === "waiting" ? approvalRows(state)[opts.selected ?? 0] : undefined;
   return { section, ...(approval ? { approval } : {}) };
 }
@@ -4381,7 +4393,9 @@ function behaveSection(state: PaneState, opts: RenderOptions, paint: Paint): Beh
   const color = opts.color ? opts.color : undefined;
   const held = opts.behave.read?.epicId === epic.id ? opts.behave.read : undefined;
   const at = opts.behave.at?.epicId === epic.id ? opts.behave.at.machine : 0;
-  const key = JSON.stringify([width, lead, color ?? false, at, opts.keys !== false, epic.id, epic.title, epic.charts ?? 0]);
+  // Focused (tab stops here): its heading carries the mark the other sections' do.
+  const focused = opts.section === "behave";
+  const key = JSON.stringify([width, lead, color ?? false, at, opts.keys !== false, epic.id, epic.title, epic.charts ?? 0, focused]);
   const last = behaveDrawn.get(epic.tickets);
   if (last && last.key === key && last.appChart === held?.appChart && last.epic === held?.epic) return last.section;
   const parts = planChartParts(held?.appChart, planChartTickets(epic.tickets), { width: inner, ...(color ? { color } : {}) });
@@ -4412,13 +4426,14 @@ function behaveSection(state: PaneState, opts: RenderOptions, paint: Paint): Beh
   const next = n > 1 && opts.keys !== false ? "m next" : "";
   const title = clean(epic.title) || clean(epic.id).slice(0, 8);
   const built = progressWords(parts?.progress, true);
-  const roomWith = (t: string) => width - 2 - BEHAVE_TITLE.length - 2 - 3 - visibleWidth(t);
+  // The focus mark takes two columns of the heading.
+  const roomWith = (t: string) => width - 2 - BEHAVE_TITLE.length - 2 - 3 - visibleWidth(t) - (focused ? 2 : 0);
   // In words when they fit (`7 of 12 transitions built · 2 being built`), then `7/12 built · 2 being built`, then `7/12 built`.
   const tails = [progressWords(parts?.progress), built, built.split(" · ")[0], ""].filter((b, i, all) => all.indexOf(b) === i).map((b) => [count, b, next].filter(Boolean).join(" · "));
   // The title whole beats a longer count; a title that cannot be whole keeps BEHAVE_TITLE_KEEP columns before the count goes.
   const tail = tails.find((t) => roomWith(t) >= visibleWidth(title)) ?? tails.slice(1).find((t) => roomWith(t) >= Math.min(visibleWidth(title), BEHAVE_TITLE_KEEP)) ?? tails[tails.length - 1];
   const room = roomWith(tail);
-  const head = fit(heading(BEHAVE_TITLE, [room >= 2 ? fit(title, room) : "", tail].filter(Boolean).join(" · "), false, paint), width);
+  const head = fit(heading(BEHAVE_TITLE, [room >= 2 ? fit(title, room) : "", tail].filter(Boolean).join(" · "), focused, paint), width);
   const body = n ? machines[k]() : broken;
   const section = { head, lines: [head, ...body.map((l) => fit(`${" ".repeat(lead)}${l}`, width))] };
   behaveDrawn.set(epic.tickets, { key, ...(held?.appChart ? { appChart: held.appChart } : {}), ...(held?.epic ? { epic: held.epic } : {}), section });
@@ -4553,6 +4568,23 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
     const board = boardSummary(state, o, paint).slice(0, 1);
     const top = [...pre, GAP, asHead(waitingHeading), ...board.map(asHead), ...behaveHead, asHead(workHead), asHead(recentHeading(state, o, paint)), GAP];
     return cut(lay([...top, ...asSection(rulesSection(state, o, paint, room(top)), true, room(top) + boxRow)]), h, width, paint);
+  }
+
+  if (opts.section === "behave" && behave && !behave.bare) {
+    // Behaviour takes the screen, over the whole width: the machine whole, the other sections their heading lines.
+    // A machine taller than the room left scrolls (j/k), the heading staying; the last row then says how much is below.
+    const top = [...pre, GAP, asHead(waitingHeading), ...boardSummary(state, o, paint).slice(0, 1).map(asHead), GAP];
+    const below = [GAP, asHead(workHead), asHead(recentHeading(state, o, paint)), asHead(rulesHeading(state, false, paint, o.width))];
+    const rows = room(top, below);
+    const [head, ...body] = behave.lines;
+    const fits = body.length <= rows - 1;
+    const view = Math.max(1, rows - 2);
+    const max = fits ? 0 : Math.max(0, body.length - view);
+    const from = Math.max(0, Math.min(max, Math.floor(opts.behave?.scroll ?? 0)));
+    if (opts.layout) opts.layout.behaveScrollMax = max;
+    const left = body.length - from - view;
+    const shown = fits ? body : [...body.slice(from, from + view), fit(paint("dim", left > 0 ? `… ${plural(left, "more line")}${opts.keys === false ? "" : " · j/k scroll"}` : "the end · k scrolls back"), o.width)];
+    return cut(lay([...top, ...asSection([head, ...shown], true, Number.isFinite(rows) ? rows + boxRow : undefined), ...below]), h, width, paint);
   }
 
   const wide = framed && fleetFull && h !== undefined && width >= TWO_COLUMN_MIN && !planShown ? twoColumns(state, opts, paint, { pre, o, h, ...(behave ? { behave } : {}) }) : undefined;

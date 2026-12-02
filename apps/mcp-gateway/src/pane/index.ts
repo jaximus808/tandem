@@ -775,6 +775,9 @@ const RULES_FILTERED_HINT = "↑↓ move · / edit filter · esc all rules · x 
 /** On a suggested rule: take it or dismiss it. */
 const SUGGESTED_HINT = "↑↓ move · a take it · x dismiss it · / filter · tab section · q quit";
 
+/** The footer with Behaviour focused: its machine scrolls, h/l go round the plan's machines, and p opens the plan whole. */
+export const BEHAVE_HINT = "j/k scroll · h/l machine · p plan · tab section · q quit";
+
 /**
  * The browse hint on the Board: what `i` does to the selected row, the filter,
  * and with a ticket open, how to scroll and go back. On a narrow screen the
@@ -1539,7 +1542,7 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     const hint = boardListHint(ui.boards, width);
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(hint, width, color) : fit(dim(hint), width)];
   } else {
-    const hint = planOpen(ui) ? planHint(ui, width) : ui.section === "board" ? boardHint(ui, width) : ui.section !== "rules" ? keyHint(width, ui) : selectedRuleRow(ui)?.kind === "suggested" && !ui.answerBlocked ? SUGGESTED_HINT : ui.ruleFilter ? RULES_FILTERED_HINT : RULES_HINT;
+    const hint = planOpen(ui) ? planHint(ui, width) : ui.section === "board" ? boardHint(ui, width) : ui.section === "behave" ? BEHAVE_HINT : ui.section !== "rules" ? keyHint(width, ui) : selectedRuleRow(ui)?.kind === "suggested" && !ui.answerBlocked ? SUGGESTED_HINT : ui.ruleFilter ? RULES_FILTERED_HINT : RULES_HINT;
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(hint, width, color) : fit(dim(hint), width)];
   }
   // The footer never takes more than half the screen; its last line (the question it asks) is kept.
@@ -1588,7 +1591,7 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
                 },
               }
             : {}),
-          ...(opts.behave ? { behave: { ...(ui.behave ? { at: ui.behave } : {}), ...(opts.behave.read ? { read: opts.behave.read } : {}) } } : {}),
+          ...(opts.behave ? { behave: { ...(ui.behave ? { at: ui.behave } : {}), ...(opts.behave.read ? { read: opts.behave.read } : {}), ...(ui.behaveScroll ? { scroll: ui.behaveScroll } : {}) } } : {}),
           ...(opts.layout ? { layout: opts.layout } : {}),
           ...(opts.fleet || ui.fleetKey ? { fleet: { ...opts.fleet, ...(ui.fleetKey ? { selected: ui.fleetKey } : {}) } } : {}),
           ...(opts.flashes ? { flashes: opts.flashes } : {}),
@@ -2070,6 +2073,8 @@ function runLive(opts: LiveOptions): Promise<number> {
     }
     // j past the end of an open ticket drew its last line: keep the scroll there, so k scrolls back at once.
     if (layout.ticketScrollMax !== undefined && ui.boardScroll > layout.ticketScrollMax) ui = { ...ui, boardScroll: layout.ticketScrollMax };
+    // The same for Behaviour's machine while it has the focus.
+    if (layout.behaveScrollMax !== undefined && (ui.behaveScroll ?? 0) > layout.behaveScrollMax) ui = { ...ui, behaveScroll: layout.behaveScrollMax || undefined };
     shownNoteId = layout.docNoteId;
     // The same for a document scrolled past its last note (G, or j at the end).
     if (ui.docs?.open && layout.docScrollMax !== undefined && ui.docs.open.scroll > layout.docScrollMax) ui = { ...ui, docs: { ...ui.docs, open: { ...ui.docs.open, scroll: layout.docScrollMax } } };

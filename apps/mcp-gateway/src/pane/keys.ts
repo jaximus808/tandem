@@ -386,6 +386,8 @@ export type PaneUi = {
    * Absent: the first machine. Dropped once another plan is the one shown.
    */
   behave?: { epicId: string; machine: number };
+  /** With Behaviour focused: lines of its machine scrolled off the top (the screen keeps it within the machine, index.ts). */
+  behaveScroll?: number;
   /** The list of boards on the server, open over the whole screen (`b`); absent: closed. */
   boards?: BoardListView;
   /** The Fleet's cards in the order j/k move over them, from the newest state (`withState`); empty without the Fleet's read. */
@@ -542,7 +544,7 @@ export function initialUi(opts: { answerBlocked?: string } = {}): PaneUi {
     section: "waiting",
     selected: 0,
     expanded: false,
-    rows: { waiting: 0, board: 0, working: 0, recent: 0, rules: 0 },
+    rows: { waiting: 0, board: 0, behave: 0, working: 0, recent: 0, rules: 0 },
     cards: [],
     card: 0,
     approvals: [],
@@ -563,6 +565,8 @@ export function rowsOf(state: PaneState): PaneRows {
     waiting: waitingRows(state),
     // Unfiltered, with nothing selected or folded by hand: the list as it first shows.
     board: boardRows(boardModel(state)).length,
+    // Behaviour has no rows: j/k scroll its machine.
+    behave: 0,
     // The Fleet's cards when the read has them (the live screen), else Working's rows.
     working: state.fleet ? fleetPicks(state).length : state.working.length,
     // One row per landing, as Recent groups the fires.
@@ -725,6 +729,11 @@ export function withPlanBlock(ui: PaneUi, block: { more: number; step: number } 
  */
 const openPlanOf: Binding = (ui) => {
   if (planOpen(ui)) return { ui };
+  // Behaviour focused: the plan whose machine it draws, whole, on the Board.
+  if (ui.section === "behave") {
+    const epic = behavePlanOf(ui);
+    return epic ? openPlan(syncBoard({ ...ui, section: "board", selected: 0, behaveScroll: undefined }), epic.id, "board") : { ui };
+  }
   if (ui.section === "board" && !ui.boardOpen) {
     const row = selectedBoardRow(ui);
     const epicId = row?.kind === "epic" ? row.id : row?.ticket.epicId;
@@ -742,6 +751,8 @@ const openPlanOf: Binding = (ui) => {
  * while the Board has the focus, the selected row under Waiting on you.
  */
 export function behavePlanOf(ui: PaneUi): BoardEpic | undefined {
+  // Behaviour itself focused: the plan it showed when the focus arrived, while that plan still carries a chart.
+  if (ui.section === "behave") return behavePlan(ui.board, { section: "behave", ...(ui.behave ? { pinned: ui.behave.epicId } : {}) });
   if (ui.section === "board") {
     const boardKey = ui.boardOpen ? boardRowKey({ kind: "ticket", id: ui.boardOpen }) : ui.boardKey;
     return behavePlan(ui.board, { section: "board", ...(boardKey ? { boardKey } : {}) });
@@ -756,12 +767,22 @@ export function behavePlanOf(ui: PaneUi): BoardEpic | undefined {
  * the last. Nothing with a plan open (it draws them all) or with no plan
  * that carries a chart.
  */
-const nextMachine: Binding = (ui) => {
+const stepMachine = (by: number): Binding => (ui) => {
   if (planOpen(ui)) return { ui };
   const epic = behavePlanOf(ui);
   if (!epic) return { ui };
-  return { ui: { ...ui, behave: { epicId: epic.id, machine: (ui.behave?.epicId === epic.id ? ui.behave.machine : 0) + 1 } } };
+  return { ui: { ...ui, behave: { epicId: epic.id, machine: (ui.behave?.epicId === epic.id ? ui.behave.machine : 0) + by }, behaveScroll: undefined } };
 };
+const nextMachine = stepMachine(1);
+
+/**
+ * Whether tab stops on Behaviour: the main view draws a machine there (a plan
+ * that carries a chart, and no plan open over the section). The one line that
+ * says a plan has no machine is not a stop.
+ */
+export function behaveStop(ui: PaneUi): boolean {
+  return !ui.plan && !!behavePlanOf(ui);
+}
 
 /**
  * The cycle position belongs to the plan it was set on: once another plan is
@@ -769,8 +790,15 @@ const nextMachine: Binding = (ui) => {
  * every plan starts at its first machine each time it comes on screen.
  */
 function syncBehave(ui: PaneUi): PaneUi {
-  if (!ui.behave || behavePlanOf(ui)?.id === ui.behave.epicId) return ui;
-  const { behave: _gone, ...rest } = ui;
+  if (ui.section === "behave") {
+    // The focus is on Behaviour and the plan it kept is still drawn: nothing moves.
+    if (ui.behave && !ui.plan && behavePlanOf(ui)?.id === ui.behave.epicId) return ui;
+    // Its plan lost its machine, left the board, or a plan opened over it: the focus goes back to the Board.
+    const { behave: _gone, behaveScroll: _scroll, ...rest } = ui;
+    return syncBoard({ ...rest, section: "board", selected: 0 });
+  }
+  if (!ui.behave || behavePlanOf(ui)?.id === ui.behave.epicId) return ui.behaveScroll === undefined ? ui : { ...ui, behaveScroll: undefined };
+  const { behave: _gone, behaveScroll: _scroll, ...rest } = ui;
   return rest;
 }
 
@@ -1058,6 +1086,8 @@ export function keyName(key: PaneKey): string {
  * in full, a plan, and a card with a picked line keep the keys to themselves.
  */
 const move = (by: number): Binding => (ui) => {
+  // Behaviour focused: j/k scroll its machine (the screen keeps the scroll within it).
+  if (ui.section === "behave") return { ui: { ...ui, behaveScroll: Math.max(0, (ui.behaveScroll ?? 0) + by) } };
   const p = planOpen(ui);
   if (p?.open) return { ui: { ...ui, boardScroll: Math.max(0, ui.boardScroll + by) } };
   if (p) {
@@ -1209,9 +1239,11 @@ function listPlace(ui: PaneUi): { at: number; count: number } {
  * picks. Nothing is answered, picked or changed.
  */
 function handOff(ui: PaneUi, by: number): KeyResult {
-  const i = PANE_SECTIONS.indexOf(ui.section) + by;
-  if (i < 0 || i >= PANE_SECTIONS.length) return { ui };
-  const section = PANE_SECTIONS[i];
+  // Behaviour has no rows to arrow onto: it is reached with tab, and the arrows pass it by.
+  const order: PaneSection[] = PANE_SECTIONS.filter((s) => s !== "behave");
+  const i = order.indexOf(ui.section) + by;
+  if (i < 0 || i >= order.length) return { ui };
+  const section = order[i];
   const next: PaneUi = { ...ui, section, selected: 0 };
   // A plan or an open ticket there takes the screen as tab would show it: where the selection lands does not matter.
   if (next.plan?.from === section || (section === "board" && next.boardOpen)) return { ui: section === "board" ? syncBoard(next) : next };
@@ -1229,9 +1261,15 @@ function handOff(ui: PaneUi, by: number): KeyResult {
 
 /** Tab and shift-tab. The Board keeps its selected row (and an open ticket) between visits. */
 const switchSection = (by: number): Binding => (ui) => {
-  const i = PANE_SECTIONS.indexOf(ui.section);
-  const section = PANE_SECTIONS[(i + by + PANE_SECTIONS.length) % PANE_SECTIONS.length];
-  const next = { ...ui, section, selected: 0 };
+  // Behaviour is a stop only while a machine is drawn there; the plan it shows then is kept while it has the focus.
+  const shown = behaveStop(ui) ? behavePlanOf(ui) : undefined;
+  const order = PANE_SECTIONS.filter((s) => s !== "behave" || !!shown);
+  const i = order.indexOf(ui.section);
+  const section = order[(i + by + order.length) % order.length];
+  if (section === "behave" && shown) {
+    return { ui: { ...ui, section, selected: 0, behave: { epicId: shown.id, machine: ui.behave?.epicId === shown.id ? ui.behave.machine : 0 }, behaveScroll: undefined } };
+  }
+  const next = { ...ui, section, selected: 0, ...(ui.section === "behave" ? { behaveScroll: undefined } : {}) };
   return { ui: section === "board" ? syncBoard(next) : syncFleet(next) };
 };
 
@@ -1303,6 +1341,8 @@ const back: Binding = (ui) => {
 
 /** Show the card `by` away, wrapping at both ends. Only in "Waiting on you": the card's keys belong to it. */
 const flip = (by: number): Binding => (ui) => {
+  // Behaviour focused: the machine before or after this one, wrapping.
+  if (ui.section === "behave") return stepMachine(by)(ui, { name: by > 0 ? "l" : "h" } as PaneKey);
   const n = ui.cards.length;
   // A plan open under "Waiting on you" (not a ticket of it): the next waiting plan, wrapping at both ends.
   const p = planOpen(ui);
