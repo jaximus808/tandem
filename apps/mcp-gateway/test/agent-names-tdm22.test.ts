@@ -136,11 +136,13 @@ test("TDM-22: a suffixed sibling is told, and claims under the name it was given
     const a = (await handleTool(gw, "canvas_connect", { ...args })) as any;
     const b = (await handleTool(gw, "canvas_connect", { ...args })) as any;
 
-    assert.equal(a.agent.name, "worker");
+    // A worker's connect answers with its name at the top (TDM-37), and with the rename when there was one.
+    assert.equal(a.name, "worker");
+    assert.equal(a.renamedFrom, undefined);
     assert.notEqual(b.agentId, a.agentId);
-    assert.equal(b.agent.renamedFrom, "worker");
-    assert.match(b.agent.nameNote, /already names a different agent/);
-    assert.equal(claimantOf(b.session), b.agent.name);
-    assert.notEqual(b.agent.name, "worker");
+    assert.equal(b.renamedFrom, "worker");
+    assert.match(b.nameNote, /already names a different agent/);
+    assert.equal(claimantOf(b.session), b.name);
+    assert.notEqual(b.name, "worker");
   });
 });

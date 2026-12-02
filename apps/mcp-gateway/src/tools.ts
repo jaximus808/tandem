@@ -370,6 +370,33 @@ export async function projectTaskRows(
 /** A connect that names the planner that spawned it: a worker's, not the session the user is talking to. */
 const isWorkerConnect = (args: Args) => typeof args.parentAgentId === "string" && args.parentAgentId.trim() !== "";
 
+/** TANDEM_FULL_TOOLS=1 (or `--full-tools`): answers are returned whole, as the raw surface gives them. */
+const fullAnswers = () => /^(1|true|yes)$/i.test((process.env.TANDEM_FULL_TOOLS ?? "").trim());
+
+/**
+ * What a worker's connect answers (TDM-37). A worker was handed the canvas
+ * code by its planner, tells no user anything and opens no pane, so the
+ * canvas's id, name, code and url, the pane's status, the note on what the
+ * handle is for and the registration record are text it pays for and does not
+ * use. It acts on three things: the name it is registered under (when the
+ * canvas suffixed the one it asked for, `renamedFrom` and `nameNote` say so),
+ * its agent id, and the handle. A
+ * registration that failed, or that came up without its parent, is said in
+ * `agent.problem`.
+ */
+function workerConnected(gateway: Gateway, agent: Args | undefined): Args {
+  const registered = agent?.registered === true;
+  const problem = typeof agent?.problem === "string" ? agent.problem : undefined;
+  return {
+    connected: true,
+    ...(registered ? { agentId: agent.agentId, ...(typeof agent.name === "string" ? { name: agent.name } : {}) } : {}),
+    // The canvas gave it another name than it asked for: the name to claim under, and why (TDM-22).
+    ...(registered && agent.renamedFrom !== undefined ? { renamedFrom: agent.renamedFrom, ...(agent.nameNote !== undefined ? { nameNote: agent.nameNote } : {}) } : {}),
+    ...(problem || !registered ? { agent: { registered, ...(problem ? { problem } : {}) } } : {}),
+    session: gateway.exportSession(),
+  };
+}
+
 /** Start the pane's open for this connect, on a gateway that has an opener. Never throws. */
 function startPane(gateway: Gateway, code: string, args: Args) {
   try {
@@ -477,6 +504,7 @@ async function runTool(
       // Never throws — a rejected parentAgentId comes back as data.
       const agent = await registerOnConnect(gateway, args);
       const pane = await paneForAnswer(paneStart);
+      if (isWorkerConnect(args) && !fullAnswers()) return workerConnected(gateway, agent);
       return {
         connected: true,
         canvasId: session.canvasId,

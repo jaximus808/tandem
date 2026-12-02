@@ -128,11 +128,30 @@ request (`requireTaskId`), with a message naming both accepted forms.
 agentId?, agent?, session, _surface_url_now, _session_note }`. Give `url` to the
 user immediately, before you start work, so they can watch changes land.
 
+**A worker's answer.** A connect that carries `parentAgentId` is a worker's: it
+was handed the code by its planner, tells no user anything and opens no pane.
+It gets what it acts on and nothing else:
+
+```json
+{ "connected": true, "agentId": "…", "name": "docs-executor", "session": "s_…" }
+```
+
+| also in it | when |
+| --- | --- |
+| `renamedFrom`, `nameNote` | The canvas gave it another name than the one it asked for. `name` is the one to claim under. |
+| `agent: { registered, problem }` | The registration failed, or the parent was refused and it came up unparented. |
+
+The canvas's id, name, code and url, the pane's status, the registration
+record, `_surface_url_now` and `_session_note` are left out: 1,266 characters
+to 380 on the same call, 303 of them a long session handle (14 from the stdio
+server). With `TANDEM_FULL_TOOLS=1` a worker gets the whole answer, still
+without `_surface_url_now`.
+
 **Refusals / edges**
 
 - A rejected `parentAgentId` **never fails the connect**: registration is retried
-  without the parent and the result carries `agent.problem` plus
-  `agent.parentAgentId: null`. You come up unparented and working.
+  without the parent and the result carries `agent.problem` (and, in the whole
+  answer, `agent.parentAgentId: null`). You come up unparented and working.
 - There is no `orchestrator` role. An orchestrator connects as `planner`; its
   subagents connect as `executor` with `parentAgentId` set to the planner's
   `agentId`.

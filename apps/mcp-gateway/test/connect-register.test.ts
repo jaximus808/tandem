@@ -116,13 +116,37 @@ test("connect + role registers in one call and returns the agentId", async () =>
 
     assert.equal(res.connected, true);
     assert.equal(res.agentId, "agent-42", "the agentId must be on the connect result");
-    assert.deepEqual(res.agent, {
-      registered: true,
-      agentId: "agent-42",
-      name: "opus-executor-3",
-      role: "executor",
-      parentAgentId: "planner-1",
-    });
+    // A worker's connect (it names its parent) answers with what it acts on and nothing else (TDM-37).
+    assert.deepEqual(Object.keys(res), ["connected", "agentId", "name", "session"]);
+    assert.equal(res.name, "opus-executor-3");
+    assert.equal(typeof res.session, "string");
+  });
+});
+
+test("a person's connect answers as before: the canvas, its url, the registration record and what to tell the user", async () => {
+  await withRecordedFetch(async () => {
+    const args = { code: "TESTCODE", role: "executor", name: "opus-executor-3" };
+    const person = (await handleTool(freshGateway(), "canvas_connect", { ...args })) as Record<string, any>;
+    assert.deepEqual(Object.keys(person), ["connected", "canvasId", "canvasName", "canvasCode", "url", "agentId", "agent", "session", "_surface_url_now", "_session_note"]);
+    assert.deepEqual(person.agent, { registered: true, agentId: "agent-42", name: "opus-executor-3", role: "executor" });
+    assert.match(person.url, /\/c\/TESTCODE$/);
+    // The two sizes: what a worker no longer pays on its first call.
+    const worker = (await handleTool(freshGateway(), "canvas_connect", { ...args, parentAgentId: "planner-1" })) as Record<string, any>;
+    const [w, p] = [JSON.stringify(worker).length, JSON.stringify(person).length];
+    assert.ok(p - w > 800, `worker ${w}, person ${p}`);
+    if (process.env.TANDEM_PRINT_SIZES) console.log(`canvas_connect: person ${p}, worker ${w}, of which the handle ${worker.session.length}`);
+    // TANDEM_FULL_TOOLS=1: a worker gets the whole answer too.
+    const was = process.env.TANDEM_FULL_TOOLS;
+    process.env.TANDEM_FULL_TOOLS = "1";
+    try {
+      const raw = (await handleTool(freshGateway(), "canvas_connect", { ...args, parentAgentId: "planner-1" })) as Record<string, any>;
+      assert.equal(raw.canvasCode, "TESTCODE");
+      assert.equal(raw.agent.parentAgentId, "planner-1");
+      assert.equal("_surface_url_now" in raw, false, "and still no line about telling the user");
+    } finally {
+      if (was === undefined) delete process.env.TANDEM_FULL_TOOLS;
+      else process.env.TANDEM_FULL_TOOLS = was;
+    }
   });
 });
 
@@ -174,8 +198,10 @@ test("an unknown parentAgentId still connects — reported as data, unparented",
 
       assert.equal(res.connected, true, "a bad parent must not cost the connection");
       assert.equal(res.agentId, "agent-42");
+      // The worker's answer (TDM-37): the problem is the only part of the registration record it carries.
+      assert.deepEqual(Object.keys(res), ["connected", "agentId", "name", "agent", "session"]);
+      assert.deepEqual(Object.keys(res.agent), ["registered", "problem"]);
       assert.equal(res.agent.registered, true);
-      assert.equal(res.agent.parentAgentId, null);
       // Surfaced as DATA, so the model can act on it (ask for the right id)
       // instead of dying on a thrown error.
       assert.match(res.agent.problem, /parentAgentId/);
