@@ -1,5 +1,74 @@
 # Changelog — @jaximus/tandem-mcp
 
+## 3.6.0 (2026-12-02)
+
+Paired server release: v0.2.2. The gateway runs against v0.2.1 too; the two
+approval fixes below marked (server) need v0.2.2.
+
+### What changes when you upgrade, and how to turn it off
+
+Four answers are smaller, and one is a different form. `TANDEM_FULL_TOOLS=1`
+gives the old answers back, all four.
+
+- `task_claim` answers `{ claimed, ticketId, title, claim, session }` and
+  `task_complete` answers `{ completed: true, ticketId, state, links? }` plus
+  what the facade adds (the app chart update, the epic's counts). Neither
+  repeats the ticket: its body comes from `task_get`. A refused completion
+  answers `completed: false`, so one key reads both.
+- `task_get` returns the brief whole (the ticket's body, the linked notes, the
+  epic's body) and leaves provenance, timestamps and copies out of the
+  ticket's row. A note linked from the ticket and from its epic is sent once.
+- `canvas_connect` with `parentAgentId` (a worker's connect) answers
+  `{ connected, agentId, name, session }`. A person's connect is unchanged.
+- The stdio server's `session` handle is `s_` and 12 characters, kept in the
+  process, where it was about 850 characters. The long form is still accepted.
+  A short handle the process does not know (it restarted) is refused with the
+  instruction to call `canvas_connect` again. `TANDEM_LONG_HANDLES=1` keeps
+  the long form. The HTTP gateway is unchanged.
+
+`tandem-mcp init` writes one more file when it sets a project up:
+`.claude/agents/tandem-worker.md`. `--no-worker` skips it. A rerun on a
+project already set up still changes nothing; `init --worker` adds the file
+there.
+
+### Approval
+
+- (server) Approving an epic releases its held tickets, and approving an
+  approved epic again releases tickets proposed into it later.
+- (server) On an `auto` board a plan is born approved unless it holds
+  something back with `requiresApproval`.
+- `epic_propose` and `task_propose` ask for a `Statechart:` block on a ticket
+  that changes behaviour, and a plan without one says so in its answer.
+
+### The pane
+
+- Held-back tickets of one epic are one decision: one card for the epic, and
+  `y` approves the epic. A held-back ticket under no epic keeps its own card.
+- An epic waiting on you is shown as its plan, with its description. `A`
+  approves a proposed ticket on the Board, your own todos included.
+- A plan born approved opens by itself, marked `STARTED`, when nothing waits
+  on you.
+- Behaviour, the selected plan's state machine, is drawn by each ticket's
+  state: solid built, `╍` being built, `┄` planned, with a count
+  (`7 of 12 transitions built · 2 being built`).
+- Behaviour is inside the Board's box, under the list, and tab stops on it:
+  Board, Behaviour, Fleet. Focused, the machine is drawn whole; `j`/`k` scroll
+  it, `h`/`l`/`m` change machine, `p` opens the plan.
+- The Board lists epics in progress first, then proposed, then approved with
+  nothing started, then finished, then rejected.
+- The pane reads an open ticket or plan again only when the board shows it
+  was written. It read them every 15 seconds before.
+
+### A worker agent for Claude Code
+
+`.claude/agents/tandem-worker.md` is a subagent limited to `Read, Edit, Write,
+Bash, Grep, Glob` and the five Tandem tools a ticket takes, so a worker starts
+with fewer tool schemas in its context. When the project has the file,
+`queue_next` and `queue_wait` put `spawnAs: "tandem-worker"` on each handoff
+and `_dispatch` says to spawn workers as that agent type. How much it saves is
+not measured: `docs/ORCHESTRATION.md` §9 says how to measure it, and what to
+change if a worker comes up without its Tandem tools.
+
 ## 3.5.0 (2026-12-02)
 
 ### What changes when you upgrade, and how to turn it off

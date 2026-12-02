@@ -4,6 +4,24 @@ Releases of the `tandem` binary (version: `apps/api/VERSION`, tag `v<version>`).
 The MCP gateway (`@jaximus/tandem-mcp`) has its own log in
 [`apps/mcp-gateway/CHANGELOG.md`](apps/mcp-gateway/CHANGELOG.md).
 
+## v0.2.2 — 2026-12-02
+
+Paired gateway release: `@jaximus/tandem-mcp` 3.6.0. No schema change and no
+migration: replacing the binary and restarting is enough.
+
+- **Approving an epic releases its held tickets too.** Tickets proposed with
+  `requiresApproval` under an epic stayed `proposed` after the epic was
+  approved, and an epic that was already approved could not be approved again
+  to release them. One approval of the epic now releases every proposed ticket
+  under it, and approving an approved epic again releases the ones proposed
+  into it later. (`2475560`)
+- **On `auto`, an epic is born approved unless its plan holds something
+  back.** A plan proposed on an `auto` board landed `proposed` and waited for
+  an approval the policy says it does not need. It is now born approved, with
+  its tickets. `requiresApproval` on the plan holds the whole plan; on one
+  ticket it holds that ticket and the epic, and one approval of the epic
+  releases both. (`a52dd4e`)
+
 ## v0.2.1 — 2026-12-02
 
 Paired gateway release: `@jaximus/tandem-mcp` 3.5.0. No schema change and no
