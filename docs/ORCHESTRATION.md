@@ -1012,6 +1012,48 @@ state file are, and the known limits: [LAUNCH.md](LAUNCH.md).
 
 ---
 
+## 9. The worker agent: `tandem-worker`
+
+A subagent starts with the schema of every tool it may call in its context. In
+one measured Claude Code session a general-purpose worker started at about 42k
+tokens and a read-only one at 23k: the difference is the tool set, which the
+agent's definition decides. A worker on one ticket needs eleven tools.
+
+`tandem-mcp init` writes `.claude/agents/tandem-worker.md` when it sets a
+project up (`init --worker` adds it to a project set up before; `--no-worker`
+skips it; a file already there is never overwritten):
+
+```markdown
+---
+name: tandem-worker
+description: Works ONE Tandem ticket from a `handoff` block. …
+tools: Read, Edit, Write, Bash, Grep, Glob, mcp__tandem__canvas_connect, mcp__tandem__task_claim, mcp__tandem__task_get, mcp__tandem__task_progress, mcp__tandem__task_complete
+---
+(ten lines: connect, claim, read the brief, work, build and commit, complete; never push)
+```
+
+**When to use it.** Whenever you dispatch a ready ticket to a subagent in
+Claude Code. `queue_next` and `queue_wait` tell you when the project has it:
+each `handoff` carries `spawnAs: "tandem-worker"` and `_dispatch` says to spawn
+workers as that agent type (the Agent tool's `subagent_type`). Paste the
+handoff in as the prompt, as before.
+
+| | |
+| --- | --- |
+| It cannot do | Anything outside its tools: web search, other MCP servers, spawning its own subagents, `queue_next`, `task_propose`. A ticket that needs one of those goes to a general-purpose worker, or the tool goes into the file's `tools` line. |
+| A lost claim | It stops and reports who holds the ticket. It does not take another: it has no `queue_next`. The orchestrator's next queue read hands out what is ready. |
+| What it still loads | The project's `CLAUDE.md`, where the build and commit rules are. `omitClaudeMd: true` in the frontmatter leaves that out too; use it only if the tickets carry those rules themselves. |
+| Other harnesses | The file is Claude Code's. Codex and `agent_launch` workers are not affected. |
+| The tool names | `mcp__tandem__…` assumes the server is registered as `tandem`, which is what `init` writes. Claude Code ignores a tool name it does not know without an error, so a renamed server leaves the worker with no Tandem tools: change the names in the file. Claude Code's page on subagents shows the whole-server form (`mcp__tandem__*`) and not single tool names, so check the first worker you spawn: if it reports no Tandem tools, put `mcp__tandem__*` on the `tools` line. |
+
+**How much it saves is not measured yet.** To measure it: run the same ticket
+once each way and read the first assistant turn's `usage.input_tokens` (plus
+the cache fields) in each worker's transcript under `~/.claude/projects/`. The
+first-turn figure is what the agent definition changes; what the worker reads
+and runs afterwards is the larger part of a ticket and is not changed by it.
+
+---
+
 ## Notes on the tool surface
 
 Everything the prompt above uses is on the **default** manifest — the 19-tool

@@ -85,6 +85,12 @@ export interface InitOptions {
   gate: boolean;
   /** With `gate` alone: take its hooks out instead. */
   remove: boolean;
+  /**
+   * The worker agent (`.claude/agents/tandem-worker.md`). Absent: written when
+   * init sets a project up, and not on a rerun, which changes nothing. True
+   * (`--worker`): written on a rerun too. False (`--no-worker`): never.
+   */
+  worker?: boolean;
   help: boolean;
 }
 
@@ -138,6 +144,12 @@ export function parseInitArgs(argv: string[], cwd: string): InitOptions {
       case "--remove":
         opts.remove = true;
         break;
+      case "--worker":
+        opts.worker = true;
+        break;
+      case "--no-worker":
+        opts.worker = false;
+        break;
       case "--help":
       case "-h":
         opts.help = true;
@@ -150,6 +162,7 @@ export function parseInitArgs(argv: string[], cwd: string): InitOptions {
   if (opts.name === "") delete opts.name;
   if (opts.code === "") delete opts.code;
   if (opts.remove && (!opts.gate || opts.pane)) throw new InitUsageError("--remove goes with --gate alone: init --gate --remove");
+  if (opts.gate && opts.worker !== undefined) throw new InitUsageError("--gate only installs hooks: run init --worker without it for the worker agent");
   if (opts.gate && (opts.name !== undefined || opts.code !== undefined || opts.write || opts.force)) {
     throw new InitUsageError(
       "--gate only installs hooks, with no canvas: run init --gate (or init --pane --gate) without --name, --code, --write or --force, and init without it for the canvas"
@@ -606,6 +619,61 @@ function applyTdmSkill(dir: string, self: string[], deps: InitDeps, shown?: stri
   else if (plan.change === "kept") deps.out(`  ${name} is your own skill, so /tdm was not written.`);
 }
 
+// ── The worker agent (TDM-38) ────────────────────────────────────────────────
+
+/** The name an orchestrator spawns a worker under: the Agent tool's `subagent_type`. */
+export const WORKER_AGENT_NAME = "tandem-worker";
+
+/** The Tandem tools a worker calls, as Claude Code names the tools of the MCP server init registers. */
+export const WORKER_TANDEM_TOOLS = ["canvas_connect", "task_claim", "task_get", "task_progress", "task_complete"].map((t) => `mcp__${MCP_SERVER_KEY}__${t}`);
+
+/** Path of the project agent init writes. Claude Code reads `.claude/agents/` and picks a new file up without a restart. */
+export function workerAgentPath(dir: string): string {
+  return join(dir, ".claude", "agents", `${WORKER_AGENT_NAME}.md`);
+}
+
+/**
+ * The worker agent: a Claude Code subagent that works one ticket and carries
+ * only the tools that takes. A general-purpose subagent starts with every
+ * tool's schema in its context (about 42k tokens measured, against 23k for a
+ * read-only one in the same session); `tools` is the field that sets that, and
+ * the body below is the agent's whole system prompt. The project's CLAUDE.md
+ * is still loaded: it is where the project's build and commit rules are.
+ */
+export function workerAgent(): string {
+  return [
+    "---",
+    `name: ${WORKER_AGENT_NAME}`,
+    "description: Works ONE Tandem ticket from a `handoff` block. An orchestrator spawns one per ready ticket and pastes that ticket's handoff in as the prompt.",
+    `tools: Read, Edit, Write, Bash, Grep, Glob, ${WORKER_TANDEM_TOOLS.join(", ")}`,
+    "---",
+    "",
+    "You work one Tandem ticket. Your prompt is its `handoff` block: follow its steps in order.",
+    "",
+    "1. `canvas_connect` with the handoff's code, role `executor`, a name, and its `parentAgentId`. Pass the `session` it returns on every later call.",
+    "2. `task_claim` the ticket. `claimed: false`: stop and say who holds it. Do not look for other work.",
+    "3. `task_get` the ticket: its body, the linked notes and the epic's body are the whole brief.",
+    "4. Do the work inside the ticket's surface. `task_progress` one line per finished step.",
+    "5. Build and test as the project's instructions say. Commit only the files you changed, with the ticket's ref in the message. Never push.",
+    "6. `task_complete` with what changed, where, and the commit. A failure you cannot fix: `status: \"failed\"` with the error.",
+    "",
+    "Your last message is read by the orchestrator, not a person: the ticket's ref, done or failed, the commit, and anything it must decide.",
+    "",
+  ].join("\n");
+}
+
+/** Write the worker agent when the project has none by that name. A file that is there is never overwritten. */
+function applyWorkerAgent(dir: string, deps: InitDeps): void {
+  const path = workerAgentPath(dir);
+  if (deps.readFile(path) !== null) {
+    deps.out(`  ${path} is there already: left as it is.`);
+    return;
+  }
+  deps.makeDir?.(dirname(path));
+  deps.writeFile(path, workerAgent());
+  deps.out(`  Wrote ${path}: an orchestrator spawns each worker as the \`${WORKER_AGENT_NAME}\` agent, which starts with a small tool set.`);
+}
+
 /** What `--pane` will write, worked out before anything else is written. */
 type PanePlan = { dir: string; path: string; merge: PaneHookMerge; self: string[] };
 
@@ -803,12 +871,17 @@ export function initHelp(): string {
     "                  --worktree when a turn ends); prints the Codex hook to add",
     "                  yourself. With --pane, also the pane's session-start hook.",
     "  --gate --remove Take both hooks out again.",
+    "  --worker        On a project already set up: write the worker agent (below).",
+    "  --no-worker     Do not write the worker agent.",
     "  --dir <path>    Project directory to configure. Default: cwd.",
     "  -h, --help      Show this help.",
     "",
     "Writes .mcp.json (merged — other MCP servers are left alone) with the canvas",
-    `code in env.${CANVAS_CODE_ENV}. Re-running prints the existing code and`,
-    "changes nothing.",
+    `code in env.${CANVAS_CODE_ENV}, and .claude/agents/${WORKER_AGENT_NAME}.md: the`,
+    "Claude Code agent an orchestrator spawns each worker as, limited to the file",
+    "tools and the five Tandem tools a ticket takes, so a worker starts with a",
+    "smaller context. A file already there is never overwritten. Re-running prints",
+    "the existing code and changes nothing.",
   ].join("\n");
 }
 
@@ -842,6 +915,8 @@ export async function runInit(opts: InitOptions, deps: InitDeps): Promise<number
     deps.out(`  .mcp.json already points the "${MCP_SERVER_KEY}" MCP server at it — nothing changed.`);
     deps.out("  Re-run with --force to create a NEW canvas, or --code <CODE> to point at another.");
     deps.out("");
+    // A rerun changes nothing; --worker adds the agent to a project set up before it existed.
+    if (opts.worker === true) applyWorkerAgent(opts.dir, deps);
     if (pane) applyPane(pane, deps);
     return 0;
   }
@@ -900,6 +975,7 @@ export async function runInit(opts: InitOptions, deps: InitDeps): Promise<number
     deps.out("");
     for (const line of snippet.split("\n")) deps.out(`  ${line}`);
   }
+  if (opts.worker !== false) applyWorkerAgent(opts.dir, deps);
   if (pane) applyPane(pane, deps);
   return 0;
 }

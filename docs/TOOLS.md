@@ -277,7 +277,7 @@ under one batch).
 { tasks: [{ id, ticketId?, title, state, claimedBy?, epicId?,
             agent?: { harness, model? }, launched?,
             handoff: { canvasCode, taskId, ticketId?, title,
-                       parentAgentId, steps: [...] } }],
+                       parentAgentId, spawnAs?, steps: [...] } }],
   truncated?, lostByYou?, _lostByYou?, _warning?, _dispatch | _next }
 ```
 
@@ -285,6 +285,13 @@ The `handoff.steps` are the literal instructions a worker follows: connect +
 register as an `executor` under you, claim ITS task, `task_get` for the brief,
 `task_progress`, `task_complete`. On a parallel batch (2+ dispatchable rows) the
 steps also carry the shared-checkout conventions.
+
+`handoff.spawnAs` is there when the project has the worker agent `tandem-mcp
+init` writes (`.claude/agents/tandem-worker.md`): spawn that ticket's worker as
+that agent type, and `_dispatch` says so. It is for the orchestrator; the
+worker's steps are the same either way. The stdio server reads the file from
+its working folder on each queue read, so writing or deleting it takes effect
+on the next read.
 
 **Refusals / edges**
 

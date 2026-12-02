@@ -42,6 +42,11 @@ export interface GatewayConfig {
   // there a call may land on a fresh Gateway, and only the long handle, which
   // IS the session, survives that.
   shortHandles?: boolean;
+  // The folder this gateway serves, when it serves one: the stdio server's
+  // working directory, which is the project. Read for what the project holds
+  // that changes an answer (its `tandem-worker` agent, TDM-38). The HTTP
+  // sidecar has no project and leaves it unset.
+  projectDir?: string;
   // Where the request log goes: the "[tandem] GET ... -> 200 (12ms)" line per
   // request and the "Connected to canvas" line. Default: stderr, which the MCP
   // server and every other command rely on. `tandem-mcp pane` passes a no-op,
@@ -469,6 +474,11 @@ export class Gateway {
   }
 
   /** The pane opener, on the stdio gateway only (GatewayConfig.pane). */
+  /** The project folder this gateway serves (GatewayConfig.projectDir). */
+  get projectDir(): string | undefined {
+    return this.config.projectDir;
+  }
+
   get pane(): PaneHost | undefined {
     return this.config.pane;
   }

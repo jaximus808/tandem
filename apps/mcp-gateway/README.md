@@ -78,7 +78,8 @@ One command takes you from nothing to a wired-up project. It:
 1. creates a canvas (named after the folder, or `--name "My board"`),
 2. merges a `tandem` entry into the project's `.mcp.json` — other MCP servers are left exactly as they were — pinning the canvas code as `TANDEM_CANVAS_CODE`,
 3. prints the share code, the board URL, and (for a canvas it just created) the private claim link that makes it yours,
-4. prints an `AGENTS.md` / `CLAUDE.md` snippet teaching agents the queue-first loop — `--write` appends it for you.
+4. prints an `AGENTS.md` / `CLAUDE.md` snippet teaching agents the queue-first loop — `--write` appends it for you,
+5. writes `.claude/agents/tandem-worker.md`: the Claude Code agent an orchestrator spawns each worker as, limited to `Read, Edit, Write, Bash, Grep, Glob` and the five Tandem tools a ticket takes. A file already there is never overwritten.
 
 Then restart your agent CLI so it picks up the new server.
 
@@ -89,6 +90,8 @@ Then restart your agent CLI so it picks up the new server.
 | `--write`       | Append the queue snippet to `AGENTS.md` / `CLAUDE.md`.            |
 | `--force`       | Create a new canvas even if this project is already wired.        |
 | `--dir <path>`  | Project directory to configure. Default: cwd.                     |
+| `--worker`      | On a project already set up: write the worker agent, and nothing else. |
+| `--no-worker`   | Do not write the worker agent.                                    |
 
 **Re-running is safe.** If `.mcp.json` already points the `tandem` server at a canvas, `init` prints that code and URL, changes nothing, and exits `0`. Use `--force` to create a fresh canvas, or `--code` to repoint.
 

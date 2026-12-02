@@ -37,6 +37,9 @@ import {
   isPaneHookCommand,
   runInit,
   serializeMcpConfig,
+  WORKER_AGENT_NAME,
+  workerAgent,
+  workerAgentPath,
   type CanvasHandle,
   type InitDeps,
   type InitOptions,
@@ -267,6 +270,8 @@ const opts = (over: Partial<InitOptions> = {}): InitOptions => ({
   pane: false,
   gate: false,
   remove: false,
+  // The worker agent has its own tests below; the others pin what init wrote before it.
+  worker: false,
   help: false,
   ...over,
 });
@@ -679,4 +684,77 @@ test("withConfiguredCanvasCode tells the model which canvas this project is", ()
   assert.match(pinned[0].description, /STEP 1/, "original description is kept");
   assert.equal(pinned[1].description, "the queue", "other tools untouched");
   assert.equal(tools[0].description, "STEP 1 …", "input not mutated");
+});
+
+// ── The worker agent (TDM-38) ────────────────────────────────────────────────
+
+const WORKER = "/proj/my-app/.claude/agents/tandem-worker.md";
+
+test("init writes the worker agent: a Claude Code agent with the file tools and the five Tandem tools a ticket takes", async () => {
+  const h = harness();
+  assert.equal(await runInit(opts({ worker: undefined }), h.deps), 0);
+  assert.equal(workerAgentPath("/proj/my-app"), WORKER);
+  assert.deepEqual(h.writes, ["/proj/my-app/.mcp.json", WORKER]);
+  assert.deepEqual(h.dirs, ["/proj/my-app/.claude/agents"]);
+  const file = h.files[WORKER];
+  assert.equal(file, workerAgent());
+  // The frontmatter Claude Code reads: name, description, and the tools that set what the agent starts with.
+  const [, front, body] = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(file)!;
+  const field = (k: string) => new RegExp(`^${k}: (.*)$`, "m").exec(front)?.[1];
+  assert.equal(field("name"), WORKER_AGENT_NAME);
+  assert.ok(field("description")!.length > 20);
+  assert.deepEqual(field("tools")!.split(", "), [
+    "Read",
+    "Edit",
+    "Write",
+    "Bash",
+    "Grep",
+    "Glob",
+    "mcp__tandem__canvas_connect",
+    "mcp__tandem__task_claim",
+    "mcp__tandem__task_get",
+    "mcp__tandem__task_progress",
+    "mcp__tandem__task_complete",
+  ]);
+  assert.deepEqual(front.split("\n").map((l) => l.split(":")[0]), ["name", "description", "tools"]);
+  // The body is the agent's whole prompt: ten lines at most, in the order a ticket is worked, and no push.
+  const lines = body.split("\n").filter((l) => l.trim());
+  assert.ok(lines.length <= 10, `${lines.length} lines`);
+  let at = -1;
+  for (const step of ["canvas_connect", "task_claim", "task_get", "task_progress", "task_complete"]) {
+    const i = body.indexOf(`\`${step}\``);
+    assert.ok(i > at, step);
+    at = i;
+  }
+  assert.match(body, /Never push/);
+  assert.match(h.text(), /Wrote \/proj\/my-app\/\.claude\/agents\/tandem-worker\.md/);
+});
+
+test("a worker agent file that is there is never overwritten; --no-worker writes none; a rerun writes it only with --worker", async () => {
+  const mine = "---\nname: tandem-worker\ndescription: mine\n---\nMy own worker.\n";
+  const kept = harness({ [WORKER]: mine });
+  await runInit(opts({ worker: undefined }), kept.deps);
+  assert.equal(kept.files[WORKER], mine);
+  assert.deepEqual(kept.writes, ["/proj/my-app/.mcp.json"]);
+  assert.match(kept.text(), /tandem-worker\.md is there already: left as it is/);
+
+  const none = harness();
+  await runInit(opts({ worker: false }), none.deps);
+  assert.equal(none.files[WORKER], undefined);
+  assert.doesNotMatch(none.text(), /tandem-worker/);
+
+  // A project already set up: a rerun changes nothing, as before; --worker adds the agent and nothing else.
+  const set = { "/proj/my-app/.mcp.json": serializeMcpConfig(mergeMcpConfig(null, { code: "K3P9TQXR" })) };
+  const rerun = harness({ ...set });
+  await runInit(opts({ worker: undefined }), rerun.deps);
+  assert.deepEqual(rerun.writes, []);
+  const asked = harness({ ...set });
+  await runInit(opts({ worker: true }), asked.deps);
+  assert.deepEqual(asked.writes, [WORKER]);
+  assert.deepEqual(asked.created, [], "no new canvas");
+
+  assert.equal(parseInitArgs(["--worker"], "/proj/my-app").worker, true);
+  assert.equal(parseInitArgs(["--no-worker"], "/proj/my-app").worker, false);
+  assert.equal(parseInitArgs([], "/proj/my-app").worker, undefined);
+  assert.throws(() => parseInitArgs(["--gate", "--worker"], "/proj/my-app"), InitUsageError);
 });

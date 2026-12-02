@@ -217,6 +217,7 @@ const gateway = new Gateway({
   // One long-lived process, one client: the handle the model carries is a short
   // reference to the binding kept here. TANDEM_LONG_HANDLES=1 keeps the long form.
   shortHandles: process.env.TANDEM_LONG_HANDLES !== "1",
+  projectDir: process.cwd(),
   requestTimeoutMs: REQUEST_TIMEOUT_MS,
   // Local-first: when the API is this machine and nothing is listening, the
   // first tool call (or `init`) starts the server rather than failing. Only

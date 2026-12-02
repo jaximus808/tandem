@@ -42,7 +42,10 @@
  * `tandem-mcp --full-tools`) advertises it ALONGSIDE this facade.
  */
 
+import { existsSync } from "node:fs";
+
 import type { Gateway } from "./gateway.js";
+import { WORKER_AGENT_NAME, workerAgentPath } from "./init.js";
 import { parseStatecharts } from "./statechart.js";
 import {
   APP_CHART_TAB,
@@ -1452,7 +1455,28 @@ type Handoff = {
   parentAgentId: string | null;
   /** The literal instruction sequence, in order. */
   steps: string[];
+  /** The project has a worker agent (`tandem-mcp init` wrote it): the agent type to spawn this ticket's worker as. */
+  spawnAs?: string;
 };
+
+/**
+ * The project's worker agent, when it has one (init.ts `workerAgent`): the
+ * name to spawn workers under. Read from the folder the stdio gateway serves;
+ * a gateway with no project (the HTTP sidecar) has none.
+ */
+function workerAgentOf(gateway: Gateway): string | undefined {
+  const dir = gateway.projectDir;
+  try {
+    return dir && existsSync(workerAgentPath(dir)) ? WORKER_AGENT_NAME : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** What the dispatch note says about it. */
+const spawnAsNote = (agent: string) =>
+  ` This project has a \`${agent}\` agent (.claude/agents/${agent}.md): spawn each worker as that agent type ` +
+  `(the Agent tool's subagent_type, \`spawnAs\` in each handoff). It starts with the tools a ticket takes and nothing else.`;
 
 /**
  * What goes where the planner's agentId should be when the caller of queue_next
@@ -1498,7 +1522,9 @@ function buildHandoff(
   /** True when this same read is dispatching 2+ tasks — see the block above. */
   parallel = false,
   /** In a workspace of several repos: the step for a ticket that names none of them (ticket-repos.ts). */
-  repoStep?: string
+  repoStep?: string,
+  /** The project's worker agent, when it has one. */
+  spawnAs?: string
 ): Handoff {
   const taskId = String(task.id ?? "");
   const ticketId = typeof task.ticketId === "string" ? task.ticketId : undefined;
@@ -1512,6 +1538,7 @@ function buildHandoff(
     ...(ticketId ? { ticketId } : {}),
     title,
     parentAgentId: parentAgentId ?? null,
+    ...(spawnAs ? { spawnAs } : {}),
     steps: [
       `canvas_connect with code "${canvasCode}", role "executor", a name for yourself, and parentAgentId "${parent}" — one call, connects AND registers you under the planner that sent you.`,
       `task_claim id "${taskId}"${ticketSuffix} — "${title}". Claim it yourself; the planner deliberately did not claim it for you.${vcs ? ` ${VCS_CLAIM_STEP}` : ""}`,
@@ -1726,7 +1753,7 @@ function decorateReadyQueue(
       ...row,
       ...(agent ? { agent } : {}),
       ...(launched ? { launched } : {}),
-      handoff: buildHandoff(row, session.canvasCode, parentAgentId, parallel, repoSteps?.get(id)),
+      handoff: buildHandoff(row, session.canvasCode, parentAgentId, parallel, repoSteps?.get(id), workerAgentOf(gateway)),
     };
   });
   return { shown, lostByYou };
@@ -1812,12 +1839,13 @@ const READY_NEXT =
   "— it is already composed. Do not wait again while work is sitting here unclaimed.";
 
 /** The dispatch-or-claim instruction that rides on any non-empty ready queue. */
-function dispatchNote(agentId?: string): string {
+function dispatchNote(agentId?: string, spawnAs?: string): string {
   return (
     "If you have subagents, dispatch — do not claim these yourself. Spawn one subagent per task " +
     "and paste that task's `handoff` into it verbatim; each worker registers under you and claims " +
     "its own task. Working alone? Pick ONE, task_get it, task_claim it, then work. Either way " +
     "your `session` handle stays with you — the canvas CODE in the handoff is what travels." +
+    (spawnAs ? spawnAsNote(spawnAs) : "") +
     (agentId
       ? ""
       : " You are not registered, so the handoffs carry a placeholder parent: reconnect with " +
@@ -2912,7 +2940,7 @@ async function runFacadeTool(
         ...(parent.warning ? { _warning: parent.warning } : {}),
         ...ordered,
         ...(shown.length > 0
-          ? { _dispatch: dispatchNote(parent.parentAgentId) }
+          ? { _dispatch: dispatchNote(parent.parentAgentId, workerAgentOf(gateway)) }
           : { _next: emptyQueueNext }),
       };
     }
@@ -3138,7 +3166,7 @@ async function runFacadeTool(
         ...(lostByYou.length > 0 ? { lostByYou, _lostByYou: lostByYouNote(lostByYou.length) } : {}),
         ...(parent.warning ? { _warning: parent.warning } : {}),
         ...(order ? orderAnswer(order) : {}),
-        ...(claimable.length > 0 ? { _dispatch: dispatchNote(parent.parentAgentId) } : {}),
+        ...(claimable.length > 0 ? { _dispatch: dispatchNote(parent.parentAgentId, workerAgentOf(gateway)) } : {}),
         _next:
           claimable.length > 0
             ? READY_NEXT

@@ -247,3 +247,38 @@ test("no facade description tells an orchestrator to claim before dispatching", 
     }
   }
 });
+
+// ── The project's worker agent (TDM-38) ──────────────────────────────────────
+
+test("in a project with the tandem-worker agent, each handoff names it and the dispatch note says to spawn workers as it; without the file nothing changes", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join, dirname } = await import("node:path");
+  const { workerAgent, workerAgentPath } = await import("../src/init.js");
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "tandem-worker-agent-")));
+  try {
+    await withRecordedFetch(async () => {
+      const read = async (projectDir?: string) => {
+        const gw = new Gateway({ apiUrl: "http://api.test", ...(projectDir ? { projectDir } : {}) });
+        await handleTool(gw, "canvas_connect", { code: "TESTCODE", role: "planner", name: "the-planner" });
+        return (await handleFacadeTool(gw, "queue_next", {})) as QueueResult;
+      };
+      // The folder has no agent file yet, and a gateway with no project (the sidecar) has none either.
+      for (const plain of [await read(dir), await read()]) {
+        assert.equal(plain.tasks.every((t) => !("spawnAs" in t.handoff)), true);
+        assert.doesNotMatch(String(plain._dispatch), /tandem-worker/);
+      }
+      mkdirSync(dirname(workerAgentPath(dir)), { recursive: true });
+      writeFileSync(workerAgentPath(dir), workerAgent());
+      const named = await read(dir);
+      assert.equal(named.tasks.length, 2);
+      for (const t of named.tasks) assert.equal(t.handoff.spawnAs, "tandem-worker");
+      assert.match(String(named._dispatch), /This project has a `tandem-worker` agent \(\.claude\/agents\/tandem-worker\.md\): spawn each worker as that agent type/);
+      // The worker's own steps are the same: the agent type is the orchestrator's choice, not a step.
+      const plain = await read();
+      assert.deepEqual(named.tasks[0].handoff.steps, plain.tasks[0].handoff.steps);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
