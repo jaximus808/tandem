@@ -258,6 +258,8 @@ export type PaneProposedTicket = {
   held?: true;
   /** The epic it was filed under, when it names one: held-back tickets of one epic are one card (render.ts `heldEntries`). */
   epicId?: string;
+  /** Its assignee is the owner (`assignee: human`): an agent proposed work for him, and it waits for his approval like any other. */
+  yours?: true;
 };
 
 /**
@@ -729,7 +731,8 @@ type TaskListRow = {
 /**
  * The proposed tickets that are not under a proposed epic, as id, ref and
  * title, in list order. A ticket under an approved epic that is still proposed
- * (one that needs its own approval) is one of these.
+ * (one that needs its own approval) is one of these. A ticket assigned to the
+ * owner is marked `yours`.
  */
 export function proposedTicketsOf(tasks: TaskListRow[], epics: PaneEpicRow[]): PaneProposedTicket[] {
   const proposedEpics = new Set(epics.filter((e) => e.state === "proposed").map((e) => e.id));
@@ -742,6 +745,7 @@ export function proposedTicketsOf(tasks: TaskListRow[], epics: PaneEpicRow[]): P
       ...(typeof a.payload?.body === "string" ? { body: a.payload.body } : {}),
       ...(a.payload?.requiresApproval === true ? { held: true as const } : {}),
       ...(typeof a.payload?.epicId === "string" && a.payload.epicId ? { epicId: a.payload.epicId } : {}),
+      ...(a.payload?.assignee === "human" ? { yours: true as const } : {}),
     }));
 }
 
@@ -1297,7 +1301,9 @@ export async function loadPaneBoard(opts: LoadPaneStateOptions): Promise<PaneBoa
   // Both from the task list board_status itself read: no request of their own.
   // The proposed tickets' ids are what lets the pane approve one.
   out.tickets = ticketsOf(read.tasks, board.epics, board.working, read.epics);
-  out.proposedTickets = proposedTicketsOf(read.tasks, board.epics);
+  // A proposed ticket assigned to the owner is one an agent proposed for him (his own are born approved): it waits
+  // for his approval too, so it is listed with the agents', after them. Every other count leaves his todos out.
+  out.proposedTickets = proposedTicketsOf([...read.tasks, ...read.todos], board.epics);
   // The owner's own: split from the same list, so no request of their own, and never in the counts above.
   out.todos = todosOf(read.todos);
   if (opts.decisionCounts) await countDecisions(out.tickets, read, opts.env ?? process.env);

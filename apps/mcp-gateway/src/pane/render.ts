@@ -378,7 +378,7 @@ export const PANE_TICKETS_SHOWN = 8;
  */
 export type ApprovalRow =
   | { kind: "epic"; id: string; title: string; /** Its tickets still proposed. */ proposed: number; /** Their refs, when the asker has them: the question then names them. */ refs?: string[] }
-  | { kind: "ticket"; id: string; /** "TDM-7", or the id's start. */ ref: string; title: string }
+  | { kind: "ticket"; id: string; /** "TDM-7", or the id's start. */ ref: string; title: string; /** Assigned to the owner: an agent proposed it for him. */ yours?: true }
   | { kind: "count"; count: number };
 
 /** The rows of the waiting section that j/k move over, top to bottom: the proposed epics, then the loose tickets. */
@@ -388,7 +388,7 @@ export function approvalRows(state: PaneState): ApprovalRow[] {
     .map((e) => ({ kind: "epic", id: e.id, title: clean(e.title), proposed: e.counts.proposed ?? 0 }));
   const listed = state.waitingOnYou.proposedTickets;
   if (listed) {
-    for (const t of listed.filter((x) => !x.held).slice(0, PANE_TICKETS_SHOWN)) rows.push({ kind: "ticket", id: t.id, ref: clean(ticketRef({ taskId: t.id, ticketId: t.ticketId })), title: clean(t.title) });
+    for (const t of listed.filter((x) => !x.held).slice(0, PANE_TICKETS_SHOWN)) rows.push({ kind: "ticket", id: t.id, ref: clean(ticketRef({ taskId: t.id, ticketId: t.ticketId })), title: clean(t.title), ...(t.yours ? { yours: true as const } : {}) });
   } else {
     const loose = looseProposedTasks(state);
     if (loose) rows.push({ kind: "count", count: loose });
@@ -1077,7 +1077,8 @@ function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint, lev
     if (r.kind === "epic") {
       lines.push(fit(`${mark}${paint("dim", "epic")}  ${freshRow(r.id)}${r.title || r.id}${r.proposed ? paint("dim", `  ${plural(r.proposed, "task")}`) : ""}`, width));
     } else if (r.kind === "ticket") {
-      lines.push(fit(`${mark}${paint("dim", "task")}  ${freshRow(r.id)}${paint("bold", r.ref)}  ${r.title}`, width));
+      // A ticket an agent proposed for the owner himself says so: approving it puts it in his todos, not the agents' queue.
+      lines.push(fit(`${mark}${paint("dim", r.yours ? "todo" : "task")}  ${freshRow(r.id)}${paint("bold", r.ref)}  ${r.title}${r.yours ? paint("dim", "  for you") : ""}`, width));
     } else {
       lines.push(fit(`${mark}${paint("dim", "task")}  ${plural(r.count, "task")} outside an epic`, width));
     }

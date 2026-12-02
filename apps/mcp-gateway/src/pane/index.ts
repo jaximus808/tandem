@@ -784,9 +784,11 @@ export function boardHint(ui: PaneUi, width = Infinity): string {
   const row = selectedBoardRow(ui);
   const filtered = !!ui.boardFilter;
   const reject = rejectTarget(ui) ? "X reject" : "";
+  // A: the selected proposed ticket (a todo too), where no proposed epic covers it.
+  const approve = approveTarget(ui) ? "A approve" : "";
   const moves = movable(ui) ? "M move" : "";
   const parts = ui.boardOpen
-    ? ["j/k scroll", ...(reject ? [reject] : []), ...(moves ? [moves] : []), "esc back to the list", "tab section", "q quit"]
+    ? ["j/k scroll", ...(approve ? [approve] : []), ...(reject ? [reject] : []), ...(moves ? [moves] : []), "esc back to the list", "tab section", "q quit"]
     : [
         "↑↓ move",
         !row ? "" : row.kind === "ticket" ? "i open" : row.epic.state === "proposed" ? "i plan" : row.folded ? "i unfold" : "i fold",
@@ -794,6 +796,7 @@ export function boardHint(ui: PaneUi, width = Infinity): string {
         row && (row.kind === "epic" ? row.epic.state !== "proposed" : !!row.ticket.epicId) ? "p plan" : "",
         // m: the next machine of the plan Behaviour draws under the Board.
         behavePlanOf(ui) ? "m machine" : "",
+        approve,
         reject,
         moves,
         filtered ? "/ edit filter" : "/ filter",
@@ -820,7 +823,7 @@ export function planHint(ui: PaneUi, width = Infinity): string {
   const p = planOpen(ui);
   const reject = rejectTarget(ui) ? ["X reject"] : [];
   const parts = p?.open
-    ? ["j/k scroll", ...reject, ...(movable(ui) ? ["M move"] : []), "esc back to the plan", "q quit"]
+    ? ["j/k scroll", ...(approveTarget(ui) ? ["A approve"] : []), ...reject, ...(movable(ui) ? ["M move"] : []), "esc back to the plan", "q quit"]
     : ["j/k move", "i open", ...(approveTarget(ui) ? ["A approve"] : []), ...reject, "esc back", "q quit"];
   let hint = parts.join(" · ");
   if (visibleWidth(hint) > width) hint = parts.filter((x) => x !== "q quit").join(" · ");

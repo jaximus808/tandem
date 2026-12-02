@@ -9,9 +9,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { approveQuestion } from "../src/pane/approve.js";
-import { approveTarget, initialUi, reduceKey, withState, type KeyResult, type PaneKey, type PaneUi } from "../src/pane/keys.js";
-import { heldEntries, renderPane } from "../src/pane/render.js";
-import type { PaneState, PaneTicketRow } from "../src/pane/state.js";
+import { boardHint } from "../src/pane/index.js";
+import { approveTarget, initialUi, reduceKey, rejectTarget, withState, type KeyResult, type PaneKey, type PaneUi } from "../src/pane/keys.js";
+import { approvalRows, boardRowKey, boardRows, heldEntries, renderPane } from "../src/pane/render.js";
+import { proposedTicketsOf, type PaneState, type PaneTicketRow } from "../src/pane/state.js";
 
 const press = (ui: PaneUi, ...keys: (string | PaneKey)[]) =>
   keys.reduce<KeyResult>((r, k) => reduceKey(r.ui, typeof k === "string" ? { name: k, sequence: k } : k), { ui });
@@ -98,4 +99,106 @@ test("i on the epic's card opens its plan; there A on the plan approves the epic
   // One of its tickets open in full: A is that ticket alone.
   const one = { ...opened.ui, plan: { ...opened.ui.plan!, open: "t-2" } };
   assert.deepEqual(approveTarget(one), { kind: "ticket", id: "t-2", ref: "TDM-31", title: "Deployment ticket 3" });
+});
+
+test("X does nothing on the epic's card: a plan is rejected one ticket at a time", () => {
+  const s = state({ loose: false });
+  const ui = withState(initialUi(), s);
+  assert.equal(rejectTarget(ui), undefined);
+  assert.equal(press(ui, "X").ui.mode, "browse");
+});
+
+// ── A on the Board, and the owner's proposed todos ──
+
+/** A board with an approved epic holding one proposed ticket, one done ticket, a ticket under a proposed epic, and a proposed todo. */
+function boardState(): PaneState {
+  const row = (id: string, ref: string, st: string, epicId?: string): PaneTicketRow => ({ id, ticketId: ref, title: `Ticket ${ref}`, state: st, ...(epicId ? { epicId } : {}), hasCheck: false }) as PaneTicketRow;
+  return {
+    canvas: { name: "Board", code: "HELD0003", url: "" },
+    code: "HELD0003",
+    codeSource: { kind: "arg" },
+    offline: false,
+    waitingOnYou: {
+      questions: [],
+      proposedEpics: 1,
+      proposedTasks: 2,
+      proposedTickets: [
+        { id: "a-1", ticketId: "TDM-1", title: "Ticket TDM-1", epicId: "e-ok" },
+        { id: "todo-1", ticketId: "TDM-9", title: "Ship the fixes", yours: true },
+      ],
+    },
+    working: [],
+    epics: [
+      { id: "e-ok", title: "Approved epic", state: "approved", counts: { proposed: 1, done: 1 }, drained: false },
+      { id: "e-new", title: "Proposed epic", state: "proposed", counts: { proposed: 1 }, drained: false },
+    ],
+    tickets: {
+      epics: [
+        { id: "e-ok", title: "Approved epic", state: "approved", tickets: [row("a-1", "TDM-1", "proposed", "e-ok"), row("a-2", "TDM-2", "done", "e-ok")] },
+        { id: "e-new", title: "Proposed epic", state: "proposed", tickets: [row("n-1", "TDM-3", "proposed", "e-new")] },
+      ],
+      loose: [],
+    },
+    todos: [row("todo-1", "TDM-9", "proposed"), row("todo-2", "TDM-10", "approved")],
+    fires: [],
+    problems: [],
+    readAt: "2026-12-02T17:00:00Z",
+  } as unknown as PaneState;
+}
+
+/** The Board focused, the selection moved to the row of `id`. */
+function onBoardRow(s: PaneState, id: string): PaneUi {
+  let ui: PaneUi = { ...withState(initialUi(), s), section: "board" };
+  ui = withState(ui, s);
+  const row = boardRows(ui.board).find((r) => r.kind === "ticket" && r.id === id);
+  assert.ok(row, `${id} is a Board row`);
+  return { ...ui, boardKey: boardRowKey(row) };
+}
+
+test("on the Board, A asks to approve the selected proposed ticket: a todo an agent proposed for the owner, or an approved epic's ticket", () => {
+  const s = boardState();
+  const todo = onBoardRow(s, "todo-1");
+  assert.deepEqual(approveTarget(todo), { kind: "ticket", id: "todo-1", ref: "TDM-9", title: "Ticket TDM-9" });
+  const asked = press(todo, "A");
+  assert.equal(asked.ui.mode, "approve");
+  assert.deepEqual(press(asked.ui, "y").intent, { type: "approve", target: { kind: "ticket", id: "todo-1", ref: "TDM-9", title: "Ticket TDM-9" } });
+  assert.match(boardHint(todo), /A approve/);
+
+  assert.deepEqual(approveTarget(onBoardRow(s, "a-1")), { kind: "ticket", id: "a-1", ref: "TDM-1", title: "Ticket TDM-1" });
+});
+
+test("on the Board, A does nothing on a ticket that is not proposed, or one a proposed epic covers", () => {
+  const s = boardState();
+  for (const id of ["a-2", "todo-2", "n-1"]) {
+    const ui = onBoardRow(s, id);
+    assert.equal(approveTarget(ui), undefined, id);
+    assert.equal(press(ui, "A").ui.mode, "browse", id);
+    assert.doesNotMatch(boardHint(ui), /A approve/, id);
+  }
+});
+
+test("a proposed ticket assigned to the owner is a row under Waiting on you, said to be for him, and A approves it there", () => {
+  const s = boardState();
+  const text = renderPane(s, { width: 100, now: Date.parse(s.readAt) }).join("\n");
+  assert.match(text, /Waiting on you +1 epic to approve · 2 tasks to approve/);
+  assert.match(text, /todo +TDM-9 +Ship the fixes +for you/);
+  const rows = approvalRows(s);
+  const at = rows.findIndex((r) => r.kind === "ticket" && r.id === "todo-1");
+  const ui = { ...withState(initialUi(), s), selected: at };
+  assert.deepEqual(approveTarget(ui), { kind: "ticket", id: "todo-1", ref: "TDM-9", title: "Ship the fixes", yours: true });
+});
+
+test("the board read lists the owner's proposed tickets with the agents', and leaves his approved ones out", () => {
+  const listed = proposedTicketsOf(
+    [
+      { id: "a-1", ticketId: "TDM-1", state: "proposed", payload: { title: "Agent work" } },
+      { id: "h-1", ticketId: "TDM-9", state: "proposed", payload: { title: "Ship it", assignee: "human", requiresApproval: true, epicId: "e-ok" } },
+      { id: "h-2", ticketId: "TDM-10", state: "approved", payload: { title: "Call the bank", assignee: "human" } },
+    ],
+    [{ id: "e-ok", title: "E", state: "approved", counts: {}, drained: false }]
+  );
+  assert.deepEqual(listed, [
+    { id: "a-1", ticketId: "TDM-1", title: "Agent work" },
+    { id: "h-1", ticketId: "TDM-9", title: "Ship it", held: true, epicId: "e-ok", yours: true },
+  ]);
 });

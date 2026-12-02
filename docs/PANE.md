@@ -1583,10 +1583,13 @@ line above it, and Working, Recent and Your rules to theirs below it.
   the open ones and the finished ones; each unfinished one is a row with a `□`
   before its ref, its state and its title, and the finished ones are only
   counted. They are kept out of everything counted for the agents: the Board's
-  heading, the header's counts, Working and the Fleet, Waiting on you, `--line`
-  and the alerts. `j`, `k`, `i` and `/` work on their rows as on any ticket, and
+  heading, the header's counts, Working and the Fleet, `--line` and the alerts,
+  and out of Waiting on you unless one is proposed (below). `j`, `k`, `i` and `/` work on their rows as on any ticket, and
   `M` offers the server's moves for their state: an approved todo is started
-  (`start`), then marked done (`mark done`). There is no one-step done: the
+  (`start`), then marked done (`mark done`). A todo an agent proposed for you
+  (`assignee: human` on its ticket) is `proposed` until you approve it: `A` on
+  its row approves it, `X` rejects it, and it is also a row under Waiting on
+  you, marked `todo` and `for you`, counted with the tasks to approve there. There is no one-step done: the
   server moves a ticket to done only from executing. With none, there is no
   group.
 
@@ -2532,11 +2535,14 @@ and the kind of check in its provenance where a ticket's records the ticket.
 
 ## Approving from the pane
 
-`A` on a proposed epic or ticket row under Waiting on you, or in an open plan,
-shows what would be approved (for an epic, how many proposed tickets it has)
-and asks: `y` approves, any other key cancels. With another section focused
-the line under the rows says to tab there first, since `A` only works there or
-in a plan. Approving an epic releases every proposed ticket under it, a ticket
+`A` on a proposed epic or ticket row under Waiting on you, in an open plan, or
+on a proposed ticket on the Board, shows what would be approved (for an epic,
+how many proposed tickets it has) and asks: `y` approves, any other key
+cancels. On the Board it is the selected ticket, or the one open in full,
+while it is proposed: one of Your todos an agent proposed for you, or a ticket
+under an epic that is no longer proposed. A ticket under a proposed epic has
+no `A` there: its epic is what is approved. With another section focused the
+line under the Waiting on you rows says to tab there first. Approving an epic releases every proposed ticket under it, a ticket
 proposed with `requiresApproval` included: one approval per plan.
 
 In an open plan `A` is the plan's epic while it is proposed. When the epic is

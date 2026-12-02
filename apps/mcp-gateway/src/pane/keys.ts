@@ -1332,9 +1332,10 @@ const undo: Binding = (ui) => (ui.answerBlocked ? { ui } : { ui, intent: { type:
  * What `A` would approve: with a plan open here, its epic while it is still
  * proposed, or approved with tickets still proposed under it; with one of its
  * tickets open in full, that ticket when it is proposed under an epic that no
- * longer is. Else the selected row in the focused waiting section, when it is
- * an epic or a ticket; with no such row, the epic whose held-back tickets are
- * the card on screen.
+ * longer is. On the Board, the selected ticket (or the one open in full) on
+ * the same condition, the owner's todos included. Else the selected row in the
+ * focused waiting section, when it is an epic or a ticket; with no such row,
+ * the epic whose held-back tickets are the card on screen.
  */
 export function approveTarget(ui: PaneUi): ApproveTarget | undefined {
   if (ui.answerBlocked || ui.boards) return undefined;
@@ -1355,6 +1356,16 @@ export function approveTarget(ui: PaneUi): ApproveTarget | undefined {
     if (e.state !== "proposed" && !(e.state === "approved" && waiting.length)) return undefined;
     const title = e.title.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\s+/g, " ").trim();
     return { kind: "epic", id: e.id, title, proposed: waiting.length, ...(e.state === "approved" ? { refs: waiting.map((t) => t.ticketId ?? t.id.slice(0, 8)) } : {}) };
+  }
+  // On the Board: the selected ticket, or the one open in full, while it is proposed and its epic is not
+  // (a ticket under a proposed epic is approved with that epic). The owner's todos are tickets here too.
+  if (ui.section === "board") {
+    const t = boardTarget(ui);
+    if (t?.kind !== "ticket" || t.state !== "proposed") return undefined;
+    const row = everyBoardTicket(ui.board).find((x) => x.id === t.id);
+    const epic = row?.epicId ? ui.board.epics.find((e) => e.id === row.epicId) : undefined;
+    if (epic?.state === "proposed") return undefined;
+    return { kind: "ticket", id: t.id, ref: oneLine(t.ref ?? "") || t.id.slice(0, 8), title: oneLine(t.title) };
   }
   if (ui.section !== "waiting") return undefined;
   const row = ui.approvals[ui.selected];
@@ -1423,9 +1434,7 @@ export function rejectTarget(ui: PaneUi): RejectTarget | undefined {
   if (ui.section === "board") return asRejectTarget(ui, boardTarget(ui));
   if (ui.section !== "waiting") return undefined;
   const row = ui.approvals[ui.selected];
-  if (row && row.kind !== "count") return row;
-  // No row to approve: the card of an epic's held-back tickets, when that is what is on screen.
-  return heldEpicOnScreen(ui);
+  return row && row.kind !== "count" ? row : undefined;
 }
 
 /** `X`: the prompt for the reason. In "Your rules", `x` (as before `X` was bound). Nothing where there is none to reject. */
