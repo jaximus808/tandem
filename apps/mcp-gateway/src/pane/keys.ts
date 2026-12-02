@@ -815,6 +815,10 @@ const closeWatch: Binding = (ui) => ({ ui: syncFleet({ ...ui, watch: undefined }
  */
 export function keyName(key: PaneKey): string {
   const base = key.name ?? key.sequence ?? "";
+  // Node reports Escape pressed alone with `meta: true` (readline treats the
+  // ESC byte as the meta prefix), so with the modifier kept the name would be
+  // "meta-escape", which no table binds: Escape did nothing in every view.
+  if (base === "escape" && !key.ctrl) return "escape";
   const mods = `${key.ctrl ? "ctrl-" : ""}${key.meta ? "meta-" : ""}`;
   // Shift only matters where it changes the key: shift-tab. "J" is just "j".
   return `${mods}${key.shift && base === "tab" ? "shift-" : ""}${base}`;
