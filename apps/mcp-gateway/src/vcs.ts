@@ -45,7 +45,8 @@ import {
 import type { Gateway } from "./gateway.js";
 import { pairStatecharts, parseStatecharts, type Statechart, type StatechartTransition } from "./statechart.js";
 import { RepoSettingsError, settingsFor, type RepoSettings } from "./reposettings.js";
-import { launchDir } from "./workspace.js";
+import { ticketCheck, ticketRepos } from "./ticket-repos.js";
+import { launchDir, workspaceRepos, type WorkspaceRepo } from "./workspace.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -299,6 +300,12 @@ export async function prepareWorkspace(input: {
   title?: string;
   /** The repo's settings. Omitted: read from repos.json. Null: none. */
   settings?: RepoSettings | null;
+  /**
+   * A ticket landing in several repos: this repo's name, slugged. Under a
+   * custom worktrees folder or `name: title` it is the second name tried, so
+   * two repos sharing one folder get `<slug>` and `<slug>-<repo>`.
+   */
+  variant?: string;
   env?: Env;
 }): Promise<Workspace | null> {
   const repo = await workRepo(input.cwd);
@@ -358,7 +365,7 @@ export async function prepareWorkspace(input: {
 async function prepareSettled(
   repo: Repo,
   s: RepoSettings,
-  input: { taskId: string; ticketId?: string; epicId?: string; epicTitle?: string; workspace?: string; title?: string },
+  input: { taskId: string; ticketId?: string; epicId?: string; epicTitle?: string; workspace?: string; title?: string; variant?: string },
   env: Env
 ): Promise<Workspace | null> {
   if (s.land === "off") return null;
@@ -396,7 +403,9 @@ async function prepareSettled(
     if (!custom) name = key;
     else {
       const slug = s.name === "title" ? slugify(input.title ?? "") : "";
-      const candidates = slug && slug !== key ? [slug, `${slug}-${key}`] : [key];
+      const v = input.variant ? slugify(input.variant) : "";
+      const first = slug && slug !== key ? slug : key;
+      const candidates = [first, ...(v ? [`${first}-${v}`] : []), ...(first !== key ? [`${first}-${key}`] : [])];
       for (const c of candidates) {
         if (await free(c)) {
           name = c;
@@ -726,7 +735,10 @@ type TicketRef = { taskId: string; ticketId?: string; title: string };
  * (and the agent's own account, for the question); a ticketless check says
  * what it compared and on which branch.
  */
-export type GateSource = { ticket: TicketRef; reason?: string } | { from: GateFrom };
+export type GateSource =
+  /** `repoName`: a landing across several repos. Its questions are asked per repo, and say which. */
+  | { ticket: TicketRef; reason?: string; repoName?: string }
+  | { from: GateFrom };
 
 /**
  * The `ask` hits and findings of a detection, one per thing. A ticket's key is
@@ -738,8 +750,8 @@ function asksOf(d: Detection, source: GateSource, repo: string): Ask[] {
   let scope: string;
   if ("ticket" in source) {
     const { ticket } = source;
-    who = `${ticket.ticketId ?? ticket.taskId.slice(0, 8)} "${ticket.title}"`;
-    scope = ticket.taskId;
+    who = `${ticket.ticketId ?? ticket.taskId.slice(0, 8)} "${ticket.title}"${source.repoName ? ` in ${source.repoName}` : ""}`;
+    scope = source.repoName ? `${ticket.taskId}|${repo}` : ticket.taskId;
   } else {
     const { from } = source;
     // "shop on main, uncommitted work": the subject a card heads with, and what was checked.
@@ -798,9 +810,9 @@ type ParkWhere =
   | { repo: string; branch: string; ticket: TicketRef; reason?: string }
   | { repo: string; branch: string; from: GateFrom };
 
-/** Is `q` one of this ticket's (or this repo and branch's ticketless) questions? */
-function sameSubject(q: DecisionQuestion, where: ParkWhere): boolean {
-  if ("ticket" in where) return q.ticket?.taskId === where.ticket.taskId;
+/** Is `q` one of this ticket's (or this repo and branch's ticketless) questions? `perRepo`: this ticket's in this repo. */
+function sameSubject(q: DecisionQuestion, where: ParkWhere, perRepo = false): boolean {
+  if ("ticket" in where) return q.ticket?.taskId === where.ticket.taskId && (!perRepo || q.repo === where.repo);
   return !q.ticket && !!q.from && q.repo === where.repo && q.branch === where.branch;
 }
 
@@ -810,7 +822,7 @@ function sameSubject(q: DecisionQuestion, where: ParkWhere): boolean {
  * ticketless check the same repo and branch's ticketless ones). Returns the
  * open questions for the asks. Writes nothing when nothing changed.
  */
-function parkQuestions(env: Env, where: ParkWhere, asks: Ask[]): DecisionQuestion[] {
+function parkQuestions(env: Env, where: ParkWhere, asks: Ask[], perRepo = false): DecisionQuestion[] {
   let doc: QuestionsFile;
   try {
     doc = readQuestions(env);
@@ -822,7 +834,7 @@ function parkQuestions(env: Env, where: ParkWhere, asks: Ask[]): DecisionQuestio
   const raised = new Set(asks.map((a) => a.key));
   let changed = false;
   for (const q of doc.questions) {
-    if (q.status === "open" && sameSubject(q, where) && !raised.has(q.key)) {
+    if (q.status === "open" && sameSubject(q, where, perRepo) && !raised.has(q.key)) {
       q.status = "resolved";
       q.resolvedAt = now;
       changed = true;
@@ -1012,7 +1024,7 @@ export async function runDecisionGate(input: {
       : { repo: repo.mainRoot, branch, from: source.from };
   let questions: DecisionQuestion[];
   try {
-    questions = parkQuestions(env, where, asksOf(detection, source, repo.mainRoot));
+    questions = parkQuestions(env, where, asksOf(detection, source, repo.mainRoot), "ticket" in source && !!source.repoName);
   } catch (err) {
     return { status: "error", file: questionsPath(env), error: err instanceof Error ? err.message : String(err) };
   }
@@ -1093,7 +1105,7 @@ async function showLandingTree(wt: string, sha: string): Promise<(() => Promise<
   return async () => void (await gitOut(wt, ["checkout", "-q", "-f", back]));
 }
 
-export async function landTicket(input: {
+type LandInput = {
   cwd: string;
   taskId: string;
   ticketId?: string;
@@ -1104,9 +1116,33 @@ export async function landTicket(input: {
   checkCommand?: string;
   checkTimeoutMs?: number;
   env?: Env;
-}): Promise<Landing> {
+};
+
+/** One repo's landing as far as it goes before anything is built: where, onto what, under which settings. */
+type LandingContext = {
+  repo: Repo;
+  env: Env;
+  wt: string;
+  /** An adopted worktree's path, else "". */
+  adopted: string;
+  integration: string;
+  settings?: RepoSettings;
+  settingsNotes: SettingsNote[];
+  command?: string;
+  checkTimeoutMs?: number;
+};
+
+/** The squashed commit built and gated, not yet checked or moved onto the branch. */
+type Staged = { tip: string; sha: string; notes: (LandingNote | ChartNote)[]; check?: CheckRun };
+
+/**
+ * Read the ticket's record and commit what is left in a Tandem worktree.
+ * Stops with a landing when there is nothing to land from, or an adopted
+ * worktree has uncommitted changes.
+ */
+async function openLanding(input: LandInput): Promise<{ ctx: LandingContext } | { landing: Landing }> {
   const repo = await findRepo(input.cwd);
-  if (!repo) return { status: "no_workspace" };
+  if (!repo) return { landing: { status: "no_workspace" } };
   const env = input.env ?? process.env;
   const key = ticketKey(input);
   const rec = await ticketRecord(repo.cwd, key);
@@ -1114,10 +1150,10 @@ export async function landTicket(input: {
   // commits in it, moves its branch, or removes it.
   const adopted = rec.workspace ?? "";
   const wt = adopted || rec.worktree || path.join(worktreeRoot(repo, env), key.toUpperCase());
-  if (!fs.existsSync(path.join(wt, ".git"))) return { status: "no_workspace" };
+  if (!fs.existsSync(path.join(wt, ".git"))) return { landing: { status: "no_workspace" } };
 
   const integration = rec.integration ?? "";
-  if (!integration) return { status: "no_workspace" };
+  if (!integration) return { landing: { status: "no_workspace" } };
   // The settings the ticket was claimed under, never the file as it is now.
   const settings = rec.settings;
   const settingsNotes: SettingsNote[] = [];
@@ -1125,11 +1161,13 @@ export async function landTicket(input: {
   if ((await gitOut(wt, ["status", "--porcelain"])) !== "") {
     if (adopted) {
       return {
-        status: "blocked",
-        branch: integration,
-        reason:
-          `${wt} has uncommitted changes. It is your own worktree, so Tandem does not commit there ` +
-          `for you: commit what belongs to this ticket, remove the rest, then call task_complete again.`,
+        landing: {
+          status: "blocked",
+          branch: integration,
+          reason:
+            `${wt} has uncommitted changes. It is your own worktree, so Tandem does not commit there ` +
+            `for you: commit what belongs to this ticket, remove the rest, then call task_complete again.`,
+        },
       };
     }
     // Everything in a Tandem worktree belongs to this ticket, so sweep it all in.
@@ -1149,134 +1187,307 @@ export async function landTicket(input: {
   if (settings?.gate === "off") {
     settingsNotes.push({ kind: "settings", text: "the decision gate is off for this repo (repos.json): no rule or detector was run" });
   }
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const head = await gitOut(wt, ["rev-parse", "HEAD"]);
-    const tip = await gitOut(repo.cwd, ["rev-parse", `refs/heads/${integration}`]);
+  return { ctx: { repo, env, wt, adopted, integration, settings, settingsNotes, command, checkTimeoutMs } };
+}
 
-    // Merge in the object database only: the worktree is not touched until the
-    // result is known to be clean.
-    const merged = await git(repo.cwd, ["merge-tree", "--write-tree", "--name-only", tip, head]);
-    const lines = merged.stdout.split("\n");
-    if (merged.code === 1) {
-      const end = lines.indexOf("", 1);
-      const files = [...new Set(lines.slice(1, end === -1 ? undefined : end).filter(Boolean))];
-      return { status: "conflict", branch: integration, path: wt, files };
-    }
-    if (merged.code !== 0) {
-      throw new Error(`git merge-tree failed: ${(merged.stderr || merged.stdout).trim()}`);
-    }
-    const tree = lines[0].trim();
-    if (tree === (await gitOut(repo.cwd, ["rev-parse", `${tip}^{tree}`]))) {
-      return { status: "no_changes", branch: integration, path: wt };
-    }
+/**
+ * Build the squashed commit on the branch's current tip and run the decision
+ * gate on it. No branch moves. `repoName`, in a landing across several repos,
+ * files the gate's questions under this repo as well as the ticket.
+ */
+async function stageLanding(ctx: LandingContext, input: LandInput, repoName?: string): Promise<{ staged: Staged } | { landing: Landing }> {
+  const { repo, wt, adopted, integration, settings, env } = ctx;
+  const head = await gitOut(wt, ["rev-parse", "HEAD"]);
+  const tip = await gitOut(repo.cwd, ["rev-parse", `refs/heads/${integration}`]);
 
-    const sha = await gitOut(
-      repo.cwd,
-      ["commit-tree", tree, "-p", tip, "-F", "-"],
-      commitMessage(input.title, input.result)
-    );
-    // A Tandem worktree now holds exactly the tree that would land. An adopted
-    // one keeps its branch; it is shown that tree only while the check runs.
-    if (!adopted) await gitOut(wt, ["reset", "--hard", "-q", sha]);
+  // Merge in the object database only: the worktree is not touched until the
+  // result is known to be clean.
+  const merged = await git(repo.cwd, ["merge-tree", "--write-tree", "--name-only", tip, head]);
+  const lines = merged.stdout.split("\n");
+  if (merged.code === 1) {
+    const end = lines.indexOf("", 1);
+    const files = [...new Set(lines.slice(1, end === -1 ? undefined : end).filter(Boolean))];
+    return { landing: { status: "conflict", branch: integration, path: wt, files } };
+  }
+  if (merged.code !== 0) {
+    throw new Error(`git merge-tree failed: ${(merged.stderr || merged.stdout).trim()}`);
+  }
+  const tree = lines[0].trim();
+  if (tree === (await gitOut(repo.cwd, ["rev-parse", `${tip}^{tree}`]))) {
+    return { landing: { status: "no_changes", branch: integration, path: wt } };
+  }
 
-    // The decision gate: the owner's rules and the built-in detectors over
-    // exactly what would land. A script decides; the agent's report is not read.
-    // Run from the main checkout so a rule's `scope.repos` names the repo, not
-    // whichever worktree the agent happens to be in.
-    const ticket = { taskId: input.taskId, ...(input.ticketId ? { ticketId: input.ticketId } : {}), title: input.title };
-    const reason = input.result?.replace(/\s+/g, " ").trim().slice(0, 240);
-    // `gate: off` in the settings the ticket was claimed under skips it, and the landing says so.
-    const gate: GateOutcome | { status: "off"; notes: LandingNote[] } =
-      settings?.gate === "off"
-        ? { status: "off", notes: [] }
-        : await runDecisionGate({
-            repo,
-            base: tip,
-            head: sha,
-            branch: integration,
-            source: { ticket, ...(reason ? { reason } : {}) },
-            env,
-          });
-    if (gate.status === "error") {
-      return {
+  const sha = await gitOut(repo.cwd, ["commit-tree", tree, "-p", tip, "-F", "-"], commitMessage(input.title, input.result));
+  // A Tandem worktree now holds exactly the tree that would land. An adopted
+  // one keeps its branch; it is shown that tree only while the check runs.
+  if (!adopted) await gitOut(wt, ["reset", "--hard", "-q", sha]);
+
+  // The decision gate: the owner's rules and the built-in detectors over
+  // exactly what would land. A script decides; the agent's report is not read.
+  // Run from the main checkout so a rule's `scope.repos` names the repo, not
+  // whichever worktree the agent happens to be in.
+  const ticket = { taskId: input.taskId, ...(input.ticketId ? { ticketId: input.ticketId } : {}), title: input.title };
+  const reason = input.result?.replace(/\s+/g, " ").trim().slice(0, 240);
+  // `gate: off` in the settings the ticket was claimed under skips it, and the landing says so.
+  const gate: GateOutcome | { status: "off"; notes: LandingNote[] } =
+    settings?.gate === "off"
+      ? { status: "off", notes: [] }
+      : await runDecisionGate({
+          repo,
+          base: tip,
+          head: sha,
+          branch: integration,
+          source: { ticket, ...(reason ? { reason } : {}), ...(repoName ? { repoName } : {}) },
+          env,
+        });
+  if (gate.status === "error") {
+    return {
+      landing: {
         status: "decision_error",
         branch: integration,
         path: wt,
         file: gate.file,
         ...(gate.ruleId ? { ruleId: gate.ruleId } : {}),
         error: gate.error,
-      };
-    }
-    if (gate.status === "denied") {
-      return { status: "decision_denied", branch: integration, path: wt, hits: gate.hits, findings: gate.findings };
-    }
-    if (gate.status === "asked") return { status: "decision", branch: integration, path: wt, questions: gate.questions };
-    const notes = [...gate.notes, ...chartNotes(input.body, input.result)];
+      },
+    };
+  }
+  if (gate.status === "denied") {
+    return { landing: { status: "decision_denied", branch: integration, path: wt, hits: gate.hits, findings: gate.findings } };
+  }
+  if (gate.status === "asked") return { landing: { status: "decision", branch: integration, path: wt, questions: gate.questions } };
+  return { staged: { tip, sha, notes: [...gate.notes, ...chartNotes(input.body, input.result)] } };
+}
 
-    let check: CheckRun | undefined;
-    if (command) {
-      const putBack = adopted ? await showLandingTree(wt, sha) : undefined;
-      let ran: Ran;
-      try {
-        ran = await run(command, [], {
-          cwd: wt,
-          shell: true,
-          timeoutMs: checkTimeoutMs ?? 300_000,
-        });
-      } finally {
-        await putBack?.();
-      }
-      check = { command, exitCode: ran.code, output: tail(`${ran.stdout}${ran.stderr}`.trim()) };
-      if (ran.code !== 0) return { status: "check_failed", branch: integration, path: wt, check };
-    }
+/** Run the check on the staged tree. A failure is the landing; undefined when it passed or there is none. */
+async function checkStaged(ctx: LandingContext, s: Staged): Promise<Landing | undefined> {
+  const { wt, adopted, command, checkTimeoutMs, integration } = ctx;
+  if (!command) return undefined;
+  const putBack = adopted ? await showLandingTree(wt, s.sha) : undefined;
+  let ran: Ran;
+  try {
+    ran = await run(command, [], {
+      cwd: wt,
+      shell: true,
+      timeoutMs: checkTimeoutMs ?? 300_000,
+    });
+  } finally {
+    await putBack?.();
+  }
+  s.check = { command, exitCode: ran.code, output: tail(`${ran.stdout}${ran.stderr}`.trim()) };
+  if (ran.code !== 0) return { status: "check_failed", branch: integration, path: wt, check: s.check };
+  return undefined;
+}
 
-    const heldBy = await checkedOutAt(repo.cwd, integration);
-    if (heldBy) {
-      // Someone has the integration branch open. Fast-forward THEIR checkout so
-      // its files follow the branch; refuse rather than desync it.
-      if ((await gitOut(heldBy, ["rev-parse", "HEAD"])) !== tip) continue;
-      const ff = await git(heldBy, ["merge", "--ff-only", "-q", sha]);
-      if (ff.code !== 0) {
-        return {
+/**
+ * Move the branch to the staged commit. `raced`: it moved since it was read,
+ * so nothing was changed here. A branch checked out somewhere is moved by
+ * fast-forwarding that checkout (`held` says so), never by rewriting the ref
+ * under it.
+ */
+async function moveStaged(ctx: LandingContext, s: Staged): Promise<{ moved: true; held: boolean } | { raced: true } | { landing: Landing }> {
+  const { repo, integration } = ctx;
+  const heldBy = await checkedOutAt(repo.cwd, integration);
+  if (heldBy) {
+    // Someone has the integration branch open. Fast-forward THEIR checkout so
+    // its files follow the branch; refuse rather than desync it.
+    if ((await gitOut(heldBy, ["rev-parse", "HEAD"])) !== s.tip) return { raced: true };
+    const ff = await git(heldBy, ["merge", "--ff-only", "-q", s.sha]);
+    if (ff.code !== 0) {
+      return {
+        landing: {
           status: "blocked",
           branch: integration,
           reason: `${integration} is checked out at ${heldBy} and could not fast-forward: ${ff.stderr.trim()}`,
-        };
-      }
-    } else {
-      const cas = await git(repo.cwd, ["update-ref", `refs/heads/${integration}`, sha, tip]);
-      if (cas.code !== 0) continue; // the tip moved under us: recompute on the new one
+        },
+      };
     }
+    return { moved: true, held: true };
+  }
+  const cas = await git(repo.cwd, ["update-ref", `refs/heads/${integration}`, s.sha, s.tip]);
+  if (cas.code !== 0) return { raced: true }; // the tip moved under us: recompute on the new one
+  return { moved: true, held: false };
+}
 
-    const patch = await gitOut(repo.cwd, ["diff-tree", "-p", tip, sha]);
-    const patchId = (await gitOut(repo.cwd, ["patch-id", "--stable"], patch)).split(" ")[0] ?? "";
-    if (settings?.base) {
-      // Nothing is rebased: the owner hears how far the base line has moved on.
-      const behind = await git(repo.cwd, ["rev-list", "--count", `${sha}..refs/heads/${settings.base}`]);
-      const n = Number(behind.stdout.trim());
-      if (behind.code === 0 && n > 0) {
-        settingsNotes.push({ kind: "settings", text: `${integration} is ${n} commit(s) behind ${settings.base}; nothing was rebased` });
-      }
+/** The landed answer, once the branch is on the staged commit. */
+async function landedOf(ctx: LandingContext, s: Staged): Promise<Extract<Landing, { status: "landed" }>> {
+  const { repo, integration, settings, settingsNotes } = ctx;
+  const { tip, sha, notes, check } = s;
+  const patch = await gitOut(repo.cwd, ["diff-tree", "-p", tip, sha]);
+  const patchId = (await gitOut(repo.cwd, ["patch-id", "--stable"], patch)).split(" ")[0] ?? "";
+  if (settings?.base) {
+    // Nothing is rebased: the owner hears how far the base line has moved on.
+    const behind = await git(repo.cwd, ["rev-list", "--count", `${sha}..refs/heads/${settings.base}`]);
+    const n = Number(behind.stdout.trim());
+    if (behind.code === 0 && n > 0) {
+      settingsNotes.push({ kind: "settings", text: `${integration} is ${n} commit(s) behind ${settings.base}; nothing was rebased` });
     }
-    const all = [...notes, ...settingsNotes];
-    const own = settings?.land === "ticket";
-    return {
-      status: "landed",
-      sha,
-      branch: integration,
-      previousTip: tip,
-      patchId,
-      stat: await diffStat(repo.cwd, tip, sha),
-      ...(check ? { check } : {}),
-      ...(all.length ? { notes: all } : {}),
-      ...(own ? { land: "ticket" as const, push: `git -C ${shellWord(repo.mainRoot)} push -u origin ${integration}` } : {}),
-    };
+  }
+  const all = [...notes, ...settingsNotes];
+  const own = settings?.land === "ticket";
+  return {
+    status: "landed",
+    sha,
+    branch: integration,
+    previousTip: tip,
+    patchId,
+    stat: await diffStat(repo.cwd, tip, sha),
+    ...(check ? { check } : {}),
+    ...(all.length ? { notes: all } : {}),
+    ...(own ? { land: "ticket" as const, push: `git -C ${shellWord(repo.mainRoot)} push -u origin ${integration}` } : {}),
+  };
+}
+
+export async function landTicket(input: LandInput): Promise<Landing> {
+  const opened = await openLanding(input);
+  if ("landing" in opened) return opened.landing;
+  const { ctx } = opened;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const staged = await stageLanding(ctx, input);
+    if ("landing" in staged) return staged.landing;
+    const failed = await checkStaged(ctx, staged.staged);
+    if (failed) return failed;
+    const moved = await moveStaged(ctx, staged.staged);
+    if ("raced" in moved) continue;
+    if ("landing" in moved) return moved.landing;
+    return landedOf(ctx, staged.staged);
   }
   return {
     status: "blocked",
-    branch: integration,
-    reason: `${integration} kept moving while this ticket was landing; call task_complete again.`,
+    branch: ctx.integration,
+    reason: `${ctx.integration} kept moving while this ticket was landing; call task_complete again.`,
   };
+}
+
+// ── one ticket, several repos ───────────────────────────────────────────────
+//
+// A workspace that is a plain folder holding repos (workspace.ts): a ticket
+// names the repos it touches (ticket-repos.ts), gets a worktree in each under
+// that repo's own settings, and lands in every one or in none.
+
+/**
+ * The environment for one repo of a workspace. `TANDEM_VCS_WORKTREES`, when
+ * set, gets a folder per repo inside it, so two repos never share a worktree
+ * path. Everything else is the caller's.
+ */
+export function repoEnv(env: Env, repoName: string): Env {
+  const override = env.TANDEM_VCS_WORKTREES?.trim();
+  return override ? { ...env, TANDEM_VCS_WORKTREES: path.join(override, repoName) } : env;
+}
+
+/** One repo's part of a landing across several: its landing, named. */
+export type RepoLanding = Landing & {
+  repo: string;
+  /** The repo's main checkout. */
+  mainRoot: string;
+  /** Moved, then put back because another repo stopped the landing (or the board refused it). False: could not be put back. */
+  rolledBack?: boolean;
+};
+
+/** What stops a landing. Every other status lets it go ahead. */
+type Refusal = "decision_error" | "decision_denied" | "conflict" | "blocked" | "check_failed" | "decision";
+const REFUSALS: readonly Refusal[] = ["decision_error", "decision_denied", "conflict", "blocked", "check_failed", "decision"];
+const isRefusal = (s: string): s is Refusal => (REFUSALS as readonly string[]).includes(s);
+
+/**
+ * A landing across several repos. `landed`: every repo landed, had no change,
+ * or has no Tandem worktree for this ticket. Otherwise nothing moved (or what
+ * moved was put back, `rolledBack` on each), `status` is the most serious
+ * refusal and `repo` the repo it came from.
+ */
+export type MultiLanding = { status: "landed"; repos: RepoLanding[] } | { status: Refusal; repo: string; repos: RepoLanding[] };
+
+/**
+ * Land one ticket in several repos, all or none. Phase one builds the squashed
+ * commit and runs the decision gate in every repo, then (only if every gate
+ * passed) runs each repo's check, stopping at the first failure. No branch
+ * moves in phase one. Phase two moves the branches one after another,
+ * branches not checked out anywhere first. If a move finds its branch moved
+ * underneath, or a checked-out branch cannot fast-forward, the branches
+ * already moved are put back with `rollbackLanding` and the landing is
+ * `blocked`, naming that repo. A put-back fails (`rolledBack: false`) only for
+ * a branch checked out somewhere, whose checkout was fast-forwarded, or one a
+ * later commit landed on top of; the answer says so. Worktrees are left as
+ * they are for a retry.
+ */
+export async function landTicketRepos(
+  input: Omit<LandInput, "cwd" | "checkCommand"> & { repos: Array<{ name: string; cwd: string; checkCommand?: string }> }
+): Promise<MultiLanding> {
+  const env = input.env ?? process.env;
+  const out = new Map<string, RepoLanding>();
+  type Open = { name: string; ctx: LandingContext; input: LandInput };
+  const opened: Open[] = [];
+  for (const r of input.repos) {
+    const one: LandInput = { ...input, cwd: r.cwd, checkCommand: r.checkCommand, env: repoEnv(env, r.name) };
+    const o = await openLanding(one);
+    if ("landing" in o) out.set(r.name, { ...o.landing, repo: r.name, mainRoot: (await findRepo(r.cwd))?.mainRoot ?? r.cwd });
+    else opened.push({ name: r.name, ctx: o.ctx, input: one });
+  }
+  const named = (o: Open, l: Landing): RepoLanding => ({ ...l, repo: o.name, mainRoot: o.ctx.repo.mainRoot });
+  const ordered = () => input.repos.map((r) => out.get(r.name)).filter((x): x is RepoLanding => !!x);
+  const refused = (): MultiLanding | undefined => {
+    const all = ordered();
+    for (const status of REFUSALS) {
+      const hit = all.find((l) => l.status === status);
+      if (hit) return { status, repo: hit.repo, repos: all };
+    }
+    return undefined;
+  };
+
+  const staged: Array<{ o: Open; s: Staged }> = [];
+  for (const o of opened) {
+    const st = await stageLanding(o.ctx, o.input, o.name);
+    if ("landing" in st) out.set(o.name, named(o, st.landing));
+    else staged.push({ o, s: st.staged });
+  }
+  const stop = refused();
+  if (stop) return stop;
+  for (const x of staged) {
+    const failed = await checkStaged(x.o.ctx, x.s);
+    if (failed) {
+      out.set(x.o.name, named(x.o, failed));
+      return refused()!;
+    }
+  }
+
+  // A branch checked out somewhere is moved by fast-forwarding that checkout,
+  // which cannot be undone without touching it: move those last.
+  const held = new Map<Open, boolean>();
+  for (const x of staged) held.set(x.o, !!(await checkedOutAt(x.o.ctx.repo.cwd, x.o.ctx.integration)));
+  const order = [...staged].sort((a, b) => Number(held.get(a.o)) - Number(held.get(b.o)));
+  const moved: Array<{ o: Open; s: Staged }> = [];
+  for (const x of order) {
+    const m = await moveStaged(x.o.ctx, x.s);
+    if ("moved" in m) {
+      moved.push(x);
+      continue;
+    }
+    const stopped: Landing =
+      "landing" in m
+        ? m.landing
+        : {
+            status: "blocked",
+            branch: x.o.ctx.integration,
+            reason: `${x.o.ctx.integration} in ${x.o.name} moved while this ticket was landing, so nothing landed; call task_complete again.`,
+          };
+    out.set(x.o.name, named(x.o, stopped));
+    for (const y of moved.reverse()) {
+      const back = await rollbackLanding(y.o.ctx.repo.cwd, { branch: y.o.ctx.integration, sha: y.s.sha, previousTip: y.s.tip });
+      out.set(y.o.name, {
+        ...named(y.o, {
+          status: "blocked",
+          branch: y.o.ctx.integration,
+          reason: back
+            ? `${y.o.ctx.integration} in ${y.o.name} was moved and then put back, because ${x.o.name} could not land.`
+            : `${y.o.ctx.integration} in ${y.o.name} landed ${y.s.sha.slice(0, 10)} and could NOT be put back (it is checked out somewhere, or something landed on top). Tell the human.`,
+        }),
+        rolledBack: back,
+      });
+    }
+    return { status: "blocked", repo: x.o.name, repos: ordered() };
+  }
+  for (const x of staged) out.set(x.o.name, named(x.o, await landedOf(x.o.ctx, x.s)));
+  return { status: "landed", repos: ordered() };
 }
 
 /** Undo a landing the board then refused. Only if nothing landed on top of it. */
@@ -1359,8 +1570,16 @@ type TaskRead = {
   epic?: { id?: string; title?: string };
 };
 
-/** The launch folder (workspace.ts). A plain folder holding several repos gives no repo here, so claim and complete do nothing with git there. */
+/** The launch folder (workspace.ts). A plain folder holding repos gives no repo here: it takes the workspace path (`folderWorkspace`). */
 const repoDir = (env: Env = process.env) => launchDir(env);
+
+/**
+ * The repos of a launch folder that is not itself in a repo a worktree can be
+ * made from: a plain folder's repos (workspace.ts), else none. Called only
+ * after `workRepo` said no, so a session inside one repo never gets here.
+ * File system only.
+ */
+const folderWorkspace = (env: Env): WorkspaceRepo[] => workspaceRepos(repoDir(env), env);
 
 const readTask = (gateway: Gateway, id: string) =>
   gateway.get<TaskRead>(`/api/canvas/actions/${encodeURIComponent(id)}`);
@@ -1369,7 +1588,9 @@ export const VCS_HANDOFF_STEP =
   "If your task_claim answer carries a `workspace`, it is a git worktree made for this ticket " +
   "alone: do ALL of your work there, using that path, and commit as often as you like. Do not " +
   "push, open a PR, or touch other checkouts. The ticket's own check is the whole bar: add no " +
-  "tests, gates or review rounds beyond what the ticket asks for. If it carries none (no git repo " +
+  "tests, gates or review rounds beyond what the ticket asks for. If it carries `workspaces` " +
+  "instead, the ticket touches several repos: do each repo's part in that repo's worktree and " +
+  "nowhere else. If it carries none (no git repo " +
   "with a commit where your gateway runs, or TANDEM_VCS=0 there), work in the current checkout " +
   "as usual.";
 
@@ -1377,7 +1598,8 @@ export const VCS_COMPLETE_STEP =
   "task_complete with a result summary (what changed and why). With a `workspace`, Tandem " +
   "squashes it into ONE commit and lands it on the epic's branch, and your result becomes the " +
   "commit body; if it answers `completed: false` with a `landing`, do what `_landing` says and " +
-  "call it again. Without one, add `links` to any commit or PR.";
+  "call it again. With `workspaces`, it lands one commit in every repo or in none. Without " +
+  "one, add `links` to any commit or PR.";
 
 /** task_claim's `workspace` argument, advertised unless TANDEM_VCS=0. */
 export const VCS_WORKSPACE_PROP = {
@@ -1400,8 +1622,18 @@ export async function vcsAfterClaim(
   workspace?: string,
   env: Env = process.env
 ): Promise<Record<string, unknown>> {
-  const ws = await workspaceAfterClaim(gateway, id, workspace, env);
+  // Checked before the board read, so a claim outside a usable repo costs one git call (and a
+  // plain folder's scan) and nothing else.
+  const ws = (await workRepo(repoDir(env)))
+    ? await workspaceAfterClaim(gateway, id, workspace, env)
+    : await workspacesAfterClaim(gateway, id, env);
   if (!ws) return {};
+  const several = ws.workspaces as RepoWorkspace[] | undefined;
+  if (several) {
+    // Only the repos whose gate is on are checked at landing, so only their rules are listed.
+    const roots = several.filter((w) => w.managed && w.path && w.settings?.gate !== "off").map((w) => w.mainRoot);
+    return roots.length ? { ...ws, ...(await claimDecisions(env, roots)) } : ws;
+  }
   // `gate: off` for this repo: no rule is checked at landing, so none is listed.
   if ((ws.workspace as Workspace | undefined)?.settings?.gate === "off") return ws;
   return { ...ws, ...(await claimDecisions(env)) };
@@ -1415,13 +1647,23 @@ const CLAIM_RULES_MAX = 20;
  * it writes code. Nothing when there is no rules file or no rule applies here.
  * A malformed file says so instead. Never throws.
  */
-export async function claimDecisions(env: Env = process.env): Promise<Record<string, unknown>> {
+export async function claimDecisions(
+  env: Env = process.env,
+  /** A ticket in several repos: their main checkouts. Omitted: the launch folder's repo. */
+  mainRoots?: string[]
+): Promise<Record<string, unknown>> {
   try {
     const { rules } = loadRules(env);
     if (!rules.length) return {};
-    // Same repo the landing gate names: the main checkout, not a worktree.
-    const repo = rules.some((r) => r.scope.repos) ? (await findRepo(repoDir(env)))?.mainRoot : undefined;
-    const mine = rulesForRepo(rules, repo);
+    let mine: ReturnType<typeof rulesForRepo>;
+    if (mainRoots) {
+      const ids = new Set<string>();
+      mine = mainRoots.flatMap((root) => rulesForRepo(rules, root)).filter((r) => !ids.has(r.id) && !!ids.add(r.id));
+    } else {
+      // Same repo the landing gate names: the main checkout, not a worktree.
+      const repo = rules.some((r) => r.scope.repos) ? (await findRepo(repoDir(env)))?.mainRoot : undefined;
+      mine = rulesForRepo(rules, repo);
+    }
     if (!mine.length) return {};
     const lines = mine.slice(0, CLAIM_RULES_MAX).map((r) => {
       const where = [
@@ -1435,7 +1677,7 @@ export async function claimDecisions(env: Env = process.env): Promise<Record<str
     }
     return {
       _decisions:
-        `The owner's rules for this repo. Landing checks your diff against them by script: a deny ` +
+        `The owner's rules for ${mainRoots && mainRoots.length > 1 ? "these repos" : "this repo"}. Landing checks your diff against them by script: a deny ` +
         `refuses the landing, an ask parks the ticket until the owner answers. Build to them from ` +
         `the start:\n${lines.join("\n")}`,
     };
@@ -1455,8 +1697,6 @@ async function workspaceAfterClaim(
   workspace: string | undefined,
   env: Env
 ): Promise<Record<string, unknown> | null> {
-  // Checked before the board read, so a claim outside a usable repo costs one git call and nothing else.
-  if (!(await workRepo(repoDir(env)))) return null;
   try {
     const got = await readTask(gateway, id);
     const chart = builtChartAsk(got.action?.payload?.body);
@@ -1471,26 +1711,7 @@ async function workspaceAfterClaim(
       env,
     });
     if (!ws) return null;
-    const line = settingsLine(ws);
-    if (ws.adopted) {
-      return {
-        workspace: ws,
-        _workspace:
-          `Tandem adopted your worktree ${ws.path} (branch ${ws.branch}) for this ticket. Keep ` +
-          `working there and commit everything that belongs to the ticket; do not push or open a ` +
-          `PR. task_complete squashes it into one commit on ${ws.integrationBranch}. Tandem does ` +
-          `not move your branch or remove the worktree.${line}`,
-        ...chart,
-      };
-    }
-    return {
-      workspace: ws,
-      _workspace:
-        `Work ONLY in ${ws.path} (branch ${ws.branch}). It is a git worktree made for this ticket` +
-        `${ws.reused ? ", and it already holds earlier work on it" : ""}. Commit there freely; do ` +
-        `not push or open a PR. task_complete squashes it into one commit on ${ws.integrationBranch}.${line}`,
-      ...chart,
-    };
+    return { workspace: ws, _workspace: workspaceNote(ws), ...chart };
   } catch (err) {
     if (err instanceof SettingsClaimError || err instanceof RepoSettingsError) {
       // The claim stands; the settings say why there is no worktree.
@@ -1510,6 +1731,148 @@ async function workspaceAfterClaim(
         : "No worktree could be made for this ticket, so work in the current checkout as usual.",
     };
   }
+}
+
+/** The claim answer's `_workspace` for one worktree. */
+function workspaceNote(ws: Workspace): string {
+  const line = settingsLine(ws);
+  if (ws.adopted) {
+    return (
+      `Tandem adopted your worktree ${ws.path} (branch ${ws.branch}) for this ticket. Keep ` +
+      `working there and commit everything that belongs to the ticket; do not push or open a ` +
+      `PR. task_complete squashes it into one commit on ${ws.integrationBranch}. Tandem does ` +
+      `not move your branch or remove the worktree.${line}`
+    );
+  }
+  return (
+    `Work ONLY in ${ws.path} (branch ${ws.branch}). It is a git worktree made for this ticket` +
+    `${ws.reused ? ", and it already holds earlier work on it" : ""}. Commit there freely; do ` +
+    `not push or open a PR. task_complete squashes it into one commit on ${ws.integrationBranch}.${line}`
+  );
+}
+
+/** One repo of a ticket's workspace in a folder of repos, as the claim answer lists it. */
+export type RepoWorkspace = {
+  repo: string;
+  /** The repo's main checkout. */
+  mainRoot: string;
+  /** False: `land: off` for this repo, so Tandem leaves it alone. */
+  managed: boolean;
+  path?: string;
+  branch?: string;
+  integrationBranch?: string;
+  /** The line the work builds on: the repo's `base` setting, else the branch checked out in its main checkout. */
+  base?: string;
+  reused?: boolean;
+  adopted?: boolean;
+  settings?: RepoSettings;
+  /** Short words on what is special here: `land: ticket`, `gate: off`, `check: none`, `adopted`, `not managed (land: off)`. */
+  notes: string[];
+  /** No worktree could be made here, and why. */
+  error?: string;
+};
+
+function repoNotes(ws: Workspace | null): string[] {
+  if (!ws) return ["not managed (land: off)"];
+  const s = ws.settings;
+  return [
+    ...(s?.land === "ticket" ? ["land: ticket"] : []),
+    ...(s?.gate === "off" ? ["gate: off"] : []),
+    ...(s?.check === "none" ? ["check: none"] : s?.check && s.check !== "ticket" ? [`check: ${s.check}`] : []),
+    ...(ws.adopted ? ["adopted"] : []),
+  ];
+}
+
+/**
+ * The claim in a plain folder holding repos: a worktree in each repo the
+ * ticket touches (ticket-repos.ts), each under that repo's own settings. Null
+ * when the folder holds no repo. A ticket whose repos cannot be determined
+ * gets none, and the answer says to put `Repo:` on it. One repo's failure
+ * leaves the others' worktrees in place and is named in its entry.
+ */
+async function workspacesAfterClaim(gateway: Gateway, id: string, env: Env): Promise<Record<string, unknown> | null> {
+  const repos = folderWorkspace(env);
+  if (!repos.length) return null;
+  const got = await readTask(gateway, id);
+  const body = got.action?.payload?.body;
+  const chart = builtChartAsk(body);
+  const { repos: touched, problems } = ticketRepos(body, repos);
+  if (problems.length) {
+    return {
+      workspaces: [],
+      repoProblems: problems,
+      _workspace:
+        `No worktree was made: ${problems.join(" ")} Tandem does not guess, so completing this ticket ` +
+        "lands nothing. You cannot edit an approved ticket: tell the human or the planner it needs a " +
+        "`Repo:` line (`Repo: VRTeleop, LARP`). Meanwhile work in the repo folders as usual.",
+      ...chart,
+    };
+  }
+  const several = touched.length > 1;
+  const entries: RepoWorkspace[] = [];
+  const made: Workspace[] = [];
+  for (const t of touched) {
+    const base = t.repo.branch === "HEAD" ? undefined : t.repo.branch;
+    try {
+      const ws = await prepareWorkspace({
+        cwd: t.repo.root,
+        taskId: got.action?.id ?? id,
+        ticketId: got.action?.ticketId,
+        epicId: got.epic?.id ?? got.action?.payload?.epicId,
+        epicTitle: got.epic?.title,
+        title: got.action?.payload?.title,
+        ...(several ? { variant: t.name } : {}),
+        env: repoEnv(env, t.name),
+      });
+      if (ws) made.push(ws);
+      const b = ws?.settings?.base ?? base;
+      entries.push({
+        repo: t.name,
+        mainRoot: t.repo.mainRoot,
+        managed: !!ws,
+        ...(ws
+          ? {
+              path: ws.path,
+              branch: ws.branch,
+              integrationBranch: ws.integrationBranch,
+              ...(b ? { base: b } : {}),
+              reused: ws.reused,
+              ...(ws.adopted ? { adopted: true } : {}),
+              ...(ws.settings ? { settings: ws.settings } : {}),
+            }
+          : {}),
+        notes: repoNotes(ws),
+      });
+    } catch (err) {
+      const why =
+        err instanceof RepoSettingsError
+          ? `the owner's repo settings file cannot be used: ${err.message}`
+          : err instanceof Error
+            ? err.message
+            : String(err);
+      entries.push({ repo: t.name, mainRoot: t.repo.mainRoot, managed: true, notes: [], error: why });
+    }
+  }
+  const unmanaged = entries.filter((e) => !e.managed).map((e) => `${e.repo} is not managed by Tandem (land: off): work in ${e.mainRoot} as usual; nothing lands there.`);
+  const failed = entries.filter((e) => e.error).map((e) => `${e.repo} has no worktree (${e.error}). Its part cannot land: tell the human.`);
+  const extra = [...unmanaged, ...failed].map((x) => ` ${x}`).join("");
+  if (made.length === 1) {
+    return { workspace: made[0], workspaces: entries, _workspace: `${workspaceNote(made[0])}${extra}`, ...chart };
+  }
+  if (!made.length) {
+    return { workspaces: entries, _workspace: `No worktree was made for this ticket.${extra} Work in the repo folders as usual.`, ...chart };
+  }
+  const each = entries
+    .filter((e) => e.path)
+    .map((e) => `${e.repo} in ${e.path} (branch ${e.branch}, lands on ${e.integrationBranch}${e.notes.length ? `; ${e.notes.join(", ")}` : ""})`);
+  return {
+    workspaces: entries,
+    _workspace:
+      `This ticket touches ${entries.length} repos. Do each repo's part in that repo's worktree and nowhere else: ` +
+      `${each.join("; ")}. Commit in each freely; do not push or open a PR. task_complete lands one commit in ` +
+      `every repo or in none.${extra}`,
+    ...chart,
+  };
 }
 
 /** What the repo's settings mean for the worker, as one or two sentences. Empty without settings. */
@@ -1606,8 +1969,13 @@ export async function vcsComplete(
 ): Promise<unknown> {
   const id = String(args.id ?? "");
   if ((args.status ?? "done") !== "done") return complete(args);
-  // No repo a worktree could have been made from: nothing can have been claimed into one.
-  if (!(await workRepo(repoDir()))) return complete(args);
+  // No repo a worktree could have been made from: nothing can have been claimed into
+  // one, unless the launch folder holds repos (a ticket across several).
+  const here = await workRepo(repoDir());
+  if (!here) {
+    const repos = folderWorkspace(process.env);
+    return repos.length ? completeAcrossRepos(gateway, args, complete, repos) : complete(args);
+  }
 
   let landing: Landing;
   let ticket: { taskId: string; ticketId?: string };
@@ -1626,7 +1994,8 @@ export async function vcsComplete(
       title: a.payload?.title ?? "",
       result: typeof args.result === "string" ? args.result : undefined,
       body: a.payload?.body,
-      checkCommand: checkFromBody(a.payload?.body) ?? process.env.TANDEM_VCS_CHECK,
+      // A `Check <repo>:` line for this repo, else the plain `Check:` (ticket-repos.ts).
+      checkCommand: ticketCheck(a.payload?.body, path.basename(here.mainRoot))?.command ?? process.env.TANDEM_VCS_CHECK,
       ...(Number.isFinite(timeout) && timeout > 0 ? { checkTimeoutMs: timeout } : {}),
     });
   } catch (err) {
@@ -1661,6 +2030,92 @@ export async function vcsComplete(
     return done;
   }
   if (process.env.TANDEM_VCS_KEEP !== "1") await removeWorkspace(repoDir(), ticket);
+  return { ...done, landing, _landing: note };
+}
+
+/** One line per repo for the board's result: what landed where, or why nothing did. */
+function describeRepos(m: MultiLanding): string {
+  return m.repos
+    .map((l) => {
+      if (l.status === "landed") return `${l.repo}: ${describe(l)}`;
+      if (l.status === "no_changes") return `${l.repo}: no code change landed: the worktree (${l.path}) matches ${l.branch}.`;
+      return `${l.repo}: no Tandem worktree for this ticket here, so nothing landed.`;
+    })
+    .join("\n");
+}
+
+/** `_landing` for a landing across repos that did not happen: which repo stopped it and what to do. */
+function refusalAcrossRepos(m: Extract<MultiLanding, { repo: string }>): string {
+  const parts = m.repos.filter((l) => isRefusal(l.status) && l.rolledBack === undefined).map((l) => `In ${l.repo}: ${refusal(l)}`);
+  const putBack = m.repos.filter((l) => l.rolledBack !== undefined).map((l) => (l as { reason?: string }).reason ?? "");
+  return [`Nothing landed in any repo: ${m.repo} stopped it. Every worktree is as it was.`, ...parts, ...putBack].join("\n");
+}
+
+/**
+ * task_complete in a plain folder holding repos: land the ticket in every repo
+ * it touches, or in none, then complete it on the board. A ticket whose repos
+ * cannot be determined completes as without git, with that said in its
+ * result. A board refusal puts every landed repo back.
+ */
+async function completeAcrossRepos(
+  gateway: Gateway,
+  args: Record<string, unknown>,
+  complete: (args: Record<string, unknown>) => Promise<unknown>,
+  workspace: WorkspaceRepo[]
+): Promise<unknown> {
+  const id = String(args.id ?? "");
+  const own = typeof args.result === "string" ? args.result.trim() : "";
+  let landing: MultiLanding;
+  let ticket: { taskId: string; ticketId?: string };
+  try {
+    const got = await readTask(gateway, id);
+    const a = got.action;
+    if (!a || a.state !== "executing" || (a.claimedBy && a.claimedBy !== gateway.claimant())) {
+      return complete(args);
+    }
+    const { repos, problems } = ticketRepos(a.payload?.body, workspace);
+    if (problems.length) {
+      const said = `Nothing landed: ${problems.join(" ")} Tandem made no worktree for this ticket and does not guess where its work goes.`;
+      return complete({ ...args, result: [own, said].filter(Boolean).join("\n\n") });
+    }
+    ticket = { taskId: a.id ?? id, ticketId: a.ticketId };
+    const timeout = Number(process.env.TANDEM_VCS_CHECK_TIMEOUT_MS);
+    landing = await landTicketRepos({
+      ...ticket,
+      title: a.payload?.title ?? "",
+      result: typeof args.result === "string" ? args.result : undefined,
+      body: a.payload?.body,
+      ...(Number.isFinite(timeout) && timeout > 0 ? { checkTimeoutMs: timeout } : {}),
+      repos: repos.map((t) => ({ name: t.name, cwd: t.repo.root, checkCommand: t.check ?? process.env.TANDEM_VCS_CHECK })),
+    });
+  } catch (err) {
+    return {
+      completed: false,
+      landing: { status: "error", error: err instanceof Error ? err.message : String(err) },
+      _landing:
+        "Landing hit a git error and the ticket was NOT completed. Fix what the error names in " +
+        "your worktrees and call task_complete again.",
+    };
+  }
+
+  if (landing.status !== "landed") return { completed: false, landing, _landing: refusalAcrossRepos(landing) };
+  // Nothing of this ticket's in any repo (all `land: off`, or claimed before it was managed).
+  if (landing.repos.every((l) => l.status === "no_workspace")) return complete(args);
+
+  const note = describeRepos(landing);
+  const done = (await complete({ ...args, result: [own, note].filter(Boolean).join("\n\n") })) as Record<string, unknown> | undefined;
+  if (!done || done.completed === false) {
+    const repos: RepoLanding[] = [];
+    for (const l of [...landing.repos].reverse()) {
+      repos.unshift(l.status === "landed" ? { ...l, rolledBack: await rollbackLanding(l.mainRoot, l) } : l);
+    }
+    return { ...done, landing: { ...landing, repos } };
+  }
+  if (process.env.TANDEM_VCS_KEEP !== "1") {
+    for (const l of landing.repos) {
+      if (l.status === "landed" || l.status === "no_changes") await removeWorkspace(l.mainRoot, ticket, repoEnv(process.env, l.repo));
+    }
+  }
   return { ...done, landing, _landing: note };
 }
 

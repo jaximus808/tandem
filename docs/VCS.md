@@ -34,7 +34,7 @@ why it has this shape.
 |---|---|
 | `queue_next` | The handoff tells the worker to use its worktree if the claim returns one, and to work in the current checkout if not. For a parallel read the shared-checkout paragraph is kept for that case. A ticket whose `After:` line names a ticket that is not done is left out (see "Order"). |
 | `queue_wait` | The same order applies. It does not answer `ready` with an empty list. |
-| `task_claim` | After a won claim, creates the worktree and returns `workspace: { path, branch, integrationBranch }`. Outside a repo with a commit, nothing is added. |
+| `task_claim` | After a won claim, creates the worktree and returns `workspace: { path, branch, integrationBranch }`. In a plain folder holding repos, one per repo the ticket touches, as `workspaces`. Anywhere else, nothing is added. |
 | `task_complete` | Commits anything left in the worktree, squashes the ticket into one commit on top of the integration branch, runs the check, moves the branch, then completes the ticket on the board. |
 
 The commit subject is the ticket title. The commit body is the `result` the
@@ -81,7 +81,9 @@ Check: `pnpm --filter mcp-gateway exec tsx --test test/vcs.test.ts`
 ```
 
 The command runs with `sh` in the ticket's worktree, on the exact tree that
-would land. A ticket with no `Check:` line uses `TANDEM_VCS_CHECK` if set, and
+would land. A `Check <repo>:` line naming the repo's folder (its main
+checkout's name) is used instead when there is one, in a session inside one
+repo too. A ticket with no `Check:` line uses `TANDEM_VCS_CHECK` if set, and
 otherwise lands on a clean merge alone. The ticket author and the approver are
 trusted here in the same way the worker already trusts the ticket text.
 
@@ -146,8 +148,9 @@ larp      /Users/me/northstar/larp      release-0.3.x
 VRTeleop  /Users/me/northstar/VRTeleop  main
 ```
 
-Claim and complete still work with one repo only. In a plain folder holding
-repos they do nothing with git yet, exactly as before.
+A session started inside a repo (or a worktree of one) works with that repo
+only, exactly as before. In a plain folder holding repos, claim and complete
+work across them: see "Tickets across several repos".
 
 The scan reads files only (`.git`, `HEAD`, the branch's ref) and is cached per
 folder for 5 seconds. A git call is made only inside a repo, or where the files
@@ -198,6 +201,88 @@ more repos, and not with `TANDEM_VCS=0`.
 each was determined (`stated`, `inferred` or `only`, with the line and its
 number), each repo's check, and the problems. While there are problems the
 repos it found are not used for work.
+
+### Tickets across several repos
+
+When the gateway runs in a plain folder holding repos, `task_claim` makes a
+worktree in each repo the ticket touches, each under that repo's own settings
+(see "Repo settings"). The answer lists them as `workspaces`, one entry per
+repo:
+
+| Field | Holds |
+|---|---|
+| `repo`, `mainRoot` | The repo's folder name and its main checkout. |
+| `managed` | `false` for a repo with `land: off`: no worktree, nothing lands there. |
+| `path`, `branch` | The worktree and its private branch. |
+| `integrationBranch` | Where the ticket lands in this repo: the epic's branch, or with `land: ticket` its own. |
+| `base` | The line the work builds on: the repo's `base` setting, else the branch checked out in its main checkout. |
+| `notes` | Short words for what is special here: `land: ticket`, `gate: off`, `check: none`, `adopted`, `not managed (land: off)`. |
+| `error` | No worktree could be made in this repo, and why. The others are kept. |
+
+With exactly one worktree the answer also carries `workspace` and the
+`_workspace` sentence a single repo gets. With several it carries only
+`workspaces`, and `_workspace` tells the worker to do each repo's part in that
+repo's worktree and nowhere else, and that completing lands every repo or none.
+Two repos sharing one `worktrees` folder under the same name get `<name>` and
+`<name>-<repo>`. With `TANDEM_VCS_WORKTREES` set, each repo gets its own folder
+inside it.
+
+A ticket whose repos cannot be determined gets no worktree. `_workspace` says
+to put a `Repo:` line on the ticket (the worker cannot edit an approved ticket,
+so it tells the human or the planner). Its `task_complete` goes to the board as
+without git, with "Nothing landed: ..." and the reason added to the result.
+Nothing is landed by guessing.
+
+`task_complete` lands every repo or none:
+
+1. In every repo: the squashed commit is built and the decision gate runs on it.
+   No branch moves.
+2. Only if every gate passed: each repo's check runs (its `Check <repo>:` line,
+   else `Check:`, as its settings allow), stopping at the first failure.
+3. Only if every check passed: the branches move one after another. Branches
+   not checked out anywhere move first.
+4. Only after every repo landed is the ticket completed on the board, with one
+   line per repo in the result:
+
+```text
+VRTeleop: Landed 2ef29c3be7 on tandem/teleop (1 file(s), +1 -0).
+LARP: Landed 81c0d4e2aa on tandem/gripper-calibration (1 file(s), +1 -0). It is this ticket's own branch. ...
+```
+
+A refusal in any repo refuses the whole landing. The answer is
+`completed: false` with `landing: { status, repo, repos }`: `status` is the
+most serious refusal (an unusable rules file, then a deny, a conflict, a
+blocked branch, a failed check, a question), `repo` names the repo it came
+from, and `repos` holds that repo's landing (plus any repo that was put back).
+`_landing` starts "Nothing landed in any repo: LARP stopped it." and says what
+to do in which worktree. A question in any repo parks the whole ticket. Each
+question is asked per repo, says which repo in its text ("TDM-5 "Gripper" in
+LARP"), and records that repo's main checkout in its `repo` field, as the rule
+fire log already does.
+
+If a branch moves underneath between steps 1 and 3 (another landing, or the
+owner), its move fails and the branches already moved are put back with the
+same compare-and-swap rollback a board refusal uses. The answer is `blocked`,
+names the repo, and each repo put back has `rolledBack: true`. Worktrees are
+left as they are, so `task_complete` can simply be called again.
+
+What "put back" can and cannot do:
+
+- A branch not checked out anywhere is put back exactly, unless something else
+  landed on top of it in the moment between (the compare-and-swap then fails).
+- A branch checked out somewhere was moved by fast-forwarding that checkout. It
+  is never put back, because that would mean resetting someone's checkout.
+  That is why such branches move last: when only one repo's branch is checked
+  out, a failure can never leave it moved. With two or more checked out, a
+  failure in the last can leave an earlier one moved. The answer then says
+  `rolledBack: false` and tells the worker to tell the human.
+- If the board refuses the completion after every repo landed, every repo is
+  put back the same way, with the same limits, and `landing.repos[].rolledBack`
+  says which were.
+
+A repo the ticket names that has no Tandem worktree for it (`land: off`, or a
+claim that failed there) is skipped, and its result line says nothing landed
+there. When no repo has one, the completion goes to the board unchanged.
 
 ## Repo settings
 
