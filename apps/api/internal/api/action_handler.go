@@ -742,7 +742,10 @@ func (h *Handler) transitionAction(w http.ResponseWriter, r *http.Request, to st
 // POST /api/canvas/actions/{id}/approve  — the approval gate: proposed → approved.
 // Approving an EPIC also batch-approves its currently-proposed tasks (payload
 // epicId = the epic's id) with the 'policy:epic' provenance stamp — the
-// one-time gate that lets the whole batch flow.
+// one-time gate that lets the whole batch flow. That includes a task proposed
+// with requiresApproval:true: one approval per plan. Approving an epic that is
+// already approved runs the same cascade again, so it also releases a held task
+// that was proposed into the epic after its approval.
 func (h *Handler) ApproveAction(w http.ResponseWriter, r *http.Request) {
 	// THE APPROVAL GATE, server-enforced (TDM-129): refuse unless the server sees a
 	// signed-in human. A canvas write-JWT on its own — an agent, or an anonymous
@@ -829,7 +832,7 @@ func (h *Handler) ApproveAction(w http.ResponseWriter, r *http.Request) {
 // `skipped` instead of failing the batch, so a stale panel retry is harmless.
 // Any EPIC that became approved here gets the same post-approve cascade as the
 // single-approve path: under the 'epic'/'auto' policies its proposed tasks are
-// batch-approved (ApproveEpicTasks, which itself skips requiresApproval:true);
+// batch-approved (ApproveEpicTasks, held requiresApproval:true tasks included);
 // under 'strict' every task keeps its own gate.
 func (h *Handler) ApproveActionsBatch(w http.ResponseWriter, r *http.Request) {
 	canvasID := CanvasIDFromCtx(r.Context())

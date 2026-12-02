@@ -954,8 +954,11 @@ type Store interface {
 	// ApproveEpicTasks batch-approves every currently-proposed task under an epic
 	// (actions rows with type='task', state='proposed', payload epicId = epicID)
 	// in ONE bulk UPDATE, stamping approved_by (the 'policy:epic' provenance).
-	// Tasks self-flagged requiresApproval:true are skipped — they keep their
-	// individual human gate. Returns the tasks that actually flipped (so the
+	// Tasks proposed with requiresApproval:true are released too: the flag keeps
+	// a task out of the queue until the owner has seen it (no policy births it
+	// approved, see api.policyApproval), and the owner approving the epic it sits
+	// under is that. One proposed into an epic that is ALREADY approved still
+	// waits for its own approval. Returns the tasks that actually flipped (so the
 	// caller can fan one task.approved webhook out per task — TDM-37); the
 	// canvas version is bumped only when that slice is non-empty.
 	ApproveEpicTasks(ctx context.Context, canvasID, epicID uuid.UUID, approvedBy string) ([]*Action, error)

@@ -551,13 +551,19 @@ func TestEpicApprovalCascade(t *testing.T) {
 	t3 := newTask(t, s, c.ID, "proposed", `{"title":"c","epicId":"`+eid+`","requiresApproval":"true"}`)
 	other := newTask(t, s, c.ID, "proposed", `{"title":"d"}`)
 	flipped, err := s.ApproveEpicTasks(ctx, c.ID, epic.ID, "policy:epic")
-	if err != nil || len(flipped) != 1 || flipped[0].ID != t1.ID || *flipped[0].ApprovedBy != "policy:epic" {
+	if err != nil || len(flipped) != 3 {
 		t.Fatalf("cascade: %d %v", len(flipped), err)
 	}
-	for _, id := range []uuid.UUID{t2.ID, t3.ID, other.ID} {
-		if a, _ := s.GetAction(ctx, c.ID, id); a.State != "proposed" {
-			t.Fatalf("%s should stay proposed", a.TicketID())
+	// A ticket proposed with requiresApproval (JSON true or the string) is
+	// released by the epic's approval like the rest, with the same stamp.
+	for _, id := range []uuid.UUID{t1.ID, t2.ID, t3.ID} {
+		a, _ := s.GetAction(ctx, c.ID, id)
+		if a.State != "approved" || a.ApprovedBy == nil || *a.ApprovedBy != "policy:epic" {
+			t.Fatalf("%s should be approved by the epic: %+v", a.TicketID(), a)
 		}
+	}
+	if a, _ := s.GetAction(ctx, c.ID, other.ID); a.State != "proposed" {
+		t.Fatalf("%s is under no epic and should stay proposed", a.TicketID())
 	}
 	// Second cascade: nothing to flip, no bump.
 	before, _ := s.GetCanvasByID(ctx, c.ID)
@@ -571,8 +577,14 @@ func TestEpicApprovalCascade(t *testing.T) {
 	if _, _, err := s.ClaimAction(ctx, c.ID, t1.ID, "w"); err != nil {
 		t.Fatal(err)
 	}
-	if back, _ := s.UnapproveEpicTasks(ctx, c.ID, epic.ID, "policy:epic"); len(back) != 0 {
-		t.Fatal("unapprove took a claimed ticket")
+	back0, _ := s.UnapproveEpicTasks(ctx, c.ID, epic.ID, "policy:epic")
+	if len(back0) != 2 {
+		t.Fatalf("unapprove: want the two unclaimed tickets, got %d", len(back0))
+	}
+	for _, a := range back0 {
+		if a.ID == t1.ID {
+			t.Fatal("unapprove took a claimed ticket")
+		}
 	}
 	_, _, _ = s.ReleaseAction(ctx, c.ID, t1.ID)
 	back, err := s.UnapproveEpicTasks(ctx, c.ID, epic.ID, "policy:epic")

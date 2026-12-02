@@ -494,7 +494,11 @@ one epic approval could walk around would be decoration.
 
 A task that carries `requiresApproval: true` in its payload lands `proposed`
 under *every* policy, `auto` included — that is how an agent flags its own
-deviation and asks to be looked at.
+deviation and asks to be looked at. It leaves `proposed` when the owner approves
+it, or approves the epic it is under: on the policies where the epic cascades,
+one approval of a plan releases every proposed ticket in it, held ones included.
+A held ticket proposed into an epic that is already approved waits for its own
+approval (or for the owner approving that epic again).
 
 ### The loop, end to end
 

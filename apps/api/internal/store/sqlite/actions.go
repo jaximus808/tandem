@@ -725,17 +725,15 @@ func (s *Store) bulkMove(ctx context.Context, canvasID uuid.UUID, query string, 
 	return out, nil
 }
 
-// requiresApprovalOff keeps tasks whose payload.requiresApproval is absent,
-// null, or anything other than true (JSON true or the string "true").
-const requiresApprovalOff = `COALESCE(json_extract(payload, '$.requiresApproval') IN (1, 'true'), 0) = 0`
-
 // ApproveEpicTasks flips every currently-proposed task under an epic to
 // approved in ONE statement, stamping approved_by with the policy provenance.
-// Tasks self-flagged requiresApproval:true keep their individual gate.
+// A task proposed with requiresApproval:true is released with the rest: the
+// flag holds a task back until the owner has seen it, and approving the epic
+// is the owner seeing the plan it is in.
 func (s *Store) ApproveEpicTasks(ctx context.Context, canvasID, epicID uuid.UUID, approvedBy string) ([]*store.Action, error) {
 	return s.bulkMove(ctx, canvasID, `UPDATE actions SET state = 'approved', approved_by = ?, updated_at = ?
 		WHERE canvas_id = ? AND type = 'task' AND state = 'proposed'
-		  AND json_extract(payload, '$.epicId') = ? AND `+requiresApprovalOff+`
+		  AND json_extract(payload, '$.epicId') = ?
 		RETURNING `+actionCols,
 		approvedBy, nowStr(), canvasID.String(), epicID.String())
 }

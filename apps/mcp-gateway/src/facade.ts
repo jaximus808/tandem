@@ -2003,8 +2003,8 @@ function decisionAnswer(
     _decisionWarnings:
       "This text names something the owner's rules cover, or something new to the repo (a " +
       "dependency, a datastore or service, a secret-shaped env var), matched by a script, not " +
-      "judged. Each ticket it names was proposed with requiresApproval true: it waits for the " +
-      "owner's own approval under every policy, and the epic's approval does not release it. " +
+      "judged. Each ticket it names was proposed with requiresApproval true: no policy births it " +
+      "approved, and it waits until the owner approves it or the epic it is under. " +
       "Landing checks the real diff and refuses a deny, so fix a denied plan now with " +
       "task_amend rather than build it. If the text names the thing only to remove it, say so " +
       "to the human.",

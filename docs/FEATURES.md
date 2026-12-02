@@ -157,7 +157,9 @@ in `supabase/migrations/0033_approval_policy.sql` and was widened to four in
 - **`requiresApproval: true` in a task payload lands it `proposed` under every
   policy, `auto` included** — the agent's own "I deviated, look at this" flag
   (`apps/api/internal/api/action_handler.go`,
-  `internal/shared/src/index.ts`).
+  `internal/shared/src/index.ts`). Approving the epic it is under releases it
+  with the rest of the plan (`ApproveEpicTasks`,
+  `apps/api/internal/store/sqlite/actions.go`).
 - **An unreadable policy falls back to `strict`** — fail closed, keep the human
   gate (`apps/api/internal/api/action_handler.go`).
 - **Born-approved via `state:"approved"` is human-only**, independent of policy, on

@@ -2231,7 +2231,7 @@ async function completeAcrossRepos(
 // proposal, before code exists (decisions.ts `proposalReasons`). An early
 // warning only: nothing is refused here, the landing gate holds. A ticket with
 // a deny or ask reason is proposed with requiresApproval true, so no policy
-// can birth it approved and the epic's approval does not release it. The rest
+// can birth it approved: it waits for the owner's approval of it or of its epic. The rest
 // are untouched: under `auto` they are born approved.
 
 export type ProposalText = { title?: unknown; body?: unknown };
