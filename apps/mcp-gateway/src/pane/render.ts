@@ -46,7 +46,7 @@ import {
   type PlanRead,
 } from "./state.js";
 import { POLICY_WORDS, type PolicyOffer } from "./settings.js";
-import { planChartLines, planChartParts, type PlanChartTicket } from "./appview.js";
+import { planChartLines, planChartParts, progressWords, type PlanChartTicket } from "./appview.js";
 import { drawStatechart } from "./chartdraw.js";
 import type { StoredAppChart } from "../appchart.js";
 import { flowLines, flowModel, type FlowTask } from "./flow.js";
@@ -3158,7 +3158,17 @@ function planChartTickets(tickets: PaneTicketRow[], read?: PlanRead): PlanChartT
   return tickets.map((t, i) => {
     const r = read?.tickets[t.id];
     const body = r?.ok ? r.body : t.chartText?.body;
-    return { num: i + 1, ref: ticketRefOf(t), state: clean(r?.ok ? r.state : t.state) || "?", title: clean(r?.ok ? r.title : t.title), ...(body ? { body } : {}) };
+    return {
+      num: i + 1,
+      ref: ticketRefOf(t),
+      state: clean(r?.ok ? r.state : t.state) || "?",
+      title: clean(r?.ok ? r.title : t.title),
+      ...(body ? { body } : {}),
+      // How far it is, for the machine's strokes and its line under the machine: from the board row, which every board read renews.
+      ...(t.holder ? { holder: clean(t.holder) } : {}),
+      ...(t.minutesHeld !== undefined ? { minutesHeld: t.minutesHeld } : {}),
+      ...(t.built ? { built: t.built } : {}),
+    };
   });
 }
 
@@ -3188,7 +3198,8 @@ function planBehaveBlock(c: PlanCtx, width: number): string[] {
   const out: string[] = [];
   if (machines) {
     const n = machines.machines.length;
-    out.push(`${behave}  ${paint("dim", `${plural(n, "machine")} it changes${c.opts.keys === false ? "" : " · c opens the app chart"}`)}`, ...machines.lines.map((l) => `  ${l}`));
+    const built = progressWords(machines.progress);
+    out.push(`${behave}  ${paint("dim", `${plural(n, "machine")} it changes${built ? ` · ${built}` : ""}${c.opts.keys === false ? "" : " · c opens the app chart"}`)}`, ...machines.lines.map((l) => `  ${l}`));
   }
   if (epicCharts.length) {
     const errors = chartErrors(epicCharts);
@@ -4245,6 +4256,8 @@ export type BehaveRenderView = {
 
 /** The section's title. Short, so the epic's title keeps room beside it in a narrow split. */
 const BEHAVE_TITLE = "Behaviour";
+/** Columns the epic's title keeps in the heading before the build count is left out of it. */
+const BEHAVE_TITLE_KEEP = 16;
 
 /** The epic or one of its tickets carries a statechart, as the board rows counted them. */
 const epicCharted = (e: BoardEpic): boolean => !!e.charts || e.tickets.some((t) => !!t.charts);
@@ -4375,9 +4388,19 @@ function behaveSection(state: PaneState, opts: RenderOptions, paint: Paint): Beh
   const n = machines.length;
   const k = n ? ((Math.floor(at) % n) + n) % n : 0;
   // The count and the key are never cut: the epic's title takes what the line has left.
-  const tail = [n ? `machine ${k + 1} of ${n}` : "no machine drawn", n > 1 && opts.keys !== false ? "m next" : ""].filter(Boolean).join(" · ");
-  const room = width - 2 - BEHAVE_TITLE.length - 2 - 3 - visibleWidth(tail);
+  // The count and the key are never cut. How far the plan's tickets have built its machines (over all of them) joins
+  // them when the epic's title still has room beside it: its whole length, or BEHAVE_TITLE_KEEP columns. Else the
+  // shorter count, else none: each machine's own line says its count under the heading either way.
+  const count = n ? `machine ${k + 1} of ${n}` : "no machine drawn";
+  const next = n > 1 && opts.keys !== false ? "m next" : "";
   const title = clean(epic.title) || clean(epic.id).slice(0, 8);
+  const built = progressWords(parts?.progress, true);
+  const roomWith = (t: string) => width - 2 - BEHAVE_TITLE.length - 2 - 3 - visibleWidth(t);
+  // In words when they fit (`7 of 12 transitions built · 2 being built`), then `7/12 built · 2 being built`, then `7/12 built`.
+  const tails = [progressWords(parts?.progress), built, built.split(" · ")[0], ""].filter((b, i, all) => all.indexOf(b) === i).map((b) => [count, b, next].filter(Boolean).join(" · "));
+  // The title whole beats a longer count; a title that cannot be whole keeps BEHAVE_TITLE_KEEP columns before the count goes.
+  const tail = tails.find((t) => roomWith(t) >= visibleWidth(title)) ?? tails.slice(1).find((t) => roomWith(t) >= Math.min(visibleWidth(title), BEHAVE_TITLE_KEEP)) ?? tails[tails.length - 1];
+  const room = roomWith(tail);
   const head = fit(heading(BEHAVE_TITLE, [room >= 2 ? fit(title, room) : "", tail].filter(Boolean).join(" · "), false, paint), width);
   const body = n ? machines[k]() : broken;
   const section = { head, lines: [head, ...body.map((l) => fit(`${" ".repeat(lead)}${l}`, width))] };

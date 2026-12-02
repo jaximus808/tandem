@@ -327,7 +327,7 @@ export function machineMarks(m: MachineModel, numbers: Map<string, number>, sele
   return { states, transitions: m.transitions.map((x) => markOf(x, numbers, stateOf, selected)) };
 }
 
-const GLYPH: Record<ChartStyle, string> = { built: " ", planned: "┄", removed: "×" };
+const GLYPH: Record<ChartStyle, string> = { built: " ", building: "╍", planned: "┄", removed: "×" };
 
 /**
  * A machine as an indented list that keeps the marks: what the view draws when
@@ -480,6 +480,8 @@ export const NO_CHART_LINE = "No app chart yet. S files tasks that chart what is
 
 /** The one line saying how each style reads, colour or not. */
 export const STYLE_LINE = "solid built · ┄ dashed planned · × removed · (n) ticket";
+/** The same for a plan's machines, where what a ticket adds is drawn by how far that ticket is. */
+export const PLAN_STYLE_LINE = "solid built · ╍ being built · ┄ dashed planned · × removed · (n) the plan's ticket";
 
 const say = (text: string, width: number, paint: Paint, tone?: Tone) => wrapText(text, Math.max(1, width - 2)).map((l) => fit(`  ${tone ? paint(tone, l) : l}`, width));
 
@@ -759,7 +761,65 @@ function renderOpenTicket(head: string, model: AppModel, view: AppChartView, opt
 // ── a plan's machines (the plan view's HOW IT WILL BEHAVE) ──────────────────
 
 /** A ticket of a plan, as the plan numbers it. */
-export type PlanChartTicket = { num: number; ref: string; state: string; title: string; body?: string };
+export type PlanChartTicket = {
+  num: number;
+  ref: string;
+  state: string;
+  title: string;
+  body?: string;
+  /** While executing: who holds it, and for how many minutes. */
+  holder?: string;
+  minutesHeld?: number;
+  /** When done: how the chart its completion note states compares with the one it planned (state.ts `builtOf`). */
+  built?: "same" | "differs" | "not_stated";
+};
+
+/** How far a plan's tickets are with the transitions they add or change: how many there are, how many are built, how many an agent is building now. */
+export type BuildProgress = { total: number; built: number; building: number };
+
+/** `7 of 12 transitions built · 2 being built`; with nothing counted, nothing. */
+export function progressWords(p: BuildProgress | undefined, short = false): string {
+  if (!p?.total) return "";
+  const built = short ? `${p.built}/${p.total} built` : `${p.built} of ${p.total} ${p.total === 1 ? "transition" : "transitions"} built`;
+  return p.building ? `${built} · ${p.building} being built` : built;
+}
+
+/**
+ * What a plan's ticket adds to a machine is drawn by how far that ticket is:
+ * dashed while every ticket that touches it is still to be worked, the heavy
+ * dash while an agent holds one of them, solid once all of them are done. A
+ * ticket done with a note that states a different chart built what the app
+ * chart now holds, not its plan: of what it touches, only what the app chart
+ * has is solid, and the rest stays dashed. Changes `m` in place and counts its
+ * transitions.
+ */
+function applyBuildProgress(m: MachineModel, ticketOf: (ref: string) => PlanChartTicket | undefined): BuildProgress {
+  const stored = m.view.built;
+  const storedLines = new Set((stored?.transitions ?? []).map(tkey));
+  const storedStates = new Set((stored?.states ?? []).map(fold));
+  const far = (x: Touch, inStored: boolean): ChartStyle => {
+    const ts = x.refs.map(ticketOf);
+    if (ts.some((t) => t?.state === "executing")) return "building";
+    return ts.length > 0 && ts.every((t) => t?.state === "done" && (t.built !== "differs" || inStored)) ? "built" : "planned";
+  };
+  const progress: BuildProgress = { total: 0, built: 0, building: 0 };
+  m.transitions.forEach((t, i) => {
+    if (t.style === "removed" || !t.refs.length) return;
+    if (t.style === "planned") t.style = far(t, storedLines.has(tkey(m.chart.transitions[i])));
+    progress.total++;
+    if (t.style === "built") progress.built++;
+    else if (t.style === "building") progress.building++;
+  });
+  for (const [name, st] of Object.entries(m.states)) if (st.style === "planned" && st.refs.length) st.style = far(st, storedStates.has(fold(name)));
+  return progress;
+}
+
+/** What a ticket's line under a machine says of how far it is; nothing while it waits. */
+function buildStatus(t: PlanChartTicket | undefined): string {
+  if (t?.state === "executing") return `being built${t.holder ? ` by ${docLine(t.holder)}` : ""}${t.minutesHeld !== undefined ? ` · ${Math.max(0, Math.round(t.minutesHeld))}m` : ""}`;
+  if (t?.state !== "done") return "";
+  return t.built === "not_stated" ? "done, no chart stated" : t.built === "differs" ? "done, its note states a different chart: dashed is what its plan has and the app chart does not" : "done";
+}
 
 const NO_CHART: StoredAppChart = { regions: [], problems: [], exists: false };
 
@@ -770,7 +830,13 @@ const NO_CHART: StoredAppChart = { regions: [], problems: [], exists: false };
  * (`planChartLines`); the main view draws one at a time (render.ts
  * `behaveSection`).
  */
-export type PlanChartParts = { machines: { key: string; lines: () => string[] }[]; broken: { num: number; ref: string }[]; style: string };
+export type PlanChartParts = {
+  machines: { key: string; lines: () => string[]; progress: BuildProgress }[];
+  broken: { num: number; ref: string }[];
+  style: string;
+  /** Over every machine of the plan. */
+  progress: BuildProgress;
+};
 
 /**
  * The machines a plan's tickets change, each drawn as the app chart view draws
@@ -787,24 +853,39 @@ export function planChartParts(stored: StoredAppChart | undefined, tickets: Plan
   // Every plan ticket is composed as a change, whatever its state: the plan is what it will do.
   const view = appView(stored ?? NO_CHART, charted.map((t) => ({ ref: t.ref, state: "proposed", title: t.title, body: t.body })));
   const numbers = new Map(tickets.map((t) => [t.ref, t.num] as const));
-  const states = new Map(tickets.map((t) => [t.ref, t.state] as const));
+  const byRef = new Map(tickets.map((t) => [t.ref, t] as const));
   const machines: PlanChartParts["machines"] = [];
+  const total: BuildProgress = { total: 0, built: 0, building: 0 };
   for (const r of view.regions) {
     for (const mv of r.machines) {
       if (!mv.tickets.some((t) => t.open && numbers.has(t.ref))) continue;
+      // The model is cheap and gives the count; the drawing is made only when the machine is the one shown.
+      const m = machineModel(mv, numbers, new Map(), view.collisions);
+      for (const e of m.legend) e.state = byRef.get(e.ref)?.state ?? e.state;
+      const progress = applyBuildProgress(m, (ref) => byRef.get(ref));
+      total.total += progress.total;
+      total.built += progress.built;
+      total.building += progress.building;
       machines.push({
         key: mv.key,
+        progress,
         lines: () => {
-          const m = machineModel(mv, numbers, new Map(), view.collisions);
-          for (const e of m.legend) e.state = states.get(e.ref) ?? e.state;
           const d = drawMachine(m, numbers, { width, ...(o.color ? { color: o.color } : {}) });
-          const out = [fit(`${paint("bold", docLine(mv.label))}  ${paint("dim", builtFacts(m, d).join(" · "))}`, width)];
+          // How far the plan's tickets are with this machine leads its line; with nothing of theirs to count, what the app chart has of it.
+          const [stored, ...how] = builtFacts(m, d);
+          const count = progressWords(progress, true);
+          // With a count, what the app chart already has of the machine follows it in other words, so "built" is said once.
+          const had = count && m.view.built ? [`on ${plural(m.view.built.states.length, "state")} already built`] : [];
+          const out = [fit(`${paint("bold", docLine(mv.label))}  ${paint("dim", [count || stored, ...had, ...how].join(" · "))}`, width)];
           out.push(...d.lines.map((l) => fit(l, width)));
           for (const x of m.collisions) out.push(...wrapText(`${numbers.get(x.a.ref)}·${numbers.get(x.b.ref)} collide: ${docLine(x.message)}`, Math.max(1, width - 2)).map((l, i) => fit(`${i ? "  " : ""}${paint("failed", l)}`, width)));
           for (const e of m.legend) {
             const lead = `(${e.num}) ${e.ref}  `;
-            const lines = wrapText(e.summary, Math.max(8, width - lead.length));
-            out.push(fit(`${paint(STATE_TONE[e.state] ?? "mid", `(${e.num})`)} ${paint("mid", e.ref)}  ${paint("dim", lines[0])}`, width), ...lines.slice(1).map((l) => fit(`${" ".repeat(lead.length)}${paint("dim", l)}`, width)));
+            const status = buildStatus(byRef.get(e.ref));
+            const lines = wrapText(status ? `${status} · ${e.summary}` : e.summary, Math.max(8, width - lead.length));
+            // How far the ticket is leads its line, in its state's colour; what it does there follows, dim.
+            const first = status && lines[0].startsWith(status) ? `${paint(STATE_TONE[e.state] ?? "mid", status)}${paint("dim", lines[0].slice(status.length))}` : paint("dim", lines[0]);
+            out.push(fit(`${paint(STATE_TONE[e.state] ?? "mid", `(${e.num})`)} ${paint("mid", e.ref)}  ${first}`, width), ...lines.slice(1).map((l) => fit(`${" ".repeat(lead.length)}${paint("dim", l)}`, width)));
           }
           return out;
         },
@@ -814,11 +895,11 @@ export function planChartParts(stored: StoredAppChart | undefined, tickets: Plan
   // A chart with an error is not composed: its ticket is named rather than vanishing.
   const broken = charted.filter((t) => !view.regions.some((r) => r.machines.some((m) => m.tickets.some((x) => x.ref === t.ref && x.change)))).map((t) => ({ num: t.num, ref: t.ref }));
   if (!machines.length && !broken.length) return undefined;
-  return { machines, broken, style: fit(paint("dim", STYLE_LINE.replace(" · (n) ticket", " · (n) the plan's ticket")), width) };
+  return { machines, broken, style: fit(paint("dim", PLAN_STYLE_LINE), width), progress: total };
 }
 
 /** Those machines as one list, a blank line between them, for the plan view; `machines` names them in order. */
-export function planChartLines(stored: StoredAppChart | undefined, tickets: PlanChartTicket[], o: { width: number; color?: Color }): { lines: string[]; machines: string[] } | undefined {
+export function planChartLines(stored: StoredAppChart | undefined, tickets: PlanChartTicket[], o: { width: number; color?: Color }): { lines: string[]; machines: string[]; progress: BuildProgress } | undefined {
   const parts = planChartParts(stored, tickets, o);
   if (!parts) return undefined;
   const paint = painter(o.color);
@@ -826,7 +907,7 @@ export function planChartLines(stored: StoredAppChart | undefined, tickets: Plan
   // A ticket whose chart is not drawn says so, and where to read it: its entry in the plan's list.
   const notes = parts.broken.flatMap((t) => wrapText(`(${t.num}) ${t.ref}'s chart has an error, so it is not drawn here; its entry below shows it`, width).map((l, i) => fit(`${i ? "    " : ""}${paint("yellow", l)}`, width)));
   const lines = [...parts.machines.flatMap((m, i) => [...(i ? [""] : []), ...m.lines()]), ...notes, parts.style];
-  return { lines, machines: parts.machines.map((m) => m.key) };
+  return { lines, machines: parts.machines.map((m) => m.key), progress: parts.progress };
 }
 
 // ── starting an app chart for an app that already exists (`S`) ──────────────

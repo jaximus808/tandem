@@ -1924,7 +1924,7 @@ will behave` block uses (above), so nothing is drawn twice in two ways:
 
 ```
 ╭─ Behaviour  Launch agents fr… · machine 2 of 3 · m next ─╮
-│ pane / the launch prompt  not built yet                  │
+│ pane / the launch prompt  0/3 built                      │
 │      ╭┄┄┄┄(3)┄╮           ╭┄┄┄┄(3)┄╮                     │
 │ ●─┬┄▶┆ closed ├┄┄ L (3) ┄▶┆ asking ├┄╮                   │
 │   ┆  ╰┄┄┄┄┄┄┄┄╯           ╰┄┄┄┄┄┄┄┄╯ ┆                   │
@@ -1936,14 +1936,70 @@ will behave` block uses (above), so nothing is drawn twice in two ways:
 │                     ╚┄┄┄┄┄┄┄┄┄┄╝                         │
 │ (3) TDM-16  creates pane / the launch prompt with 3      │
 │             states and 3 transitions                     │
-│ solid built · ┄ dashed planned · × removed · (n) the pl… │
+│ solid built · ╍ being built · ┄ dashed planned · × remo… │
 ╰──────────────────────────────────────────────────────────╯
 ```
 
-**The heading** names the epic, which machine this is and the key: `Behaviour
-Launch agents from the board · machine 2 of 3 · m next`. The count and the key
-are never cut; the epic's title takes what the line has left. A plan with one
-machine names no key.
+**The machine being built.** What a ticket of the plan adds to a machine is
+drawn by how far that ticket is, so the drawing fills in as the agents work:
+
+| the ticket | its part of the machine | its line under the machine |
+| --- | --- | --- |
+| proposed or approved | dashed: `┄` `┆` | what it does there |
+| executing | the heavy dash: `╍` `╏`, in the executing colour | `being built by <agent> · <n>m`, then what it does |
+| done | solid | `done`, then what it does |
+
+The three strokes differ without colour. Here TDM-1 is done, `send-worker` has
+held TDM-2 for 12 minutes, and TDM-3 waits:
+
+```text
+app / the send form  2/5 built · 2 being built
+     ╭────(1)─╮                       ╭──(1)─╮               ╭╍╍╍╍╍(2)╍╮
+●─┬─▶│ closed ├── click Share (1) ─┬─▶│ open ├─┬╍ send (2) ╍▶╏ sending ├┄╮
+  │  ╰────────╯                    │  ╰──────╯ │             ╰╍╍╍╍╍╍╍╍╍╯ ┆
+  │                                │           │                         ┆
+  ╰─────────◀ cancel (1) ──────────│───────────╯                         ┆
+                                   ╰┄┄┄┄┄┄◀ the server refuses (3) ┄┄┄┄┄┄╯
+
+                                      ╔╍╍(2)╍╗
+ sending ╍╍╍ the server answers (2) ╍▶╏ sent ╏
+                                      ╚╍╍╍╍╍╍╝
+(1) TDM-1  done · creates app / the send form with 2 states and 2
+           transitions
+(2) TDM-2  being built by send-worker · 12m · adds 2 states and 2
+           transitions to app / the send form
+(3) TDM-3  adds 1 transition to app / the send form
+solid built · ╍ being built · ┄ dashed planned · × removed · (n) the plan's…
+```
+
+The count is of the transitions the plan's tickets add or change: each
+machine's line has its own (`2/5 built · 2 being built`), and the section's
+heading has the plan's over every machine, in words when the epic's title
+still fits whole beside it (`7 of 12 transitions built · 2 being built`), else
+short (`7/12 built`), else left to the machine's line. The plan view's `HOW IT
+WILL BEHAVE` heading carries the same count. A transition two tickets touch is
+built when both are done, and being built while an agent holds either.
+
+A ticket's state is the only thing read, so the drawing moves on the board
+read that follows a claim or a completion; nothing is asked of the agent. Two
+cases say more on the ticket's line:
+
+- `done, no chart stated`: the ticket finished and its completion note carried
+  no `Statechart:` block. Its planned shape is drawn solid, because the ticket
+  is done; the app chart was not updated for it.
+- `done, its note states a different chart`: the app chart holds what the note
+  stated. Of what the ticket planned, what the app chart holds is solid and
+  what it does not hold stays dashed.
+
+The app chart view (`c`) is not changed by this: there a done ticket is in the
+stored chart, and an open ticket's change is dashed whatever its state.
+
+**The heading** names the epic, which machine this is, how much of the plan's
+machines is built (below) and the key: `Behaviour  Launch agents from the board
+· machine 2 of 3 · 0 of 11 transitions built · 5 being built · m next`. The
+machine count and the key are never cut; the built count shortens, then goes,
+before the epic's title is cut under 16 columns. A plan with one machine names
+no key.
 
 **Which plan.** Only epics that carry a chart count (the epic's own body, or
 one of its tickets). In order:

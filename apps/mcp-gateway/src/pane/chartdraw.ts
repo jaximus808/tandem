@@ -54,8 +54,12 @@ const { U, D, L, R } = LINE_DIR;
 
 // ── the contract ────────────────────────────────────────────────────────────
 
-/** How a state or transition is drawn: `built` (the default), `planned` dashed, `removed` dim with a `×`. */
-export type ChartStyle = "built" | "planned" | "removed";
+/**
+ * How a state or transition is drawn: `built` (the default), `planned` dashed,
+ * `building` (an agent is working the ticket that adds it) in the heavy dash
+ * between the two, `removed` dim with a `×`.
+ */
+export type ChartStyle = "built" | "building" | "planned" | "removed";
 
 /** What the caller adds to one state or transition. */
 export type ChartMark = {
@@ -658,6 +662,10 @@ type BEdge = { id: string; g: Group; src: BNode; dst: BNode; back: boolean; lane
 type BandOut = { lines: string[]; width: number; cut: Set<number> };
 
 const DASHED: Record<string, string> = { "─": "┄", "│": "┆" };
+/** `building`: a heavier dash than `planned`, so the two differ without colour. */
+const HEAVY: Record<string, string> = { "─": "╍", "│": "╏" };
+/** The horizontal and vertical strokes of a style that is not yet whole; undefined for `built` and `removed`. */
+const strokeOf = (style: ChartStyle | undefined): [string, string] | undefined => (style === "planned" ? ["┄", "┆"] : style === "building" ? ["╍", "╏"] : undefined);
 
 function layoutBand(m: Model, from: number, to: number, cap: number, width: number, color: Color | undefined): BandOut | undefined {
   return bandAt(m, from, to, cap, width, color, false) ?? bandAt(m, from, to, cap, width, color, true);
@@ -1010,11 +1018,14 @@ function bandAt(m: Model, from: number, to: number, cap: number, width: number, 
     }
     if (!b) for (const w of ws) b |= w;
     const es = [...cell.edges];
-    const dashed = es.length > 0 && es.every((e) => m.gstyle[e] === "planned");
+    const heavy = es.length > 0 && es.every((e) => m.gstyle[e] === "building");
+    // A stretch two lines share, one being built and one planned, is not built yet: it takes the lighter dash.
+    const dashed = !heavy && es.length > 0 && es.every((e) => m.gstyle[e] === "planned" || m.gstyle[e] === "building");
     const tones = es.map((e) => m.gtone[e]);
     const tone: Tone = tones.length && tones.every((t) => t && t === tones[0]) ? tones[0]! : "dim";
     let chr = LINE_CHAR[b] ?? "─";
     if (dashed) chr = DASHED[chr] ?? chr;
+    else if (heavy) chr = HEAVY[chr] ?? chr;
     grid[y][xx] = { ch: chr, tone };
     lineNets[y][xx] = [...cell.nets.keys()];
   }
@@ -1047,9 +1058,10 @@ function bandAt(m: Model, from: number, to: number, cap: number, width: number, 
     const mk = m.smark[n.s];
     const style = mk?.style ?? "built";
     const fin = m.final[n.s];
-    const bTone: Tone = mk?.tone ?? (style === "built" ? "mid" : "dim");
-    const hz = style === "planned" ? "┄" : fin ? "═" : "─";
-    const vt = style === "planned" ? "┆" : fin ? "║" : "│";
+    const bTone: Tone = mk?.tone ?? (style === "built" ? "mid" : style === "building" ? "executing" : "dim");
+    const stroke = strokeOf(style);
+    const hz = stroke ? stroke[0] : fin ? "═" : "─";
+    const vt = stroke ? stroke[1] : fin ? "║" : "│";
     const [tl, tr, bl, br] = fin ? ["╔", "╗", "╚", "╝"] : ["╭", "╮", "╰", "╯"];
     const y = n.bt;
     for (let i = 0; i < w; i++) {
@@ -1058,7 +1070,7 @@ function bandAt(m: Model, from: number, to: number, cap: number, width: number, 
     }
     const out = outOf.has(nodeG(n));
     put(x0, y + 1, vt, bTone);
-    put(x0 + w - 1, y + 1, out ? (fin && style !== "planned" ? "╟" : "├") : vt, bTone);
+    put(x0 + w - 1, y + 1, out ? (fin && !stroke ? "╟" : "├") : vt, bTone);
     const nameTone: Tone | undefined = style === "removed" ? "dim" : style === "planned" ? "mid" : "bold";
     const name = dispName(n.s);
     for (let i = 1; i < w - 1; i++) {
@@ -1081,9 +1093,9 @@ function bandAt(m: Model, from: number, to: number, cap: number, width: number, 
       const lt: Tone = m.gtone[n.self.id] ?? "dim";
       const k = sb.lines.length;
       const top = n.bt - k;
-      const vch = gs === "planned" ? "┆" : "│";
+      const [hch, vch] = strokeOf(gs) ?? ["─", "│"];
       put(x0 + 2, top, "╭", lt);
-      put(x0 + 3, top, gs === "planned" ? "┄" : "─", lt);
+      put(x0 + 3, top, hch, lt);
       put(x0 + 4, top, "╮", lt);
       for (let r = top + 1; r < n.bt; r++) {
         put(x0 + 2, r, vch, lt);
@@ -1091,7 +1103,7 @@ function bandAt(m: Model, from: number, to: number, cap: number, width: number, 
       }
       owned[y][x0 + 2] = false;
       owned[y][x0 + 4] = false;
-      put(x0 + 2, y, fin && style !== "planned" ? "╧" : "┴", bTone);
+      put(x0 + 2, y, fin && !stroke ? "╧" : "┴", bTone);
       put(x0 + 4, y, "▼", m.gtone[n.self.id] ?? "mid");
       sb.lines.forEach((ln, i) => putSpans({ x: x0 + 6, y: top + i, spans: ln }));
     }

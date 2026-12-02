@@ -135,10 +135,12 @@ test("a main view with a charted plan draws its first machine under the Board, h
     assert.equal(lines.length, height);
     for (const l of lines) assert.ok(behaveMainVisible(l) <= width, `over ${width}: ${l}`);
     const text = lines.join("\n");
-    assert.match(behaveMainHead(lines) ?? "", /^╭─ Behaviour {2}Launch agents[^·]* · machine 1 of 3 · m next ─+╮/, `at ${width}`);
+    assert.match(behaveMainHead(lines) ?? "", /^╭─ Behaviour {2}Launch agents[^·]* · machine 1 of 3(?: · \d+(?:\/| of )\d+(?: transitions?)? built(?: · \d+ being built)?)? · m next ─+╮/, `at ${width}`);
     const at = (re: RegExp) => lines.findIndex((l) => re.test(l));
     // The first machine: its label and what is built of it, its drawing, what each ticket does to it.
-    assert.ok(at(/Behaviour {2}/) < at(/app \/ a launched process {2}not built yet/) && at(/app \/ a launched process/) < at(/\(1\) TDM-14 {2}creates app \/ a launched process/));
+    assert.ok(at(/Behaviour {2}/) < at(/app \/ a launched process {2}\d+\/\d+ built/) && at(/app \/ a launched process/) < at(/\(1\) TDM-14 {2}being built by launch-worker/));
+    // How far its ticket is leads the ticket's line; what it does to the machine follows (on the next line when the pane is narrow).
+    assert.match(text, /being built by launch-worker(?: · \d+m)? · creates/);
     assert.match(text, /\(2\) TDM-15 {2}adds 1 state and 3 transitions/);
     assert.match(text, /no heartbeat \[15 minutes\]/);
     // One machine at a time: the plan's other machine and the epic's own chart are not on screen.
@@ -150,18 +152,19 @@ test("a main view with a charted plan draws its first machine under the Board, h
   const wide = behaveMainFrame(state, ui, 130, 50);
   const head = behaveMainHead(wide)!;
   assert.equal(behaveMainVisible(head), 130);
-  assert.match(head, /Behaviour {2}Launch agents from the board · machine 1 of 3 · m next/);
-  assert.match(wide.join("\n"), /┆ queued ├/);
+  assert.match(head, /Behaviour {2}Launch agents from the board · machine 1 of 3(?: · \d+(?:\/| of )\d+(?: transitions?)? built(?: · \d+ being built)?)? · m next/);
+  // TDM-14 is executing: what it adds is in the heavy dash of work under way, not the light dash of a plan.
+  assert.match(wide.join("\n"), /╏ queued ├/);
   assert.ok(wide.some((l) => /Waiting on you.*╮ ╭─ Fleet/.test(l)), "the two columns are still above it");
   // The footer names the key while a plan is drawn.
   assert.match(wide.at(-1)!, / · m machine · /);
   // Flat (no frames), every line the screen has: the same section, indented under its heading.
   const flat = renderPane(state, { width: 70, now: BEHAVE_MAIN_NOW, behave: { read: behaveMainRead() } });
-  const i = flat.findIndex((l) => /^ {2}Behaviour {2}Launch agents from the b.* · machine 1 of 3 · m next$/.test(l));
-  assert.ok(i > 0 && /^ {2}app \/ a launched process {2}not built yet/.test(flat[i + 1]), flat.slice(i, i + 2).join("\n"));
+  const i = flat.findIndex((l) => /^ {2}Behaviour {2}Launch agents f.* · machine 1 of 3(?: · \d+(?:\/| of )\d+(?: transitions?)? built(?: · \d+ being built)?)? · m next$/.test(l));
+  assert.ok(i > 0 && /^ {2}app \/ a launched process {2}\d+\/\d+ built/.test(flat[i + 1]), flat.slice(i, i + 2).join("\n"));
   for (const l of flat) assert.ok(behaveMainVisible(l) <= 70);
   // A snapshot names no key.
-  assert.match(renderPane(state, { width: 70, keys: false, behave: {} }).join("\n"), /Behaviour {2}Launch agents from the board · machine 1 of 3\n/);
+  assert.match(renderPane(state, { width: 70, keys: false, behave: {} }).join("\n"), /Behaviour {2}Launch agents f[^·]* · machine 1 of 3(?: · \d+(?:\/| of )\d+(?: transitions?)? built(?: · \d+ being built)?)?\n/);
 });
 
 test("the heading never loses the count or the key: the epic's title is what is cut, down to nothing", () => {
@@ -171,7 +174,7 @@ test("the heading never loses the count or the key: the epic's title is what is 
     const head = behaveMainHead(behaveMainFrame(state, ui, width, 70))!;
     assert.ok(head, `a heading at ${width}`);
     assert.ok(behaveMainVisible(head) <= width);
-    assert.match(head, /machine 1 of 3 · m next/, `at ${width}: ${head}`);
+    assert.match(head, /machine 1 of 3(?: · \d+(?:\/| of )\d+(?: transitions?)? built(?: · \d+ being built)?)? · m next/, `at ${width}: ${head}`);
   }
   assert.match(behaveMainHead(behaveMainFrame(state, ui, 60, 70))!, /Behaviour {2}Launch agents fr… · machine 1 of 3/);
 });
@@ -183,21 +186,21 @@ test("m goes to the next machine and wraps after the last; the epic's own chart 
   const second = behaveMainPress(ui, "m");
   assert.deepEqual(second.behave, { epicId: "be-launch", machine: 1 });
   const two = behaveMainFrame(state, second, 60, 60).join("\n");
-  assert.match(two, /Behaviour {2}Launch agents fr… · machine 2 of 3 · m next/);
-  assert.match(two, /pane \/ the launch prompt {2}not built yet/);
+  assert.match(two, /Behaviour {2}Launch agents fr… · machine 2 of 3(?: · \d+(?:\/| of )\d+(?: transitions?)? built(?: · \d+ being built)?)? · m next/);
+  assert.match(two, /pane \/ the launch prompt {2}\d+\/\d+ built/);
   assert.match(two, /\(3\) TDM-16 {2}creates pane \/ the launch prompt/);
   assert.doesNotMatch(two, /app \/ a launched process {2}not built|one ticket, launched/);
 
   const third = behaveMainPress(second, "m");
   const three = behaveMainFrame(state, third, 60, 60).join("\n");
-  assert.match(three, /machine 3 of 3 · m next/);
+  assert.match(three, /machine 3 of 3(?: · \d+(?:\/| of )\d+(?: transitions?)? built(?: · \d+ being built)?)? · m next/);
   assert.match(three, /one ticket, launched {2}the epic's own chart/);
   assert.match(three, /agent_launch/);
   assert.match(three, /the process dies/);
   assert.doesNotMatch(three, /pane \/ the launch prompt/);
   // Before the epic's text is read it is counted from the board row, and says it is coming.
   const early = behaveMainFrame(state, third, 60, 60, {}).join("\n");
-  assert.match(early, /machine 3 of 3 · m next/);
+  assert.match(early, /machine 3 of 3(?: · \d+(?:\/| of )\d+(?: transitions?)? built(?: · \d+ being built)?)? · m next/);
   assert.match(early, /the epic's statechart {2}the epic's own chart *│\n│ reading it…/);
   const failed = behaveMainFrame(state, third, 60, 60, { read: { epicId: "be-launch", epic: { ok: false, id: "be-launch", error: "HTTP 500. Try again." } } }).join("\n");
   assert.match(failed, /Could not read the epic itself: HTTP 500\./);
@@ -205,8 +208,8 @@ test("m goes to the next machine and wraps after the last; the epic's own chart 
   // After the last: the first again.
   const wrapped = behaveMainPress(third, "m");
   const one = behaveMainFrame(state, wrapped, 60, 60).join("\n");
-  assert.match(one, /machine 1 of 3 · m next/);
-  assert.match(one, /app \/ a launched process {2}not built yet/);
+  assert.match(one, /machine 1 of 3(?: · \d+(?:\/| of )\d+(?: transitions?)? built(?: · \d+ being built)?)? · m next/);
+  assert.match(one, /app \/ a launched process {2}\d+\/\d+ built/);
   assert.deepEqual(behaveMainFrame(state, wrapped, 60, 60), behaveMainFrame(state, ui, 60, 60), "the same screen as at the start");
 
   // M is still the move key, and with a plan open (it draws them all) m does nothing.
@@ -248,8 +251,8 @@ test("which plan: the epic the selection is on, else the first waiting on the ow
   const ui = behaveMainPress(shown, "escape");
   assert.equal(behavePlanOf(ui)?.id, "be-share");
   const lines = behaveMainFrame(waiting, ui, 80, 60, {});
-  assert.match(behaveMainHead(lines)!, /Behaviour {2}Share a note by email · machine 1 of 1 ─/);
-  assert.match(lines.join("\n"), /app \/ the send form {2}not built yet/);
+  assert.match(behaveMainHead(lines)!, /Behaviour {2}Share a note by email · machine 1 of 1(?: · \d+(?:\/| of )\d+(?: transitions?)? built(?: · \d+ being built)?)? ─/);
+  assert.match(lines.join("\n"), /app \/ the send form {2}\d+\/\d+ built/);
   assert.equal(behaveMainPress(ui, "m").behave?.machine, 1, "m still counts; the screen wraps it onto the one machine");
   assert.match(behaveMainHead(behaveMainFrame(waiting, behaveMainPress(ui, "m"), 80, 60, {}))!, /machine 1 of 1/);
 });
@@ -260,8 +263,8 @@ test("selecting another epic's ticket on the Board switches the plan, at its fir
   ui = behaveMainPress(ui, "m");
   for (const width of [60, 130]) {
     const launch = behaveMainFrame(state, ui, width, 60).join("\n");
-    assert.match(launch, /Behaviour {2}Launch agents.* · machine 2 of 3 · m next/);
-    assert.match(launch, /pane \/ the launch prompt {2}not built yet/);
+    assert.match(launch, /Behaviour {2}Launch agents.* · machine 2 of 3(?: · \d+(?:\/| of )\d+(?: transitions?)? built(?: · \d+ being built)?)? · m next/);
+    assert.match(launch, /pane \/ the launch prompt {2}\d+\/\d+ built/);
   }
   // Moving inside the same plan keeps the machine.
   ui = behaveMainPress(ui, "j");
@@ -273,8 +276,8 @@ test("selecting another epic's ticket on the Board switches the plan, at its fir
   assert.equal(ui.behave, undefined);
   for (const width of [60, 130]) {
     const share = behaveMainFrame(state, ui, width, 60, {});
-    assert.match(behaveMainHead(share)!, /Behaviour {2}Share a note by … · machine 1 of 1 ─|Behaviour {2}Share a note by email · machine 1 of 1 ─/);
-    assert.match(share.join("\n"), /app \/ the send form {2}not built yet/);
+    assert.match(behaveMainHead(share)!, /Behaviour {2}Share a note by … · machine 1 of 1(?: · \d+(?:\/| of )\d+(?: transitions?)? built(?: · \d+ being built)?)? ─|Behaviour {2}Share a note by email · machine 1 of 1(?: · \d+(?:\/| of )\d+(?: transitions?)? built(?: · \d+ being built)?)? ─/);
+    assert.match(share.join("\n"), /app \/ the send form {2}\d+\/\d+ built/);
     assert.doesNotMatch(share.join("\n"), /pane \/ the launch prompt|a launched process {2}not/);
     for (const l of share) assert.ok(behaveMainVisible(l) <= width);
   }
@@ -284,7 +287,7 @@ test("selecting another epic's ticket on the Board switches the plan, at its fir
   // Back on the first plan: its first machine.
   ui = behaveMainSelect(ui, "ticket:bm-16");
   assert.equal(ui.behave, undefined);
-  assert.match(behaveMainFrame(state, ui, 60, 60).join("\n"), /machine 1 of 3 · m next[\s\S]*app \/ a launched process {2}not built yet/);
+  assert.match(behaveMainFrame(state, ui, 60, 60).join("\n"), /machine 1 of 3(?: · \d+(?:\/| of )\d+(?: transitions?)? built(?: · \d+ being built)?)? · m next[\s\S]*app \/ a launched process {2}\d+\/\d+ built/);
 
   // The same when the board changes under the position: the plan it was set on finished and another is shown.
   const parked = behaveMainPress(behaveMainUi(state), "m");
@@ -301,14 +304,14 @@ test("a short terminal shows only the heading line, on one column and on two", (
     const lines = behaveMainFrame(state, ui, width, height);
     assert.equal(lines.length, height);
     const head = behaveMainHead(lines)!;
-    assert.match(head, /^── Behaviour {2}Launch agents.* · machine 1 of 3 · m next ─+$/, `${width}x${height}`);
+    assert.match(head, /^── Behaviour {2}Launch agents.* · machine 1 of 3(?: · \d+(?:\/| of )\d+(?: transitions?)? built(?: · \d+ being built)?)? · m next ─+$/, `${width}x${height}`);
     assert.equal(behaveMainVisible(head), width);
     assert.doesNotMatch(lines.join("\n"), /a launched process|TDM-14 {2}creates/);
     // m still moves, and the heading says where it is.
     assert.match(behaveMainHead(behaveMainFrame(state, behaveMainPress(ui, "m"), width, height))!, /machine 2 of 3/);
   }
   // The terminal grows: the drawing is back.
-  assert.match(behaveMainFrame(state, ui, 60, 60).join("\n"), /app \/ a launched process {2}not built yet/);
+  assert.match(behaveMainFrame(state, ui, 60, 60).join("\n"), /app \/ a launched process {2}\d+\/\d+ built/);
   // The Board focused: the machine whole under it while the Board keeps its list, its heading line when it would not, and with a ticket open in full.
   const board = behaveMainSelect(ui, "ticket:bm-15");
   assert.match(behaveMainFrame(state, board, 60, 60).join("\n"), /▸ Board[\s\S]*TDM-17[\s\S]*╭─ Behaviour[\s\S]*app \/ a launched process/);
@@ -336,7 +339,7 @@ test("a decision card is never drawn smaller, and Waiting on you never moves, be
       assert.deepEqual(card(lines), card(without), `the card at ${width}x${height}`);
       const at = (ls: string[]) => ls.findIndex((l) => /Waiting on you/.test(l));
       assert.equal(at(lines), at(without), `Waiting on you at ${width}x${height}`);
-      if (lines.some((l) => /a launched process {2}not built yet/.test(l))) drawn++;
+      if (lines.some((l) => /a launched process {2}\d+\/\d+ built/.test(l))) drawn++;
       else if (behaveMainHead(lines)) headed++;
       // With no room to spare the screen is the one it was without the section.
       else assert.deepEqual(lines, without, `${width}x${height}`);
@@ -345,7 +348,7 @@ test("a decision card is never drawn smaller, and Waiting on you never moves, be
   assert.ok(drawn > 0 && headed > 0, `drawn whole on ${drawn} screens, as a heading on ${headed}`);
   // Room for everything: the card at its fullest and the machine whole under it.
   const tall = behaveMainFrame(state, ui, 60, 90).join("\n");
-  assert.match(tall, /enter {2}YOUR WORDS[\s\S]*╭─ Behaviour[\s\S]*app \/ a launched process {2}not built yet/);
+  assert.match(tall, /enter {2}YOUR WORDS[\s\S]*╭─ Behaviour[\s\S]*app \/ a launched process {2}\d+\/\d+ built/);
 });
 
 test("a board with no charts gets one heading line saying its plan has no state machine, and nothing else: m does nothing and nothing is read", async () => {
@@ -465,15 +468,15 @@ test("the machine is drawn on what is built once the app chart is read, and a ti
   const read: BehaveData = { ...behaveMainRead(), appChart: stored };
   const built = behaveMainFrame(state, ui, 130, 60, { read }).join("\n");
   assert.match(built, /app \/ a launched process/);
-  assert.doesNotMatch(built, /app \/ a launched process {2}not built yet/);
-  assert.match(built, /\(1\) TDM-14 {2}adds /);
+  assert.match(built, /app \/ a launched process {2}\d+\/\d+ built[^\n]* · on 3 states already built/);
+  assert.match(built, /\(1\) TDM-14 {2}being built by launch-worker(?: · \d+m)? · adds /);
 
   // TDM-16's chart has a line that cannot be read: its machine is not drawn, and every machine of the plan says so.
   const broken = behaveMainState();
   const row = broken.tickets!.epics.find((e) => e.id === "be-launch")!.tickets.find((t) => t.id === "bm-16")!;
   row.chartText = { body: "Statechart: pane / the launch prompt\n  closed then asking\n  closed -> asking : L" };
   const lines = behaveMainFrame(broken, behaveMainUi(broken), 80, 70).join("\n");
-  assert.match(lines, /machine 1 of 2 · m next/);
+  assert.match(lines, /machine 1 of 2(?: · \d+(?:\/| of )\d+(?: transitions?)? built(?: · \d+ being built)?)? · m next/);
   assert.match(lines, /\(3\) TDM-16's chart has an error, so it is not drawn; its entry in the plan +│\n│ shows it/);
 });
 
@@ -487,4 +490,79 @@ test("the plan view's lines are the machines' lines joined: one drawing code for
     assert.deepEqual(all.lines, [...parts.machines[0].lines(), "", ...parts.machines[1].lines(), parts.style]);
   }
   assert.equal(planChartParts(undefined, tickets.slice(3), { width: 60 }), undefined, "no ticket carries a chart");
+});
+
+// ── the machine being built (TDM-39) ──
+
+/** One machine three tickets build between them: TDM-1 its first two transitions, TDM-2 the next two, TDM-3 the last. */
+const BUILD_TICKETS = [
+  { num: 1, ref: "TDM-1", title: "Open the form", body: "Statechart: app / the send form\n  closed -> open : click Share\n  open -> closed : cancel" },
+  { num: 2, ref: "TDM-2", title: "Send it", body: "Statechart: app / the send form\n  open -> sending : send\n  sending -> sent [final] : the server answers" },
+  { num: 3, ref: "TDM-3", title: "Retry a failure", body: "Statechart: app / the send form\n  sending -> open : the server refuses" },
+];
+const buildPlain = (lines: string[]) => lines.map((l) => l.replace(/\x1b\[[0-9;]*m/g, "")).join("\n");
+
+test("what a plan's tickets add to a machine is drawn by how far each ticket is: done solid, executing in the heavy dash, waiting dashed; with a count, and who is building", () => {
+  const tickets = [
+    { ...BUILD_TICKETS[0], state: "done", built: "same" as const },
+    { ...BUILD_TICKETS[1], state: "executing", holder: "send-worker", minutesHeld: 12 },
+    { ...BUILD_TICKETS[2], state: "approved" },
+  ];
+  for (const color of [undefined, "truecolor" as const]) {
+    for (const width of [50, 120]) {
+      const parts = planChartParts(undefined, tickets, { width, ...(color ? { color } : {}) })!;
+      assert.deepEqual(parts.progress, { total: 5, built: 2, building: 2 });
+      assert.deepEqual(parts.machines[0].progress, { total: 5, built: 2, building: 2 });
+      const lines = parts.machines[0].lines();
+      for (const l of lines) assert.ok(behaveMainVisible(l) <= width, `over ${width}: ${l}`);
+      const text = buildPlain(lines);
+      // The three strokes differ without colour: the legend names each, and all three are on the machine.
+      assert.match(buildPlain([parts.style]), /solid built · ╍ being built · ┄ dashed planned/);
+      assert.match(text, /╍|╏/, "the executing ticket's part is in the heavy dash");
+      assert.match(text, /┄|┆/, "the approved ticket's part is dashed");
+      assert.match(text, /^app \/ the send form {2}2\/5 built · 2 being built/);
+      // Under the machine each ticket's line leads with how far it is.
+      assert.match(text, /\(1\) TDM-1 {2}done · /);
+      assert.match(text, /\(2\) TDM-2 {2}being built by send-worker · 12m · /);
+      assert.match(text, /\(3\) TDM-3 {2}(?!done|being built)/);
+      if (color) assert.notEqual(lines.join("\n"), text, "colour is on top of the strokes, not instead of them");
+    }
+  }
+  // As a list (narrow), each line's first glyph is the stroke: solid has none.
+  const narrow = buildPlain(planChartParts(undefined, tickets, { width: 50 })!.machines[0].lines());
+  assert.match(narrow, /^ {4,}click Share → open {2}\(1\)$/m);
+  assert.match(narrow, /╍ send → sending {2}\(2\)/);
+  assert.match(narrow, /┄ the server refuses → open {2}\(3\)/);
+});
+
+test("a done ticket that stated no chart is drawn solid as planned and says so; one whose note states another chart keeps dashed what the app chart does not hold", () => {
+  const unstated = planChartParts(undefined, [{ ...BUILD_TICKETS[0], state: "done", built: "not_stated" as const }, { ...BUILD_TICKETS[2], state: "approved" }], { width: 50 })!;
+  assert.deepEqual(unstated.progress, { total: 3, built: 2, building: 0 });
+  const text = buildPlain(unstated.machines[0].lines());
+  assert.match(text, /\(1\) TDM-1 {2}done, no chart stated · /);
+  // Drawn as a diagram here: TDM-1's two transitions and states in solid strokes, TDM-3's still dashed.
+  assert.match(text, /─◀ cancel \(1\) ─/);
+  assert.match(text, /│ closed {2}├─── click Share \(1\) ─/);
+  assert.match(text, /┆ sending ├┄/);
+
+  // TDM-1 planned two transitions; the app chart, as its completion note left it, holds only the first.
+  const stored = parseAppChartNotes([{ noteId: "n-1", body: `## app\n\n### the send form\n\n${["```text", "Statechart: app / the send form", "start: closed", "closed -> open : click Share  # TDM-1 added", "```"].join("\n")}\n` }]);
+  const differs = planChartParts(stored, [{ ...BUILD_TICKETS[0], state: "done", built: "differs" as const }], { width: 50 })!;
+  assert.deepEqual(differs.progress, { total: 2, built: 1, building: 0 });
+  const drawn = buildPlain(differs.machines[0].lines());
+  assert.match(drawn, /┄◀ cancel \(1\) ┄|┄ cancel → closed {2}\(1\)/, drawn);
+  assert.match(drawn, /─ click Share \(1\) ─|^ {4,}click Share → open {2}\(1\)$/m, drawn);
+  assert.match(drawn, /done, its note states a different\s+chart/);
+});
+
+test("the Behaviour heading and the plan's HOW IT WILL BEHAVE carry the count over every machine of the plan, in words where they fit", () => {
+  const state = behaveMainState({ launch: { 14: "executing", 15: "approved", 16: "approved" } });
+  const ui = behaveMainUi(state);
+  // 130 columns: the epic's title whole and the count in words. 60: the title cut, the count short or gone, never the machine count or the key.
+  assert.match(behaveMainHead(behaveMainFrame(state, ui, 130, 50))!, /Launch agents from the board · machine 1 of 3 · 0 of 11 transitions built · 5 being built · m next/);
+  assert.match(behaveMainHead(behaveMainFrame(state, ui, 60, 60))!, /machine 1 of 3(?: · 0\/11 built(?: · 5 being built)?)? · m next/);
+  const model = boardModel(state);
+  const epic = model.epics.find((e) => e.id === "be-launch")!;
+  const all = planChartLines(undefined, epic.tickets.map((t, i) => ({ num: i + 1, ref: t.ticketId!, state: t.state, title: t.title, ...(t.chartText?.body ? { body: t.chartText.body } : {}) })), { width: 100 })!;
+  assert.deepEqual(all.progress, { total: 11, built: 0, building: 5 });
 });

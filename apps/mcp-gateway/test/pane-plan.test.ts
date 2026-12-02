@@ -288,7 +288,7 @@ test("a plan draws the epic's chart above the decisions and each ticket's chart 
     const at52 = (re: RegExp) => lines52.findIndex((l) => re.test(l));
     assert.match(lines.join("\n"), /3 tickets · 2 carry a chart · 2 chart problems/);
     // HOW IT WILL BEHAVE, after the intro: the machine TDM-51 changes, drawn with its number; then the epic's chart, drawn; both before the decisions.
-    assert.ok(at(/Let a user share/) < at(/HOW IT WILL BEHAVE {2}1 machine it changes/) && at(/HOW IT WILL BEHAVE/) < at(/app \/ the send form {2}not built yet/));
+    assert.ok(at(/Let a user share/) < at(/HOW IT WILL BEHAVE {2}1 machine it changes/) && at(/HOW IT WILL BEHAVE/) < at(/app \/ the send form {2}\d+\/\d+ built/));
     assert.ok(at(/app \/ the send form/) < at(/click Share/) && at(/click Share/) < at(/\(1\) TDM-51 {2}creates/));
     assert.match(lines.slice(at(/app \/ the send form/), at(/\(1\) TDM-51 {2}creates/)).join("\n"), /┆ closed ├/, "what TDM-51 adds is drawn dashed");
     assert.match(flat(lines), /\(2\) TDM-52's chart has an error, so it is not drawn here/);
