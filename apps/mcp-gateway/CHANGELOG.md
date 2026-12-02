@@ -1,6 +1,8 @@
 # Changelog — @jaximus/tandem-mcp
 
-## Unreleased
+## 3.7.0 (2026-12-02)
+
+No server release: it runs against v0.2.2.
 
 ### The pane
 
