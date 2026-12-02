@@ -64,9 +64,9 @@
  * this run: the gateway connects to its code (state.ts `connectForSwitch`),
  * everything tied to the old board is dropped (keys.ts `switchedUi`), and the
  * feed replaces the board half and reconnects the socket (live.ts
- * `switchBoard`). The local half is not re-read and nothing rings. A switch
- * writes nothing; `L` there links a board to this folder (folders.ts), and in a
- * folder with no board linked Enter asks first whether to link it.
+ * `switchBoard`). The local half is not re-read and nothing rings. A board
+ * opened there is recorded for this folder in folders.json (folders.ts), with
+ * no question; `F` there forgets one for a folder.
  *
  * With no single board to open (none recorded for this folder, or several) the
  * pane starts at home (home.ts): the Tandem title and a short menu of this
@@ -79,7 +79,7 @@ import path from "node:path";
 import readline from "node:readline";
 
 import { answerRefusals } from "../decisions-cli.js";
-import { folderRootSync, foldersPath, readFolders, recordBoardUse, unlinkBoard } from "../folders.js";
+import { boardsForFolder, folderChain, foldersPath, forgetBoardInFolder, readFolders } from "../folders.js";
 import { Gateway } from "../gateway.js";
 import { DEFAULT_API_URL, VERSION } from "../server.js";
 import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, type PaneMarks } from "./alert.js";
@@ -126,7 +126,7 @@ import {
   startAtHome,
   switchedUi,
   withHomeBoards,
-  withBoardLinks,
+  withBoardFolders,
   withBoardList,
   withBoardStats,
   withViewRows,
@@ -177,11 +177,8 @@ import { composePromptLine, composeQuestion, createTaskFromPane, describeCreated
 import {
   CREATE_POLICIES,
   createBoardQuestion,
-  describeLinked,
-  describeUnlinked,
-  linkBoardQuestion,
-  openUnlinkedQuestion,
-  unlinkBoardQuestion,
+  describeForgotten,
+  forgetBoardQuestion,
   createBoardWithPolicy,
   deleteBoardFromPane,
   deleteBoardQuestion,
@@ -194,6 +191,7 @@ import {
   loadBoardContents,
   loadBoardStats,
   recordCreatedBoard,
+  recordOpenedBoard,
   renameBoardFromPane,
   renameBoardQuestion,
   switchToCreated,
@@ -358,8 +356,8 @@ export function paneHelp(): string {
     `Usage: tandem-mcp pane [options]    (or: tdm [PATH] [options])\n` +
     `\n` +
     `The board and your open decision questions, in this terminal. Reads the\n` +
-    `canvas in the nearest .mcp.json (or --code), else the boards linked to this\n` +
-    `folder, and the local decision files. tdm PATH (tdm ., tdm ~/code/shop) is\n` +
+    `canvas in the nearest .mcp.json (or --code), else this folder's boards,\n` +
+    `and the local decision files. tdm PATH (tdm ., tdm ~/code/shop) is\n` +
     `pane --dir PATH: the pane for that folder, as if started there.\n` +
     `It never starts the server: start it with \`tandem-mcp up\`.\n` +
     `\n` +
@@ -383,27 +381,29 @@ export function paneHelp(): string {
     `  Ctrl-d / Ctrl-u             half the rows shown\n` +
     `  Ctrl-f / Ctrl-b, PgDn/PgUp  a page\n` +
     `In a prompt letters type and these do nothing. Ctrl-d never quits.\n` +
-    `Home is the start screen when there is no single board to open (none linked\n` +
-    `to this folder, or several): the Tandem title, then this folder's boards\n` +
+    `A board is this folder's once it was used from here: an agent connected to\n` +
+    `it or made it from this folder, or you opened it in the pane here. A folder\n` +
+    `also has the boards of the folders above it, up to its workspace (the\n` +
+    `nearest folder holding git repos), so a pane in ~/ws/repo has those of ~/ws.\n` +
+    `Home is the start screen when there is no single board to open (none for\n` +
+    `this folder, or several): the Tandem title, then this folder's boards\n` +
     `(1-5), b all boards, n a new board, r your rules, q quit; up/down and enter\n` +
-    `work too. With none linked it leads with l (link a board to this folder)\n` +
-    `and n (a new board for it). H opens it from the board, esc or H closes it.\n` +
+    `work too. H opens it from the board, esc or H closes it.\n` +
     `--no-splash skips its reveal, not the screen.\n` +
     `b lists the boards on this server (local mode only), grouped: this folder's,\n` +
-    `each other folder's, then the rest by age (Older folded). The boards linked\n` +
-    `to a folder show a bar of their tickets, done of total, what waits on you\n` +
-    `and the agents working (two requests a board, 8 boards at most, read once\n` +
+    `used from each folder above it, used from each other folder, then the rest\n` +
+    `by age (Older folded). The boards used from a folder show a bar of their\n` +
+    `tickets, done of total, what waits on you and the agents working (two\n` +
+    `requests a board, 8 boards at most, read once\n` +
     `when the list opens). j/k move over boards and headings, enter or i on a\n` +
-    `heading folds it, / filters by name, code or folder, enter switches the\n` +
-    `pane to a board, esc goes back. A switch lasts\n` +
-    `for this run. L links the selected board to this folder (or unlinks it),\n` +
-    `after a y: tdm started here opens it. In a folder with no board linked,\n` +
-    `enter asks first: l links it and opens it, enter or o opens it this once.\n` +
-    `The pane writes folders.json only to link, unlink, make or delete a board.\n` +
+    `heading folds it, / filters by name, code or folder, enter opens a board\n` +
+    `and records it for this folder, esc goes back. F forgets the selected board\n` +
+    `for the folder it is listed under, after a y; the board itself is untouched.\n` +
+    `The pane writes folders.json when you open, forget, make or delete a board.\n` +
     `N there (or n on home) makes a board: its name, Enter, then y for approve\n` +
     `by exception (agents start at once; a ticket waits for you only when it\n` +
     `trips one of your rules or names something new) or e for epic. The pane\n` +
-    `switches to it and links it to this folder. R renames\n` +
+    `switches to it and records it for this folder. R renames\n` +
     `the selected board (the new name, Enter, then y). D deletes it, with\n` +
     `everything on it: the pane reads what it holds, refuses while a ticket on\n` +
     `it is executing, and asks for its code typed out. The same checks as A.\n` +
@@ -806,11 +806,7 @@ function boardChangeLines(ui: PaneUi, width: number, bold: (s: string) => string
   const c = ui.boardChange;
   if (!c) return [fit("any key closes", width)];
   if (c.kind === "rename") return [...wrap(oneLine(renameBoardQuestion(c.code, c.from, c.to)), width).slice(0, 3), fit(`${bold("y renames it")}  · any other key cancels`, width)];
-  const folder = ui.boards?.folderName || "this folder";
-  if (c.kind === "link") return [...wrap(oneLine(linkBoardQuestion(c.code, c.name, folder)), width).slice(0, 3), fit(`${bold("y links it")}  · any other key cancels`, width)];
-  if (c.kind === "unlink") return [...wrap(oneLine(unlinkBoardQuestion(c.code, c.name, folder)), width).slice(0, 3), fit(`${bold("y unlinks it")}  · any other key cancels`, width)];
-  if (c.kind === "open")
-    return [...wrap(oneLine(openUnlinkedQuestion(c.code, c.name, folder)), width).slice(0, 3), fit(`${bold("l")} link it and open it · ${bold("enter")} open it this once · ${bold("esc")} cancel`, width)];
+  if (c.kind === "forget") return [...wrap(oneLine(forgetBoardQuestion(c.code, c.name, c.folder)), width).slice(0, 3), fit(`${bold("y forgets it")}  · any other key cancels`, width)];
   // A new board: which policy it starts on, approve by exception first (the default).
   const choices = CREATE_POLICIES.flatMap((p) => wrap(`${bold(p.key)} ${p.words}`, width).slice(0, 2));
   return [...wrap(oneLine(createBoardQuestion(c.name)), width).slice(0, 3), ...choices, fit(`${bold("y creates it")} · ${bold("e")} on epic  · any other key cancels`, width)];
@@ -1512,8 +1508,12 @@ function runLive(opts: LiveOptions): Promise<number> {
   let boardSource: PaneCodeSource | undefined = start?.kind === "board" ? start.codeSource : undefined;
   /** The board recorded for this folder: marked in the board list. */
   const folderCode = findCanvasCode(opts.cwd)?.code;
-  /** The folder boards are linked to from here (the repo's main checkout, else this folder), short: what linking names. */
-  const linkFolder = shortFolder(folderRootSync(opts.cwd));
+  /** The folders whose boards are this folder's (folders.ts folderChain): the one a board opened here is recorded for (the repo's main checkout, else this folder), then those above it up to its workspace. */
+  const chain = folderChain(opts.cwd);
+  /** The first of them, short: This folder's heading, and what home names. */
+  const boardFolder = shortFolder(chain[0]);
+  /** The rest, short, nearest first: their Used from groups come right after This folder. */
+  const nearby = chain.slice(1).map((d) => shortFolder(d));
   /** Counts the board list's reads: only the newest one's answer is shown. */
   let listReads = 0;
   /** The owner's editor has the terminal (`e` on a note): nothing is drawn, rung or read for the screen until it returns. */
@@ -1555,7 +1555,7 @@ function runLive(opts: LiveOptions): Promise<number> {
   /** Home's bottom line: the version, the server and whether it answered, the folder. With a board on screen, its read says; else the last list read. */
   const homeInfo = (): HomeInfo => {
     const onBoard = !!(state?.canvas?.code || state?.code) && !state?.reading;
-    return { version: VERSION, host: apiHost(opts.apiUrl), server: onBoard ? (state?.offline ? "offline" : "live") : listServer, folder: shortFolder(opts.cwd), linkFolder };
+    return { version: VERSION, host: apiHost(opts.apiUrl), server: onBoard ? (state?.offline ? "offline" : "live") : listServer, folder: shortFolder(opts.cwd), boardFolder };
   };
 
   // Anything else written to stderr while the screen is up (a runtime warning,
@@ -1894,7 +1894,7 @@ function runLive(opts: LiveOptions): Promise<number> {
      * Switch the pane to `code`: picked in the board list, or (`fromFolder`) a
      * board just recorded for this folder while the pane had none.
      */
-    const switchTo = (code: string, label: string | undefined, fromFolder = false, then?: { notice: string; after?: () => void }) => {
+    const switchTo = (code: string, label: string | undefined, fromFolder = false, then?: { notice?: string; after?: () => void }) => {
       const name = label || code;
       if (ownerCall || switching) {
         notice = ownerCall ? `Not switched: ${OWNER_CALL_WORD[ownerCall]} is on its way. Switch once it has landed.` : "A switch is already on its way.";
@@ -1930,7 +1930,7 @@ function runLive(opts: LiveOptions): Promise<number> {
         docListReads++;
         appReads++;
         settingsReads++;
-        notice = then?.notice ?? (fromFolder ? `Opened ${board.canvas?.name || name}: a board was just made for this folder.` : `Switched to ${board.canvas?.name || name}, for this run.`);
+        notice = then?.notice ?? (fromFolder ? `Opened ${board.canvas?.name || name}: a board was just made for this folder.` : `Opened ${board.canvas?.name || name}.`);
         then?.after?.();
         // The new board's first read is history, as at start.
         fleetLog.reset();
@@ -1940,17 +1940,21 @@ function runLive(opts: LiveOptions): Promise<number> {
     };
 
     /**
-     * Link a board to this folder in folders.json (`L`, or `l` when asked), or
-     * unlink it. Only the local note: no request. The follower is told first,
-     * so a pane with no board does not switch to a board linked from here.
-     * Home's list, the board list's marks and `folderCodes` follow at once.
-     * Returns the footer line. Never throws.
+     * Every folder's uses (folders.json), each folder short, and this folder's
+     * own boards among them, newest first, for the board list's groups. Read
+     * on each list open and after a change made here: a local file, no request.
      */
-    /** Every folder's links (folders.json), each folder short, for the board list's groups. Read on each list open: a local file, no request. */
-    const folderLinks = () => readFolders(opts.env).map((b) => ({ folder: shortFolder(b.root), code: b.code.toUpperCase(), lastUsed: b.lastUsed }));
+    const listFolders = () => {
+      const links = readFolders(opts.env).map((b) => ({ folder: shortFolder(b.root), code: b.code.toUpperCase(), lastUsed: b.lastUsed }));
+      const own = links
+        .filter((l) => l.folder === boardFolder)
+        .sort((a, b) => (a.lastUsed < b.lastUsed ? 1 : a.lastUsed > b.lastUsed ? -1 : 0))
+        .map((l) => l.code);
+      return { links, own: [...new Set(own)] };
+    };
 
     /**
-     * The ticket counts for the boards linked to a folder (boards.ts
+     * The ticket counts for the boards used from a folder (boards.ts
      * boardsToCount: 8 at most): two requests each (a handshake of its own,
      * then its agent tickets), all at once, once when the list is read; a
      * board already counted while the list was open is not read again. Each
@@ -1969,23 +1973,47 @@ function runLive(opts: LiveOptions): Promise<number> {
         });
     };
 
-    const linkHere = async (code: string, name: string, link: boolean): Promise<string> => {
+    /** Home's list, the board list's groups and `folderCodes` as folders.json has them now (one git call): after a change made here. */
+    const refreshFolderBoards = () => {
+      const boards = boardsForFolder(opts.cwd, opts.env);
+      folderCodes = boards.map((b) => b.code.toUpperCase());
+      ui = withHomeBoards(ui, homeBoardsOf(boards));
+      const { links, own } = listFolders();
+      ui = withBoardFolders(ui, own, links);
+    };
+
+    /**
+     * Record a board the owner opened (Enter in the board list, a board on
+     * home) for this folder in folders.json: the entry an agent's connect
+     * writes, `lastUsed` now. Once per open, after the switch is in; never on
+     * a redraw or a board read. The follower is told first, so its own write
+     * is not news. Asks nothing and says nothing; never throws.
+     */
+    const rememberHere = async (code: string, name: string): Promise<void> => {
       const CODE = code.toUpperCase();
-      const label = name || CODE;
       follower.know(CODE);
+      if (!(await recordOpenedBoard(CODE, name, opts.cwd, opts.env)) || ended) return;
+      refreshFolderBoards();
+      draw();
+    };
+
+    /**
+     * Forget a board for a folder (`F` in the board list, then y): drop its
+     * entries for that folder (short, as the list names it) from folders.json,
+     * and nothing else. Only the local note: no request. Returns the footer
+     * line. Never throws.
+     */
+    const forgetHere = (code: string, name: string, folder: string): string => {
+      const CODE = code.toUpperCase();
+      const roots = folder === boardFolder ? [chain[0]] : [...new Set(readFolders(opts.env).filter((b) => shortFolder(b.root) === folder).map((b) => b.root))];
+      let gone = 0;
       try {
-        if (link) {
-          if (!(await recordBoardUse({ code: CODE, name, dir: opts.cwd }, opts.env))) return `Not linked: ${foldersPath(opts.env)} could not be read, so it was left as it is.`;
-        } else unlinkBoard(CODE, opts.cwd, opts.env);
+        for (const root of roots) gone += forgetBoardInFolder(CODE, root, opts.env);
       } catch (err) {
-        return `Not ${link ? "linked" : "unlinked"}: ${oneLine(err instanceof Error ? err.message : String(err)).slice(0, 160)}.`;
+        return `Not forgotten: ${oneLine(err instanceof Error ? err.message : String(err)).slice(0, 160)}.`;
       }
-      const rest = folderCodes.filter((c) => c !== CODE);
-      folderCodes = link ? [CODE, ...rest] : rest;
-      const others = (ui.homeBoards ?? []).filter((b) => b.code !== CODE);
-      ui = withHomeBoards(ui, link ? [{ code: CODE, name }, ...others] : others);
-      ui = withBoardLinks(ui, folderCodes, folderLinks());
-      return link ? describeLinked(label, linkFolder, folderCodes.length) : describeUnlinked(label, linkFolder);
+      refreshFolderBoards();
+      return describeForgotten(name || CODE, folder, gone);
     };
 
     /**
@@ -2101,7 +2129,8 @@ function runLive(opts: LiveOptions): Promise<number> {
             if (ended || n !== listReads) return;
             listServer = read.ok ? "live" : read.onTheWeb ? "not local" : "offline";
             if (!ui.boards) return;
-            ui = withBoardList(ui, read, { current: state?.canvas?.code || state?.code || boardCode, folder: folderCode, folderCodes, folderName: linkFolder, links: folderLinks(), readAt: Date.now() });
+            const { links, own } = listFolders();
+            ui = withBoardList(ui, read, { current: state?.canvas?.code || state?.code || boardCode, folder: folderCode, folderCodes: own, folderName: boardFolder, nearby, links, readAt: Date.now() });
             draw();
             readListStats(n);
           });
@@ -2140,7 +2169,7 @@ function runLive(opts: LiveOptions): Promise<number> {
             notice = busyNotice(ownerCall);
             return;
           }
-          const body = regionsText(repoRegions(folderRootSync(opts.cwd)));
+          const body = regionsText(repoRegions(chain[0]));
           const note: NoteToEdit = { docId: "", docName: "app chart regions", noteId: "", index: 0, count: 1, body };
           void editNote(note, { env: opts.env, run: shellEditor(spawn), suspend: suspendScreen, resume: resumeScreen }).then((out) => {
             if (ended) return;
@@ -2455,21 +2484,13 @@ function runLive(opts: LiveOptions): Promise<number> {
             ui = rest;
             return;
           }
-          // `l` when asked: linked to this folder once it is on screen, and the header says `this folder`.
-          if (intent.link) {
-            const { code, name } = intent;
-            switchTo(code, name, true, { notice: `Opened ${name || code}.`, after: () => void linkHere(code, name, true).then((said) => ((notice = said), draw())) });
-            return;
-          }
-          switchTo(intent.code, intent.name);
+          // Opened by the owner: recorded for this folder once it is on screen, with no question.
+          const { code, name } = intent;
+          switchTo(code, name, false, { after: () => void rememberHere(code, name) });
           return;
         }
-        case "linkBoard": {
-          notice = intent.link ? "Linking…" : "Unlinking…";
-          void linkHere(intent.code, intent.name, intent.link).then((said) => {
-            notice = said;
-            draw();
-          });
+        case "forgetBoard": {
+          notice = forgetHere(intent.code, intent.name, intent.folder);
           return;
         }
         case "approve": {

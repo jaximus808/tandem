@@ -13,7 +13,7 @@ import path from "node:path";
 
 import { Gateway } from "../src/gateway.js";
 import { handleTool } from "../src/tools.js";
-import { boardsForFolder, folderRootSync, foldersPath, readFolders, recordBoardUse, settleBoardNotes, unlinkBoard } from "../src/folders.js";
+import { boardsForFolder, folderChain, folderRootSync, foldersPath, forgetBoardInFolder, readFolders, recordBoardUse, settleBoardNotes } from "../src/folders.js";
 
 /** A temp data dir plus a git repo with one commit; os.tmpdir() is a symlink on macOS. */
 function foldersFixtureTdm40() {
@@ -119,21 +119,72 @@ test("a malformed folders.json is left untouched and treated as empty", async ()
   }
 });
 
-test("unlinking drops this folder's entry for that board and nothing else; a subfolder links to its repo root", async () => {
+test("forgetting drops this folder's entry for that board and nothing else; a subfolder records against its repo root", async () => {
   const f = foldersFixtureTdm40();
   try {
     const other = path.join(f.base, "other");
     fs.mkdirSync(other);
     fs.mkdirSync(path.join(f.repo, "apps", "web"), { recursive: true });
     const sub = path.join(f.repo, "apps", "web");
-    assert.equal(folderRootSync(sub), fs.realpathSync(f.repo), "a link from a subfolder names the repo root");
+    assert.equal(folderRootSync(sub), fs.realpathSync(f.repo), "a use from a subfolder names the repo root");
     await recordBoardUse({ code: "SHOP1111", name: "Shop", dir: sub }, f.env);
     await recordBoardUse({ code: "DOCS2222", name: "Docs", dir: f.repo }, f.env);
     await recordBoardUse({ code: "SHOP1111", name: "Shop", dir: other }, f.env);
-    assert.equal(unlinkBoard("shop1111", sub, f.env), 1);
+    assert.equal(forgetBoardInFolder("shop1111", folderRootSync(sub), f.env), 1);
     assert.deepEqual(boardsForFolder(f.repo, f.env).map((b) => b.code), ["DOCS2222"]);
-    assert.deepEqual(boardsForFolder(other, f.env).map((b) => b.code), ["SHOP1111"], "still linked to the other folder");
-    assert.equal(unlinkBoard("SHOP1111", sub, f.env), 0, "nothing left to unlink here");
+    assert.deepEqual(boardsForFolder(other, f.env).map((b) => b.code), ["SHOP1111"], "still the other folder's");
+    assert.equal(forgetBoardInFolder("SHOP1111", f.repo, f.env), 0, "nothing left to forget here");
+  } finally {
+    f.cleanup();
+  }
+});
+
+/**
+ * The owner's layout: a plain workspace folder holding two repos and a
+ * `worktrees/` folder with a linked worktree of the first, inside a plain
+ * folder that stands for the home folder.
+ */
+function workspaceFixture() {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tandem-folders-ws-")));
+  const env = { TANDEM_DATA_DIR: path.join(base, "data") };
+  const ws = path.join(base, "northstar");
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, stdio: "ignore" });
+  const repoA = path.join(ws, "repoA");
+  const repoB = path.join(ws, "repoB");
+  for (const r of [repoA, repoB]) {
+    fs.mkdirSync(path.join(r, "src"), { recursive: true });
+    git(r, "init", "-q");
+    git(r, "commit", "-q", "--allow-empty", "-m", "init");
+  }
+  fs.mkdirSync(path.join(ws, "worktrees"));
+  const wt = path.join(ws, "worktrees", "a-feature");
+  git(repoA, "worktree", "add", "-q", "-b", "a-feature", wt);
+  return { base, env, ws, repoA, repoB, wt, cleanup: () => fs.rmSync(base, { recursive: true, force: true }) };
+}
+
+test("a folder has its own boards, then those of the folders above it up to its workspace, and none past it; a linked worktree has its repo's and the workspace's", async () => {
+  const f = workspaceFixture();
+  try {
+    const use = (code: string, dir: string, hour: number) => recordBoardUse({ code, name: code, dir, now: new Date(Date.UTC(2026, 11, 1, hour)) }, f.env);
+    await use("WSWS0001", f.ws, 1);
+    await use("WSWS0002", f.ws, 2);
+    await use("AAAA0001", f.repoA, 3);
+    await use("BBBB0001", f.repoB, 4);
+    await use("HOME0001", f.base, 5); // above the workspace: the home folder's, say
+    // The repo's own board first (though older than the workspace's newest), then the workspace's, newest first.
+    assert.deepEqual(boardsForFolder(path.join(f.repoA, "src"), f.env).map((b) => b.code), ["AAAA0001", "WSWS0002", "WSWS0001"]);
+    assert.deepEqual(boardsForFolder(f.repoB, f.env).map((b) => b.code), ["BBBB0001", "WSWS0002", "WSWS0001"]);
+    // A linked worktree under worktrees/: its repo's boards, then the workspace's.
+    assert.deepEqual(boardsForFolder(f.wt, f.env).map((b) => b.code), ["AAAA0001", "WSWS0002", "WSWS0001"]);
+    assert.deepEqual(folderChain(f.wt), [f.repoA, f.wt, path.join(f.ws, "worktrees"), f.ws]);
+    // The workspace folder itself: its own boards only, not its repos'.
+    assert.deepEqual(boardsForFolder(f.ws, f.env).map((b) => b.code), ["WSWS0002", "WSWS0001"]);
+    // A board used from both the repo and the workspace: once, under the repo.
+    await use("WSWS0001", f.repoA, 6);
+    assert.deepEqual(boardsForFolder(f.repoA, f.env).map((b) => b.code), ["WSWS0001", "AAAA0001", "WSWS0002"]);
+    // The file keeps its shape: one entry per folder and board.
+    assert.deepEqual(Object.keys(readFolders(f.env)[0]).sort(), ["code", "lastUsed", "name", "root"]);
   } finally {
     f.cleanup();
   }

@@ -4,9 +4,10 @@
  * from the board. The Tandem art large in the middle, one line saying what
  * Tandem is, and a short menu under it: this folder's boards, numbered, then
  * all boards, a new board, your rules and quit, each with its key on the
- * right. With no board linked to this folder the menu leads with linking one
- * and making one for it, under a dim line saying none is linked. A line at the bottom says the version, the server and whether it
- * answered, and the folder. Its keys are keys.ts HOME_KEYS, the only ones
+ * right. With no board used from this folder (or the folders above it, up to
+ * its workspace) a dim line says so over the menu, which then leads with all
+ * boards and a new board. A line at the bottom says the version, the server
+ * and whether it answered, and the folder. Its keys are keys.ts HOME_KEYS, the only ones
  * while it is open.
  *
  * Pure functions of what they are given. Every line is within `width`.
@@ -23,20 +24,18 @@ export const HOME_BOARDS_MAX = 5;
 /** One row of the menu: what Enter on it (or its key) does. */
 export type HomeItem =
   | { kind: "board"; key: string; code: string; name: string }
-  | { kind: "link" | "boards" | "new" | "rules" | "quit"; key: string; label: string };
+  | { kind: "boards" | "new" | "rules" | "quit"; key: string; label: string };
 
 /**
- * The menu's rows, top to bottom: this folder's boards (newest used first, 5
- * at most), then the four actions. With none linked to this folder: what he
- * can do about it first (link one, make one for it), then every board, his
- * rules and quit.
+ * The menu's rows, top to bottom: this folder's boards (its own first, then
+ * those of the folders above it, 5 at most), then the four actions. With none:
+ * every board and a new board first, then his rules and quit.
  */
 export function homeItems(boards: readonly HomeBoard[]): HomeItem[] {
   if (!boards.length)
     return [
-      { kind: "link", key: "l", label: "Link a board to this folder" },
-      { kind: "new", key: "n", label: "New board for this folder" },
       { kind: "boards", key: "b", label: "All boards" },
+      { kind: "new", key: "n", label: "New board" },
       { kind: "rules", key: "r", label: "Your rules" },
       { kind: "quit", key: "q", label: "Quit" },
     ];
@@ -61,12 +60,12 @@ export type HomeInfo = {
   server: HomeServer;
   /** The folder the pane runs in, `~` for the home directory. */
   folder: string;
-  /** The folder boards are linked to from here (the repo's main checkout, else the folder), short: `~/code/shop`. Absent: `folder`. */
-  linkFolder?: string;
+  /** The folder a board used from here is recorded for (the repo's main checkout, else the folder), short: `~/code/shop`. Absent: `folder`. */
+  boardFolder?: string;
 };
 
-/** The dim line over the menu when no board is linked to this folder. */
-export const unlinkedLine = (folder: string) => `No board is linked to ${folder}.`;
+/** The dim line over the menu when no board was used from this folder. */
+export const noBoardLine = (folder: string) => `No board has been used from ${folder} yet.`;
 
 export type HomeOptions = {
   width: number;
@@ -133,9 +132,9 @@ function menuLines(items: HomeItem[], o: { w: number; selected: number; current?
   const paint = painter(o.color);
   const out: string[] = [];
   items.forEach((item, i) => {
-    // A blank line between this folder's boards and the actions; with none linked, between linking or making one and the rest.
+    // A blank line between this folder's boards and the actions; with none, between all boards and a new board and the rest.
     // Airy (when the screen has the rows): a blank line between every row, so the menu breathes.
-    if (i > 0 && (o.airy || (items[i - 1].kind === "board" && item.kind !== "board") || (items[0].kind === "link" && items[i - 1].kind === "new"))) out.push("");
+    if (i > 0 && (o.airy || (items[i - 1].kind === "board" && item.kind !== "board") || (items[0].kind === "boards" && items[i - 1].kind === "new"))) out.push("");
     const on = i === o.selected;
     const mark = on ? paint("accent", "▸") : " ";
     // The keys are the one warm colour on the page.
@@ -188,11 +187,11 @@ export function renderHome(o: HomeOptions): string[] {
     ? [text(paint("accent", `${o.questions === 1 ? "1 question waits" : `${o.questions} questions wait`} on you`) + paint("dim", "  ·  w shows them"))]
     : [];
   if (o.suggested) asks.push(text(paint("dim", `${o.suggested === 1 ? "1 suggested rule" : `${o.suggested} suggested rules`} for this repo  ·  r`)));
-  // No board linked here: one dim line over the menu says so (the menu then leads with linking one).
-  const unlinked = o.boards.length ? [] : [text(paint("dim", fit(unlinkedLine(clean(o.info.linkFolder ?? o.info.folder) || "this folder"), width - 2)))];
+  // No board used from here: one dim line over the menu says so.
+  const noBoard = o.boards.length ? [] : [text(paint("dim", fit(noBoardLine(clean(o.info.boardFolder ?? o.info.folder) || "this folder"), width - 2)))];
   const tagline = width >= 30 ? wrapWords(HOME_TAGLINE, width - 2).slice(0, 2).map((l) => text(paint("dim", l))) : [];
   // What goes under the art, and the art that leaves room for it with a row above and below.
-  const under = (withTagline: boolean): ArtLine[] => [text(""), ...(withTagline ? tagline : []), ...asks, text(""), ...unlinked, ...(unlinked.length ? [text("")] : []), ...menu];
+  const under = (withTagline: boolean): ArtLine[] => [text(""), ...(withTagline ? tagline : []), ...asks, text(""), ...noBoard, ...(noBoard.length ? [text("")] : []), ...menu];
   let rest = under(true);
   let tier = artTier(width - 2, room - rest.length - 2);
   // A blank line between the menu's rows when that costs the art nothing: the same tier still fits.
@@ -213,7 +212,7 @@ export function renderHome(o: HomeOptions): string[] {
   }
   let block: ArtLine[] = [...titleArt(tier, { version: o.info.version, ...(o.color !== undefined ? { color: o.color } : {}) }), ...rest];
   // Still too tall (a very short screen): the one-line title over the menu, without blank lines; then lines from the top go, the menu kept.
-  if (block.length > room) block = [...titleArt("line", { version: o.info.version, ...(o.color !== undefined ? { color: o.color } : {}) }), ...asks, ...unlinked, ...menu.filter((l) => l.text)];
+  if (block.length > room) block = [...titleArt("line", { version: o.info.version, ...(o.color !== undefined ? { color: o.color } : {}) }), ...asks, ...noBoard, ...menu.filter((l) => l.text)];
   if (block.length > room) block = block.slice(-room);
   const shown = splashRevealed(block.length, o.revealMs);
   const top = Math.max(0, Math.floor((room - block.length) / 2));

@@ -26,7 +26,9 @@
  * fallback read of the local files, calls `onFolders` (debounced), and never
  * reads the local files or the board. `folderFollower` tells whether the
  * rewrite added a board for this folder: a cheap stat first, then
- * `boardsForFolder` only when the file changed. `followFolderBoards` decides:
+ * `boardsForFolder` only when the file changed (this folder's boards: those
+ * used from it or from a folder above it up to its workspace, so a board an
+ * agent makes from ~/ws reaches a pane in ~/ws/repo). `followFolderBoards` decides:
  * a pane with no board switches to the new one; a pane on a board gets a note.
  *
  * Switching boards (`switchBoard`) replaces the board half at once with the new
@@ -562,7 +564,7 @@ export function folderFollower(o: { cwd: string; env: Env; known: string[]; boar
       for (const b of fresh) seen.add(b.code.toUpperCase());
       return fresh;
     },
-    /** A board the pane itself links here: not news when the rewrite shows it. */
+    /** A board the pane itself records here (opened by the owner): not news when the rewrite shows it. */
     know(code: string) {
       seen.add(code.toUpperCase());
     },

@@ -81,8 +81,8 @@
  * leaving everything as it was. `a` shows only this folder's boards, or every
  * board again. The boards come in groups (render.ts boardListGroups): j and k
  * move over the boards and the group headings as one list, and Enter or `i` on
- * a heading folds or opens it. `L` links the selected board to this folder or
- * unlinks it, after a `y`. Every other key does nothing there: no answer,
+ * a heading folds or opens it. `F` forgets the selected board for the folder
+ * it is listed under, after a `y`. Every other key does nothing there: no answer,
  * approve or reject key can act on what is not on screen. After a switch the
  * screen calls `switchedUi`, which drops everything tied to the old board.
  *
@@ -159,6 +159,7 @@ import {
   boardListLinesPerBoard,
   boardListItems,
   boardListRows,
+  hasFolderBoards,
   type BoardListItem,
   type BoardListRow,
   type BoardListView,
@@ -395,15 +396,13 @@ export type PaneUi = {
 
 /**
  * A change to a board from the board list that a `y` sends: make one, rename
- * one, link one to this folder or unlink it (`L`). `open`: Enter on a board in
- * a folder with no board linked asks first: `l` links it and opens it, Enter
- * or `o` opens it this once.
+ * one, or forget one for the folder it is listed under (`F`; `folder` is that
+ * folder, short).
  */
 export type BoardChange =
   | { kind: "create"; name: string }
   | { kind: "rename"; code: string; from: string; to: string }
-  | { kind: "link" | "unlink"; code: string; name: string }
-  | { kind: "open"; code: string; name: string };
+  | { kind: "forget"; code: string; name: string; folder: string };
 
 /** Something the screen must do, beyond drawing the new ui. */
 export type PaneIntent =
@@ -428,10 +427,10 @@ export type PaneIntent =
   | { type: "plan"; epicId: string }
   /** Read the list of boards on the server: it was just opened. */
   | { type: "boards" }
-  /** Switch the pane to this board (Enter on it in the board list). `link`: and link it to this folder (`l` when asked). */
-  | { type: "switch"; code: string; name: string; link?: true }
-  /** Link this board to this folder in folders.json, or unlink it (`L` in the board list, then y). */
-  | { type: "linkBoard"; code: string; name: string; link: boolean }
+  /** Switch the pane to this board (Enter on it in the board list, or a board on home): the screen records it for this folder. */
+  | { type: "switch"; code: string; name: string }
+  /** Drop this board's entry for this folder (short) from folders.json (`F` in the board list, then y). */
+  | { type: "forgetBoard"; code: string; name: string; folder: string }
   /** Start reading this agent's session: it was just opened over the Fleet. */
   | { type: "watch"; agent: WatchAgent }
   /** Read the board's list of documents: it was just opened (`d`). */
@@ -1466,13 +1465,13 @@ const openBoards: Binding = (ui) => ({ ui: { ...ui, boards: {} }, intent: { type
 
 /**
  * The board list with what reading it returned. `current` is the board on
- * screen, `folder` the one recorded for this folder: the list marks both and
- * puts the current one first. The selection starts on it.
+ * screen, `folder` the one `.mcp.json` names for this folder: the list marks
+ * both and puts the current one first. The selection starts on it.
  */
 export function withBoardList(
   ui: PaneUi,
   read: PaneBoardList,
-  marks: { current?: string; folder?: string; folderCodes?: string[]; scope?: "folder" | "all"; folderName?: string; links?: BoardListView["links"]; readAt?: number } = {}
+  marks: { current?: string; folder?: string; folderCodes?: string[]; scope?: "folder" | "all"; folderName?: string; nearby?: string[]; links?: BoardListView["links"]; readAt?: number } = {}
 ): PaneUi {
   if (!ui.boards) return ui;
   const boards: BoardListView = {
@@ -1482,6 +1481,7 @@ export function withBoardList(
     ...(marks.current ? { current: marks.current } : {}),
     ...(marks.folder ? { folder: marks.folder } : {}),
     ...(marks.folderName ? { folderName: marks.folderName } : {}),
+    ...(marks.nearby?.length ? { nearby: marks.nearby } : {}),
     ...(marks.links ? { links: marks.links } : {}),
     ...(marks.folderCodes?.length ? { folderCodes: marks.folderCodes } : {}),
     ...(marks.scope ? { scope: marks.scope } : {}),
@@ -1498,9 +1498,9 @@ export function startInBoardList(ui: PaneUi, read: PaneBoardList, marks: { folde
   return withBoardList({ ...ui, boards: {} }, read, marks);
 }
 
-/** `a` in the board list: this folder's boards only, or every board. Only when boards are recorded for this folder. */
+/** `a` in the board list: this folder's boards (and those of the folders above it) only, or every board. Only when there are some. */
 const toggleScope: Binding = (ui, key) => {
-  if (!ui.boards?.read?.ok || !ui.boards.folderCodes?.length || key.sequence === "A") return { ui };
+  if (!ui.boards?.read?.ok || !hasFolderBoards(ui.boards) || key.sequence === "A") return { ui };
   const scope = ui.boards.scope === "folder" ? ("all" as const) : ("folder" as const);
   return { ui: syncBoardList({ ...ui, boards: { ...ui.boards, scope } }) };
 };
@@ -1576,9 +1576,9 @@ const endBoardChange = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", boardCh
 /** `y` in `board` mode: the intent for what was asked about; a new board on approve by exception. The list stays open until the answer is in. */
 const confirmBoardChange: Binding = (ui) => {
   const c = ui.boardChange;
-  if (!c || c.kind === "open") return { ui: endBoardChange(ui) };
+  if (!c) return { ui: endBoardChange(ui) };
   if (c.kind === "rename") return { ui: endBoardChange(ui), intent: { type: "renameBoard", code: c.code, from: c.from, to: c.to } };
-  if (c.kind === "link" || c.kind === "unlink") return { ui: endBoardChange(ui), intent: { type: "linkBoard", code: c.code, name: c.name, link: c.kind === "link" } };
+  if (c.kind === "forget") return { ui: endBoardChange(ui), intent: { type: "forgetBoard", code: c.code, name: c.name, folder: c.folder } };
   return { ui: endBoardChange(ui), intent: { type: "createBoard", name: c.name, policy: "auto" } };
 };
 
@@ -1611,13 +1611,10 @@ export function askDeleteBoard(ui: PaneUi, code: string, name: string, contents:
 /** Any other key in `board` mode: nothing is sent. */
 const cancelBoardChange: Binding = (ui) => ({ ui: endBoardChange(ui) });
 
-/** No board is linked to this folder: none in folders.json, and no `.mcp.json` code. */
-export const folderUnlinked = (view: BoardListView | undefined): boolean => !!view && !view.folderCodes?.length && !view.folder;
-
 /**
- * Enter: switch to the selected board (the list closes); on the board already
- * on screen, only close. In a folder with no board linked it asks first
- * (`board` mode, `open`): `l` links it and opens it, Enter or `o` opens it.
+ * Enter: switch to the selected board (the list closes); the screen records
+ * it for this folder, asking nothing. On the board already on screen, only
+ * close. On a group heading, fold or open it.
  */
 const switchToSelected: Binding = (ui) => {
   const it = selectedBoardListItem(ui);
@@ -1626,40 +1623,43 @@ const switchToSelected: Binding = (ui) => {
   if (!row) return { ui };
   const closed = withoutBoards(ui);
   if (row.here) return { ui: closed };
-  if (folderUnlinked(ui.boards)) return { ui: { ...ui, mode: "board", boardChange: { kind: "open", code: row.entry.code, name: row.entry.name } } };
   return { ui: closed, intent: { type: "switch", code: row.entry.code, name: row.entry.name } };
 };
 
-/** `L` in the board list: ask to link the selected board to this folder, or to unlink it when it already is. */
-const askLink: Binding = (ui) => {
-  const row = ui.boards?.read?.ok ? selectedBoardListRow(ui) : undefined;
-  if (!row) return { ui };
-  const linked = (ui.boards!.folderCodes ?? []).some((c) => c.toUpperCase() === row.entry.code.toUpperCase());
-  return { ui: { ...ui, mode: "board", boardChange: { kind: linked ? "unlink" : "link", code: row.entry.code, name: row.entry.name } } };
-};
-
-/** When asked to open a board in a folder with none linked: `l` links it and opens it, Enter or `o` only opens it. Asked anything else, they cancel. */
-const openAsked = (link: boolean): Binding => (ui) => {
-  const c = ui.boardChange;
-  if (c?.kind !== "open") return { ui: endBoardChange(ui) };
-  return { ui: withoutBoards(endBoardChange(ui)), intent: { type: "switch", code: c.code, name: c.name, ...(link ? { link: true as const } : {}) } };
+/**
+ * `F` in the board list: ask to forget the selected board for the folder it
+ * is listed under (This folder, or a Used from group). Nothing on a board
+ * listed by age (used from no folder), or one This folder holds only through
+ * `.mcp.json`.
+ */
+const askForget: Binding = (ui) => {
+  const it = ui.boards?.read?.ok ? selectedBoardListItem(ui) : undefined;
+  if (it?.kind !== "board" || !it.group.folder) return { ui };
+  const code = it.row.entry.code.toUpperCase();
+  const view = ui.boards!;
+  const used =
+    it.group.kind === "here"
+      ? (view.folderCodes ?? []).some((c) => c.toUpperCase() === code)
+      : (view.links ?? []).some((l) => l.folder === it.group.folder && l.code.toUpperCase() === code);
+  if (!used) return { ui };
+  return { ui: { ...ui, mode: "board", boardChange: { kind: "forget", code: it.row.entry.code, name: it.row.entry.name, folder: it.group.folder } } };
 };
 
 /**
- * The board list with this folder's links as folders.json has them now (after
- * `L`): which boards are linked here, and every folder's links (the other
- * folders' groups). With none left here, the list shows every board.
+ * The board list with this folder's boards as folders.json has them now
+ * (after `F`, or a board opened here): which boards are this folder's, and
+ * every folder's uses (the Used from groups). With none left here or above,
+ * the list shows every board.
  */
-export function withBoardLinks(ui: PaneUi, folderCodes: string[], links?: BoardListView["links"]): PaneUi {
+export function withBoardFolders(ui: PaneUi, folderCodes: string[], links?: BoardListView["links"]): PaneUi {
   if (!ui.boards) return ui;
   const { folderCodes: _was, links: _links, ...rest } = ui.boards;
   const boards: BoardListView = {
     ...rest,
     ...(folderCodes.length ? { folderCodes } : {}),
     ...(links ?? _links ? { links: links ?? _links } : {}),
-    ...(!folderCodes.length && rest.scope === "folder" ? { scope: "all" as const } : {}),
   };
-  return syncBoardList({ ...ui, boards });
+  return syncBoardList({ ...ui, boards: !hasFolderBoards(boards) && boards.scope === "folder" ? { ...boards, scope: "all" } : boards });
 }
 
 /** `/` in the board list: the filter prompt, holding the one kept so far. Nothing while the list is being read or offers nothing. */
@@ -2091,7 +2091,7 @@ export const BOARD_LIST_KEYS: Record<string, Binding> = {
   N: askNewBoard,
   R: askRename,
   D: askDelete,
-  L: askLink,
+  F: askForget,
   escape: closeBoards,
   b: closeBoards,
   q: quit,
@@ -2210,8 +2210,6 @@ const homeAction = (ui: PaneUi, index: number): KeyResult => {
     case "board":
       return { ui: here, intent: { type: "switch", code: item.code, name: item.name } };
     case "boards":
-    case "link":
-      // `l` with no board linked: every board, and Enter on one asks whether to link it.
       return openBoards(here, {});
     case "new":
       return { ui: openPrompt(here, "New board name", { kind: "boardName" }) };
@@ -2236,7 +2234,7 @@ export const HOME_KEYS: Record<string, Binding> = {
   up: moveHome(-1),
   return: (ui) => homeAction(ui, ui.home?.selected ?? -1),
   enter: (ui) => homeAction(ui, ui.home?.selected ?? -1),
-  ...Object.fromEntries(["1", "2", "3", "4", "5", "l", "b", "n", "r", "q"].map((k) => [k, homeKey(k)])),
+  ...Object.fromEntries(["1", "2", "3", "4", "5", "b", "n", "r", "q"].map((k) => [k, homeKey(k)])),
   w: (ui) => {
     // The questions line's key: the pane with Waiting on you focused, where the cards are.
     const { home: _closed, ...rest } = ui;
@@ -2527,10 +2525,6 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
   board: {
     y: confirmBoardChange,
     e: createOnEpic,
-    l: openAsked(true),
-    o: openAsked(false),
-    return: openAsked(false),
-    enter: openAsked(false),
   },
   suggest: {
     y: confirmSuggest,

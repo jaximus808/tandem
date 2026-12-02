@@ -11,10 +11,10 @@
  * MAKING ONE: `POST /api/canvases` with `{"name": ...}`, the web's
  * CanvasLauncher body. The cookie makes the board the owner's. The pane then
  * switches to it through the `switch` intent, the path Enter on a row takes,
- * and links it to this folder in folders.json, as the gateway does for a board
- * an agent makes (folders.ts `recordBoardUse`).
+ * and records it for this folder in folders.json, as the gateway does for a
+ * board an agent makes (folders.ts `recordBoardUse`).
  *
- * LINKING (`L`): a local note in folders.json, no request (below).
+ * FORGETTING (`F`): a local note in folders.json, no request (below).
  *
  * RENAMING: `PATCH /api/canvases/{code}/name` with `{"name": ...}`, after a `y`.
  *
@@ -50,7 +50,7 @@ const CREATE_ON_THE_WEB = "make it on the web page";
 
 /** The question before the `y` or `e`: what will be made, and what happens next. */
 export function createBoardQuestion(name: string): string {
-  return `Create a board named "${plain(name)}"? It starts empty and is yours. The pane switches to it and links it to this folder.`;
+  return `Create a board named "${plain(name)}"? It starts empty and is yours. The pane switches to it, and tdm started in this folder lists it.`;
 }
 
 /** The two policies a board made from the pane can start on, the default first, each with the key that picks it and what it means. */
@@ -137,43 +137,42 @@ export const switchToCreated = (o: CreateBoardOutcome): { type: "switch"; code: 
  * board an agent makes. A note, never a failure: errors are swallowed.
  */
 export async function recordCreatedBoard(code: string, name: string, cwd: string, env: Env): Promise<void> {
+  await recordOpenedBoard(code, name, cwd, env);
+}
+
+/**
+ * Record a board the owner opened in the pane against `cwd` in folders.json:
+ * the entry an agent's connect writes, `lastUsed` now (opening it again only
+ * refreshes that). True when written; a malformed file is left as it is.
+ * Asks nothing; never throws.
+ */
+export async function recordOpenedBoard(code: string, name: string, cwd: string, env: Env): Promise<boolean> {
   try {
-    await recordBoardUse({ code, name, dir: cwd }, env);
+    return !!(await recordBoardUse({ code, name, dir: cwd }, env));
   } catch {
-    /* a note, never a failure */
+    return false;
   }
 }
 
-// ── linking ─────────────────────────────────────────────────────────────────
+// ── forgetting ──────────────────────────────────────────────────────────────
 //
-// A board is linked to a folder when folders.json has an entry for it there:
-// `tdm` started in that folder opens it (one linked), or lists it at home
-// (several). An agent's connect and create write that entry; `L` in the board
-// list writes it (recordBoardUse, the same entry) or drops it (unlinkBoard).
-// Nothing is sent to the server.
+// A board is a folder's when it was used from there: an agent connected to it
+// or made it from that folder, or the owner opened it in the pane there. Each
+// use is an entry in folders.json (root, code, name, when). `F` in the board
+// list drops the entry for the selected board in the folder it is listed
+// under (forgetBoardInFolder), and nothing else. Nothing is sent to the server.
 
 const named = (name: string, code: string) => `${plain(name) || code} (${code})`;
 
-/** The question before the `y` that links a board to this folder. */
-export const linkBoardQuestion = (code: string, name: string, folder: string) =>
-  `Link ${named(name, code)} to ${folder}? tdm started there opens it. Nothing changes on the server.`;
+/** The question before the `y` that forgets a board for a folder. */
+export const forgetBoardQuestion = (code: string, name: string, folder: string) =>
+  `Forget ${named(name, code)} for ${folder}? tdm there stops listing it until it is used from there again. The board itself is not touched.`;
 
-/** The question before the `y` that unlinks it. */
-export const unlinkBoardQuestion = (code: string, name: string, folder: string) =>
-  `Unlink ${named(name, code)} from ${folder}? tdm started there stops opening it. The board itself is not touched.`;
-
-/** Enter on a board in a folder with none linked: asked once, before the switch. */
-export const openUnlinkedQuestion = (code: string, name: string, folder: string) =>
-  `No board is linked to ${folder}. Link ${named(name, code)} to it, so tdm opens it here from now on?`;
-
-/** The footer after a link: what happened and what it means. `linked`: how many boards this folder has now. */
-export function describeLinked(name: string, folder: string, linked: number): string {
-  const what = linked > 1 ? `tdm lists it here from now on, with ${plural(linked - 1, "other board")}` : "tdm opens it here from now on";
-  return `Linked ${plain(name)} to ${folder}: ${what}.`;
-}
-
-/** The footer after an unlink. */
-export const describeUnlinked = (name: string, folder: string) => `Unlinked ${plain(name)} from ${folder}: tdm no longer opens it here. The board is still on the server.`;
+/** The footer after a forget. `gone`: how many entries went. */
+export const describeForgotten = (name: string, folder: string, gone: number) =>
+  gone
+    ? `Forgot ${plain(name)} for ${folder}. The board itself is untouched.`
+    : `${plain(name)} was not used from ${folder}: nothing to forget. The board itself is untouched.`;
 
 // ── renaming ────────────────────────────────────────────────────────────────
 
@@ -285,10 +284,10 @@ export async function loadBoardStats(code: string, deps: { apiUrl: string; token
 export const BOARD_STATS_MAX = 8;
 
 /**
- * The boards whose counts the list reads when it opens: those linked to a
- * folder (This folder, then the other folders' groups, in the list's order,
+ * The boards whose counts the list reads when it opens: those used from a
+ * folder (This folder, then the Used from groups, in the list's order,
  * whatever the filter or `a`), not counted already while it was open (a
- * failed one is tried again), BOARD_STATS_MAX at most. The boards linked to no
+ * failed one is tried again), BOARD_STATS_MAX at most. The boards used from no
  * folder are never counted.
  */
 export function boardsToCount(view: BoardListView): string[] {

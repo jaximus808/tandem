@@ -5,9 +5,15 @@
  * after every successful canvas_connect or canvas_create it records the folder
  * it runs in against the board's code, in `folders.json` in the Tandem data
  * dir. The pane reads it at startup to open this folder's board by itself, and
- * writes it only when the owner links a board to a folder or unlinks it (`L`
- * in its board list), makes a board, or deletes one. A board with an entry for
- * a folder is "linked" to it.
+ * writes it when the owner opens a board in it (the same entry), forgets one
+ * for a folder (`F` in its board list), makes a board, or deletes one.
+ *
+ * The rule: a board is a folder's when it was used from that folder. A folder
+ * also has the boards of the folders above it, up to and including its
+ * workspace (workspace.ts `workspaceOf`: the nearest folder holding git repos),
+ * nearest first. So a pane in ~/northstar/VRTeleop, or in a linked worktree
+ * under ~/northstar/worktrees, has the boards agents used from ~/northstar,
+ * and never those used from ~ or from an unrelated project.
  *
  * The folder is the main checkout root of the git repo the gateway runs in (the
  * first entry of `git worktree list`, so every worktree of one repo shares it),
@@ -29,6 +35,7 @@ import path from "node:path";
 
 import { defaultDataDir } from "./up.js";
 import { findRepo } from "./vcs.js";
+import { workspaceOf } from "./workspace.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -111,35 +118,75 @@ function mainRootSync(dir: string): string | undefined {
   }
 }
 
+const newestFirst = (a: FolderBoard, b: FolderBoard) => (a.lastUsed < b.lastUsed ? 1 : a.lastUsed > b.lastUsed ? -1 : 0);
+
 /**
- * The boards used from `dir`, most recently used first. An entry matches when
- * `dir` is its root or inside it, or when `dir` is in a worktree of a repo
- * whose main checkout is that root (one synchronous git call). Reads no server
- * and never throws.
+ * The folders whose boards are `dir`'s, nearest first, symlinks resolved: the
+ * folder a use from `dir` is recorded for (`folderRootSync`: its repo's main
+ * checkout, else `dir`), then each folder from `dir` up to and including its
+ * workspace (workspace.ts `workspaceOf`), then, for a linked worktree outside
+ * its main checkout, each folder from that checkout up to the same workspace.
+ * With no workspace, only the first. Never climbs past the workspace, so never
+ * reaches the home folder from below. One git call, plus the workspace's cached
+ * scans; reads no server and never throws.
+ */
+export function folderChain(dir: string): string[] {
+  const here = real(dir);
+  const own = folderRootSync(here);
+  const out = [own];
+  let ws: string | undefined;
+  try {
+    ws = workspaceOf(here)?.root;
+  } catch {
+    ws = undefined;
+  }
+  if (!ws) return out;
+  const top = ws;
+  const climb = (from: string) => {
+    if (!inside(from, top)) return;
+    for (let d = from; ; d = path.dirname(d)) {
+      if (!out.includes(d)) out.push(d);
+      if (d === top || path.dirname(d) === d) return;
+    }
+  };
+  climb(here);
+  climb(own);
+  return out;
+}
+
+/**
+ * The boards that are `dir`'s: those used from it (or, inside a repo, from its
+ * main checkout), then those used from each folder above it up to its
+ * workspace, nearest folder first (`folderChain`), each folder's most recently
+ * used first. A board used from two of them is listed once, at the nearer.
+ * Reads no server and never throws.
  */
 export function boardsForFolder(dir: string, env: Env = process.env): FolderBoard[] {
   const boards = readFolders(env);
   if (boards.length === 0) return [];
-  const mine = ofFolder(dir);
-  return boards.filter(mine).sort((a, b) => (a.lastUsed < b.lastUsed ? 1 : a.lastUsed > b.lastUsed ? -1 : 0));
-}
-
-/** Whether an entry is one of `dir`'s, as `boardsForFolder` matches it (one synchronous git call, made once). */
-function ofFolder(dir: string): (b: FolderBoard) => boolean {
-  const here = real(dir);
-  const candidates = [here];
-  const main = mainRootSync(here);
-  if (main) candidates.push(real(main));
-  return (b) => {
-    const root = real(b.root);
-    return candidates.some((c) => inside(c, root));
+  const chain = folderChain(dir);
+  const rank = (b: FolderBoard) => {
+    const at = chain.indexOf(b.root);
+    return at >= 0 ? at : chain.indexOf(real(b.root));
   };
+  const seen = new Set<string>();
+  return boards
+    .map((b) => ({ b, at: rank(b) }))
+    .filter((x) => x.at >= 0)
+    .sort((x, y) => x.at - y.at || newestFirst(x.b, y.b))
+    .map((x) => x.b)
+    .filter((b) => {
+      const code = b.code.toUpperCase();
+      if (seen.has(code)) return false;
+      seen.add(code);
+      return true;
+    });
 }
 
 /**
- * The folder a board is linked to from `dir`, synchronously: the main checkout
- * root of its repo (one git call), else `dir` itself. What the pane names when
- * it links, and the root `recordBoardUse` writes from the same folder.
+ * The folder a use from `dir` is recorded for, synchronously: the main
+ * checkout root of its repo (one git call), else `dir` itself. The pane's This
+ * folder, and the root `recordBoardUse` writes from the same folder.
  */
 export function folderRootSync(dir: string): string {
   const here = real(dir);
@@ -156,7 +203,7 @@ export async function folderRoot(dir: string): Promise<string> {
 /** Merge one use into the list: one entry per root and code, newest kept. */
 function merged(boards: FolderBoard[], use: FolderBoard): FolderBoard[] {
   const rest = boards.filter((b) => !(b.root === use.root && b.code === use.code));
-  return [use, ...rest].sort((a, b) => (a.lastUsed < b.lastUsed ? 1 : a.lastUsed > b.lastUsed ? -1 : 0)).slice(0, MAX_ENTRIES);
+  return [use, ...rest].sort(newestFirst).slice(0, MAX_ENTRIES);
 }
 
 /**
@@ -209,16 +256,17 @@ export function forgetBoardUse(code: string, env: Env = process.env): number {
 }
 
 /**
- * Unlink a board from `dir`: drop the entries for `code` that make it one of
- * this folder's boards (as `boardsForFolder` matches them), and nothing else.
- * The same board linked to another folder stays linked there. The pane's `L`
- * in the board list. Returns how many entries went. Throws on I/O errors.
+ * Forget a board for one folder: drop the entry for `code` recorded against
+ * `root` (a folder as folders.json holds it, compared with symlinks resolved),
+ * and nothing else. The same board used from another folder stays that
+ * folder's. The pane's `F` in the board list. Returns how many entries went.
+ * Throws on I/O errors.
  */
-export function unlinkBoard(code: string, dir: string, env: Env = process.env): number {
+export function forgetBoardInFolder(code: string, root: string, env: Env = process.env): number {
   const gone = code.trim().toUpperCase();
   if (!gone) return 0;
-  const mine = ofFolder(dir);
-  return dropEntries((b) => b.code.toUpperCase() === gone && mine(b), env);
+  const at = real(root);
+  return dropEntries((b) => b.code.toUpperCase() === gone && (b.root === root || real(b.root) === at), env);
 }
 
 /** Drop every entry `drop` names, with the same re-read and rename as `recordBoardUse`. A missing or malformed file is left as it is. */

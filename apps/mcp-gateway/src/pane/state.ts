@@ -1450,8 +1450,9 @@ export async function connectForSwitch(gateway: Gateway, code: string): Promise<
 
 /**
  * Which board, without a server read: `--code`, else the nearest `.mcp.json`'s,
- * else the newest board recorded for this folder (folders.json), with every
- * board recorded for it. What `--once` and `--line` use: they never open a list.
+ * else this folder's newest board (folders.json: its own first, then those of
+ * the folders above it up to its workspace, folders.ts `boardsForFolder`), with
+ * every board that is this folder's. What `--once` and `--line` use: they never open a list.
  */
 export function resolvePaneCodeSync(opts: { code?: string; cwd: string; env: Env }): {
   code: string | null;
@@ -1475,13 +1476,15 @@ export type PaneStart =
 
 /**
  * Which board the live pane starts on. `--code` or a `.mcp.json` code opens that
- * board with no other read. Else the boards recorded for this folder decide:
+ * board with no other read. Else this folder's boards decide (folders.ts
+ * `boardsForFolder`: those used from it, then those used from the folders above
+ * it up to its workspace):
  *
  *   - one: it opens, once the server confirms it has it (`connect`). A server
  *     that answers it has no such board gets the list of every board, with the
  *     reason. A server that does not answer opens it anyway: it reads as
  *     offline until the server is back.
- *   - several: the list of this folder's boards, newest first. Where the list
+ *   - several: the list of this folder's boards, its own first. Where the list
  *     cannot be read, the newest opens, as `--once` does.
  *   - none: the list of every board on the server.
  *

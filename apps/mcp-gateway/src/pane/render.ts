@@ -2218,7 +2218,7 @@ function boardSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
         ? "Unknown: the board is offline."
         : state.code
           ? "No tickets on this board yet."
-          : "No canvas for this folder: tandem-mcp init links one.";
+          : "No canvas for this folder: b lists the boards.";
     lines.push(fit(`  ${paint("dim", why)}`, width));
     return lines;
   }
@@ -3404,7 +3404,7 @@ function planSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLin
 
 // ── the board list ──────────────────────────────────────────────────────────
 
-/** A board linked to a folder (folders.json): the folder, short (`~/code/shop`), and when it was last used from there. */
+/** A board used from a folder (folders.json): the folder, short (`~/code/shop`), and when it was last used from there. */
 export type BoardLink = { folder: string; code: string; lastUsed: string };
 
 /** A board's tickets, counted for the list: how many, done, per state, waiting on the owner (proposed), and agents working (distinct holders). */
@@ -3421,15 +3421,17 @@ export type BoardListView = {
   current?: string;
   /** The board recorded for this folder (`.mcp.json`), by code: in the This folder group. */
   folder?: string;
-  /** The boards linked to this folder (folders.json), by code, newest first: the This folder group. */
+  /** The boards used from this folder (folders.json), by code, newest first: the This folder group. */
   folderCodes?: string[];
-  /** The folder boards are linked to from here, short (`~/code/shop`): the This folder heading, and what `L` and the link question name. */
+  /** The folder a board opened here is recorded for, short (`~/code/shop`): the This folder heading. */
   folderName?: string;
-  /** Every folder's links (folders.json): one group per other folder. */
+  /** The folders above this one, up to and including its workspace, short, nearest first (folders.ts folderChain): their Used from groups come right after This folder, and `a` keeps them. */
+  nearby?: string[];
+  /** Every folder's uses (folders.json): one Used from group per other folder. */
   links?: BoardLink[];
   /** When the list was read (ms): the age groups are counted from it. Absent: now. */
   readAt?: number;
-  /** `folder`: only the This folder group (`a` widens it). Absent or `all`: every group. */
+  /** `folder`: only This folder and the Used from groups of the folders above it (`a` widens it). Absent or `all`: every group. */
   scope?: "folder" | "all";
   /** The selected row: a board by code, or a group heading by `group:<key>`. */
   selected?: string;
@@ -3437,14 +3439,14 @@ export type BoardListView = {
   filter?: string;
   /** Groups folded (true) or unfolded (false) by hand, by key. Absent: `older` folded, the rest open. */
   folds?: Record<string, boolean>;
-  /** Ticket counts per board, by code, for the boards linked to a folder (index.ts reads them when the list opens). */
+  /** Ticket counts per board, by code, for the boards used from a folder (index.ts reads them when the list opens). */
   stats?: Record<string, BoardStatsRead>;
 };
 
-/** One board in the list, with its marks: on screen, linked to this folder. */
+/** One board in the list, with its marks: on screen, used from this folder. */
 export type BoardListRow = { entry: PaneBoardEntry; here: boolean; folder: boolean };
 
-/** A group of the list: this folder's boards, another folder's, or the boards linked to no folder by age. */
+/** A group of the list: this folder's boards, another folder's, or the boards used from no folder by age. */
 export type BoardListGroup = {
   /** `here`, `dir:<folder>`, `week`, `month` or `older`. */
   key: string;
@@ -3452,6 +3454,8 @@ export type BoardListGroup = {
   title: string;
   /** Dim words after the title: the folder, for This folder. */
   detail?: string;
+  /** The folder the group lists the boards used from (This folder's, or a Used from group's), short. None for the age groups. */
+  folder?: string;
   rows: BoardListRow[];
   folded: boolean;
 };
@@ -3471,7 +3475,7 @@ export function boardListMatches(e: PaneBoardEntry, filter: string | undefined, 
 }
 
 const DAY_MS = 86_400_000;
-/** The age groups of the boards linked to no folder: changed within 7 days, within 30, or before (or never said). */
+/** The age groups of the boards used from no folder: changed within 7 days, within 30, or before (or never said). */
 const AGE_GROUPS: readonly { key: string; title: string; within: number }[] = [
   { key: "week", title: "This week", within: 7 * DAY_MS },
   { key: "month", title: "This month", within: 30 * DAY_MS },
@@ -3483,13 +3487,14 @@ const FOLDED_AT_FIRST = new Set(["older"]);
 
 /**
  * The list's groups, in order, empty ones left out: This folder (the boards
- * linked here, and the `.mcp.json` board), then one per other folder with
- * boards linked (the most recently used folder first), then the boards linked
- * to no folder by when they last changed (This week, This month, Older). Each
- * board shows once, in the first group that has it. The filter keeps the
- * boards whose name, code or folder holds it, and opens every group; `scope`
- * `folder` keeps only This folder. Nothing while the list is being read or
- * offers nothing.
+ * used from here, and the `.mcp.json` board), then a Used from group for each
+ * folder above this one up to its workspace (`nearby`, nearest first), then
+ * one per other folder with boards used from it (the most recently used
+ * folder first), then the boards used from no folder by when they last changed
+ * (This week, This month, Older). Each board shows once, in the first group
+ * that has it. The filter keeps the boards whose name, code or folder holds
+ * it, and opens every group; `scope` `folder` keeps This folder and the
+ * folders above it. Nothing while the list is being read or offers nothing.
  */
 export function boardListGroups(view: BoardListView): BoardListGroup[] {
   if (!view.read?.ok) return [];
@@ -3510,17 +3515,23 @@ export function boardListGroups(view: BoardListView): BoardListGroup[] {
   const filtering = !!clean(view.filter);
   const group = (key: string, kind: BoardListGroup["kind"], title: string, entries: PaneBoardEntry[], folder: string | undefined, detail?: string): BoardListGroup => {
     const rows = entries.filter((e) => boardListMatches(e, view.filter, folder)).map(row);
-    return { key, kind, title, ...(detail ? { detail } : {}), rows, folded: !filtering && (view.folds?.[key] ?? false) };
+    return { key, kind, title, ...(detail ? { detail } : {}), ...(folder ? { folder } : {}), rows, folded: !filtering && (view.folds?.[key] ?? false) };
   };
   const groups: BoardListGroup[] = [group("here", "here", "This folder", take(hereCodes), view.folderName, view.folderName)];
-  if (!folderScoped(view)) {
-    // Other folders: each folder's links newest first, the folders by their newest link.
-    const byFolder = new Map<string, BoardLink[]>();
-    for (const l of [...(view.links ?? [])].sort((a, b) => (a.lastUsed < b.lastUsed ? 1 : a.lastUsed > b.lastUsed ? -1 : 0))) {
-      if (!l.folder || l.folder === view.folderName) continue;
-      byFolder.set(l.folder, [...(byFolder.get(l.folder) ?? []), l]);
-    }
-    for (const [folder, links] of byFolder) groups.push(group(`dir:${folder}`, "dir", folder, take(links.map((l) => l.code.toUpperCase())), folder));
+  // Each other folder's uses, newest first; the folders above this one first (nearest first), then the rest by their newest use.
+  const byFolder = new Map<string, BoardLink[]>();
+  for (const f of view.nearby ?? []) if (f && f !== view.folderName) byFolder.set(f, []);
+  for (const l of [...(view.links ?? [])].sort((a, b) => (a.lastUsed < b.lastUsed ? 1 : a.lastUsed > b.lastUsed ? -1 : 0))) {
+    if (!l.folder || l.folder === view.folderName) continue;
+    byFolder.set(l.folder, [...(byFolder.get(l.folder) ?? []), l]);
+  }
+  const nearby = new Set(view.nearby ?? []);
+  const scoped = folderScoped(view);
+  for (const [folder, uses] of byFolder) {
+    if (scoped && !nearby.has(folder)) continue;
+    groups.push(group(`dir:${folder}`, "dir", `Used from ${folder}`, take(uses.map((l) => l.code.toUpperCase())), folder));
+  }
+  if (!scoped) {
     // The rest by when they last changed, the most recent first.
     const now = view.readAt ?? Date.now();
     const time = (e: PaneBoardEntry) => (e.updatedAt ? Date.parse(e.updatedAt) : NaN);
@@ -3572,18 +3583,22 @@ export function boardListAt(view: BoardListView, items: BoardListItem[] = boardL
   return 0;
 }
 
-/** The list shows only this folder's boards. */
-export const folderScoped = (view: BoardListView): boolean => view.scope === "folder" && !!view.folderCodes?.length;
+/** Boards are used from this folder or from the folders above it: what `a` narrows the list to. */
+export const hasFolderBoards = (view: BoardListView): boolean =>
+  !!view.folderCodes?.length || (!!view.nearby?.length && (view.links ?? []).some((l) => view.nearby!.includes(l.folder)));
 
-/** The board list's last line: a switch is for this run; a link is what tdm opens next time. */
-export const BOARD_LIST_NOTE = "A switch lasts this run. L links a board to this folder.";
+/** The list shows only this folder's boards and those of the folders above it. */
+export const folderScoped = (view: BoardListView): boolean => view.scope === "folder" && hasFolderBoards(view);
+
+/** The board list's last line: what opening a board does, and the key that undoes it. */
+export const BOARD_LIST_NOTE = "A board you open here is listed for this folder from then on. F forgets it.";
 
 /** The browse hint under the board list. */
 export function boardListHint(view: BoardListView, width = Infinity): string {
-  const scope = view.folderCodes?.length ? [folderScoped(view) ? "a all boards" : "a this folder only"] : [];
-  let parts = view.read?.ok ? ["j/k move", "enter switch", clean(view.filter) ? "/ edit filter" : "/ filter", ...scope, "L link", "N new", "R rename", "D delete", "esc back", "q quit"] : ["esc back", "q quit"];
+  const scope = hasFolderBoards(view) ? [folderScoped(view) ? "a all boards" : "a this folder only"] : [];
+  let parts = view.read?.ok ? ["j/k move", "enter open", clean(view.filter) ? "/ edit filter" : "/ filter", ...scope, "F forget", "N new", "R rename", "D delete", "esc back", "q quit"] : ["esc back", "q quit"];
   // On a narrow screen `q quit` goes first, then the board keys, the rarest first.
-  for (const drop of ["q quit", "D delete", "R rename", "N new", "L link"]) if (visibleWidth(parts.join(" · ")) > width) parts = parts.filter((p) => p !== drop);
+  for (const drop of ["q quit", "D delete", "R rename", "F forget", "N new"]) if (visibleWidth(parts.join(" · ")) > width) parts = parts.filter((p) => p !== drop);
   return parts.join(" · ");
 }
 
@@ -3657,12 +3672,12 @@ const policyWordsOf = (p: string | undefined): string => (p === undefined ? "" :
  * separated by ` · `. A board whose tickets are counted leads with them: the
  * bar and `4/5 done`, `2 waiting on you` (the accent), `1 working`; or the
  * dotted placeholder while they are read, `not read` when they could not be,
- * `no tickets`. Then, dim: when it changed, the folder it is linked to when it
+ * `no tickets`. Then, dim: when it changed, the folder it is used from when it
  * is listed outside that folder's group, when it was made, its policy. Short of
  * room the policy goes first, then the made date, then the folder; the counts
  * and `changed` stay, cut at the edge if they must.
  */
-export function boardFacts(entry: PaneBoardEntry, o: { stats?: BoardStatsRead; linkedTo?: string[]; now: number; width: number; paint: Paint }): string {
+export function boardFacts(entry: PaneBoardEntry, o: { stats?: BoardStatsRead; usedFrom?: string[]; now: number; width: number; paint: Paint }): string {
   const { paint } = o;
   const s = o.stats;
   const ok = s && "ok" in s && s.ok ? s : undefined;
@@ -3678,11 +3693,11 @@ export function boardFacts(entry: PaneBoardEntry, o: { stats?: BoardStatsRead; l
     if (ok.working) lead.push(paint("mid", `${ok.working} working`));
   } else if (s && "reading" in s) lead.push(paint("frame", "·".repeat(BAR_CELLS)));
   else if (s) lead.push(paint("dim", "not read"));
-  const linked = o.linkedTo ?? [];
+  const usedFrom = o.usedFrom ?? [];
   // In the order shown; `drop` is the order they go in when the line is too long (0: never).
   const facts = [
     { text: entry.updatedAt && Number.isFinite(o.now) ? `changed ${changedAgo(entry.updatedAt, o.now)}` : "", drop: 0 },
-    { text: linked.length ? `linked to ${linked[0]}${linked.length > 1 ? ` +${linked.length - 1}` : ""}` : "", drop: 3 },
+    { text: usedFrom.length ? `used from ${usedFrom[0]}${usedFrom.length > 1 ? ` +${usedFrom.length - 1}` : ""}` : "", drop: 3 },
     { text: madeWhen(entry.createdAt, o.now), drop: 2 },
     { text: policyWordsOf(entry.approvalPolicy), drop: 1 },
   ].filter((f) => f.text);
@@ -3773,7 +3788,7 @@ export function renderBoardList(state: PaneState | null, view: BoardListView, op
   const onlyFolder = folderScoped(view);
   const shownBoards = boardListRows(view).length;
   const all = !view.read?.ok ? 0 : onlyFolder ? boardListRows({ ...view, filter: undefined }).length : view.read.boards.length;
-  const where = onlyFolder ? "linked to this folder" : "on this server";
+  const where = onlyFolder ? "for this folder" : "on this server";
   const detail = !view.read ? "" : !view.read.ok ? "" : filter ? `${shownBoards} of ${all} match "${filter}"` : `${plural(all, "board")} ${where}`;
   const top = [head, "", fit(heading("Boards", detail, true, paint), width)];
   const body: string[] = [];
@@ -3792,10 +3807,9 @@ export function renderBoardList(state: PaneState | null, view: BoardListView, op
     at = boardListAt(view, items);
     const spaced = boardListLinesPerBoard(opts.screen ?? (opts.height === undefined ? undefined : opts.height + 1)) === 3;
     const stat = (code: string) => view.stats?.[code.toUpperCase()];
-    // The folder a group lists the boards linked to (This folder's, or another folder's); none for the age groups.
-    const groupFolder = (g: BoardListGroup) => (g.kind === "here" ? view.folderName : g.kind === "dir" ? g.title : undefined);
-    const linkedTo = (code: string, g: BoardListGroup) => [
-      ...new Set((view.links ?? []).filter((l) => sameCode(l.code, code) && l.folder && l.folder !== groupFolder(g)).map((l) => clean(l.folder))),
+    // The other folders a board is used from, besides the one its group lists.
+    const usedFrom = (code: string, g: BoardListGroup) => [
+      ...new Set((view.links ?? []).filter((l) => sameCode(l.code, code) && l.folder && l.folder !== g.folder).map((l) => clean(l.folder))),
     ];
     const GUTTER = "  ";
     const lineOf = (it: BoardListItem, i: number): string[] => {
@@ -3809,7 +3823,7 @@ export function renderBoardList(state: PaneState | null, view: BoardListView, op
       const nameW = Math.max(1, width - GUTTER.length - 2 - 2 - visibleWidth(code) - visibleWidth(screen));
       const shownName = fit(name, nameW);
       const first = spread(`${GUTTER}${rowMark(selected, paint)}${selected ? paint("bold", shownName) : shownName}${screen}`, code, width);
-      const second = fit(`${GUTTER}${selected ? paint("cyan", "│ ") : "  "}${boardFacts(r.entry, { stats: stat(r.entry.code), linkedTo: linkedTo(r.entry.code, it.group), now, width: width - GUTTER.length - 2, paint })}`, width);
+      const second = fit(`${GUTTER}${selected ? paint("cyan", "│ ") : "  "}${boardFacts(r.entry, { stats: stat(r.entry.code), usedFrom: usedFrom(r.entry.code, it.group), now, width: width - GUTTER.length - 2, paint })}`, width);
       const before = spaced && items[i - 1]?.kind === "board" ? [""] : [];
       return [...before, first, second];
     };

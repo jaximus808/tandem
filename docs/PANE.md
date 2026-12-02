@@ -13,14 +13,16 @@ below), and, in local mode, an approval, a rejection or a move of a
 ticket, a task you add, a document's note you edit, the board's approval
 policy, or a board you make, rename or delete, once you confirm it. Hiding the
 offer of approve by exception for a board (below) writes one local note, and
-so does linking a board to a folder or unlinking it (`L`, below).
+so does opening a board from the list or home (it is then this folder's), or
+forgetting one for a folder (`F`, below).
 Watching an agent's session (`w`, below) writes nothing either, nor does
 reading the board's documents (`d`, below) or its settings (`s`, below).
 Listing and filtering your rules writes nothing, and so does the Board: reading
 tickets, opening one in full and filtering them change nothing on the server.
-Switching to another board (`b`, below) writes nothing either, on the server or
-on disk. The pane writes `folders.json` only when you link a board to a folder,
-unlink one, make one or delete one.
+Switching to another board (`b`, below) writes nothing on the server. The pane
+writes `folders.json` when you open a board from the list or home (once per
+open, after the switch is in; never on a redraw or a board read), forget one,
+make one or delete one.
 
 ## What it shows
 
@@ -182,7 +184,7 @@ every body and result, and a row keeps them when either says "statechart"
 (The app chart, below). A plan whose tickets carry a chart reads the tab once
 more when it opens, for HOW IT WILL BEHAVE.
 The board list (`b`) is read once when it opens, with the ticket counts of up
-to 8 boards linked to a folder, two requests each, and nothing while it is
+to 8 boards used from a folder, two requests each, and nothing while it is
 closed (Switching boards, below).
 When the live screen first has a board on screen (at start, after a switch),
 it reads that board's approval policy once, `GET /api/canvases/<code>` with no
@@ -222,34 +224,50 @@ Which canvas, at start:
 2. else the nearest `.mcp.json` at or above the folder you run it in that has
    `mcpServers.tandem.env.TANDEM_CANVAS_CODE` (the entry `tandem-mcp init`
    writes);
-3. else the boards linked to this folder. A board is linked to a folder when
-   `folders.json` in the Tandem data dir has an entry for it there: the
-   gateway writes one each time an agent connects to a board or creates one,
-   and you write one with `L` in the board list (Linking a board to a folder,
-   below). A worktree, or a folder inside a repo, counts as the repo's main
-   checkout. One board: it opens, and the header says `this folder`. Several,
-   or none: the pane opens at home (Home, below), which lists this folder's
-   boards, the most recently used first, or with none leads with linking one.
+3. else this folder's boards (Which boards are this folder's, below). One
+   board: it opens, and the header says `this folder`. Several, or none: the
+   pane opens at home (Home, below), which lists them, this folder's own first,
+   or with none says so.
+
+### Which boards are this folder's
+
+A board is a folder's when it was used from that folder: an agent connected to
+it or created it there (the gateway records each one), or you opened it in the
+pane there. Each use is an entry in `folders.json` in the Tandem data dir
+(folder, code, name, when it was last used). A worktree, or a folder inside a
+repo, counts as the repo's main checkout. There is nothing to set up.
+
+A folder also has the boards of the folders above it, up to and including its
+workspace: the nearest folder that holds git repos, such as `~/northstar`
+holding `VRTeleop` and `LARP`. Nearest first: the folder's own boards, then
+each folder's above it. So a pane in `~/northstar/VRTeleop`, or in a git
+worktree of it under `~/northstar/worktrees/`, has the boards agents used from
+`~/northstar` as well as its own. It never climbs past the workspace, and never
+to the home folder from below: a board used from `~` or from another project
+is not this folder's. With no workspace above, a folder has only its own.
 
 A board picked from home or the list shows `picked` in the header. When this
 folder's one board is no longer on the server, the pane opens at home and the
 line over its bottom line says why. When the server does not answer, that
 board opens anyway and reads as offline until the server is back. When the
 list cannot be read (the server is down or not in local mode), several boards
-open the most recently used one, and none opens home with `offline` (or `not
+open the first of them, as `--once` does, and none opens home with `offline` (or `not
 local`) on its bottom line.
 
-While the pane runs, a board recorded for this folder that it has not seen (an
-agent beside it ran `canvas_create`, or connected to a board from here for the
-first time) is followed only by a pane with no board: one at home as it
+While the pane runs, a new board for this folder that it has not seen (an
+agent beside it ran `canvas_create`, or connected to a board for the first
+time, from this folder or from a folder above it up to its workspace, such as
+the `~/northstar` an agent was launched from while the pane is in
+`~/northstar/VRTeleop`) is followed only by a pane with no board: one at home as it
 started, or on the no-board screen. It switches to the new board the way a
 pick from the list does (home closes), and the header says `this folder`. A pane on a
 board (`--code`, `.mcp.json`, this folder's board, or one picked) is never
 moved: the footer says `New board for this folder: <name> (<CODE>). b opens
-it.` Nothing is written either way.
+it.` Nothing is written either way. A board you open yourself is not news.
 
-`--once` and `--line` never open the list: several boards give the most
-recently used one (`--once` says so under the header), none gives the screen
+`--once` and `--line` never open the list: several boards give the first of
+them, this folder's own most recently used one, else that of the nearest folder
+above it (`--once` says so under the header), none gives the screen
 with no board. The server is `API_URL` if set, else the `.mcp.json` entry's
 `API_URL`, else `http://127.0.0.1:7891`. `b` switches the pane to another
 board on the same server for the rest of the run (Switching boards, below).
@@ -259,7 +277,7 @@ board on the same server for the rest of the run (Switching boards, below).
 | How | What happens |
 |---|---|
 | By hand | Run `tandem-mcp pane` (or `tdm`) in any terminal. Without a terminal it prints one snapshot instead. |
-| For a folder | `tdm PATH`: `tdm .`, `tdm ..`, `tdm ~/code/shop`, `tdm ./apps/web`. The pane runs as if started in that folder: its linked boards, its `.mcp.json`, its repo for the checks, the folder on home's bottom line. It is `tandem-mcp pane --dir PATH`. A word that is both a subcommand and a folder's name (`tdm rules`) is the subcommand; `tdm ./rules` is the folder. A path that does not exist or is not a folder prints one line saying so and exits 1, before any screen opens. |
+| For a folder | `tdm PATH`: `tdm .`, `tdm ..`, `tdm ~/code/shop`, `tdm ./apps/web`. The pane runs as if started in that folder: its boards, its `.mcp.json`, its repo for the checks, the folder on home's bottom line. It is `tandem-mcp pane --dir PATH`. A word that is both a subcommand and a folder's name (`tdm rules`) is the subcommand; `tdm ./rules` is the folder. A path that does not exist or is not a folder prints one line saying so and exits 1, before any screen opens. |
 | `--open` in tmux | Splits the agent's tmux pane: the pane goes on the right, 38% wide, started in the same folder, and the focus stays on the agent. If this tmux window already has a pane that `--open` started, it does nothing. Needs tmux 3.1 or later. |
 | `--open` in Ghostty | On macOS, outside tmux, with `TERM_PROGRAM=ghostty`: splits the focused terminal to the right through Ghostty's AppleScript, titles the split `tandem pane`, and gives the focus back. If the current tab already has a split with that title, it does nothing. |
 | `--open` anywhere else | Prints the command to run, on stderr. |
@@ -453,14 +471,12 @@ Policy (after `P` in the settings):
 | `y` | Once strict or epic is picked: changes it. On the list it cancels. |
 | Any other key | Cancels. Nothing is changed. |
 
-Board (in the board list or on home, after `N`, `n` or `R` and a name, after `L`, or after Enter in a folder with no board linked):
+Board (in the board list or on home, after `N`, `n` or `R` and a name, or after `F`):
 
 | Key | What it does |
 |---|---|
-| `y` | Makes the board on approve by exception (`auto`), then switches to it; renames it; links or unlinks it. |
+| `y` | Makes the board on approve by exception (`auto`), then switches to it; renames it; forgets it for the folder. |
 | `e` | Makes the board on `epic`, then switches to it. Otherwise it cancels. |
-| `l` | Asked after Enter: switches to the board and links it to this folder. Otherwise it cancels. |
-| Enter, `o` | Asked after Enter: switches to the board for this run. Otherwise it cancels. |
 | Any other key | Cancels. Nothing is sent, and the list stays open. |
 
 To move to auto or peer you type the policy's name in the prompt and press
@@ -503,7 +519,7 @@ Rule (after `x` in Your rules):
 
 Home is the pane's title screen. It is what the pane opens on when there is no
 single board to open: no `--code`, no `.mcp.json` code, and none or several
-boards recorded for this folder. `H` brings it up from the board at any time,
+boards for this folder (Which boards are this folder's, above). `H` brings it up from the board at any time,
 and Esc (or `H`) goes back to everything as it was. On a terminal of 80 by 24:
 
 ```text
@@ -534,27 +550,25 @@ and Esc (or `H`) goes back to everything as it was. On a terminal of 80 by 24:
   saying what Tandem is goes before the menu does; the menu always shows. The
   wordmark is bright, shaded down the grey ramp from 256 colours up, its
   shadow dim grey; the mark is grey with the agent's bead in the accent.
-- The menu: the boards linked to this folder (`folders.json`), the most
-  recently used first, 5 at most, numbered `1` to `5`, each with its code (the
+- The menu: this folder's boards (`folders.json`), its own first, then those
+  of the folders above it up to its workspace, each folder's most recently
+  used first, 5 at most, numbered `1` to `5`, each with its code (the
   one on screen says `on screen`); then `b` all boards (the board list,
   Switching boards, below), `n` new board (the board list's `N`: its name,
   Enter, then `y` or `e`), `r` your rules (the pane with Your rules focused, which
   works with no board) and `q` quit. Documents and settings belong to a board,
   so they are not here.
-- With no board linked to this folder the menu leads with what you can do
-  about it: `l` Link a board to this folder (the board list of every board;
-  Enter on one asks whether to link it), `n` New board for this folder, then
-  `b` All boards, `r` Your rules and `q` Quit. One dim line over the menu says
-  `No board is linked to ~/code/shop.`, naming the repo's main checkout (or the
-  folder outside a repo), which is where a link goes:
+- With no board for this folder, one dim line over the menu says so, naming
+  the repo's main checkout (or the folder outside a repo), and the menu leads
+  with `b` All boards and `n` New board. Opening one from there makes it this
+  folder's:
 
 ```text
-                       No board is linked to ~/code/shop.
+                  No board has been used from ~/code/shop yet.
 
-                 ▸ Link a board to this folder                l
-                   New board for this folder                  n
+                 ▸ All boards                                 b
+                   New board                                  n
 
-                   All boards                                 b
                    Your rules                                 r
                    Quit                                       q
 ```
@@ -573,10 +587,11 @@ and Esc (or `H`) goes back to everything as it was. On a terminal of 80 by 24:
   folder's boards, and a board read, and adds no timer of its own once it is
   shown. The Fleet's and the activity strip's frame timers do not run while
   it covers the screen.
-- A board picked from home switches as Enter in the board list does. Home
-  stays until the switch is in, so a refusal shows on it. A board an agent
-  records for this folder while the pane started at home is followed: the pane
-  switches to it (Live updates, above). Opened with `H` from a board, home lists
+- A board picked from home switches as Enter in the board list does, and is
+  recorded for this folder the same way. Home stays until the switch is in, so
+  a refusal shows on it. A new board for this folder (from it, or from a folder
+  above it up to its workspace) while the pane started at home is followed:
+  the pane switches to it (Live updates, above). Opened with `H` from a board, home lists
   it and the footer says so.
 
 Home's keys are the only ones while it is open:
@@ -586,7 +601,6 @@ Home's keys are the only ones while it is open:
 | down / up, `j` / `k` | Move over the menu's rows. |
 | Enter | Do what the selected row does. |
 | `1` to `5` | Switch to that board; the board on screen just closes home. |
-| `l` | With no board linked to this folder: the board list of every board, where Enter on one asks whether to link it. |
 | `b` | The board list, over home. Esc there comes back to home. |
 | `n` | A new board: its name (prompt mode), Enter, then `y` for approve by exception or `e` for epic (board mode). |
 | `r` | Close home onto Your rules. |
@@ -602,12 +616,14 @@ the footer, from any section. It reads the list when it opens, showing
 `reading the boards…` until the answer is in. The boards come in groups, each
 under a heading rule with its count; a group with no board is left out:
 
-1. `This folder`: the boards linked to the folder the pane is in (and the one
-   `.mcp.json` names), with the folder in the heading;
-2. one group per other folder that has boards linked to it, the most recently
-   used folder first, headed by the folder (`~/coding-project/agentcanvas`).
-   This comes from `folders.json`, with no request;
-3. the boards linked to no folder, by when anything on them last changed:
+1. `This folder`: the boards used from the folder the pane is in (its repo's
+   main checkout inside a repo, and the board `.mcp.json` names), with the
+   folder in the heading;
+2. `Used from <folder>`: one group for each folder above it up to its
+   workspace (Which boards are this folder's, above), nearest first, then one
+   for each other folder boards were used from, the most recently used folder
+   first. This comes from `folders.json`, with no request;
+3. the boards used from no folder, by when anything on them last changed:
    `This week`, `This month`, `Older`. `Older` starts folded to its heading
    (`Older  9 boards`), unless the board on screen is in it or it is the only
    group.
@@ -618,14 +634,14 @@ screen) with its code against the right edge; the name takes the whole line
 and is cut only when the screen is too narrow for it. The second, dim and
 under the name, is its facts separated by ` · `:
 
-1. for a board whose tickets are counted (linked to a folder, below): a small
+1. for a board whose tickets are counted (used from a folder, below): a small
    bar of its tickets by state and `4/5 done`, then `2 waiting on you` (in the
    accent) and `1 working`, each only when not zero. While the counts are read
    a dotted bar stands in their place; `not read` where they could not be;
    `no tickets` for a board with none;
 2. `changed 2h`: when anything on it last changed;
-3. `linked to ~/other`: a folder it is also linked to, when it is listed in
-   another group (`+1` when there are more);
+3. `used from ~/other`: another folder it is used from, besides the one its
+   group lists (`+1` when there are more);
 4. `made Nov 30`: when it was made (`made today`, or `made 3d ago` within a
    week; the year when it is not this one);
 5. its approval policy in the pane's words: `approve by exception` (auto),
@@ -645,50 +661,51 @@ boards; under 30 rows the boards sit two lines each with nothing between, so a
 board whole on screen, both lines; a heading only shows with its group's first
 board under it; `↑ 3 more` and `↓ 22 more` count the boards out of view (those
 in a folded group too), not rows. With no board open, the header names the
-folder the pane is in (`Tandem  ~/gate-test  no board open`). At 80 by 24, with
-26 boards:
+folder the pane is in (`Tandem  ~/northstar/VRTeleop  no board open`). At 80
+by 24, in `~/northstar/VRTeleop`, with one board used from it, two used from
+the workspace `~/northstar` and one from `~` (counts not shown):
 
 ```text
- Tandem  ~/gate-test  no board open
+Tandem  ~/northstar/VRTeleop  no board open
 
-▸ Boards  26 boards on this server
+▸ Boards  6 boards on this server
 
-── This folder  ~/gate-test  1 board ───────────────────────────────────────────
+── This folder  ~/northstar/VRTeleop  1 board ──────────────────────────────────
 
-  › fly test                                                            GDPD7WPR
-  │ ████████▓▓ 4/5 done · 1 working · changed 2h · made 3d ago
+  › VRTeleop latency                                                    VRTE0007
+  │ changed 2h · made 1d ago · approve by exception
 
-── ~/coding-project/agentcanvas  3 boards ──────────────────────────────────────
+── Used from ~/northstar  2 boards ─────────────────────────────────────────────
 
-    tandem planning                                                     TEGLQFXR
-    ███████▓▒░ 30/41 done · 6 waiting on you · 1 working · changed 25m
-    Tandem launch                                                       22LXQK7J
-    ··········  changed 1d · made Oct 13 · you approve each plan
-    proof canvas                                                        232ELBSM
-    not read · changed 3d · made Oct 22 · you approve each ticket
-  ↓ 22 more
+    Teleop to LARP handoff                                              ROBO2026
+    changed 12m · made 2d ago · you approve each plan
+    Gripper calibration                                                 GRIP0412
+    changed 20h · made Nov 23 · approve by exception
 
+── Used from ~  1 board ────────────────────────────────────────────────────────
 
+    dotfiles                                                            DOTF0001
+    changed 24m · made Oct 25 · approve by exception
+  ↓ 2 more
 
-
-  A switch lasts this run. L links a board to this folder.
-j/k move · enter switch · / filter · a this folder only · L link · esc back
+  A board you open here is listed for this folder from then on. F forgets it.
+j/k move · enter open · / filter · a this folder only · N new · esc back
 ```
 
 The selection moves over the boards and the group headings as one list, and
 starts on the board on screen (else the first board). Enter or `i` on a
 heading folds the group or opens it. `/` filters every group by name, code or
 folder as you type, leaves out the groups it empties and opens `Older`. When
-boards are linked to this folder, `a` shows only `This folder`, and `a` again
-every group. The last line says a switch is for this run and `L` links a
-board.
+this folder has boards, `a` shows only `This folder` and the `Used from`
+groups of the folders above it, and `a` again every group. The last line says
+what opening a board does and that `F` forgets one.
 
 The server's list (`GET /api/me/canvases`) has each board's name, code and
 times, and no counts. So the counts cost two requests per board: a canvas
 handshake of its own (`POST /api/mcp/auth` with its code; the board on screen
 is not touched) and its agent tickets (`GET
 /api/canvas/actions?type=task&assignee=agent`). They are read only for the
-boards linked to a folder (This folder first, then the other folders'), 8 at
+boards used from a folder (This folder first, then the Used from groups), 8 at
 most, all at once, once when the list is read; a dotted bar shows until each
 answers, and `not read` where one could not be read (private, gone). A board
 already counted is not read again while the list is open; a rename or a
@@ -696,8 +713,8 @@ delete reads the list again, and only a count that failed is read again. Nothing
 nothing at all while the list is closed. At most 16 requests, then, besides
 the list's own three.
 
-On a narrow screen the hint drops `q quit`, then `D delete`, `R rename`, `N new`
-and `L link`; the keys still work.
+On a narrow screen the hint drops `q quit`, then `D delete`, `R rename`,
+`F forget` and `N new`; the keys still work.
 
 The list is the one the web dashboard reads, and it is read the same way as
 the owner, in local mode only. In this order:
@@ -723,10 +740,10 @@ The list's keys are the only ones while it is open:
 | `j` / `k`, down / up | Move over the boards and the group headings, one at a time. |
 | Ctrl-d / Ctrl-u, Ctrl-f / Ctrl-b, PageDown / PageUp | Half the boards the screen shows, or all of them, counting boards, not rows or headings. `gg` and `G` go to the first and last row. |
 | `/` | Filter by name, code or folder as you type (prompt mode, as for the other filters: Enter keeps it, Esc clears it). |
-| `a` | This folder's boards only, or every board. Only when boards are linked to this folder. |
+| `a` | This folder's boards (with those of the folders above it) only, or every board. Only when it has some. |
 | `i` | On a group heading: fold the group, or open it. On a board, nothing. |
-| Enter | On a group heading: fold it or open it. On a board: switch to it; the list closes. On the board already on screen: just close the list. In a folder with no board linked (and no `.mcp.json` code) it asks first (Linking a board to a folder, below). |
-| `L` (capital) | Link the selected board to this folder, or unlink it when it already is, after a `y` (board mode). |
+| Enter | On a group heading: fold it or open it. On a board: switch to it, and record it for this folder; the list closes. It asks nothing. On the board already on screen: just close the list. |
+| `F` (capital) | Forget the selected board for the folder it is listed under, after a `y` (board mode). Nothing on a board listed by age. |
 | `N` (capital) | Make a board: its name (prompt mode, 100 characters), Enter, then `y` for approve by exception or `e` for epic (board mode). Only when the list was read. |
 | `R` (capital) | Rename the selected board: the prompt holds its name, Enter, then `y` (board mode). |
 | `D` (capital) | Delete the selected board: the pane reads what it holds, then asks for its code typed out (Deleting a board, below). |
@@ -751,61 +768,36 @@ stays on the board it was on and the footer says why. Once it is connected:
   claim already stalled there is not news.
 
 The pane does not switch while an approval or rejection is on its way, and does
-not approve or reject while a switch is. A switch writes nothing: `.mcp.json` is
-not touched, and the next time the pane starts it opens this folder's board (or
-the one `--code` names) again, unless you linked the one you switched to.
-`--once` and `--line` always read that board.
+not approve or reject while a switch is. A switch writes nothing on the server
+and does not touch `.mcp.json`. Once the new board is on screen it is recorded
+for this folder in `folders.json` (Which boards are this folder's, above): the
+same entry an agent's connect writes, with when it was used set to now; opening
+it again only updates that. So the next time the pane starts here it opens that
+board (the only one), or lists it at home first (several). `--code` and
+`.mcp.json` still win.
 
-### Linking a board to a folder
+### Forgetting a board for a folder
 
-A folder has the boards linked to it: `tdm` started there opens its one linked
-board, or lists several at home, the way `nvim .` is about its directory. The
-link is an entry in `folders.json` (root, code, name, when), the same entry an
-agent's `canvas_connect` or `canvas_create` writes from that folder. The root is
-the repo's main checkout, or the folder itself outside a repo, so `tdm` from any
-folder or worktree of the repo finds it.
-
-`L` in the board list asks about the selected board, naming the folder:
+`F` in the board list asks about the selected board, naming the folder of the
+group it is listed under (`This folder`, or a `Used from` group):
 
 ```text
-Link Shop (SHOPCODE) to ~/code/shop? tdm started there opens it. Nothing
-changes on the server.
-y links it  · any other key cancels
+Forget Teleop to LARP handoff (ROBO2026) for ~/northstar? tdm there stops
+listing it until it is used from there again. The board itself is not touched.
+y forgets it  · any other key cancels
 ```
 
-On a board already linked here it asks to unlink it instead:
+`y` removes that folder's entry for that board in `folders.json`, and nothing
+else: the board stays the board of any other folder it was used from, and
+lists there. The footer says `Forgot Teleop to LARP handoff for ~/northstar.
+The board itself is untouched.` Nothing is sent to the server, and no terminal
+check is made: it is a local note, like hiding the offer of approve by
+exception. A board listed by age (used from no folder) has nothing to forget:
+`F` does nothing there. An agent that connects to the board from that folder
+again makes it that folder's again.
 
-```text
-Unlink Shop (SHOPCODE) from ~/code/shop? tdm started there stops opening it.
-The board itself is not touched.
-y unlinks it  · any other key cancels
-```
-
-`y` writes it and the footer says what it means: `Linked Shop to ~/code/shop:
-tdm opens it here from now on.` (with others linked: `tdm lists it here from
-now on, with 1 other board.`), or `Unlinked Shop from ~/code/shop: tdm no
-longer opens it here. The board is still on the server.` Unlinking removes
-this folder's entry for that board and nothing else: the board stays linked to
-any other folder. Nothing is sent to the server, and no terminal check is made:
-it is a local note, like hiding the offer of approve by exception.
-
-In a folder with no board linked (and no `.mcp.json` code), Enter on a board
-asks once before switching:
-
-```text
-No board is linked to ~/code/shop. Link Shop (SHOPCODE) to it, so tdm opens it
-here from now on?
-l link it and open it · enter open it this once · esc cancel
-```
-
-`l` switches to it and links it once it is on screen (the header then says
-`this folder`); Enter or `o` switches for this run only; Esc, or any other key,
-cancels and the list stays open. With a board already linked here Enter just
-switches: you are looking at another board, not choosing this folder's.
-
-A board linked from the pane is not followed as a new board for this folder
-(Live updates, above): a pane with no board stays where it is. The pane writes
-`folders.json` only when you link, unlink, make or delete a board.
+A board opened from the pane is not followed as a new board for this folder
+(Live updates, above): a pane with no board stays where it is.
 
 ### Making a board
 
@@ -815,7 +807,7 @@ exception first:
 
 ```text
 Create a board named "Tax return 2027"? It starts empty and is yours. The pane
-switches to it and links it to this folder.
+switches to it, and tdm started in this folder lists it.
 y approve by exception (default): Agents start at once. A ticket waits for you
 only when it trips one of your rules or names something new.
 e epic: you approve each plan before its tickets start.
@@ -842,11 +834,11 @@ was not changed to approve by exception (the server said: ...). s then P
 changes it.`
 
 Once the server answers with the new board's code, the pane switches to it the
-way Enter on its row does, and then links it to this folder in `folders.json`,
-as the gateway does for a board an agent makes with `canvas_create`. So the
-next start opens it as this folder's board (with others linked here too, in
-this folder's list). Making, linking, unlinking and deleting (below) are the
-only things the board list writes to disk.
+way Enter on its row does, and then records it for this folder in
+`folders.json`, as the gateway does for a board an agent makes with
+`canvas_create`. So the next start opens it as this folder's board (with
+others for this folder too, in this folder's list). Opening, forgetting,
+making and deleting (below) are the only things the board list writes to disk.
 
 ### Renaming a board
 
@@ -2527,10 +2519,11 @@ reads the board (a few local HTTP calls).
   The same goes for the holder and age on the Board.
 - **Board folds last for the run.** An epic folded or unfolded with `i` stays
   that way until the pane closes; it is not saved.
-- **A switch lasts for the run.** The board chosen with `b` is not saved
-  anywhere; the next start is on this folder's board (or `--code`). The list
-  needs local mode: under `TANDEM_AUTH=google` boards are listed on the web
-  page.
+- **A board opened here is this folder's.** The board chosen with `b` or on
+  home is recorded for this folder in `folders.json`, so the next start offers
+  it (`--code` and `.mcp.json` still win); `F` in the list forgets it. The
+  list needs local mode: under `TANDEM_AUTH=google` boards are listed on the
+  web page.
 - **Tested by script only.** As of this writing the live screen, the keys, the
   bell, the notification, both `--open` paths (tmux and Ghostty), the
   session-start hook in Claude Code and Codex, approving, rejecting, moving, adding a task and editing a note in a real editor against a real
