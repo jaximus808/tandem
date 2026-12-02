@@ -129,7 +129,7 @@ export async function runReposCli(args: string[], env: Env = process.env): Promi
         return 1;
       }
       const saved = writeRepoSettings(repo.mainRoot, next, env);
-      out(`Saved to ${saved.path}.\n`);
+      out(`Saved to ${saved.path}. Claims from now on use them; a ticket already claimed lands under the settings it was claimed with.\n`);
       return 0;
     }
     throw new ReposUsageError(`unknown subcommand "${sub}"`);

@@ -201,6 +201,50 @@ Code session, like `tandem-mcp rule`. It checks that the base branch exists
 repo. The write re-validates the whole file and replaces it atomically. A
 malformed file is never rewritten.
 
+### What the settings do
+
+Settings are read when a ticket is claimed and recorded for that ticket in the
+repo's local git config (`tandem.<ticket>.settings`). The ticket lands under
+them even if the owner changes them before it completes.
+
+- `base`: resolved to a commit at claim. A new epic branch (or, with
+  `land: ticket`, the ticket's branch) starts at its tip. The base branch is
+  never checked out or moved. If it does not exist at claim, the claim still
+  succeeds, with no worktree and a note saying why. Nothing is rebased later:
+  when the base has moved on, the landing note says how many commits the
+  landed branch is behind it.
+- `worktrees` and `name`: the worktree is `<folder>/<slug of the title>` (or
+  `<folder>/TDM-5`), on the private branch `tandem-wip/<same name>`. If that
+  folder or branch already exists for any reason, it is never reused or
+  touched: the ticket key is appended (`<slug>-tdm-5`). If that is taken too,
+  the claim makes no worktree and says so.
+- `land: ticket`: completing squashes the ticket into one commit on its own
+  branch `tandem/<name>`, off the base, checked and gated like any landing. No
+  epic branch is made. The worktree is removed and the branch kept, and the
+  result shows the command to push it. Tandem never runs it. A reopened ticket
+  lands a second commit on the same branch.
+- `land: off`: claim and complete do nothing with git in this repo, as with
+  `TANDEM_VCS=0`.
+- `check: none` skips the check and the landing note says so; a command runs
+  instead of the ticket's `Check:`. `checkTimeout` sets its limit.
+- `gate: off` skips the decision gate in this repo. The claim lists no rules
+  and the landing note says the gate was off.
+
+After a landing Tandem removes only what it recorded making for the ticket:
+its worktree (only if git still lists it at that path on the ticket's private
+branch) and that private branch. Other worktrees, folders and branches in the
+same folder are never touched. Without settings, removal is as before.
+
+A malformed `repos.json` never fails a claim: the claim succeeds without a
+worktree, and the answer says the file cannot be used. A ticket already
+claimed lands under the settings recorded at its claim, so a landing never
+reads the file.
+
+A claim in a repo with no settings file costs no extra git calls; reading the
+missing file is the only added step. With settings a claim makes about 5 more
+git calls than without (the base lookup, reading and writing the ticket's
+record, and the name checks).
+
 ## Settings
 
 | Variable | Default | Purpose |
