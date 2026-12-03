@@ -442,3 +442,11 @@ worktrees are listed by `git worktree list` and removed with
 - **A reopened ticket lands a second commit** on top of its first one.
 - **Test numbers are reported, not enforced.** Landing counts test lines and new
   test files and returns them. Nothing fails on them.
+- **The worktree is gone after `task_complete`, and the answer does not say
+  so.** A completed landing removes the worktree Tandem made for the ticket
+  and deletes its private branch (`TANDEM_VCS_KEEP=1` keeps both; an adopted
+  worktree is never removed). The answer's `_landing` gives the commit and
+  the branch and nothing about the folder. A command a worker runs there
+  afterwards runs in a folder that no longer exists, and what happens then is
+  its harness's. One worker's shell went back to the main checkout and ran its
+  next commands there (reported by that worker; not reproduced).

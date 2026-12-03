@@ -1,5 +1,60 @@
 # Changelog — @jaximus/tandem-mcp
 
+## Unreleased
+
+Gateway only: no server change and no schema change.
+
+### Keeping a run going
+
+- `tandem-mcp keep` (`tdm keep`) is the keeper of one board: a process with no
+  model in it. On each tick it starts a worker for every ready ticket while
+  there is room, and starts one again for a ticket whose launched worker
+  exited and whose claim is a minute past the lease. It stops when nothing is
+  ready and nothing is in flight (`drained`), at its time limit, or on SIGINT
+  or SIGTERM. It claims, completes, fails and releases nothing. Flags:
+  `--code`, `--epic`, `--for`, `--max-starts`, `--interval`, `--once`,
+  `--continue`.
+- A ticket is started 3 times at most (`--max-starts`), the first start
+  included. After that the keeper leaves it as it is and reports it as
+  needing its owner. A start whose command could not be started counts. A
+  restart whose worker ended without the claim being taken over does not.
+- `agent_launch` takes `keep: true`, with `epic`, `for` and `maxStarts`. It
+  starts the keeper detached, with `--continue`, and answers `{ kept: true,
+  pid, log, scope, _next }`, so the session that asked can end. Its lines go
+  to `launches/<CODE>/keep.log`. New refusals: `keep_unavailable` (the HTTP
+  gateway, whose command has no `keep`), `keep_with_task`, `bad_keep_args`,
+  `already_kept` and `keep_failed`.
+- The keeper's state is `launches/<CODE>/keep.json` in the data dir, mode
+  0600: `{ pid, startedAt, scope, until?, starts, gaveUp, lastTickAt,
+  stopped? }`. One live keeper per board.
+- `board_status` carries `kept` and `_kept` for a board that has or had a
+  keeper: whether it is alive, its scope, its last tick, why it stopped
+  (`drained`, `time_up`, `signal`, `once`, or `died` for one that was killed)
+  and the tickets it gave up on.
+- The pane's Fleet shows the keeper as its first row and each ticket it gave
+  up on as a red row under it. `T` on the keeper's row stops the keeper and
+  nothing else, after asking.
+- `TANDEM_CLAIM_LEASE_MINUTES` in the gateway's environment sets the claim
+  lease the gateway assumes, in whole minutes. It was the constant 15, and
+  that is still the default.
+- `scripts/keep-run.mjs` is one repeatable run with a fake harness: three
+  tickets, one worker killed with SIGKILL while it holds its claim, and the
+  keeper starting that ticket again. No real agent has been run by a keeper.
+- The keeper starts a ticket left `executing` again only when its claim has
+  had no heartbeat for the lease and one whole minute more, as the gateway
+  counts. The gateway counts a claim's age in whole minutes, rounded, so a
+  claim reads as stale up to 30 seconds before the server lets it be taken,
+  and a keeper that started a worker then lost that start to a refused claim.
+  `board_status` and `agent_launch` call a claim stale as before.
+- A worker the keeper started for a ticket left `executing` that ended with
+  the claim as it was (the same holder, the same last heartbeat) is taken off
+  the ticket's count again, with one `start not counted:` line. The keeper
+  then waits one more lease before it starts that ticket again. So a server
+  whose lease is longer than the gateway assumes does not get a ticket given
+  up on. Known limit: a worker that ends before it asks for the claim looks
+  the same, so such a ticket is restarted once per lease and `maxStarts` does
+  not end it. `docs/LAUNCH.md`, "Known limits", has the rest.
+
 ## 3.7.0 (2026-12-02)
 
 No server release: it runs against v0.2.2.

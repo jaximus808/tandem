@@ -1167,7 +1167,9 @@ function fleetSection(state: PaneState, opts: RenderOptions, paint: Paint, maxRo
     // The selected card's border takes the accent only while the Fleet has the focus.
     view: { ...opts.fleet, selected: focused ? opts.fleet?.selected : undefined },
   });
-  const head = fit(heading("Fleet", draw.detail, focused, paint), opts.width);
+  // A keeper that needs the owner is said first, in the warning colour, so a narrow heading keeps it (fleet.ts `alert`).
+  const said = draw.alert ? `${heading("Fleet", "", focused, paint)}  ${paint("yellow", draw.alert)}${draw.detail ? paint("dim", ` · ${draw.detail}`) : ""}` : heading("Fleet", draw.detail, focused, paint);
+  const head = fit(said, opts.width);
   // A launched process with no card is a row of the Fleet as a card is: the section is not empty with one.
   const rows = draw.rows ?? 0;
   if (!draw.cards && !rows) {

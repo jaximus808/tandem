@@ -734,7 +734,7 @@ export function parseElapsed(text: string): number | undefined {
 }
 
 /** When the process with this pid started, in ms, from one `ps` call. undefined when that cannot be known. */
-function processStartedAt(pid: number): number | undefined {
+export function processStartedAt(pid: number): number | undefined {
   try {
     const out = execFileSync("ps", ["-o", "etime=", "-p", String(pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2000 });
     const elapsed = parseElapsed(out);

@@ -39,6 +39,7 @@ import { matchWords, ruleScope } from "./answer.js";
 import { ownerGet, plain, serverReason } from "./approve.js";
 import { fleetOf, type PaneFleet } from "./fleet.js";
 import type { Launch } from "../launch/spawn.js";
+import type { PaneKeep } from "./keep.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -462,6 +463,12 @@ export type PaneState = {
    * with no launches: the Fleet then draws exactly what it draws without them.
    */
   launches?: Launch[];
+  /**
+   * The board's keeper as keep.json has it (keep/state.ts), set by the live
+   * screen where it sets `launches`. Absent on a board with no keep.json: the
+   * Fleet then draws exactly what it draws without one (pane/keep.ts).
+   */
+  keep?: PaneKeep;
   /**
    * The owner's own tasks (`assignee: human`), by ticket number: from the same
    * task list as the agent tickets, and kept out of everything counted for the

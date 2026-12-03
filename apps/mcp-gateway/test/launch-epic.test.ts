@@ -294,7 +294,7 @@ test("agent_launch advertises `task` and `epic`, requires neither by schema, and
   assert.match(tool.description, /`epic` for a child orchestrator/);
   assert.match(tool.description, /leave a launched epic's tickets to its orchestrator/);
   assert.match(tool.description, /handle never reaches the process/);
-  assert.deepEqual(Object.keys(tool.inputSchema.properties ?? {}).sort(), ["epic", "harness", "model", "session", "task"]);
+  assert.deepEqual(Object.keys(tool.inputSchema.properties ?? {}).sort(), ["epic", "for", "harness", "keep", "maxStarts", "model", "session", "task"]);
   assert.equal("required" in tool.inputSchema, false, "exactly one of `task` and `epic`: the call checks it, not the schema");
   // Nothing in the schema a client could reject: no oneOf or anyOf at the top.
   assert.deepEqual(Object.keys(tool.inputSchema).sort(), ["properties", "type"]);

@@ -73,7 +73,7 @@ import {
   type ProposalText,
 } from "./vcs.js";
 import { folderRepos, proposalRepoWarnings, repoHandoffStep } from "./ticket-repos.js";
-import { AGENT_LAUNCH_TOOL, agentLaunch, launchEnabled, type ClaimLease, type LaunchDeps, type LaunchTicket } from "./launch/tool.js";
+import { AGENT_LAUNCH_TOOL, agentKeep, agentLaunch, keepAsked, launchEnabled, type ClaimLease, type LaunchDeps, type LaunchTicket } from "./launch/tool.js";
 import { agentLineWarnings, agentOf, parseAgentLine } from "./launch/agent-line.js";
 import { readHarnesses } from "./launch/harness.js";
 import { launchedForBoard, liveTicketLaunches } from "./launch/status.js";
@@ -98,6 +98,7 @@ import {
   writeReason,
   type ConflictBody,
 } from "./tapout.js";
+import { keptForBoard } from "./keep/status.js";
 
 // ── Ticket quality ───────────────────────────────────────────────────────────
 
@@ -727,8 +728,14 @@ async function writeEpicSummary(
  * server's setting, so this is only used to LABEL a claim as stale in
  * board_status — it enforces nothing, and the server remains the authority on
  * whether a lease actually lapsed.
+ *
+ * TANDEM_CLAIM_LEASE_MINUTES in the gateway's own environment replaces the 15:
+ * a whole number of minutes, 1 or more, read once when this file is loaded.
+ * Anything else is ignored. The owner sets it to the server's
+ * CLAIM_TTL_MINUTES when that is not 15, and scripts/keep-run.mjs sets it so a
+ * run with a killed worker ends in under two minutes.
  */
-const DEFAULT_CLAIM_LEASE_MINUTES = 15;
+const DEFAULT_CLAIM_LEASE_MINUTES = /^[1-9]\d*$/.test(process.env.TANDEM_CLAIM_LEASE_MINUTES?.trim() ?? "") ? Number(process.env.TANDEM_CLAIM_LEASE_MINUTES) : 15;
 
 /**
  * THE test of a stale claim, once: whole minutes since `claimedAt` (the stamp
@@ -2746,6 +2753,19 @@ function tellHumanReminder(gateway: Gateway, epicId: string): string {
 // ── agent_launch (launch/tool.ts) ────────────────────────────────────────────
 
 /**
+ * The approved tickets for an agent as queue_next splits them: `ready` is the
+ * board's whole ready list in the server's order, and `held` and `blocked` are
+ * the tickets an `After:` line keeps out (`orderQueue`), only this epic's when
+ * `epicId` is given.
+ */
+async function approvedQueue(gateway: Gateway, epicId?: string): Promise<OrderedQueue> {
+  const res = (await gateway.get(APPROVED_AGENT_TASKS)) as { actions?: LaunchTicket[] };
+  const approved = res.actions ?? [];
+  // After: lines hold a ticket back only with TANDEM_VCS, as in queue_next.
+  return vcsEnabled() ? orderQueue(gateway, approved, epicId) : { ready: approved, held: [], blocked: [] };
+}
+
+/**
  * What agent_launch borrows from this file, so a launched worker gets the
  * handoff queue_next would have attached, checked the same way: the ref
  * forms, the parent check, the After: order and `buildHandoff` itself. For a
@@ -2783,10 +2803,7 @@ function launchDeps(gateway: Gateway): LaunchDeps {
       return { ...pickEpic(all, ref), all };
     },
     epicQueue: async (epicId: string) => {
-      const res = (await gateway.get(APPROVED_AGENT_TASKS)) as { actions?: LaunchTicket[] };
-      const approved = res.actions ?? [];
-      // After: lines hold a ticket back only with TANDEM_VCS, as in queue_next.
-      const q: OrderedQueue = vcsEnabled() ? await orderQueue(gateway, approved, epicId) : { ready: approved, held: [], blocked: [] };
+      const q = await approvedQueue(gateway, epicId);
       return {
         ready: q.ready.filter((t) => t.payload?.epicId === epicId),
         ...(q.held.length ? { held: orderLines(q.held, "waitsOn") } : {}),
@@ -2796,6 +2813,40 @@ function launchDeps(gateway: Gateway): LaunchDeps {
     epicTickets: async (epicId: string) => {
       const res = (await gateway.get("/api/canvas/actions?type=task")) as { actions?: LaunchTicket[] };
       return (res.actions ?? []).filter((t) => t.payload?.epicId === epicId);
+    },
+  };
+}
+
+// ── keep (keep/run.ts) ───────────────────────────────────────────────────────
+
+/**
+ * What the keeper borrows from this file, so its tick reads the board by the
+ * rules queue_next, board_status and agent_launch already have and copies none
+ * of them.
+ */
+export type KeepReads = {
+  /** What agent_launch borrows (`launchDeps`). The keeper hands it to `agentLaunch` for every start, and reads a claim's lease from its `claimLease`. */
+  launch: LaunchDeps;
+  /**
+   * The tickets queue_next lists now, in its order and with their bodies:
+   * every approved ticket for an agent that no `After:` line keeps out. With
+   * `epicId`, that epic's only. A ticket somebody already holds is in the
+   * list, as it is in queue_next's.
+   */
+  ready(epicId?: string): Promise<LaunchTicket[]>;
+  /** The executing tickets for an agent, from the read board_status makes its in-flight rows of. With `epicId`, that epic's only. */
+  executing(epicId?: string): Promise<LaunchTicket[]>;
+};
+
+/** The keeper's reads of one board. The gateway must be connected, and registered for `launch` to start anything. */
+export function keepReads(gateway: Gateway): KeepReads {
+  const inEpic = (epicId?: string) => (t: LaunchTicket) => !epicId || t.payload?.epicId === epicId;
+  return {
+    launch: launchDeps(gateway),
+    ready: async (epicId) => (await approvedQueue(gateway, epicId)).ready.filter(inEpic(epicId)),
+    executing: async (epicId) => {
+      const tasks = (await listAgentTasks(gateway)) as Array<TaskRow & LaunchTicket>;
+      return tasks.filter((t) => t.state === "executing").filter(inEpic(epicId));
     },
   };
 }
@@ -4542,6 +4593,17 @@ async function dispatchFacadeTool(
         launchOn: launchEnabled(),
       });
 
+      // The board's keeper (keep/status.ts): whether it is alive, what it covers,
+      // and the tickets it gave up on. Undefined on a board with no keep.json:
+      // that costs one failed file read and no key. Nothing here starts, stops
+      // or restarts a keeper, and a ticket it gave up on stays as it is.
+      const kept = keptForBoard({
+        code: gateway.getSession().canvasCode,
+        tasks,
+        epicTitle: (id) => rollups?.find((e) => e.id === id)?.title ?? epicsRes.actions?.find((e) => e.id === id)?.payload?.title,
+        launchOn: launchEnabled(),
+      });
+
       // The epics that started since this session's last read, from the rollups just read.
       const startedNow = await startedFor(gateway, rollups).catch(() => ({}));
 
@@ -4550,6 +4612,7 @@ async function dispatchFacadeTool(
         tasks: { total: tasks.length, byState: countByState(tasks) },
         inFlight,
         ...(launched ? { launched: launched.launched } : {}),
+        ...(kept ? { kept: kept.kept } : {}),
         epics,
         unassignedTasks: tasks.filter((t) => !t.payload?.epicId).length,
         ...(expansion.epic ? { expandedEpic: expansion.epic.id } : {}),
@@ -4565,6 +4628,7 @@ async function dispatchFacadeTool(
             }
           : {}),
         ...(launched?._launched ? { _launched: launched._launched } : {}),
+        ...(kept ? { _kept: kept._kept } : {}),
         ...(unsummarizedAll.length > 0
           ? {
               _unsummarizedEpics:
@@ -4611,7 +4675,8 @@ async function dispatchFacadeTool(
     }
 
     case "agent_launch":
-      return agentLaunch(gateway, args, launchDeps(gateway));
+      // `keep` starts the board's keeper and no agent. Both forms borrow the same `launchDeps`.
+      return keepAsked(args) ? agentKeep(gateway, args, launchDeps(gateway)) : agentLaunch(gateway, args, launchDeps(gateway));
 
     default:
       throw new Error(`Unknown tool: ${toolName}`);

@@ -79,7 +79,13 @@
  * state.json costs one `stat` per refresh and reads nothing. `o` on a launched
  * process reads the end of its log file, and again every second while the log
  * is open. `T` then `y` stops the process through `stopProcess`, behind the
- * terminal check: the one signal the pane ever sends.
+ * terminal check.
+ *
+ * The board's keeper (keep.json, keep/state.ts) is read where the launches
+ * are and at the same pace: `createKeepReads` (keep.ts), one `stat` on a board
+ * with no keep.json. `T` then `y` on the keeper line stops the keeper through
+ * `stopKeeper`, behind the same check. These two are the only signals the pane
+ * ever sends, and nothing in it starts a keeper.
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -181,6 +187,7 @@ import { changeRule, describeRuleChange, ruleQuestion, ruleQuestionKeys } from "
 import { colorDepth, keyCaps, type Color } from "./theme.js";
 import { cleanLogLines, createFleetLog, fleetEventOfMessage, FLEET_FRAME_MS, FLEET_SETTLE_MS, type FleetRenderView, type LaunchLogData } from "./fleet.js";
 import { launchLogPath, launchStatePath, readLaunches, stopProcess, type Launch, type StopResult } from "../launch/spawn.js";
+import { createKeepReads, isKeepPick, keepIo, stopKeeperFromPane, type PaneKeep } from "./keep.js";
 import { apiHost, renderSplash, revealStepMs, splashConnecting, splashHoldMs, splashLineCount, splashWanted } from "./splash.js";
 import { HOME_REVEAL_STEPS, renderHome, type HomeBoard, type HomeInfo } from "./home.js";
 import { runPaneOpen, selfCommand, spawnExec } from "./open.js";
@@ -739,11 +746,13 @@ const keyHint = (width: number, ui?: PaneUi) => {
   const pick = ui && ui.section === "working" ? ui.fleet[ui.selected] : undefined;
   // A launched process is selected (its agent's card, or its own row): its log, and stop while it is alive.
   if (ui && pick?.launch) hint = hint.replace(" · b boards", ` · ${launchKeys(ui, pick.launch.alive)} · b boards`);
-  if (pick && !pick.launch?.own) hint = hint.replace(" · b boards", " · w watch · b boards");
+  // The keeper line: stop while the keeper is alive. Neither it nor a ticket it gave up on is an agent to watch.
+  if (ui && pick?.keeper?.alive && !ui.answerBlocked) hint = hint.replace(" · b boards", " · T stop · b boards");
+  if (pick && !pick.launch?.own && !isKeepPick(pick.name)) hint = hint.replace(" · b boards", " · w watch · b boards");
   if (ui && behavePlanOf(ui)) hint = hint.replace(" · b boards", " · m machine · b boards");
   for (const drop of [" · q quit", " · H home", " · v repos", " · m machine", " · s settings", " · c chart"]) if (visibleWidth(hint) > width) hint = hint.replace(drop, "");
   // With a launched process selected its keys stay on a narrow screen: the keys every section has go before them.
-  if (pick?.launch) for (const drop of [" · d docs", " · b boards", " · w watch", " · tab section"]) if (visibleWidth(hint) > width) hint = hint.replace(drop, "");
+  if (pick?.launch || pick?.keeper) for (const drop of [" · d docs", " · b boards", " · w watch", " · tab section"]) if (visibleWidth(hint) > width) hint = hint.replace(drop, "");
   return hint;
 };
 /** A launched process's keys, for a hint: `T stop` only while it is alive and where answering works. */
@@ -757,7 +766,13 @@ const launchLogHint = (ui: PaneUi) => {
 function stopLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
   const t = ui.stopping;
   const cap = (lines: string[], n: number) => (lines.length > n ? [...lines.slice(0, n - 1), fit(`${lines[n - 1]} …`, width)] : lines);
-  const asked = t
+  // The keeper: what the signal reaches and what it leaves running.
+  const asked = t?.keeper
+    ? [
+        ...cap(wrap(oneLine(`Stop the keeper (pid ${t.keeper.pid}), keeping ${t.ref}?`), width), 2).map(bold),
+        ...cap(wrap("It is sent SIGTERM, and only it: the workers it started keep running. After that no ready ticket is started and no dead worker's ticket is started again, until a keeper is started with tandem-mcp keep.", width), 4),
+      ]
+    : t
     ? [
         ...cap(wrap(oneLine(`Stop ${t.name}, the process launched for ${t.ref}?`), width), 2).map(bold),
         ...cap(wrap("It is sent SIGTERM, and so is everything it started. Nothing on the board is closed for it: a ticket it holds stays executing until another agent claims it, which works once its claim has had no heartbeat for about 15 minutes.", width), 4),
@@ -1877,6 +1892,9 @@ function runLive(opts: LiveOptions): Promise<number> {
   let watcher: { name: string; loop: Watcher } | undefined;
   /** The board's launched processes and the log open in `ui.launchLog` (`createLaunchReads`). */
   const launches = createLaunchReads(launchIo(opts.env));
+  /** The board's keeper, read where the launches are (keep.ts `createKeepReads`), and the one the state on screen was given. */
+  const keeps = createKeepReads(keepIo(opts.env));
+  let keepHeld: PaneKeep | undefined;
   /** The launches the state on screen was given: `launches.refresh` returns the same array while nothing changed. */
   let launchRows: Launch[] | undefined;
   /** The open log's read loop: it runs only while the log is open. */
@@ -2202,17 +2220,22 @@ function runLive(opts: LiveOptions): Promise<number> {
   /** The board whose launches are read: the one on screen, read or not (they are local files, there with the board offline too). */
   const launchCode = () => state?.canvas?.code || state?.code || undefined;
 
-  /** `s` with the board's launched processes as they are now. A board with none is `s` itself. */
+  /** `s` with the board's launched processes and its keeper as they are now. A board with neither is `s` itself. */
   const withLaunches = (s: PaneState): PaneState => {
-    launchRows = launches.refresh(s.canvas?.code || s.code || undefined);
-    if (!launchRows.length && !s.launches) return s;
-    const { launches: _old, ...rest } = s;
-    return launchRows.length ? { ...rest, launches: launchRows } : rest;
+    const code = s.canvas?.code || s.code || undefined;
+    launchRows = launches.refresh(code);
+    keepHeld = keeps.refresh(code);
+    if (!launchRows.length && !s.launches && !keepHeld && !s.keep) return s;
+    const { launches: _old, keep: _kept, ...rest } = s;
+    return { ...rest, ...(launchRows.length ? { launches: launchRows } : {}), ...(keepHeld ? { keep: keepHeld } : {}) };
   };
 
-  /** Read the launches again between states (the slow clock, an open log, after a stop). True when they changed: the state and the ui then have them. */
+  /** Read the launches and the keeper again between states (the slow clock, an open log, after a stop). True when either changed: the state and the ui then have them. */
   const refreshLaunches = (): boolean => {
-    if (!state || launches.refresh(launchCode()) === launchRows) return false;
+    if (!state) return false;
+    const sameRows = launches.refresh(launchCode()) === launchRows;
+    const sameKeep = keeps.refresh(launchCode()) === keepHeld;
+    if (sameRows && sameKeep) return false;
     state = withLaunches(state);
     ui = withState(ui, state);
     return true;
@@ -2640,6 +2663,17 @@ function runLive(opts: LiveOptions): Promise<number> {
         case "stopLaunch": {
           // Synchronous: one `ps` and one signal. The row says `stopping` at once, and how it ended a moment later.
           notice = stopLaunchFromPane(launches, launchCode(), intent.name, answerRefusals);
+          refreshLaunches();
+          if (stopTimer) clearTimeout(stopTimer);
+          stopTimer = setTimeout(() => {
+            stopTimer = undefined;
+            if (!ended && refreshLaunches()) draw();
+          }, STOP_REREAD_MS);
+          return;
+        }
+        case "stopKeeper": {
+          // Synchronous: one `ps` and one signal, to the keeper's pid only. The line says `stopping` at once, and `KEEP STOPPED` once the keeper has written why.
+          notice = stopKeeperFromPane(keeps, launchCode(), intent.pid, answerRefusals);
           refreshLaunches();
           if (stopTimer) clearTimeout(stopTimer);
           stopTimer = setTimeout(() => {

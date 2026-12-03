@@ -31,9 +31,15 @@
  * with no launches draws exactly what it drew before they existed. Which agent
  * a process is, and what is wrong with it, is launch/status.ts's rule
  * (`launchStandings`), the one board_status answers from too.
+ *
+ * The keeper (`state.keep`, keep.json): one line at the top of the section and
+ * one red row under it per ticket it gave up on, drawn by keep.ts and put
+ * above the cards here (`renderFleet`). A board with no keeper draws exactly
+ * what it drew before the keeper existed.
  */
 import type { Launch } from "../launch/spawn.js";
 import { agentNamer, launchStandings, type LaunchBoard } from "../launch/status.js";
+import { keepPicks, renderKeep, type FleetPickKeeper } from "./keep.js";
 import type { PaneState, PaneTicketRow, PaneWorkingRow } from "./state.js";
 import { agentTone, box, dot, fit, joinColumns, padTo, visibleWidth, type Paint, type Tone } from "./theme.js";
 
@@ -468,21 +474,22 @@ export type FleetPickLaunch = { name: string; ref: string; alive: boolean; own?:
 /**
  * One card as the selection moves over it: its name, the ticket `i` opens (the claim it holds, a live one first), and who `w` watches (its roster id and model).
  * `launch`: the launched process drawn on it. A launched process with no card is a pick of its own, named by `launchPickKey`.
+ * The keeper line is a pick too (`keeper`, named keep.ts `KEEPER_PICK`), and so is each ticket the keeper gave up on (keep.ts `gaveUpPickKey`), its log as `launch`.
  */
-export type FleetPick = { name: string; taskId?: string; agentId?: string; model?: string; launch?: FleetPickLaunch };
+export type FleetPick = { name: string; taskId?: string; agentId?: string; model?: string; launch?: FleetPickLaunch; keeper?: FleetPickKeeper };
 
 /** The name a launched process's own row is selected by. No agent's card has it: a launch name has no colon. */
 export const launchPickKey = (launchName: string) => `launch:${launchName}`;
 /** The launch a row's pick name is for; undefined for a card's name. */
 export const launchOfPickKey = (name: string | undefined) => (name?.startsWith("launch:") ? name.slice(7) : undefined);
 
-/** The cards in the order j and k move over them: the wide planner first, then the rest as the grid reads, then the launched processes with no card. */
+/** The picks in the order j and k move over them: the keeper line and its gave-up tickets when the board has a keeper, the wide planner's card, the other cards as the grid reads, then the launched processes with no card. */
 export function fleetPicks(state: PaneState): FleetPick[] {
   const cards = fleetCards(state);
   const main = mainPlanner(cards);
   const views = state.launches?.length ? viewsFor(state, cards, stateNow(state), stateNow(state)) : [];
   const pickOf = (v: LaunchView): FleetPickLaunch => ({ name: v.launch.name, ref: v.ref, alive: v.launch.alive });
-  const picks: FleetPick[] = [...(main ? [main] : []), ...cards.filter((c) => c !== main)].map((c) => {
+  const cardPicks: FleetPick[] = [...(main ? [main] : []), ...cards.filter((c) => c !== main)].map((c) => {
     const hold = c.holds.find((h) => !h.stalled) ?? c.holds[0];
     const launched = views.find((v) => v.card === c.name);
     return {
@@ -493,6 +500,7 @@ export function fleetPicks(state: PaneState): FleetPick[] {
       ...(launched ? { launch: pickOf(launched) } : {}),
     };
   });
+  const picks: FleetPick[] = state.keep ? [...keepPicks(state), ...cardPicks] : cardPicks;
   for (const v of views) if (!v.card) picks.push({ name: launchPickKey(v.launch.name), ...(v.taskId ? { taskId: v.taskId } : {}), launch: { ...pickOf(v), own: true } });
   return picks;
 }
@@ -793,8 +801,10 @@ export type FleetDraw = {
   rows?: number;
   /** The cards, and the launched processes' rows, left out for room. */
   more: number;
-  /** The heading's counts: `4 agents · 2 working · 1 stalled`. */
+  /** The heading's counts: `4 agents · 2 working · 1 stalled`. With a keeper: `· keeping`, or `· keep stopped` for one that needs nothing. */
   detail: string;
+  /** What the heading says before the counts, in the warning colour: the keeper needs the owner (keep.ts `KeepDraw.alert`). Absent: nothing. */
+  alert?: string;
   /** A spinner is drawn or a line is settling: draw again in FLEET_FRAME_MS (fleetNeedsTick). */
   animating: boolean;
 };
@@ -816,9 +826,24 @@ export type FleetDraw = {
  * row under the cards, LAUNCH_ROWS at most (LAUNCH_ROWS_FILL with `fill`), one
  * that left its ticket open first. The rows take their room before the cards
  * do, so a launch that failed is on screen whatever the cards need.
+ *
+ * With a keeper (`state.keep`): its line and its gave-up tickets' rows are the
+ * first lines (keep.ts `renderKeep`), and take their room before everything
+ * else, leaving a card its three rows when they can. They count as `rows`, so
+ * a Fleet with a keeper and no agent is not empty. With no keeper to show,
+ * this is `renderLaunched` and nothing else.
  */
 export function renderFleet(state: PaneState, o: FleetRenderOptions): FleetDraw {
   const cards = fleetCards(state);
+  const keep = state.keep ? renderKeep(state, { width: o.width, now: o.now, paint: o.paint, ...(o.maxRows !== undefined ? { maxRows: o.maxRows } : {}), ...(o.fill ? { fill: true } : {}), ...(o.view?.selected ? { selected: o.view.selected } : {}), reserve: cards.length ? 3 : 0 }) : undefined;
+  if (!keep) return renderLaunched(state, cards, o);
+  const draw = renderLaunched(state, cards, { ...o, ...(o.maxRows !== undefined ? { maxRows: Math.max(0, Math.floor(o.maxRows) - keep.lines.length) } : {}) });
+  const detail = [draw.detail, keep.say].filter(Boolean).join(" · ");
+  return { ...draw, lines: [...keep.lines, ...draw.lines], rows: (draw.rows ?? 0) + keep.rows, more: draw.more + keep.left, detail, ...(keep.alert ? { alert: keep.alert } : {}) };
+}
+
+/** The cards and the launched processes (renderFleet), with no keeper: what the Fleet drew before the keeper existed. */
+function renderLaunched(state: PaneState, cards: FleetCard[], o: FleetRenderOptions): FleetDraw {
   const views = state.launches?.length ? viewsFor(state, cards, stateNow(state), o.now) : [];
   if (!views.length) return renderCards(state, cards, o);
   const width = Math.floor(o.width);

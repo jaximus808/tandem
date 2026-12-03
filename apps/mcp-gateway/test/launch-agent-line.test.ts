@@ -782,9 +782,9 @@ test("the manifest: the tool's description did not grow, and `harness` says what
   const tool = FACADE_TOOLS.find((f) => f.name === "agent_launch");
   assert.ok(tool);
   assert.equal(tool.description, AGENT_LAUNCH_TOOL.description);
-  assert.equal(tool.description.length, 562, "as long as before the line existed");
-  const shortest = Math.min(...FACADE_TOOLS.filter((f) => f.name !== "agent_launch").map((f) => f.description.length));
-  assert.ok(tool.description.length < shortest, "still the shortest facade description");
+  // 562 before the line existed and with it. The 87 more are the one sentence on `keep` (TDM-49).
+  assert.equal(tool.description.length, 562 + 87, "the Agent: line added nothing to it");
+  assert.deepEqual(FACADE_TOOLS.filter((f) => f.description.length < tool.description.length).map((f) => f.name), ["context_get"], "one facade description is shorter, and no other");
   const harness = (tool.inputSchema.properties as Record<string, { description: string }>).harness.description;
   assert.equal(harness, "The agent CLI to run it in: 'claude', 'codex', or a name the owner defined. Left out: the ticket's `Agent:` line, else 'claude'. A name, never a command.");
 });
