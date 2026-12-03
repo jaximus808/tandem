@@ -34,8 +34,8 @@ From the top:
 | `OFFLINE` banner | Only when a canvas code was found but the board could not be read. It says why, then `Showing local questions and rule fires only.` The pane keeps polling until the server is back. |
 | Problems | One `!` entry per local file that could not be read (a malformed questions or rules file, a `.mcp.json` that is not JSON), wrapped over up to 4 lines so the bad rule's id is never cut off. |
 | Waiting on you | Your open decision questions as cards (below), then the proposed epics and the proposed tickets outside a proposed epic, one row each (8 tickets at most, then `and N more`). An epic's row has the start of its description under it (2 lines at most), and `i` on it opens its plan (below). When nothing but proposed epics waits there and the section has the focus, the first one's plan is drawn in the section's place without a key (A plan waiting on you, below). Last, on a board on `strict` or `epic`, the offer of approve by exception (Approve by exception, below), until you take it or hide it. Not in `--once`. |
-| Board | Your own todos, then every epic and its tickets (below). Without the focus: how many epics and tickets are done, a line counting your todos when you have any, one line per unfinished epic with a count per ticket state (on the live screen its bar and done out of total first, the bars in one column), and a count of the finished epics. In a `--once` snapshot a proposed epic's line also says how many decisions its plan has (`3 decisions`), counted from the ticket text the board read already holds. A board with no tickets (no canvas, offline, empty) leaves it out. |
-| Behaviour | Live screen only, and only on a board where an epic or one of its tickets carries a statechart: one machine of one plan, drawn as the plan draws it (Behaviour, below). `m` shows the next machine. |
+| Board | The epics with a ticket executing, then your own todos, then every other epic, each epic with its tickets (below). Without the focus: how many epics and tickets are done, one line per unfinished epic with a count per ticket state (on the live screen its bar and done out of total first, the bars in one column), a line counting your todos when you have any (under the epics with a ticket executing, first when there is none), and a count of the finished epics. In a `--once` snapshot a proposed epic's line also says how many decisions its plan has (`3 decisions`), counted from the ticket text the board read already holds. A board with no tickets (no canvas, offline, empty) leaves it out. |
+| Behaviour | Live screen only, and only on a board where an epic or one of its tickets carries a statechart: one machine of one plan, drawn as the plan draws it (Behaviour, below). Unless the selection is on another charted epic, the plan is the one an agent is working now, and the heading says which state the plan shown is in. `m` shows the next machine. |
 | Working | Every claimed ticket: ref, holder, minutes held, title and the newest progress line. A claim past its lease with no heartbeat is marked `stalled`. On the live screen this is the Fleet instead: the board's keeper when it has one, one card per agent, and the processes `agent_launch` started (Fleet, below). |
 | Recent | The landings and checks your rules fired on, from the newest 20 rule fires, newest first: one row per landing or check (below). |
 | Your rules | Every rule the gate reads, deny first, then ask, then allow, then the ones you retired (below). |
@@ -1576,22 +1576,47 @@ An answer that arrives after the view closed is dropped.
 
 ## Board
 
-Your own todos first, then every epic on the board (the order is below), each
-with its tickets by ticket number, then the tickets outside an epic under
-`Outside an epic`. Tab to it and it takes the screen: Waiting on you shrinks to its heading
-line above it, and Working, Recent and Your rules to theirs below it.
+The epics with a ticket executing first, then your own todos, then every other
+epic on the board (the order is below), then the tickets outside an epic under
+`Outside an epic`. Each epic has its tickets under it by ticket number. With no
+ticket executing, your todos are first. Tab to it and it takes the screen:
+Waiting on you shrinks to its heading line above it, and Working, Recent and
+Your rules to theirs below it.
 
 ```text
 ▸ Board  2 epics · 2/9 tickets done · 1 stalled
+  ▾ Billing  approved  ████▓▓▓▒▒▒ 2/6
+    2 approved · 2 executing · 2 done
+    TDM-11  ● done       Invoices as PDF
+    TDM-12  ● done       Card fees on the invoice
+›   TDM-13  ● executing  Receipts by email  worker-receipts · 12m
+    TDM-14  ● executing  Refunds from the admin page
+                         worker-refunds · 47m · STALLED
+    TDM-15  ● approved   Tax lines
+    TDM-16  ● approved   Dunning emails
+
     Your todos  2 open · 1 finished · yours, not the agents'
-› □ TDM-60  ● approved   Call the bank about the card fees
+  □ TDM-60  ● approved   Call the bank about the card fees
   □ TDM-61  ● executing  Renew the domain  human
 
-  ▾ Billing  approved  ████▓▓▓▒▒▒ 2/6
+  ▾ Exports  approved  ▒▒▒▒▒▒▒▒▒▒ 0/3
+    3 approved
+    TDM-20  ● approved   Export the board as CSV
+    TDM-21  ● approved   Export one epic
+    TDM-22  ● approved   Export on a schedule
 ```
 
+- **Where the selection starts.** On the first executing ticket of the first
+  epic that has one (`TDM-13` above), or on that epic's heading when you folded
+  it. With no ticket executing, on the first unfinished epic's heading, so not
+  on a todo while an unfinished epic exists. With a filter, on the first ticket
+  it lists.
 - **Your todos** are the tasks you wrote for yourself (assignee `human`: `h`
-  when adding one, below, or `For me` on the web board). The group heading counts
+  when adding one, below, or `For me` on the web board). Their group is under
+  the last epic with a ticket executing and above every other epic, so the work
+  going on now is the first thing listed and your own list is next; with no
+  ticket executing it is first. A todo of yours that is executing does not move
+  an epic or the group: only the agents' tickets count. The group heading counts
   the open ones and the finished ones; each unfinished one is a row with a `□`
   before its ref, its state and its title, and the finished ones are only
   counted. They are kept out of everything counted for the agents: the Board's
@@ -1621,21 +1646,22 @@ line above it, and Working, Recent and Your rules to theirs below it.
   ▹ Terminal pane  approved  4/4
 ```
 
-- **The order of the epics.** What is being worked on is at the top:
+- **The order of the epics.** What is being worked on now is at the top:
 
   | group | an epic is in it when |
   | --- | --- |
-  | 1. in progress | it is approved, and a ticket of it is executing, or some of its tickets are finished and some are not |
+  | 1. in motion | it is approved, and a ticket of it is executing |
   | 2. proposed | it waits on you |
-  | 3. approved | it is approved and nothing of it has started |
+  | 3. approved | it is approved, its work is not finished and no ticket of it is executing: nothing started, or some tickets done and nobody on the rest |
   | 4. finished | every ticket is done, rejected or failed (folded to one line) |
   | 5. rejected | you rejected it |
 
-  Within a group the epics keep the board's own order, oldest first. The same
-  order is used wherever the pane lists epics: the focused Board, its summary
-  rows while another section has the focus, and two columns. When a board read
-  moves an epic to another group (a worker takes its first ticket), the
-  selection stays on the row it was on, which moves with its epic.
+  Your todos are listed between group 1 and group 2. Within a group the epics
+  keep the board's own order, oldest first. The same order is used wherever the
+  pane lists epics: the focused Board, its summary rows while another section
+  has the focus, and two columns. When a board read moves an epic to another
+  group (a worker takes a ticket of it, or finishes the only one executing),
+  the selection stays on the row it was on, which moves with its epic.
 
 - The heading counts the epics, the tickets done out of all of them, and the
   stalled claims, then names the oldest open ticket and how long it has been
@@ -2007,7 +2033,7 @@ screen draws ONE machine of ONE plan, with the same drawing the plan's `How it
 will behave` block uses (above), so nothing is drawn twice in two ways:
 
 ```
-╭─ Behaviour  Launch agents fr… · machine 2 of 3 · m next ─╮
+╭─ Behaviour  Laun… · in motion · machine 2 of 3 · m next ─╮
 │ pane / the launch prompt  0/3 built                      │
 │      ╭┄┄┄┄(3)┄╮           ╭┄┄┄┄(3)┄╮                     │
 │ ●─┬┄▶┆ closed ├┄┄ L (3) ┄▶┆ asking ├┄╮                   │
@@ -2078,12 +2104,35 @@ cases say more on the ticket's line:
 The app chart view (`c`) is not changed by this: there a done ticket is in the
 stored chart, and an open ticket's change is dashed whatever its state.
 
-**The heading** names the epic, which machine this is, how much of the plan's
-machines is built (below) and the key: `Behaviour  Launch agents from the board
-· machine 2 of 3 · 0 of 11 transitions built · 5 being built · m next`. The
-machine count and the key are never cut; the built count shortens, then goes,
-before the epic's title is cut under 16 columns. A plan with one machine names
-no key.
+**The heading** names the epic, the state of the plan, which machine this is,
+how much of the plan's machines is built (above) and the key: `Behaviour
+Launch agents from the board · in motion · TDM-14 · machine 2 of 3 · 0 of 11
+transitions built · 5 being built · m next`. A plan with one machine names no
+key.
+
+The state is the Board's own grouping of the epic, in that state's colour:
+
+| The plan shown | The heading says |
+|---|---|
+| A ticket of it is executing. | `in motion · TDM-14`: the refs of its executing tickets, the first two by name and the rest counted (`TDM-14, TDM-15 +2`). |
+| Proposed. | `waiting on you` |
+| Approved, work not finished, nobody on it now. | `approved` |
+| Every ticket finished. | `finished` |
+| Rejected. | `rejected` |
+
+When the plan shown is not in motion and another charted epic is, the heading
+names that one too, its title cut to 16 columns, so a machine drawn for a
+selected plan is not taken for the work being done: `Behaviour  Share a note
+by email · finished · in motion: Launch agents f… · machine 1 of 1`. With
+several in motion it names the newest, the one Behaviour shows when the
+selection is not on a charted epic.
+
+What a narrow line loses, in order: the built count shortens, then goes,
+before the epic's title is cut under 16 columns; then the title is cut down to
+nothing (the selected row names the plan); then the epic in motion elsewhere,
+then the executing refs, then the state word. The machine count and the key
+are never cut. At 60 columns the heading of a plan in motion is `Behaviour
+Laun… · in motion · machine 1 of 3 · m next`; the ref is there from 80.
 
 **Tab stops on it.** Behaviour is a section in the tab order, between the
 Board and the Fleet, whenever a machine is drawn there (the one line saying a
@@ -2098,7 +2147,7 @@ width, two columns or not, and the other sections are their heading lines.
 ── Waiting on you ──────────────────────────────────────────────────────
 ╭─ Board  1 epic · 1/3 tickets done ───────────────────────────────────╮
 │     Share a note by email  approved  ████▓▓▓▒▒▒ 1/3                  │
-├─ ▸ Behaviour  Share a note by email · machine 1 of 1 · 2/5 built ────┤
+├─ ▸ Behaviour  Share a note by… · in motion · TDM-2 · machine 1 of 1 ─┤
 │ app / the send form  2/5 built · 2 being built                       │
 │ …the machine, its tickets' lines and the legend, whole…              │
 ╰──────────────────────────────────────────────────────────────────────╯
@@ -2127,16 +2176,22 @@ one of its tickets). In order:
 1. The epic the selection is on: an epic heading or one of its tickets on the
    Board while the Board has the focus (or the ticket open there in full), or
    an epic's row, or a ticket of an epic, under Waiting on you.
-2. Else the first epic waiting on you (proposed), in board order.
-3. Else the newest epic with work not finished.
+2. Else the newest epic in motion: a ticket of it is executing, which is what
+   the Board means by it (Board, above).
+3. Else the first epic waiting on you (proposed), in board order.
+4. Else the newest epic with work not finished.
 
-A selection on an epic with no chart picks nothing, so the next rule answers.
-When no epic is left that carries a chart and has open work, no machine is
-drawn; a finished one is drawn only while the selection is on it.
+A selection on a todo, on a ticket outside an epic or on an epic with no chart
+picks nothing, so the next rule answers: while an agent is working a charted
+epic, its machine is what is drawn. The Board's selection starts on that
+epic's executing ticket, so the first rule gives the same plan until the
+selection is moved to another charted epic. When no epic is left that carries
+a chart and has open work, no machine is drawn; a finished one is drawn only
+while the selection is on it, and its heading says `finished`.
 
 **A plan with no state machine.** When the board has open work and none of its
 open epics carries a chart, the section is one heading line that says so, for
-the plan the three rules above pick among the open epics:
+the plan the four rules above pick among the open epics:
 
 ```text
 ── Behaviour  Deployments · no state machine in this plan ──
@@ -2166,16 +2221,25 @@ of them.
 
 **Where it is, and what gives way.** Under the Board. From 120 columns it is a
 band across the whole width, between the two columns and Recent. The section
-is the first to give way and never costs the card anything:
+never costs the card anything, and the Board keeps 8 rows of its list beside
+it. This is the same for every plan shown, in motion or not:
 
 | The screen | What Behaviour is |
 |---|---|
-| Room for the whole machine with the card at its fullest, the Fleet at its own size and one row of Recent. Your rules and the Board's summary shrink to their heading lines for it; Recent's other rows and the Fleet's spare rows go to it. | The machine, whole. |
-| Not that much room. | Its heading line, which still names the epic, the machine and the key; `m` still moves. |
+| The Board has the focus. | Inside the Board's box, under its list (below). The Board keeps its heading and 8 rows of list, or its whole list when that is shorter, scrolled so the selected row is among them; the machine has every row left. Whole when it fits there, and the Board's list then has the rows the machine does not use. The list is drawn in blocks (a ticket over two lines, a blank line above a heading), so when it shows fewer rows than it was given it gets up to two more, off the machine. |
+| The Board has the focus and the machine is taller than the rows left. | Its first lines, cut at the bottom, with a last dim line counting the rest: `↓ 12 more lines · tab to Behaviour, then j/k scrolls`. Tab moves the focus to Behaviour, which takes the screen and scrolls (above). |
+| Another section has the focus (Waiting on you, Recent). Room for the whole machine with the card at its fullest, the Fleet at its own size and one row of Recent. Your rules and the Board's summary shrink to their heading lines for it; Recent's other rows and the Fleet's spare rows go to it. | The machine, whole. |
+| The same, and the machine is taller than that room. | Its first lines and the counting line, as above. The Board's summary stays beside it while the summary is no more than its heading and 8 rows and four lines of the machine still fit; else the summary is its heading line. |
+| Fewer than four lines of the machine would fit beside what the rows above keep. | Its heading line, which still names the epic, its state, the machine and the key; `m` still moves. |
 | Not even one spare row: the heading line would cost the card a block, the sections under it their rows, or another heading its place. | Not drawn. The screen is exactly what it is without the section. |
-| The Board has the focus. | Inside the Board's box, under its list (below): the machine whole while the Board still shows its whole list or keeps half its rows, else the heading line under the box. With a ticket open in full, the heading line. |
+| A ticket is open in full on the Board. | Its heading line: the ticket has the room. |
 | In one column, the Fleet, a session or Your rules has the screen. | Its heading line, with the other headings. (In two columns the Fleet takes only its own column, and the band is as above.) |
 | A plan is open. | Not drawn: the plan draws every machine. |
+
+In two columns the same rules size the band: with the Board focused its
+column keeps the Board's heading and 8 rows of list, the Fleet's column is
+never under the Fleet's own size, and a machine taller than the rows under
+them is cut the same way.
 
 **It belongs to the Board.** The machine drawn is the one of the plan selected
 on the Board, so with the Board focused the two share one box and one focus
@@ -2187,7 +2251,7 @@ colour: the list, a divider row with Behaviour's heading, then the machine.
 │     TDM-1  ● done       Open the form                                │
 │     TDM-2  ● executing  Send it  send-worker · 12m                   │
 │     TDM-3  ● approved   Retry a failure                              │
-├─ Behaviour  Share a note by email · machine 1 of 1 · 2/5 built ──────┤
+├─ Behaviour  Share a note by e… · in motion · TDM-2 · machine 1 of 1 ─┤
 │ app / the send form  2/5 built · 2 being built                       │
 │ …the machine of the selected plan…                                   │
 ╰──────────────────────────────────────────────────────────────────────╯
@@ -2200,7 +2264,8 @@ the focus colour while the Board has the focus, with no mark of its own. With
 another section focused Behaviour is its own box or heading line, as the table
 says.
 
-A machine is never cut to fit: it is whole or it is its heading. In a narrow
+A machine is never drawn narrower or smaller to fit: it is whole, or its first
+lines with the rest counted, or its heading. In a narrow
 split a large machine is drawn as a list (`Drawn as a list: the diagram does
 not fit 56 columns.`), as the plan and the app chart draw it there.
 
@@ -3245,8 +3310,8 @@ most; Enter with none goes on), then says what will be added:
 Add "Refunds from the admin page" under the epic "Billing"?
 Body: "With a reason field and a confirmation step before money moves."
 It is born approved. y: for agents, in the ready queue now, so an agent waiting
-on the queue takes it at once. h: your own todo, at the top of the Board, which
-no agent takes.
+on the queue takes it at once. h: your own todo, under Your todos on the Board,
+which no agent takes.
 y for agents · h your todo  · any other key cancels
 ```
 
@@ -3276,8 +3341,9 @@ characters replaced by a space. A step that refuses makes no later request.
 
 The footer then names it, with the ref the server gave it: `Added TDM-61
 "Refunds from the admin page" under "Billing" for agents: it is in the ready
-queue now.`, or `Added your todo TDM-62 "Call the bank", at the top of the
-Board. No agent takes it.`, or why it was not added. The board is read again.
+queue now.`, or `Added your todo TDM-62 "Call the bank", under Your todos on
+the Board. No agent takes it.`, or why it was not added. The board is read
+again.
 
 ## Alerts
 

@@ -487,9 +487,12 @@ export function paneHelp(): string {
     `A board on strict or epic shows one row under Waiting on you offering\n` +
     `approve by exception (auto): P switches to it after you type auto, x hides\n` +
     `the offer for that board for good.\n` +
-    `Board lists your own todos first (tasks for you, not the agents), then every\n` +
-    `epic and its tickets; finished epics fold to one line saying when each\n` +
-    `drained and what it delivered. The heading names the oldest open ticket.\n` +
+    `Board lists the epics with a ticket executing first, then your own todos\n` +
+    `(tasks for you, not the agents), then the other epics: proposed, approved\n` +
+    `with work left, finished, rejected. With no ticket executing your todos\n` +
+    `are first. The selection starts on the first executing ticket. Finished\n` +
+    `epics fold to one line saying when each drained and what it delivered.\n` +
+    `The heading names the oldest open ticket.\n` +
     `i on a ticket opens it in full (j/k scroll it, esc goes back to the list);\n` +
     `i on an epic folds or unfolds it. / filters the tickets by ref, title or\n` +
     `holder as you type (enter keeps it, esc clears it).\n` +

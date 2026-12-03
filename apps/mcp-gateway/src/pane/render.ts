@@ -1836,9 +1836,10 @@ export type BoardEpic = {
 };
 
 /**
- * What the Board shows: the owner's own todos (every one, finished included),
- * the epics in board order with their tickets, then the tickets outside an
- * epic. Everything counted for the agents (`allTickets`) leaves the todos out.
+ * What the Board holds: the owner's own todos (every one, finished included),
+ * the epics in board order with their tickets, and the tickets outside an
+ * epic. `boardRows` says where each is listed. Everything counted for the
+ * agents (`allTickets`) leaves the todos out.
  */
 export type BoardModel = { epics: BoardEpic[]; loose: PaneTicketRow[]; todos?: PaneTicketRow[] };
 
@@ -1846,18 +1847,21 @@ export type BoardModel = { epics: BoardEpic[]; loose: PaneTicketRow[]; todos?: P
 export const EMPTY_BOARD: BoardModel = Object.freeze({ epics: [], loose: [] }) as BoardModel;
 
 /**
- * Where an epic stands, as the Board orders them: 0 in progress (a ticket of
- * it is executing, or some are finished and some are not), 1 proposed and
- * waiting on the owner, 2 approved with nothing started, 3 finished, 4
- * rejected.
+ * Where an epic stands, as the Board orders them: 0 in motion (a ticket of it
+ * is executing), 1 proposed and waiting on the owner, 2 approved with work not
+ * finished (started or not: one with some tickets done and none executing is
+ * here, since nobody is on it now), 3 finished, 4 rejected. A rejected, a
+ * finished and a proposed epic keep their rank whatever their tickets say.
  */
 export function epicRank(e: BoardEpic): 0 | 1 | 2 | 3 | 4 {
   if (e.state === "rejected") return 4;
   if (e.drained) return 3;
   if (e.state === "proposed") return 1;
-  const started = e.tickets.some((t) => t.state === "executing") || (e.tickets.some((t) => FINISHED.has(t.state)) && e.tickets.some((t) => !FINISHED.has(t.state)));
-  return started ? 0 : 2;
+  return e.tickets.some((t) => t.state === "executing") ? 0 : 2;
 }
+
+/** An agent is working a ticket of this epic right now: the epics the Board lists before everything else. */
+const inMotion = (e: BoardEpic): boolean => epicRank(e) === 0;
 
 /** The epics in the Board's order: by `epicRank`, and within one rank in the order the board read gave them. */
 function byProgress(epics: BoardEpic[]): BoardEpic[] {
@@ -1907,7 +1911,7 @@ export type BoardRenderView = BoardView & {
 /** One row `j` and `k` move over: an epic heading, or a ticket. */
 export type BoardRow =
   | { kind: "epic"; id: string; epic: BoardEpic; folded: boolean; /** Its tickets the filter leaves. */ tickets: PaneTicketRow[] }
-  | { kind: "ticket"; id: string; ticket: PaneTicketRow; /** Absent for a ticket outside an epic. */ epicId?: string; /** One of the owner's own todos, listed in their group at the top. */ todo?: true };
+  | { kind: "ticket"; id: string; ticket: PaneTicketRow; /** Absent for a ticket outside an epic. */ epicId?: string; /** One of the owner's own todos, listed in their group under the epics in motion. */ todo?: true };
 
 /** A row's identity across reloads: "epic:<id>" or "ticket:<id>". */
 export const boardRowKey = (r: { kind: "epic" | "ticket"; id: string }): string => `${r.kind}:${r.id}`;
@@ -1923,34 +1927,48 @@ export function ticketMatches(t: PaneTicketRow, filter: string | undefined): boo
 }
 
 /**
- * The rows of the Board, top to bottom: each epic's heading, then its tickets
- * unless it is folded, then the tickets outside an epic. A finished epic is
- * folded unless the selection is on it or inside it; `i` folds or unfolds one
- * by hand, which wins. With a filter, only matching tickets are listed, an epic
- * with none is left out, and nothing is folded but by hand.
+ * The rows of the Board, top to bottom: the epics in motion (`epicRank` 0),
+ * then the owner's open todos, then every other epic, then the tickets outside
+ * an epic. What is being worked now is above the owner's own list, and the
+ * todos are above the work that waits or is finished; with no epic in motion
+ * the todos are the first rows. An epic is its heading, then its tickets
+ * unless it is folded. A finished epic is folded unless the selection is on it
+ * or inside it; `i` folds or unfolds one by hand, which wins. With a filter,
+ * only matching tickets are listed (todos included), an epic with none is left
+ * out, and nothing is folded but by hand.
  */
 export function boardRows(model: BoardModel, view: BoardView = {}): BoardRow[] {
   const f = clean(view.filter);
   const out: BoardRow[] = [];
-  // The owner's own todos first: the unfinished ones (the finished are only counted).
-  for (const t of openTodos(model)) if (ticketMatches(t, f)) out.push({ kind: "ticket", id: t.id, ticket: t, todo: true });
-  for (const e of model.epics) {
+  const epicRowsOf = (e: BoardEpic) => {
     const tickets = f ? e.tickets.filter((t) => ticketMatches(t, f)) : e.tickets;
-    if (f && !tickets.length) continue;
+    if (f && !tickets.length) return;
     const here = view.selected === `epic:${e.id}` || tickets.some((t) => view.selected === `ticket:${t.id}`);
     const byHand = view.folds && Object.hasOwn(view.folds, e.id) ? view.folds[e.id] : undefined;
     const folded = byHand ?? (!f && e.drained && !here);
     out.push({ kind: "epic", id: e.id, epic: e, folded, tickets });
     if (!folded) for (const t of tickets) out.push({ kind: "ticket", id: t.id, ticket: t, epicId: e.id });
-  }
+  };
+  // Asked of each epic, not read off the model's order: a model built by hand may not be sorted.
+  for (const e of model.epics) if (inMotion(e)) epicRowsOf(e);
+  // The owner's own todos: the unfinished ones (the finished are only counted).
+  for (const t of openTodos(model)) if (ticketMatches(t, f)) out.push({ kind: "ticket", id: t.id, ticket: t, todo: true });
+  for (const e of model.epics) if (!inMotion(e)) epicRowsOf(e);
   for (const t of model.loose) if (ticketMatches(t, f)) out.push({ kind: "ticket", id: t.id, ticket: t });
   return out;
 }
 
-/** Where the selection starts: the first unfinished epic (with a filter, the first ticket), else the first row. */
+/**
+ * Where the selection starts: the first executing ticket of the first epic in
+ * motion (its heading when that epic is folded by hand). With none in motion,
+ * the first unfinished epic, so never a todo while one exists. With a filter,
+ * the first ticket listed. Else the first row.
+ */
 export function defaultBoardKey(model: BoardModel, view: BoardView = {}): string | undefined {
   const rows = boardRows(model, { ...view, selected: undefined });
-  const first = clean(view.filter) ? rows.find((r) => r.kind === "ticket") : rows.find((r) => r.kind === "epic" && !r.epic.drained);
+  const moving = rows.find((r) => r.kind === "epic" && inMotion(r.epic));
+  const working = moving && rows.find((r) => r.kind === "ticket" && r.epicId === moving.id && r.ticket.state === "executing");
+  const first = clean(view.filter) ? rows.find((r) => r.kind === "ticket") : (working ?? moving ?? rows.find((r) => r.kind === "epic" && !r.epic.drained));
   const row = first ?? rows[0];
   return row ? boardRowKey(row) : undefined;
 }
@@ -2290,18 +2308,23 @@ export const BOARD_SUMMARY_EPICS = 6;
 
 /**
  * The Board without the focus: its heading, one line per unfinished epic with
- * its count per ticket state, and a dim line counting the finished epics and
- * the open tickets outside an epic. Nothing at all when the board has no epic
- * and no ticket (no canvas, offline, or an empty board).
+ * its count per ticket state, the line counting the owner's todos under the
+ * last epic in motion (first when none is), and a dim line counting the
+ * finished epics and the open tickets outside an epic. Nothing at all when
+ * the board has no epic and no ticket (no canvas, offline, or an empty board).
  */
 function boardSummary(state: PaneState, opts: RenderOptions, paint: Paint): string[] {
   const { width } = opts;
   const model = boardModel(state);
   if (!model.epics.length && !model.loose.length && !model.todos?.length) return [];
   const lines = [boardHeading(model, false, paint, width, "", undefined, toMs(opts.now ?? state.readAt))];
-  if (model.todos?.length) lines.push(todosHeading(model, paint, width));
   const open = model.epics.filter((e) => !e.drained);
   const shown = open.slice(0, BOARD_SUMMARY_EPICS);
+  // The todos' one line goes where the focused Board has their group: under the last epic in motion listed here.
+  const todosAfter = shown.filter(inMotion).length;
+  const todosLine = (n: number) => {
+    if (model.todos?.length && n === todosAfter) lines.push(todosHeading(model, paint, width));
+  };
   const sep = paint("dim", " · ");
   const titleOf = (e: BoardEpic) => clean(e.title) || clean(e.id).slice(0, 8);
   /** A proposed epic's plan, when the read counted its decisions: how many of the owner's rules it touches. */
@@ -2319,7 +2342,8 @@ function boardSummary(state: PaneState, opts: RenderOptions, paint: Paint): stri
     const beside = shown.every((e) => visibleWidth(lead(e)) + 2 + visibleWidth(countsOf(e).join(sep)) <= width);
     const under = BOARD_LEAD + titleCol + 2;
     const now = toMs(opts.now ?? state.readAt);
-    for (const e of shown) {
+    for (const [n, e] of shown.entries()) {
+      todosLine(n);
       const parts = countsOf(e);
       const first = lines.length;
       if (!e.tickets.length) lines.push(fit(`${lead(e)}${parts.join(sep)}`, width));
@@ -2340,7 +2364,8 @@ function boardSummary(state: PaneState, opts: RenderOptions, paint: Paint): stri
       }
     }
   } else {
-    for (const e of shown) {
+    for (const [n, e] of shown.entries()) {
+      todosLine(n);
       const title = titleOf(e);
       const parts = countsOf(e);
       const counts = parts.join(sep);
@@ -2353,6 +2378,7 @@ function boardSummary(state: PaneState, opts: RenderOptions, paint: Paint): stri
       }
     }
   }
+  todosLine(shown.length);
   const finished = model.epics.length - open.length;
   const looseOpen = model.loose.filter((t) => !FINISHED.has(t.state)).length;
   const tail = [
@@ -2402,8 +2428,9 @@ export function windowBlocks(blocks: { lines: string[]; row: number }[], at: num
 }
 
 /**
- * The Board with the focus: every epic heading and, unless folded, its tickets,
- * then the tickets outside an epic, scrolled to keep the selected row in view.
+ * The Board with the focus: the rows of `boardRows` in its order (the epics in
+ * motion, the owner's todos under `Your todos`, every other epic, the tickets
+ * outside an epic), scrolled to keep the selected row in view.
  * With a ticket open, that ticket in full instead (renderTicketView).
  *
  * `focused` false (the two-column screen, where the Board has room without the
@@ -2444,12 +2471,19 @@ function boardSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
   const blocks: { lines: string[]; row: number }[] = [];
   let lastOpen = false;
   let looseHeading = false;
-  // The owner's todos first, under their own heading, even when every one is finished (then the heading alone counts them).
-  if (model.todos?.length && (!filter || rows.some((r) => r.kind === "ticket" && r.todo))) {
+  // The owner's todos under their own heading, even when every one is finished (then the heading alone counts them).
+  // It goes where `boardRows` lists them: under the last epic in motion, so before the first row that is not one's.
+  const moving = new Set(rows.flatMap((r) => (r.kind === "epic" && inMotion(r.epic) ? [r.id] : [])));
+  const hasTodos = !!model.todos?.length && (!filter || rows.some((r) => r.kind === "ticket" && r.todo));
+  const afterMoving = rows.findIndex((r) => !moving.has(r.kind === "epic" ? r.id : (r.epicId ?? "")));
+  const todosAt = afterMoving < 0 ? rows.length : afterMoving;
+  const todosBlock = () => {
+    if (blocks.length) blocks.push({ lines: [""], row: -1 });
     blocks.push({ lines: [todosHeading(model, paint, width)], row: -1 });
     lastOpen = true;
-  }
+  };
   rows.forEach((r, i) => {
+    if (hasTodos && i === todosAt) todosBlock();
     if (r.kind === "ticket" && r.todo) {
       blocks.push({ lines: ticketLines(r.ticket, focused && i === at, cols, width, paint, undefined, false, true), row: i });
       return;
@@ -2471,6 +2505,8 @@ function boardSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
     if (flash && opts.layout) opts.layout.fleetTick = true;
     blocks.push({ lines: ticketLines(r.ticket, focused && i === at, cols, width, paint, flash, !!opts.fresh?.board.includes(r.ticket.id)), row: i });
   });
+  // Every row is an epic in motion's: the heading closes the list.
+  if (hasTodos && todosAt === rows.length) todosBlock();
   lines.push(...windowBlocks(blocks, at, maxLines - lines.length, width, paint));
   return lines;
 }
@@ -4298,9 +4334,12 @@ function piecesCost(pieces: Piece[], framed: boolean): number {
 // The plan view's HOW IT WILL BEHAVE, without opening the plan: the main view
 // draws ONE machine of ONE plan under the Board, with the same drawing
 // (appview.ts `planChartParts`, and the epic's own charts as the plan draws
-// them), and `m` goes to the next. It is the first thing to give way: Waiting
-// on you is never drawn smaller for it, and when the whole drawing does not
-// fit it is its heading line alone.
+// them), and `m` goes to the next. With nothing selected that says otherwise
+// the plan is the one being worked now, and the heading says which state the
+// plan shown is in. Waiting on you is never drawn smaller for it, and beside
+// it the Board keeps BOARD_BESIDE_MACHINE rows of its list. A drawing taller
+// than the rows left is cut at the bottom, and with too few rows left it is
+// its heading line alone.
 
 /** Where the selection is, as far as it picks the plan to draw: the focused section, the Board's selected row, the selected row under Waiting on you. */
 export type BehaveSelection = {
@@ -4325,6 +4364,14 @@ export type BehaveRenderView = {
 const BEHAVE_TITLE = "Behaviour";
 /** Columns the epic's title keeps in the heading before the build count is left out of it. */
 const BEHAVE_TITLE_KEEP = 16;
+/** Columns of its title the heading gives the epic in motion, when it names one beside another plan's machine. */
+const BEHAVE_ELSEWHERE_KEEP = 16;
+/** Executing tickets the heading names by ref; the rest are counted (`+2`). */
+const BEHAVE_REFS = 2;
+/** Rows of its list the Board keeps, under its heading, when the machine is drawn beside it (its whole list when that is shorter). */
+export const BOARD_BESIDE_MACHINE = 8;
+/** Lines of a machine too tall for its room that are drawn at the least, above the line counting the rest. Fewer: the heading line alone. */
+export const BEHAVE_CUT_MIN = 4;
 
 /** The epic or one of its tickets carries a statechart, as the board rows counted them. */
 const epicCharted = (e: BoardEpic): boolean => !!e.charts || e.tickets.some((t) => !!t.charts);
@@ -4336,8 +4383,10 @@ const epicOfTicket = (model: BoardModel, ticketId: string): string | undefined =
  * The plan the main view draws, among the epics that carry a chart: the one
  * the selection is on (an epic heading or one of its tickets on the focused
  * Board, an epic's row or one of its tickets under Waiting on you); else the
- * first epic waiting on the owner; else the newest epic with work not
- * finished. None: no such epic, and the section is not drawn.
+ * newest epic in motion (a ticket of it is executing, `epicRank` 0), so a
+ * selection on a todo or on an epic with no chart still shows the work being
+ * done now; else the first epic waiting on the owner; else the newest epic
+ * with work not finished. None: no such epic, and the section is not drawn.
  */
 export function behavePlan(model: BoardModel, sel: BehaveSelection = {}): BoardEpic | undefined {
   return pickPlan(model, sel, model.epics.filter(epicCharted));
@@ -4357,6 +4406,27 @@ export function unchartedPlan(model: BoardModel, sel: BehaveSelection = {}): Boa
   return pickPlan(model, sel, open);
 }
 
+/** The newest of `epics` by when it was proposed; among those with no date, the one the board lists last. */
+const newestEpic = (epics: BoardEpic[]): BoardEpic | undefined => epics.reduce<BoardEpic | undefined>((best, e) => (!best || (e.createdAt ?? "") >= (best.createdAt ?? "") ? e : best), undefined);
+
+/**
+ * How the heading names the state of the plan it shows, by `epicRank`: `in
+ * motion` with the refs of its executing tickets, `waiting on you`, `approved`
+ * (work not finished and nobody on it now), `finished`, `rejected`.
+ */
+function behaveState(epic: BoardEpic): { word: string; refs: string; tone: Tone; moving: boolean } {
+  const rank = epicRank(epic);
+  if (rank === 0) {
+    const refs = epic.tickets.filter((t) => t.state === "executing").map(ticketRefOf);
+    const named = refs.slice(0, BEHAVE_REFS).join(", ");
+    return { word: "in motion", refs: refs.length > BEHAVE_REFS ? `${named} +${refs.length - BEHAVE_REFS}` : named, tone: "executing", moving: true };
+  }
+  if (rank === 1) return { word: "waiting on you", refs: "", tone: "proposed", moving: false };
+  if (rank === 2) return { word: "approved", refs: "", tone: "approved", moving: false };
+  if (rank === 3) return { word: "finished", refs: "", tone: "done", moving: false };
+  return { word: "rejected", refs: "", tone: "rejected", moving: false };
+}
+
 /** `behavePlan`'s rules over `charted`, the epics it may pick. */
 function pickPlan(model: BoardModel, sel: BehaveSelection, charted: BoardEpic[]): BoardEpic | undefined {
   if (!charted.length) return undefined;
@@ -4370,11 +4440,12 @@ function pickPlan(model: BoardModel, sel: BehaveSelection, charted: BoardEpic[])
   }
   const selected = on ? charted.find((e) => e.id === on) : undefined;
   if (selected) return selected;
+  // What is being worked now comes before what waits: an agent is on a ticket of it.
+  const moving = newestEpic(charted.filter(inMotion));
+  if (moving) return moving;
   const waiting = charted.find((e) => e.state === "proposed");
   if (waiting) return waiting;
-  // The newest by when it was proposed; among those with no date, the one the board lists last.
-  const open = charted.filter((e) => !e.drained && e.state !== "rejected");
-  return open.reduce<BoardEpic | undefined>((best, e) => (!best || (e.createdAt ?? "") >= (best.createdAt ?? "") ? e : best), undefined);
+  return newestEpic(charted.filter((e) => !e.drained && e.state !== "rejected"));
 }
 
 /** One row for the plan Behaviour draws, inside the Board's box while Behaviour has the focus: its title, its state, its tickets' bar and count. */
@@ -4413,11 +4484,12 @@ const behaveDrawn = new WeakMap<PaneTicketRow[], { key: string; appChart?: Store
 
 /**
  * "Behaviour" for the plan `behavePlan` picks, at `opts.width`: the heading
- * (the epic's title cut to fit, `machine k of N`, and the key while there is
- * a next one), then machine k: one the plan's tickets change, drawn on what is
- * built with the plan's numbers, or one of the epic's own charts. The tickets'
- * machines come first, as in the plan. Undefined when `opts.behave` is absent
- * or no plan carries a chart.
+ * (the epic's title cut to fit, the state of the plan (`behaveState`), the
+ * epic in motion when this plan is not it, `machine k of N`, and the key while
+ * there is a next one), then machine k: one the plan's tickets change, drawn
+ * on what is built with the plan's numbers, or one of the epic's own charts.
+ * The tickets' machines come first, as in the plan. Undefined when
+ * `opts.behave` is absent or no plan carries a chart.
  */
 function behaveSection(state: PaneState, opts: RenderOptions, paint: Paint): BehaveSection | undefined {
   if (!opts.behave) return undefined;
@@ -4442,7 +4514,11 @@ function behaveSection(state: PaneState, opts: RenderOptions, paint: Paint): Beh
   const at = opts.behave.at?.epicId === epic.id ? opts.behave.at.machine : 0;
   // Focused (tab stops here): its heading carries the mark the other sections' do.
   const focused = opts.section === "behave";
-  const key = JSON.stringify([width, lead, color ?? false, at, opts.keys !== false, epic.id, epic.title, epic.charts ?? 0, focused]);
+  // What the heading says of the plan: its state, and the charted epic in motion when this plan is not that one.
+  const stage = behaveState(epic);
+  const moving = stage.moving ? undefined : newestEpic(model.epics.filter((e) => epicCharted(e) && inMotion(e)));
+  const elsewhere = moving ? `in motion: ${fit(clean(moving.title) || clean(moving.id).slice(0, 8), BEHAVE_ELSEWHERE_KEEP)}` : "";
+  const key = JSON.stringify([width, lead, color ?? false, at, opts.keys !== false, epic.id, epic.title, epic.charts ?? 0, focused, stage.word, stage.refs, elsewhere]);
   const last = behaveDrawn.get(epic.tickets);
   if (last && last.key === key && last.appChart === held?.appChart && last.epic === held?.epic) return last.section;
   const parts = planChartParts(held?.appChart, planChartTickets(epic.tickets), { width: inner, ...(color ? { color } : {}) });
@@ -4465,26 +4541,62 @@ function behaveSection(state: PaneState, opts: RenderOptions, paint: Paint): Beh
   }
   const n = machines.length;
   const k = n ? ((Math.floor(at) % n) + n) % n : 0;
-  // The count and the key are never cut: the epic's title takes what the line has left.
-  // The count and the key are never cut. How far the plan's tickets have built its machines (over all of them) joins
-  // them when the epic's title still has room beside it: its whole length, or BEHAVE_TITLE_KEEP columns. Else the
-  // shorter count, else none: each machine's own line says its count under the heading either way.
+  // The heading, after the epic's title: the plan's state, the epic in motion elsewhere, the machine count, how far
+  // the plan's tickets have built its machines (over all of them), and the key. The machine count and the key are
+  // never cut. The build count joins them when the epic's title still has room beside it: its whole length, or
+  // BEHAVE_TITLE_KEEP columns. Else the shorter count, else none: each machine's own line says its count under the
+  // heading either way. The state is kept before the title is: a line too short for all of it loses the title,
+  // then the epic named elsewhere, then the executing refs, then the state word.
   const count = n ? `machine ${k + 1} of ${n}` : "no machine drawn";
   const next = n > 1 && opts.keys !== false ? "m next" : "";
   const title = clean(epic.title) || clean(epic.id).slice(0, 8);
   const built = progressWords(parts?.progress, true);
+  type Part = { text: string; tone: Tone };
+  const stated = [stage.word, stage.refs].filter(Boolean).join(" · ");
+  const tailOf = (word: string, other: string, build: string): Part[] =>
+    [
+      { text: word, tone: stage.tone },
+      { text: other, tone: "executing" as Tone },
+      { text: [count, build, next].filter(Boolean).join(" · "), tone: "dim" as Tone },
+    ].filter((p) => p.text);
+  const widthOf = (t: Part[]) => t.reduce((w, p) => w + visibleWidth(p.text), 0) + 3 * Math.max(0, t.length - 1);
   // The focus mark takes two columns of the heading.
-  const roomWith = (t: string) => width - 2 - BEHAVE_TITLE.length - 2 - 3 - visibleWidth(t) - (focused ? 2 : 0);
+  const roomWith = (t: Part[]) => width - 2 - BEHAVE_TITLE.length - 2 - 3 - widthOf(t) - (focused ? 2 : 0);
   // In words when they fit (`7 of 12 transitions built · 2 being built`), then `7/12 built · 2 being built`, then `7/12 built`.
-  const tails = [progressWords(parts?.progress), built, built.split(" · ")[0], ""].filter((b, i, all) => all.indexOf(b) === i).map((b) => [count, b, next].filter(Boolean).join(" · "));
+  const tails = [progressWords(parts?.progress), built, built.split(" · ")[0], ""].filter((b, i, all) => all.indexOf(b) === i).map((b) => tailOf(stated, elsewhere, b));
+  // What the line loses, in order, when it cannot hold the state with a title beside it. With no title there is no separator either: three columns back.
+  const leaner = [tails[tails.length - 1], tailOf(stated, "", ""), tailOf(stage.word, "", "")];
   // The title whole beats a longer count; a title that cannot be whole keeps BEHAVE_TITLE_KEEP columns before the count goes.
-  const tail = tails.find((t) => roomWith(t) >= visibleWidth(title)) ?? tails.slice(1).find((t) => roomWith(t) >= Math.min(visibleWidth(title), BEHAVE_TITLE_KEEP)) ?? tails[tails.length - 1];
+  const tail =
+    tails.find((t) => roomWith(t) >= visibleWidth(title)) ??
+    tails.slice(1).find((t) => roomWith(t) >= Math.min(visibleWidth(title), BEHAVE_TITLE_KEEP)) ??
+    leaner.find((t) => roomWith(t) >= -3) ??
+    tailOf("", "", "");
   const room = roomWith(tail);
-  const head = fit(heading(BEHAVE_TITLE, [room >= 2 ? fit(title, room) : "", tail].filter(Boolean).join(" · "), focused, paint), width);
+  const sep = paint("dim", " · ");
+  const detail = [...(room >= 2 ? [paint("dim", fit(title, room))] : []), ...tail.map((p) => paint(p.tone, p.text))].join(sep);
+  const head = fit(`${heading(BEHAVE_TITLE, "", focused, paint)}  ${detail}`, width);
   const body = n ? machines[k]() : broken;
   const section = { head, lines: [head, ...body.map((l) => fit(`${" ".repeat(lead)}${l}`, width))] };
   behaveDrawn.set(epic.tickets, { key, ...(held?.appChart ? { appChart: held.appChart } : {}), ...(held?.epic ? { epic: held.epic } : {}), section });
   return section;
+}
+
+/**
+ * The section in `rows` lines, its heading among them: whole when it fits,
+ * else its first lines with a last dim line counting the lines not shown and
+ * naming how to read them (Behaviour focused scrolls). Undefined when fewer
+ * than BEHAVE_CUT_MIN lines of the machine would be left: the section is then
+ * its heading line.
+ */
+function behaveCut(behave: BehaveSection, rows: number, opts: RenderOptions, paint: Paint): string[] | undefined {
+  if (behave.lines.length <= rows) return behave.lines;
+  // The heading and the counting line are not lines of the machine.
+  const kept = Math.floor(rows) - 2;
+  if (behave.bare || kept < BEHAVE_CUT_MIN) return undefined;
+  const left = behave.lines.length - 1 - kept;
+  const how = opts.keys === false ? "" : " · tab to Behaviour, then j/k scrolls";
+  return [...behave.lines.slice(0, 1 + kept), fit(`${" ".repeat(opts.inset !== undefined ? 0 : 2)}${paint("dim", `↓ ${plural(left, "more line")}${how}`)}`, opts.width)];
 }
 
 // ── the screen ──────────────────────────────────────────────────────────────
@@ -4723,21 +4835,45 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
     // The Board takes the screen; the sections after it shrink to their heading lines below it.
     const heads = (first: Piece[]) => [GAP, ...first, asHead(workHead), asHead(recentHeading(state, o, paint)), asHead(rulesHeading(state, false, paint, o.width))];
     const top = [...pre, GAP, asHead(waitingHeading), GAP];
-    // Behaviour under the Board, which is where the selection picks its plan: the machine whole while the
-    // Board keeps its whole list or half its rows, and no ticket is open in full; else its heading line.
-    const drawn = [GAP, ...behaveFull, ...heads([])];
+    // Behaviour under the Board, which is where the selection picks its plan. The Board keeps its heading and
+    // BOARD_BESIDE_MACHINE rows of list (its whole list when that is shorter), scrolled to the selected row; the
+    // machine has the rest: whole when it fits there, else cut at the bottom (behaveCut), else its heading line.
+    // With a ticket open in full it is its heading line.
     const free = room(top, heads([]));
+    const keep = Math.min(boardSection(state, o, paint).length, 1 + BOARD_BESIDE_MACHINE);
     if (framed && behave && !behave.bare && !opts.board?.open) {
       // Framed, the machine is inside the Board's box, under the list: its heading is a divider row, and the one
-      // focus colour is around the plan selected and its machine. The same rule decides whether it fits.
-      const list = free - behave.lines.length;
-      if (list >= Math.min(boardSection(state, o, paint).length, Math.ceil(free / 2))) {
-        const board = boardSection(state, o, paint, list);
-        return cut(lay([...top, ...asSection([...board, ...behave.lines], true, free + boxRow, undefined, { dividers: [board.length] }), ...heads([])]), h, width, paint);
+      // focus colour is around the plan selected and its machine.
+      // The list is drawn in blocks (a ticket over two lines, a blank line above a heading), so it can show a row
+      // or two fewer than it is given. It is then given up to two more, off the machine, until it shows its rows;
+      // when the machine has no more to give, the machine is its heading line.
+      let laid: { board: string[]; fitted: string[] } | undefined;
+      for (let more = 0; more <= 2; more++) {
+        const fitted = behaveCut(behave, free - keep - more, o, paint);
+        if (!fitted) {
+          laid = undefined;
+          break;
+        }
+        const board = boardSection(state, o, paint, free - fitted.length);
+        if (!laid || board.length >= keep) laid = { board, fitted };
+        if (board.length >= keep) break;
+      }
+      if (laid) {
+        const { board, fitted } = laid;
+        // Rows the list still left unused go back to a machine that was cut.
+        const machine = fitted.length < behave.lines.length ? (behaveCut(behave, free - board.length, o, paint) ?? fitted) : fitted;
+        return cut(lay([...top, ...asSection([...board, ...machine], true, free + boxRow, undefined, { dividers: [board.length] }), ...heads([])]), h, width, paint);
       }
     }
-    const whole = !!behave && !opts.board?.open && room(top, drawn) >= Math.min(boardSection(state, o, paint).length, Math.ceil(free / 2));
-    const below = whole ? drawn : heads(behaveHead);
+    // Not framed, or the one line saying the plan has no machine: the section under the Board, by the same rule.
+    const beside = (lines: string[]) => [GAP, ...asSection(lines), ...heads([])];
+    let below = heads(behaveHead);
+    if (behave && !opts.board?.open && (!framed || behave.bare)) {
+      // Rows the Board would be short of with the machine whole: that many lines of the machine are not drawn.
+      const short = keep - room(top, beside(behave.lines));
+      const machine = short <= 0 ? behave.lines : behaveCut(behave, behave.lines.length - short, o, paint);
+      if (machine) below = beside(machine);
+    }
     return cut(lay([...top, ...asSection(boardSection(state, o, paint, room(top, below)), true, room(top, below) + boxRow), ...below]), h, width, paint);
   }
 
@@ -4804,10 +4940,11 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
   /** The screen laid out, the card's level it was drawn at, whether everything under the card is a heading line, whether it had to be cut, and the Fleet drawn. */
   type Arranged = { lines: string[]; level: number; tight: boolean; over: boolean; fleet?: FleetSection };
   /**
-   * The screen with `plan` under the Board. `whole` (the machine drawn in
-   * full): only a screen that keeps the card at its fullest, the Fleet at its
-   * size and Recent its row will do; Your rules and the Board give way to
-   * their heading lines for it, nothing else does. Undefined: it does not fit.
+   * The screen with `plan` under the Board. `whole` (the machine drawn, in
+   * full or cut): only a screen that keeps the card at its fullest, the Fleet
+   * at its size and Recent its row will do; Your rules and the Board's summary
+   * give way to their heading lines for it, nothing else does. Undefined: it
+   * does not fit.
    */
   const arrange = (plan: Piece[], whole: boolean): Arranged | undefined => {
     const compact = [...boardShort.slice(1), ...plan.slice(1), asHead(workHead), asHead(recentHeading(state, o, paint)), ...rulesShort];
@@ -4857,11 +4994,21 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
   };
   const plain = () => arrange([], false);
   if (!behave) return drawn(plain());
-  // Behaviour: the machine whole when that costs the card, the Fleet and Recent's row nothing. Else its
-  // heading line, unless even that line would cost the card a block, the sections under it their rows,
-  // or another heading its place on a screen already cut: then the screen is drawn as it is without the section.
+  // Behaviour: the machine whole when that costs the card, the Fleet and Recent's row nothing. Else the lines of
+  // it that fit under the same terms, cut at the bottom (behaveCut): beside the Board's summary while that is no
+  // more than its heading and BOARD_BESIDE_MACHINE rows, else (or when too few lines fit there) beside the Board's
+  // heading line. Else its heading line, unless even that line would cost the card a block, the sections under
+  // it their rows, or another heading its place on a screen already cut: then the screen is drawn as it is
+  // without the section.
   const whole = arrange([GAP, ...behaveFull], true);
   if (whole) return drawn(whole);
+  for (const board of boardLines.length <= 1 + BOARD_BESIDE_MACHINE ? [boardFull, boardShort] : [boardShort]) {
+    // Rows the whole machine is short of, with Your rules as its heading line: that many lines of it are not drawn.
+    const short = need - room(screen(waitingSection(state, o, paint, 0), board, recentHead, rulesShort, workFull, [GAP, ...behaveFull]));
+    const machine = short > 0 ? behaveCut(behave, behave.lines.length - short, o, paint) : undefined;
+    const part = machine ? arrange([GAP, ...asSection(machine)], true) : undefined;
+    if (part) return drawn(part);
+  }
   const without = plain();
   const headed = arrange([GAP, ...behaveHead], false);
   return drawn(headed && (!without || (headed.level <= without.level && headed.tight === without.tight && !headed.over)) ? headed : without);
@@ -4894,8 +5041,10 @@ const BOARD_LIST_MORE = 4;
  * the card has the whole width.
  *
  * Behaviour (`at.behave`, drawn for the whole width) is a band between the
- * columns and Recent, or its heading line there; it takes rows only when the
- * card, the Fleet and the focused Board lose nothing they need.
+ * columns and Recent: the machine whole, or cut at the bottom, or its heading
+ * line there. It takes rows only beside the card at its fullest and the Fleet
+ * at its own size, and the focused Board keeps its heading and
+ * BOARD_BESIDE_MACHINE rows of list beside it.
  */
 function twoColumns(state: PaneState, opts: RenderOptions, paint: Paint, at: { pre: Piece[]; o: RenderOptions; h: number; behave?: BehaveSection }): string[] | undefined {
   const { pre, o, h } = at;
@@ -4984,19 +5133,40 @@ function twoColumns(state: PaneState, opts: RenderOptions, paint: Paint, at: { p
   const behave = at.behave;
   if (behave) {
     // Behaviour is a band across the width, under the columns: a diagram needs the columns a half would not give it.
-    // Whole only beside the card at its fullest, with the Fleet at least at its own size and, when the Board has
-    // the focus, the Board keeping its whole list or half its rows. Your rules and Recent's spare rows give way
-    // for it as they do for the card; the one row Recent needs does not.
+    // Drawn only beside the card at its fullest, with the Fleet at least at its own size and, when the Board has
+    // the focus, the Board keeping its heading and BOARD_BESIDE_MACHINE rows of list (its whole list when that is
+    // shorter) and no ticket open in full. Your rules and Recent's spare rows give way for it as they do for the
+    // card; the one row Recent needs does not. Whole when it fits; else cut at the bottom (behaveCut), with the
+    // columns at the fewest rows those terms allow.
     // With the Board focused its frame takes the focus colour too (no mark: the mark is the Board's): the machine is the selected plan's.
-    const band = asSection(behave.lines, focus === "board" && !behave.bare, undefined, undefined, { mark: -1 });
+    const bandOf = (lines: string[]) => asSection(lines, focus === "board" && !behave.bare, undefined, undefined, { mark: -1 });
     const waiting = waitingSection(state, lo, paint, 0);
     const fleetRows = cost(asSection(fleetSection(state, ro, paint).lines));
-    for (const under of takes || !need ? bottoms : bottoms.slice(0, -1)) {
-      const bottom = [...band, ...under];
-      const rows = topOf(bottom);
-      const boardKeeps = focus !== "board" || (!opts.board?.open && rows - 2 >= Math.min(boardSection(state, lo, paint).length, Math.ceil((topOf(under) - 2) / 2)));
-      const left = rows >= Math.max(2, fleetRows) && boardKeeps ? leftPieces(rows, waiting) : undefined;
-      if (left) return draw(bottom, left, rows);
+    const unders = takes || !need ? bottoms : bottoms.slice(0, -1);
+    // The fewest rows the columns take beside a machine cut, the Fleet's own size at the least. The Board focused:
+    // Waiting on you's heading, the Board's rows and its box's bottom. Else the card with the Board's summary under
+    // it while that is no more than its heading and BOARD_BESIDE_MACHINE rows, then the card with the Board's heading.
+    const card = cost(asSection(waiting));
+    const columns = (
+      focus === "board"
+        ? [2 + Math.min(boardSection(state, lo, paint).length, 1 + BOARD_BESIDE_MACHINE)]
+        : [...(summary.length > 1 && summary.length <= 1 + BOARD_BESIDE_MACHINE ? [card + cost(asSection(summary))] : []), card + (summary.length ? 1 : 0)]
+    ).map((rows) => Math.max(2, fleetRows, rows));
+    if (focus !== "board" || !opts.board?.open) {
+      for (const under of unders) {
+        const bottom = [...bandOf(behave.lines), ...under];
+        const rows = topOf(bottom);
+        const left = rows >= columns[columns.length - 1] ? leftPieces(rows, waiting) : undefined;
+        if (left) return draw(bottom, left, rows);
+      }
+      // Too tall for that: the lines of it that fit over the leanest bottom, the frame's bottom row counted.
+      const under = unders[unders.length - 1];
+      for (const rows of columns) {
+        const machine = behaveCut(behave, topOf(under) - rows - 1, o, paint);
+        const bottom = machine ? [...bandOf(machine), ...under] : undefined;
+        const left = bottom ? leftPieces(topOf(bottom), waiting) : undefined;
+        if (bottom && left) return draw(bottom, left, topOf(bottom));
+      }
     }
     // Else its heading line across the width, when that line changes nothing above it: the same card, the same bottom.
     const headed = fitted([asHead(behave.head)]);

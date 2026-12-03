@@ -72,7 +72,7 @@ test("an agent task, a todo of your own and a task under an epic: the web compos
       assert.equal(post.headers["x-tandem-agent"], undefined, "no agent marker: the server must see the owner");
     }
     const done = await createTaskFromPane({ title: "Call the bank", body: "" }, "human", opts(srv.apiUrl));
-    assert.match(describeCreated(done), /^Added your todo TDM-61 "Call the bank", at the top of the Board\. No agent takes it\.$/);
+    assert.match(describeCreated(done), /^Added your todo TDM-61 "Call the bank", under Your todos on the Board\. No agent takes it\.$/);
     const agent = await createTaskFromPane({ title: "Refunds", body: "", epic: { id: "e-1", title: "Billing" } }, "agent", opts(srv.apiUrl));
     assert.match(describeCreated(agent), /^Added TDM-61 "Refunds" under "Billing" for agents: it is in the ready queue now\.$/);
 
