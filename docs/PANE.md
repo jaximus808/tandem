@@ -36,7 +36,7 @@ From the top:
 | Waiting on you | Your open decision questions as cards (below), then the proposed epics and the proposed tickets outside a proposed epic, one row each (8 tickets at most, then `and N more`). An epic's row has the start of its description under it (2 lines at most), and `i` on it opens its plan (below). When nothing but proposed epics waits there and the section has the focus, the first one's plan is drawn in the section's place without a key (A plan waiting on you, below). Last, on a board on `strict` or `epic`, the offer of approve by exception (Approve by exception, below), until you take it or hide it. Not in `--once`. |
 | Board | Your own todos, then every epic and its tickets (below). Without the focus: how many epics and tickets are done, a line counting your todos when you have any, one line per unfinished epic with a count per ticket state (on the live screen its bar and done out of total first, the bars in one column), and a count of the finished epics. In a `--once` snapshot a proposed epic's line also says how many decisions its plan has (`3 decisions`), counted from the ticket text the board read already holds. A board with no tickets (no canvas, offline, empty) leaves it out. |
 | Behaviour | Live screen only, and only on a board where an epic or one of its tickets carries a statechart: one machine of one plan, drawn as the plan draws it (Behaviour, below). `m` shows the next machine. |
-| Working | Every claimed ticket: ref, holder, minutes held, title and the newest progress line. A claim past its lease with no heartbeat is marked `stalled`. On the live screen this is the Fleet instead: one card per agent, and the processes `agent_launch` started (Fleet, below). |
+| Working | Every claimed ticket: ref, holder, minutes held, title and the newest progress line. A claim past its lease with no heartbeat is marked `stalled`. On the live screen this is the Fleet instead: the board's keeper when it has one, one card per agent, and the processes `agent_launch` started (Fleet, below). |
 | Recent | The landings and checks your rules fired on, from the newest 20 rule fires, newest first: one row per landing or check (below). |
 | Your rules | Every rule the gate reads, deny first, then ask, then allow, then the ones you retired (below). |
 
@@ -457,9 +457,9 @@ Browse:
 | `H` (capital) | Open home over the whole screen, from any section (Home, below). Esc or `H` there comes back to everything as it was. Lowercase `h` still flips cards. |
 | `R` (capital) | Right after a rejection, a batch rejection or a send-back with a reason, while its footer offers it: turn that reason into a rule (A rule from a correction, below). Elsewhere it does nothing. |
 | `N` (capital) | On the Board: add a task, after its title, its body and a `y` or `h` (Adding a task, below). Elsewhere it does nothing. |
-| `w` | In the Fleet: open the selected agent's Claude Code session in the Fleet's place (Watching an agent, below). On a launched process with no card, and elsewhere, it does nothing. |
-| `o` | In the Fleet, on a launched process (a card that names one in its bottom border, or a process's own row): open the tail of its log in the Fleet's place (Launched processes, below). Elsewhere it does nothing. |
-| `T` (capital) | In the Fleet, on a launched process that is still alive: stop it, after asking (stop mode). On one that has ended, on a card with no process, and elsewhere, it does nothing. Lowercase `t` does nothing. |
+| `w` | In the Fleet: open the selected agent's Claude Code session in the Fleet's place (Watching an agent, below). On a launched process with no card, on the keeper line or a ticket the keeper gave up on, and elsewhere, it does nothing. |
+| `o` | In the Fleet, on a launched process (a card that names one in its bottom border, or a process's own row): open the tail of its log in the Fleet's place (Launched processes, below). On the row of a ticket the keeper gave up on: the log of the last worker started for it, in the same view (The keeper, below). Elsewhere it does nothing. |
+| `T` (capital) | In the Fleet, on a launched process that is still alive: stop it, after asking (stop mode). On the keeper line, while the keeper is alive: stop the keeper and nothing else, after asking (The keeper, below). On one that has ended, on a card with no process, and elsewhere, it does nothing. Lowercase `t` does nothing. |
 | `i` | Show the selected row (or the card) in full. Again to hide it. In Your rules, the selected rule is already in full under the list; `i` gives it its roomiest layout, the list shrinking to a few rows around it. On the Board: on a ticket, open it in full in place of the list; on a proposed epic's heading, open its plan; on any other epic heading, fold or unfold it; with a ticket open, back to the list. Under Waiting on you, on a proposed epic's row: open its plan. In a plan: open the selected ticket in full; again, back to the plan. In the Fleet: open the ticket the selected card holds, in full on the Board (Esc there goes back to the Board's list); on a card that holds nothing, nothing. |
 | Esc | Under Waiting on you, with tickets picked: drop every pick. Else un-pick the picked line and hide the details. When neither is showing, in Your rules: clear the filter. So with `i` on and a filter kept, the first Esc closes `i` and the second brings every rule back. On the Board: close the open ticket, back on the same row; with none open, clear the filter. In a plan: close the ticket opened from it, back on the same ticket; then close the plan, back on the row it was opened from. |
 | `q` | Quit. |
@@ -478,8 +478,10 @@ drops `q quit`. While Behaviour draws a plan the hint has `m machine` after
 `i details` (on the Board, after `p plan`); a narrow screen drops it early,
 since the section's own heading names the key. With a launched process
 selected in the Fleet the hint has `o log` after `M move`, and `T stop` after
-it while the process is alive; no other selection shows them. A narrow screen
-then drops `d docs`, `b boards`, `w watch` and `tab section` before either.
+it while the process is alive. On the keeper line it has `T stop` while the
+keeper is alive, and on a ticket the keeper gave up on, `o log` when there is
+a log. No other selection shows them. A narrow screen then drops `d docs`,
+`b boards`, `w watch` and `tab section` before either.
 
 Prompt (typing an answer, the filter for Your rules or the Board, the reason to reject, a move's note or reason, a new task's title and body, a policy's name or a board's code typed to confirm, or a board's name):
 
@@ -561,7 +563,7 @@ Stop (after `T`):
 
 | Key | What it does |
 |---|---|
-| `y` | Stops the process named in the question. |
+| `y` | Stops the process named in the question. For the keeper: the keeper's own process only. |
 | Any other key | Cancels. Nothing is stopped. |
 
 Documents (after `d`). These are the only keys while they are open:
@@ -2255,7 +2257,9 @@ what it did on the board, one line per fact, newest at the bottom.
 - **Keys.** `j` and `k` move between cards; the selected card's border is the
   accent, with `▸` before its name. `i` opens the ticket it holds. `w` opens
   the agent's own session (below). On a launched process, `o` opens its log
-  and `T` stops it (Launched processes, below).
+  and `T` stops it (Launched processes, below). With a keeper on the board its
+  line is the first thing `j` and `k` reach, above the cards (The keeper,
+  below).
 
 What a card can show is what the server records. Per agent, the roster: name,
 role, model, the agent it registered under, when it registered, its newest
@@ -2444,6 +2448,104 @@ below), and the hint then does not offer it.
 
 A log can hold anything the process printed. It is read from this machine's
 disk, kept in memory only while the view is open, and never sent anywhere.
+
+### The keeper
+
+A keeper is the process `tandem-mcp keep` runs for one board: it starts a
+worker for each ready ticket and starts a dead worker's ticket again (three
+starts per ticket at most, unless it was started with another limit), with no
+agent session alive. When the board has one,
+the Fleet's first row is its line, above the cards and the launched
+processes. The pane only shows a keeper and stops one. Nothing in it starts
+one.
+
+```text
+╭─ ▸ Fleet  3 agents · 2 working · 2 launched · keeping ─────╮
+│ ▸ ◆ KEEPING  Keep: a run goes on wit…  2h 14m  until 06:00 │
+│ ╭─ ■ keeper ─────────────────────────────────── planner ─╮ │
+```
+
+```text
+╭─ ▸ Fleet  keep stopped · 3 agents · 2 working · 2 launch… ─╮
+│ ▸ ◇ KEEP STOPPED  drained: nothing left to do  12m ago     │
+│     ✗ TDM-52  needs you: started 3 times  o log            │
+│ ╭─ ■ keeper ─────────────────────────────────── planner ─╮ │
+```
+
+- **`KEEPING`.** The keeper's file has no `stopped` and a process with its pid
+  exists. Then what it covers (`the board`, or the epic's title, cut to the
+  room the rest of the line leaves), how long it has run, and `until 06:00`
+  when the run has a time limit: this machine's time, with the date (`until
+  Dec 5 06:00`) when the limit is more than a day away. Right after you stop
+  it the line ends in `stopping`, until the keeper has written why it
+  stopped.
+- **`KEEP STOPPED`.** Then why, and how long ago (dropped when the line is too
+  narrow):
+
+  | It says | When |
+  |---|---|
+  | `drained: nothing left to do` | Nothing was ready and nothing was in flight. |
+  | `time limit reached` | Its `until` was reached. |
+  | `stopped by you` | It got SIGINT or SIGTERM: `T` here, Ctrl-C in its terminal, or `kill`. |
+  | `one tick` | It was started with `--once` and made its tick. |
+  | `died: no reason recorded` | Its process is gone and its file does not say `stopped`: it was killed outright, or the machine went down. It says `last tick 12m ago`, the last sign of it. |
+
+- **How long a stopped keeper shows.** For 24 hours after it stopped (one
+  that died: after its last tick), and for as long as a ticket it gave up on
+  still needs you. After that the line is not drawn.
+- **A ticket it gave up on**, one red row under the line: `✗`, the ticket's
+  ref and `needs you: started 3 times`. The keeper started a worker for it as
+  often as it may, each one ended without finishing it, and it starts no
+  more: the ticket is left as it is, for you. The row goes when the board has
+  the ticket as done, failed or rejected. `o log` is named when the last
+  worker's log is one of this board's launch logs: `o` on the row opens it in
+  the log view a launched process has (above), and `i` opens the ticket on
+  the Board. At most 4 rows (8 with the Fleet focused), the selected one
+  always; the rest are counted in `and N more`.
+- **The heading.** With the counts: `keeping`, or `keep stopped` for one that
+  stopped and needs nothing from you. When it needs you, the heading says so
+  first, in yellow, so a narrow heading keeps it: `keep stopped` for one that
+  died or stopped with a ticket it gave up on, `1 needs you` for one still
+  keeping that gave up on a ticket. The heading is what shows of the Fleet
+  while another section has the focus.
+
+Whether a stopped keeper is still shown, and which tickets still need you, is
+the rule `board_status` reports its `kept` block by (`keptOf` in
+`keep/status.ts`), read against the tickets the pane already holds.
+
+What it reads: `launches/<CODE>/keep.json` in this machine's data directory,
+where and when the launches are read (each board read, and the slow clock).
+A board with no keep.json costs one `stat` and nothing is read. With one, the
+file is read again only when its size or change time moved, and a keeper that
+has not stopped has its pid probed (signal 0) each time, so one that died
+says so within a tick. No request is made for it.
+
+`T` on the line of a keeper that is alive stops it. It asks first, in the
+footer:
+
+```text
+Stop the keeper (pid 4100), keeping Keep: a run goes on with
+no agent session alive, and a dead worker is started again?
+It is sent SIGTERM, and only it: the workers it started keep
+running. After that no ready ticket is started and no dead
+worker's ticket is started again, until a keeper is started
+with tandem-mcp keep.
+y stops it  · any other key cancels
+```
+
+`y` sends it; any other key, Esc included, cancels. SIGTERM goes to the
+keeper's pid and to nothing else: not to its process group, and not to a
+worker. Before it is sent, keep.json is read again and must still name that
+pid and not say `stopped`, a process with the pid must exist, and one `ps`
+call must not show that the process started more than 10 seconds after the
+keeper wrote when it started: a process that did got the pid after the keeper
+ended, and is left alone (the line then reads `KEEP STOPPED  died: no reason
+recorded`). When `ps` gives no answer the signal is sent, as for a launched
+process. The footer says what was done, or `Not stopped:` and the reason. The
+keeper writes `stopped` itself and the line reads `KEEP STOPPED  stopped by
+you` on the next read. Stopping is an owner's act like approving: it is
+refused where the terminal check fails (Limits, below), and the hint then
+does not offer it.
 
 ## Recent
 
@@ -3300,7 +3402,7 @@ reads the board (a few local HTTP calls).
 ## Limits
 
 - **The terminal check is an honesty rail, not a guarantee.** Answering, undo,
-  retiring or bringing back a rule, approving, rejecting and moving a ticket, adding a task, editing a note, changing the approval policy, stopping a launched process and making, renaming and deleting a board work only when stdin is a terminal and the process is not
+  retiring or bringing back a rule, approving, rejecting and moving a ticket, adding a task, editing a note, changing the approval policy, stopping a launched process or the keeper, and making, renaming and deleting a board work only when stdin is a terminal and the process is not
   inside a Claude Code session (`CLAUDECODE` or `CLAUDE_CODE_CHILD_SESSION`
   set). A process running as you can open its own terminal pane, type into one
   (`tmux send-keys`), or edit the rules file directly.
@@ -3344,6 +3446,13 @@ reads the board (a few local HTTP calls).
   roster puts every process on a row of its own. A launched worker that lost
   its claim and took another ticket stays a row: nothing the board keeps ties
   it to the ticket it was launched for.
+- **The keeper is this machine's, and is alive by its pid.** The line is read
+  from this machine's keep.json, so a keeper running on another machine is
+  not shown. A keeper that was killed outright leaves a file with no
+  `stopped`: if another process has its pid by then, the line reads `KEEPING`
+  until that process ends or you press `T`, which checks the process's start
+  time and then holds the keeper as died. A keeper that stopped as
+  `stopped by you` says so whoever sent the signal.
 - **Working minutes come from the board.** A claim's minutes held move on the
   next board read (a change, or the 15-second safety read), not with the clock.
   The same goes for the holder and age on the Board.
@@ -3359,6 +3468,6 @@ reads the board (a few local HTTP calls).
   agent's connect, the
   session-start hook in Claude Code and Codex, approving, rejecting, moving, adding a task and editing a note in a real editor against a real
   server, the Board and its ticket view against a real board, the plan view
-  against a real board, the board list, switching, and making, renaming and deleting a board against a real server, the documents, the settings and a policy change against a real board, the Fleet against a real fleet, watching an agent's session against a real server, launched processes, their log and stop against a real process, and the live updates (the folder watch and the websocket against a
+  against a real board, the board list, switching, and making, renaming and deleting a board against a real server, the documents, the settings and a policy change against a real board, the Fleet against a real fleet, watching an agent's session against a real server, launched processes, their log and stop against a real process, the keeper's line and its stop against a real keeper, and the live updates (the folder watch and the websocket against a
   real server) have been tested only by scripts and unit tests with fakes.
   Nobody has run them at a real terminal yet.

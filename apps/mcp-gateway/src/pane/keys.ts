@@ -122,6 +122,14 @@
  * the process and its ticket: `y` sends the `stopLaunch` intent, any other key
  * cancels. Both keys were unbound in browse mode in either case.
  *
+ * The keeper (pane/keep.ts) is the Fleet's first pick when the board has one,
+ * and each ticket it gave up on is the next. `T` on the line of a keeper that
+ * is alive asks to stop it in the same `stop` mode, naming its pid and saying
+ * its workers keep running: `y` sends the `stopKeeper` intent with that pid,
+ * any other key cancels. `o` on a gave-up ticket's row opens the log of the
+ * last worker started for it, as it does a launched process's. No key starts
+ * a keeper.
+ *
  * Adding a task is `N` (capital) on the Board: the prompt for its title
  * (purpose `title`; empty submits nothing), then for its body on one line
  * (purpose `body`; empty is allowed), then it asks (`compose` mode), saying
@@ -137,6 +145,7 @@ import { TASK_BODY_MAX, TASK_TITLE_MAX, type TaskAssignee, type TaskDraft } from
 import { docRows, type DocList, type DocTab, type DocsView, type NoteDraft } from "./docs.js";
 import { appModelOf, selectedEntry, selectedMachine, type AppChartFocus, type AppChartRead, type AppChartView, type SeedRegion } from "./appview.js";
 import { fleetPicks, launchOfPickKey, type FleetPick, type FleetPickLaunch } from "./fleet.js";
+import { isKeepPick, KEEPER_PICK } from "./keep.js";
 import type { WatchAgent } from "./watch.js";
 import { MOVE_NOTE_MAX, movesFor, type MoveOption, type MoveTarget } from "./move.js";
 import { REJECT_REASON_MAX, type RejectTarget } from "./reject.js";
@@ -296,8 +305,11 @@ export type PaneWatch = { agent: WatchAgent; scroll: number };
 /** A launched process's log open over the Fleet (`o`): which process, by name, and how many lines back from the newest the view is (0: following the tail). */
 export type PaneLaunchLog = { name: string; scroll: number };
 
-/** What `stop` mode asks to stop: the launched process, by name, and the ticket or epic it is for. */
-export type StopTarget = { name: string; ref: string };
+/**
+ * What `stop` mode asks to stop: the launched process, by name, and the ticket or epic it is for.
+ * `keeper`: the board's keeper instead, by its pid; `ref` is then what it keeps (`the board`, or the epic's title).
+ */
+export type StopTarget = { name: string; ref: string; keeper?: { pid: number } };
 
 /** A proposed epic's plan, open in the section it was opened from. */
 export type PanePlan = {
@@ -489,6 +501,8 @@ export type PaneIntent =
   | { type: "launchLog"; name: string }
   /** Stop this launched process (the owner pressed T, then y). */
   | { type: "stopLaunch"; name: string }
+  /** Stop the board's keeper, the one with this pid (the owner pressed T on the keeper line, then y). Its workers are not stopped. */
+  | { type: "stopKeeper"; pid: number }
   /** Read the board's list of documents: it was just opened (`d`). */
   | { type: "docs" }
   /** Read the app chart tab: it was just opened (`c`). */
@@ -918,8 +932,8 @@ export function withState(ui: PaneUi, state: PaneState): PaneUi {
     fleet: state.fleet ? fleetPicks(state) : [],
     working: state.working.map((w) => w.taskId),
   });
-  // A log stays open only while the state still has its process.
-  if (next.launchLog && !state.launches?.some((l) => l.name === next.launchLog?.name)) next.launchLog = undefined;
+  // A log stays open only while the state still has its process, or the keeper still names it as a gave-up ticket's.
+  if (next.launchLog && !state.launches?.some((l) => l.name === next.launchLog?.name) && !next.fleet.some((p) => p.launch?.name === next.launchLog?.name)) next.launchLog = undefined;
   // A pick stays only while its ticket is still a proposed row here.
   const rows = new Set(next.approvals.flatMap((r) => (r.kind === "ticket" ? [r.id] : [])));
   if (ui.marked.some((id) => !rows.has(id))) next.marked = ui.marked.filter((id) => rows.has(id));
@@ -1036,8 +1050,8 @@ function fleetInfo(ui: PaneUi): KeyResult {
 /** `w` on a Fleet card: open that agent's session over the Fleet, following its tail. Elsewhere, or with no card: nothing. */
 const openWatch: Binding = (ui) => {
   const card = ui.section === "working" && !planOpen(ui) ? ui.fleet[ui.selected] : undefined;
-  // A launched process's own row is no agent: there is no session to look up.
-  if (!card || card.launch?.own) return { ui };
+  // A launched process's own row is no agent, and neither is the keeper or a ticket it gave up on: there is no session to look up.
+  if (!card || card.launch?.own || isKeepPick(card.name)) return { ui };
   const agent: WatchAgent = { name: card.name, ...(card.agentId ? { id: card.agentId } : {}), ...(card.model ? { model: card.model } : {}) };
   return { ui: { ...ui, watch: { agent, scroll: 0 }, expanded: false, fleetKey: card.name }, intent: { type: "watch", agent } };
 };
@@ -1080,20 +1094,33 @@ const launchLogLatest: Binding = (ui) => (ui.launchLog ? { ui: { ...ui, launchLo
 /** Esc or `o`: close the log, back on the Fleet with the same card or row selected. */
 const closeLaunchLog: Binding = (ui) => ({ ui: syncFleet({ ...ui, launchLog: undefined }) });
 
+/** The keeper `T` acts on: the one on the Fleet's selected line. None outside the Fleet, on any other pick, or with a log, a plan or the board list over it. */
+export function keeperTarget(ui: PaneUi): FleetPick["keeper"] {
+  if (ui.boards || ui.launchLog || planOpen(ui)) return undefined;
+  return ui.section === "working" ? ui.fleet[ui.selected]?.keeper : undefined;
+}
+
 /**
- * `T` on a launched process that is alive: ask before anything is signalled.
- * Nothing on one that has ended, and nothing where answering is off (an
- * owner's act, like approving).
+ * `T` on a launched process that is alive, or on the line of a keeper that is
+ * alive: ask before anything is signalled. Nothing on one that has ended, and
+ * nothing where answering is off (an owner's act, like approving).
  */
 const askStop: Binding = (ui) => {
-  const target = ui.answerBlocked ? undefined : launchTarget(ui);
+  if (ui.answerBlocked) return { ui };
+  const keeper = keeperTarget(ui);
+  if (keeper) return keeper.alive ? { ui: { ...ui, mode: "stop", stopping: { name: KEEPER_PICK, ref: keeper.scope, keeper: { pid: keeper.pid } } } } : { ui };
+  const target = launchTarget(ui);
   return target?.alive ? { ui: { ...ui, mode: "stop", stopping: { name: target.name, ref: target.ref } } } : { ui };
 };
 
 const endStop = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", stopping: undefined });
 
-/** `y` in `stop` mode: the screen stops it. A log open under the question stays open. */
-const confirmStop: Binding = (ui) => (ui.stopping ? { ui: endStop(ui), intent: { type: "stopLaunch", name: ui.stopping.name } } : { ui: endStop(ui) });
+/** `y` in `stop` mode: the screen stops it, the keeper by its pid and a launched process by its name. A log open under the question stays open. */
+const confirmStop: Binding = (ui) => {
+  const t = ui.stopping;
+  if (!t) return { ui: endStop(ui) };
+  return { ui: endStop(ui), intent: t.keeper ? { type: "stopKeeper", pid: t.keeper.pid } : { type: "stopLaunch", name: t.name } };
+};
 
 /** Any other key in `stop` mode, Esc included: nothing is signalled. */
 const cancelStop: Binding = (ui) => ({ ui: endStop(ui) });
@@ -2932,7 +2959,7 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     c: openAppChart,
     v: openRepos,
     m: nextMachine,
-    // A launched process, on its Fleet card or row: its log, and (capital, like A and X) stop it.
+    // A launched process, on its Fleet card or row: its log, and (capital, like A and X) stop it. T on the keeper line stops the keeper.
     o: openLaunchLog,
     T: askStop,
     N: heldOr(rejectHeld(true), askCompose),
