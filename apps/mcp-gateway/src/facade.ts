@@ -2746,6 +2746,19 @@ function tellHumanReminder(gateway: Gateway, epicId: string): string {
 // ── agent_launch (launch/tool.ts) ────────────────────────────────────────────
 
 /**
+ * The approved tickets for an agent as queue_next splits them: `ready` is the
+ * board's whole ready list in the server's order, and `held` and `blocked` are
+ * the tickets an `After:` line keeps out (`orderQueue`), only this epic's when
+ * `epicId` is given.
+ */
+async function approvedQueue(gateway: Gateway, epicId?: string): Promise<OrderedQueue> {
+  const res = (await gateway.get(APPROVED_AGENT_TASKS)) as { actions?: LaunchTicket[] };
+  const approved = res.actions ?? [];
+  // After: lines hold a ticket back only with TANDEM_VCS, as in queue_next.
+  return vcsEnabled() ? orderQueue(gateway, approved, epicId) : { ready: approved, held: [], blocked: [] };
+}
+
+/**
  * What agent_launch borrows from this file, so a launched worker gets the
  * handoff queue_next would have attached, checked the same way: the ref
  * forms, the parent check, the After: order and `buildHandoff` itself. For a
@@ -2783,10 +2796,7 @@ function launchDeps(gateway: Gateway): LaunchDeps {
       return { ...pickEpic(all, ref), all };
     },
     epicQueue: async (epicId: string) => {
-      const res = (await gateway.get(APPROVED_AGENT_TASKS)) as { actions?: LaunchTicket[] };
-      const approved = res.actions ?? [];
-      // After: lines hold a ticket back only with TANDEM_VCS, as in queue_next.
-      const q: OrderedQueue = vcsEnabled() ? await orderQueue(gateway, approved, epicId) : { ready: approved, held: [], blocked: [] };
+      const q = await approvedQueue(gateway, epicId);
       return {
         ready: q.ready.filter((t) => t.payload?.epicId === epicId),
         ...(q.held.length ? { held: orderLines(q.held, "waitsOn") } : {}),
@@ -2796,6 +2806,40 @@ function launchDeps(gateway: Gateway): LaunchDeps {
     epicTickets: async (epicId: string) => {
       const res = (await gateway.get("/api/canvas/actions?type=task")) as { actions?: LaunchTicket[] };
       return (res.actions ?? []).filter((t) => t.payload?.epicId === epicId);
+    },
+  };
+}
+
+// ── keep (keep/run.ts) ───────────────────────────────────────────────────────
+
+/**
+ * What the keeper borrows from this file, so its tick reads the board by the
+ * rules queue_next, board_status and agent_launch already have and copies none
+ * of them.
+ */
+export type KeepReads = {
+  /** What agent_launch borrows (`launchDeps`). The keeper hands it to `agentLaunch` for every start, and reads a claim's lease from its `claimLease`. */
+  launch: LaunchDeps;
+  /**
+   * The tickets queue_next lists now, in its order and with their bodies:
+   * every approved ticket for an agent that no `After:` line keeps out. With
+   * `epicId`, that epic's only. A ticket somebody already holds is in the
+   * list, as it is in queue_next's.
+   */
+  ready(epicId?: string): Promise<LaunchTicket[]>;
+  /** The executing tickets for an agent, from the read board_status makes its in-flight rows of. With `epicId`, that epic's only. */
+  executing(epicId?: string): Promise<LaunchTicket[]>;
+};
+
+/** The keeper's reads of one board. The gateway must be connected, and registered for `launch` to start anything. */
+export function keepReads(gateway: Gateway): KeepReads {
+  const inEpic = (epicId?: string) => (t: LaunchTicket) => !epicId || t.payload?.epicId === epicId;
+  return {
+    launch: launchDeps(gateway),
+    ready: async (epicId) => (await approvedQueue(gateway, epicId)).ready.filter(inEpic(epicId)),
+    executing: async (epicId) => {
+      const tasks = (await listAgentTasks(gateway)) as Array<TaskRow & LaunchTicket>;
+      return tasks.filter((t) => t.state === "executing").filter(inEpic(epicId));
     },
   };
 }

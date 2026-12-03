@@ -38,6 +38,7 @@ import {
 import { runCheckCli } from "./check-cli.js";
 import { runChartCli } from "./chart-cli.js";
 import { runShippedCli } from "./shipped-cli.js";
+import { runKeepCli } from "./keep/run.js";
 import { runDecisionsCli, runRuleCli, runRulesCli } from "./decisions-cli.js";
 import { ListenUsageError, listenHelp, parseListenArgs, runListen } from "./listen/index.js";
 import { runPane } from "./pane/index.js";
@@ -96,6 +97,11 @@ function printHelp() {
       `                             (\`tandem-mcp check --help\` for its options.)\n` +
       `  tandem-mcp shipped [EPIC]  An epic's shipped map, computed from git history\n` +
       `                             and written to the board's "Shipped" tab.\n` +
+      `  tandem-mcp keep            Keep a board's run going with no agent session\n` +
+      `                             alive: starts a worker for each ready ticket,\n` +
+      `                             and again for one a dead worker left executing,\n` +
+      `                             until the board drains.\n` +
+      `                             (\`tandem-mcp keep --help\` for its options.)\n` +
       `  tandem-mcp chart           Print the board's app chart: regions, then\n` +
       `                             machines. --code CODE picks the board, --check\n` +
       `                             exits 1 on a stored machine with an error.\n` +
@@ -174,8 +180,9 @@ const CHECK_MODE = cliArgs[0] === "check";
 const CHART_MODE = cliArgs[0] === "chart";
 const SHIPPED_MODE = cliArgs[0] === "shipped";
 const REPOS_MODE = cliArgs[0] === "repos";
+const KEEP_MODE = cliArgs[0] === "keep";
 const LAUNCHER_MODE = UP_MODE || OPEN_MODE || DOWN_MODE;
-const SUBCOMMAND = INIT_MODE || LISTEN_MODE || SETUP_MODE || LAUNCHER_MODE || DECISIONS_MODE || RULE_MODE || RULES_MODE || PANE_MODE || CHECK_MODE || CHART_MODE || SHIPPED_MODE || REPOS_MODE;
+const SUBCOMMAND = INIT_MODE || LISTEN_MODE || SETUP_MODE || LAUNCHER_MODE || DECISIONS_MODE || RULE_MODE || RULES_MODE || PANE_MODE || CHECK_MODE || CHART_MODE || SHIPPED_MODE || REPOS_MODE || KEEP_MODE;
 if (!SUBCOMMAND && (cliArgs.includes("--version") || cliArgs.includes("-v"))) {
   process.stdout.write(`@jaximus/tandem-mcp ${VERSION}\n`);
   process.exit(0);
@@ -336,6 +343,8 @@ async function main() {
   if (SHIPPED_MODE) process.exit(await runShippedCli(cliArgs.slice(1)));
   // The workspace's repos: local files and git only, no API.
   if (REPOS_MODE) process.exit(await runReposCli(cliArgs.slice(1)));
+  // The keeper: its own quiet Gateway, registered as a planner. It starts workers and never starts the server.
+  if (KEEP_MODE) process.exit(await runKeepCli(cliArgs.slice(1)));
   const server = createTandemServer(gateway, VERSION, { fullTools: FULL_TOOLS });
   // MCP_TRACE only: prints the session summary when the client goes away
   // (stdin close) or the process is signalled. No-op — and no signal handlers
