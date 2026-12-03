@@ -11,6 +11,7 @@
  *   tandem-mcp keep --max-starts 2     at most 2 workers per ticket
  *   tandem-mcp keep --interval 1m      a tick every minute (default 30s)
  *   tandem-mcp keep --once             one tick, then exit
+ *   tandem-mcp keep --continue         go on from the last run's counts
  *
  * `runKeepCli` reads the flags, finds the board, connects to it as a planner
  * named `keeper-<4 chars>` and calls `runKeep`, which is the loop.
@@ -20,9 +21,21 @@
  * ask `decide` (decide.ts), record every ticket it gives up on, call
  * `agentLaunch` (launch/tool.ts) for every start it planned, and write
  * keep.json (state.ts). A start is counted when `agentLaunch` answers
- * `launched: true` and at no other time: a refusal starts nothing and counts
- * nothing. No launch rule is here. `decide` plans with spawn.ts `canStart`,
- * and `agentLaunch` checks everything again on the board as it is by then.
+ * `launched: true`, and when it answers the refusal `spawn_failed`: the
+ * harness's command could not be started, and it will not start on the next
+ * tick either, so a ticket whose agent CLI is missing is given up on after
+ * `maxStarts` tries like any other. Every other refusal starts nothing and
+ * counts nothing. No launch rule is here. `decide` plans with spawn.ts
+ * `canStart`, and `agentLaunch` checks everything again on the board as it is
+ * by then.
+ *
+ * The counts (`starts`, `gaveUp`) begin at zero, unless the run was started
+ * with `--continue`: then they are taken from the keep.json this run replaces
+ * when that run had the same scope and ended less than a day ago
+ * (`carriedFrom`). agent_launch's `keep` form always passes the flag, so an
+ * agent that starts the keeper again does not get three more starts for a
+ * ticket the last run gave up on. The owner running the command by hand gets
+ * new counts unless he passes it.
  *
  * The keeper dispatches and does nothing else. It never claims, completes,
  * fails or releases a ticket, and its session is in nothing it starts: a
@@ -53,6 +66,7 @@ import { canStart, launchDepth, launchLogPath, readLaunches } from "../launch/sp
 import { agentLaunch, launchEnabled } from "../launch/tool.js";
 import { DEFAULT_API_URL } from "../server.js";
 import { handleTool } from "../tools.js";
+import { DEFAULT_KEEP_INTERVAL_MS, DEFAULT_MAX_STARTS, KeepUsageError, parseKeepArgs, type KeepArgs } from "./args.js";
 import { decide, type KeepEntry, type KeepStop } from "./decide.js";
 import { keepPath, keeperAlive, pidAlive, readKeep, writeKeep, type KeepFile, type KeepStopReason } from "./state.js";
 
@@ -60,11 +74,8 @@ type Env = Record<string, string | undefined>;
 
 export const KEEP_EXIT = { ok: 0, kept: 1, noEpic: 2, error: 3, usage: 64, sigint: 130, sigterm: 143 } as const;
 
-/** The time between two ticks when `--interval` is not given. */
-export const DEFAULT_KEEP_INTERVAL_MS = 30_000;
-
-/** Workers started per ticket at most, the first one included, when `--max-starts` is not given. */
-export const DEFAULT_MAX_STARTS = 3;
+// The flags and their defaults are in args.ts, which launch/tool.ts reads too.
+export { DEFAULT_KEEP_INTERVAL_MS, DEFAULT_MAX_STARTS, KeepUsageError, parseDuration, parseKeepArgs, type KeepArgs } from "./args.js";
 
 export type KeepSignal = "SIGINT" | "SIGTERM";
 
@@ -79,6 +90,8 @@ export type KeepOptions = {
   maxStarts?: number;
   /** Make one tick, then stop. */
   once?: boolean;
+  /** Take `starts` and `gaveUp` from the keep.json this run replaces, when `carriedFrom` says it is the same run going on. */
+  continue?: boolean;
 };
 
 /** Everything the loop touches outside itself. Each has the real thing as its default, and a test passes its own. */
@@ -163,6 +176,23 @@ function processSignals(stop: (signal: KeepSignal) => void): () => void {
 const holderText = (holder: KeepFile) =>
   `pid ${holder.pid}, started ${holder.startedAt}${holder.scope.epicId ? `, for epic ${holder.scope.epicId}` : ""}, last tick ${holder.lastTickAt}`;
 
+/** A run that ended longer ago than this is not gone on from: `--continue` then starts the counts at zero. */
+export const KEEP_CONTINUE_MS = 24 * 3_600_000;
+
+/**
+ * The run a `--continue` run goes on from: the board's keep.json as it is
+ * before this run writes its own, when it had the same scope (the same epic,
+ * or the whole board both times) and ended less than KEEP_CONTINUE_MS before
+ * `at`. It ended at `stopped.at`, or at its last tick when it was killed and
+ * wrote no `stopped`. undefined when there is no such file. Whether that
+ * file's keeper is still alive is not asked here: the first write refuses then.
+ */
+export function carriedFrom(before: KeepFile | undefined, epicId: string | undefined, at: number): KeepFile | undefined {
+  if (!before || (before.scope.epicId ?? undefined) !== epicId) return undefined;
+  const ended = Date.parse(before.stopped?.at ?? before.lastTickAt);
+  return Number.isFinite(ended) && at - ended < KEEP_CONTINUE_MS ? before : undefined;
+}
+
 /**
  * Keep the board `gateway` is connected to until the run stops. The gateway
  * must be registered as a planner on it (`runKeepCli` does that): workers
@@ -203,13 +233,15 @@ export async function runKeep(gateway: Gateway, opts: KeepOptions = {}, deps: Ke
     });
 
   const startedAt = now();
+  // Read before the first write replaces it. Copies: this run adds to them.
+  const carried = opts.continue ? carriedFrom(readKeep(code, env), epicId, startedAt) : undefined;
   const keep: KeepFile = {
     pid: deps.pid ?? process.pid,
     startedAt: iso(startedAt),
     scope: epicId ? { epicId } : {},
     ...(until === undefined ? {} : { until: iso(until) }),
-    starts: {},
-    gaveUp: [],
+    starts: carried ? { ...carried.starts } : {},
+    gaveUp: carried ? carried.gaveUp.map((g) => ({ ...g })) : [],
     lastTickAt: iso(startedAt),
   };
 
@@ -230,6 +262,13 @@ export async function runKeep(gateway: Gateway, opts: KeepOptions = {}, deps: Ke
     `keeping board ${code}, ${scope}: a tick every ${durationText(intervalMs)}, at most ${plural(maxStarts, "start")} per ticket` +
       `${until === undefined ? "" : `, until ${iso(until)}`}${opts.once ? ", one tick only" : ""}. State: ${keepPath(code, env)}`
   );
+  if (carried) {
+    const before = Object.values(carried.starts).reduce((a, b) => a + b, 0);
+    say(
+      `continuing the run that ended ${carried.stopped?.at ?? carried.lastTickAt}: ${plural(before, "start")} on ${plural(Object.keys(carried.starts).length, "ticket")} ` +
+        `and ${plural(carried.gaveUp.length, "ticket")} given up on are counted on.`
+    );
+  }
 
   let signal: KeepSignal | undefined;
   const wake = new AbortController();
@@ -246,6 +285,8 @@ export async function runKeep(gateway: Gateway, opts: KeepOptions = {}, deps: Ke
     say(text);
   };
   const labelOf = (e: KeepEntry) => e.ticketId || `task ${e.taskId}`;
+  /** The workers this run started, for its last line. `keep.starts` also holds the counts carried in and the starts that failed. */
+  const started = { workers: 0, tickets: new Set<string>() };
 
   /** One tick. Changes `keep.starts` and `keep.gaveUp`, and returns `decide`'s `stop`. Throws when the board cannot be read. */
   const tick = async (at: number): Promise<KeepStop | undefined> => {
@@ -279,10 +320,19 @@ export async function runKeep(gateway: Gateway, opts: KeepOptions = {}, deps: Ke
       if (signal) break;
       const answer = await launch(gateway, { task: e.taskId }, board.launch, env);
       if (!answer.launched) {
+        if (answer.refusal === "spawn_failed") {
+          // The command could not be started, and nothing on the board changes that. Counted, so the ticket is given up on and not tried for ever.
+          const n = (keep.starts[e.taskId] = (keep.starts[e.taskId] ?? 0) + 1);
+          said.delete(e.taskId);
+          say(`not started: ${labelOf(e)}, ${answer.refusal}. ${oneLine(answer.reason)} Counted as start ${n} of ${maxStarts}.`);
+          continue;
+        }
         sayOnce(e.taskId, `refused:${answer.refusal}`, `not started: ${labelOf(e)}, ${answer.refusal}. ${oneLine(answer.reason)}`);
         continue;
       }
       keep.starts[e.taskId] = (keep.starts[e.taskId] ?? 0) + 1;
+      started.workers += 1;
+      started.tickets.add(e.taskId);
       said.delete(e.taskId);
       say(`started ${answer.name} (${answer.harness}${answer.model ? ` ${answer.model}` : ""}) for ${labelOf(e)}: ${e.reason} Log: ${answer.log}`);
     }
@@ -327,9 +377,8 @@ export async function runKeep(gateway: Gateway, opts: KeepOptions = {}, deps: Ke
         say(`keep.json could not be written: ${oneLine(message(err))}`);
       }
       if (reason) {
-        const started = Object.values(keep.starts).reduce((a, b) => a + b, 0);
         const needs = keep.gaveUp.length ? `, ${plural(keep.gaveUp.length, "ticket needs", "tickets need")} the owner` : "";
-        say(`stopped: ${reason}${reason === "signal" ? ` (${signal})` : ""}. ${plural(started, "worker")} started on ${plural(Object.keys(keep.starts).length, "ticket")}${needs}. Workers that are running are left running.`);
+        say(`stopped: ${reason}${reason === "signal" ? ` (${signal})` : ""}. ${plural(started.workers, "worker")} started on ${plural(started.tickets.size, "ticket")}${needs}. Workers that are running are left running.`);
         return { exit: exitOf(reason, failed), keep };
       }
 
@@ -344,7 +393,7 @@ export async function runKeep(gateway: Gateway, opts: KeepOptions = {}, deps: Ke
 
 export function keepHelp(): string {
   return (
-    `Usage: tandem-mcp keep [--code CODE] [--epic EPIC] [--for DURATION] [--max-starts N] [--interval DURATION] [--once]\n` +
+    `Usage: tandem-mcp keep [--code CODE] [--epic EPIC] [--for DURATION] [--max-starts N] [--interval DURATION] [--once] [--continue]\n` +
     `\n` +
     `Keeps a board's run going with no agent session alive. On every tick it\n` +
     `starts a worker for each ready ticket while there is room, and starts one\n` +
@@ -361,6 +410,9 @@ export function keepHelp(): string {
     `                       After that the ticket needs its owner. Default: ${DEFAULT_MAX_STARTS}.\n` +
     `  --interval DURATION  The time between two ticks: 30s, 2m. Default: ${durationText(DEFAULT_KEEP_INTERVAL_MS)}.\n` +
     `  --once               One tick, then exit.\n` +
+    `  --continue           Count on from the last run's starts and given-up tickets,\n` +
+    `                       when it kept the same tickets and ended less than a day ago.\n` +
+    `                       Default: the counts start at zero.\n` +
     `  --help, -h           Show this help.\n` +
     `\n` +
     `A worker runs in the harness its ticket's "Agent:" line names, else claude,\n` +
@@ -370,73 +422,6 @@ export function keepHelp(): string {
     `board already has a live keeper; 2 no such epic; 3 the board could not be\n` +
     `connected or launching is off here; 64 usage; 130 SIGINT; 143 SIGTERM.\n`
   );
-}
-
-export class KeepUsageError extends Error {}
-
-const UNIT_MS: Record<string, number> = { ms: 1, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
-
-/**
- * A duration as ms: one or more `<number><unit>` parts (`8h`, `90m`, `1h30m`,
- * `500ms`), or a bare number, which is seconds. undefined when the text is not
- * one, or is not more than zero.
- */
-export function parseDuration(text: string): number | undefined {
-  const t = text.trim().toLowerCase();
-  if (/^\d+(\.\d+)?$/.test(t)) return Number(t) > 0 ? Number(t) * 1000 : undefined;
-  if (!/^(\d+(\.\d+)?(ms|s|m|h|d))+$/.test(t)) return undefined;
-  let ms = 0;
-  for (const part of t.matchAll(/(\d+(?:\.\d+)?)(ms|s|m|h|d)/g)) ms += Number(part[1]) * UNIT_MS[part[2]];
-  return ms > 0 ? Math.round(ms) : undefined;
-}
-
-export type KeepArgs = {
-  help: boolean;
-  code?: string;
-  /** `--epic` as written: an id or a title. */
-  epic?: string;
-  intervalMs: number;
-  /** `--for`, in ms. */
-  forMs?: number;
-  maxStarts: number;
-  once: boolean;
-};
-
-/** The flags of `tandem-mcp keep` (argv after the subcommand). Throws KeepUsageError. */
-export function parseKeepArgs(argv: string[]): KeepArgs {
-  const args: KeepArgs = { help: false, intervalMs: DEFAULT_KEEP_INTERVAL_MS, maxStarts: DEFAULT_MAX_STARTS, once: false };
-  const duration = (flag: string, value: string) => {
-    const ms = parseDuration(value);
-    if (ms === undefined) throw new KeepUsageError(`${flag} takes a duration like 30s, 90m or 8h, not "${value}"`);
-    return ms;
-  };
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    const eq = a.startsWith("--") ? a.indexOf("=") : -1;
-    const flag = eq > 0 ? a.slice(0, eq) : a;
-    const value = () => {
-      if (eq > 0) return a.slice(eq + 1);
-      const next = argv[i + 1];
-      if (next === undefined || next.startsWith("-")) throw new KeepUsageError(`${flag} needs a value`);
-      i += 1;
-      return next;
-    };
-    if (flag === "--help" || flag === "-h") args.help = true;
-    else if (flag === "--once") args.once = true;
-    else if (flag === "--code") args.code = value().trim().toUpperCase();
-    else if (flag === "--epic") args.epic = value().trim();
-    else if (flag === "--interval") args.intervalMs = duration(flag, value());
-    else if (flag === "--for") args.forMs = duration(flag, value());
-    else if (flag === "--max-starts") {
-      const text = value();
-      const n = Number(text);
-      if (!/^\d+$/.test(text.trim()) || n < 1) throw new KeepUsageError(`--max-starts takes a whole number of 1 or more, not "${text}"`);
-      args.maxStarts = n;
-    } else throw new KeepUsageError(`unknown argument "${a}"`);
-  }
-  if (args.code === "" || args.epic === "") throw new KeepUsageError(`${args.code === "" ? "--code" : "--epic"} needs a value`);
-  if (args.intervalMs < 1000) throw new KeepUsageError("--interval is 1s at the least");
-  return args;
 }
 
 export type KeepCliDeps = KeepDeps & {
@@ -559,6 +544,7 @@ export async function runKeepCli(argv: string[], deps: KeepCliDeps = {}): Promis
       maxStarts: args.maxStarts,
       ...(args.forMs === undefined ? {} : { until: now() + args.forMs }),
       once: args.once,
+      continue: args.continue,
     },
     deps
   );

@@ -52,8 +52,9 @@
  *
  * Starts are counted by the caller, in `snapshot.starts`: one per worker
  * started, whether or not that worker ever claimed. A worker that exited
- * before claiming therefore counts. `decide` compares the count with
- * `maxStarts` and never changes it.
+ * before claiming therefore counts, and so does a start whose command could
+ * not be started (run.ts). `decide` compares the count with `maxStarts` and
+ * never changes it.
  *
  * `stop`:
  *   drained   nothing was started on this tick, no ticket holds the run open and

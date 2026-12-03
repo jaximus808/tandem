@@ -10,6 +10,12 @@
  *   - a failed tick and a refused start are one line each and count no start,
  *     and a signal writes `stopped` and leaves a running worker running
  *
+ * TDM-49, which lets an agent start a keeper more than once:
+ *   - a start whose command could not be started (`spawn_failed`) counts as a
+ *     start, so a ticket whose agent CLI is missing is given up on
+ *   - `--continue` takes `starts` and `gaveUp` from the keep.json the run
+ *     replaces, when it had the same scope and ended less than a day ago
+ *
  * No network: fetch is a fake API that serves a board of tickets, and it
  * throws on every write but the keeper's own registration, so a keeper that
  * claimed, completed or released anything fails its test. No agent is started:
@@ -33,7 +39,7 @@ import { fileURLToPath } from "node:url";
 import { keepReads, type KeepReads } from "../src/facade.js";
 import { settleBoardNotes } from "../src/folders.js";
 import { Gateway } from "../src/gateway.js";
-import { DEFAULT_KEEP_INTERVAL_MS, DEFAULT_MAX_STARTS, KEEP_EXIT, parseDuration, parseKeepArgs, runKeep, runKeepCli, KeepUsageError, type KeepCliDeps, type KeepSignal } from "../src/keep/run.js";
+import { DEFAULT_KEEP_INTERVAL_MS, DEFAULT_MAX_STARTS, KEEP_CONTINUE_MS, KEEP_EXIT, carriedFrom, parseDuration, parseKeepArgs, runKeep, runKeepCli, KeepUsageError, type KeepCliDeps, type KeepSignal } from "../src/keep/run.js";
 import { keepPath, readKeep, writeKeep, type KeepFile } from "../src/keep/state.js";
 import { harnessesPath } from "../src/launch/harness.js";
 import { launchLogPath, readLaunches } from "../src/launch/spawn.js";
@@ -515,8 +521,8 @@ test("a failed tick and a refused start are one line each and count no start, an
 // ── The flags ────────────────────────────────────────────────────────────────
 
 test("the flags: defaults, durations, usage errors, and `tdm keep` is the subcommand", async () => {
-  assert.deepEqual(parseKeepArgs([]), { help: false, intervalMs: 30_000, maxStarts: 3, once: false });
-  assert.deepEqual(parseKeepArgs(["--code", "abcd1234", "--epic=Cut the reel", "--for", "8h", "--max-starts=5", "--interval", "2m", "--once"]), {
+  assert.deepEqual(parseKeepArgs([]), { help: false, intervalMs: 30_000, maxStarts: 3, once: false, continue: false });
+  assert.deepEqual(parseKeepArgs(["--code", "abcd1234", "--epic=Cut the reel", "--for", "8h", "--max-starts=5", "--interval", "2m", "--once", "--continue"]), {
     help: false,
     code: "ABCD1234",
     epic: "Cut the reel",
@@ -524,6 +530,7 @@ test("the flags: defaults, durations, usage errors, and `tdm keep` is the subcom
     maxStarts: 5,
     intervalMs: 120_000,
     once: true,
+    continue: true,
   });
   assert.deepEqual(["8h", "90m", "1h30m", "45", "500ms", "1.5h"].map(parseDuration), [28_800_000, 5_400_000, 5_400_000, 45_000, 500, 5_400_000]);
   assert.deepEqual(["", "0", "0s", "soon", "8 hours", "-5m", "h"].map(parseDuration), Array(7).fill(undefined));
@@ -535,8 +542,143 @@ test("the flags: defaults, durations, usage errors, and `tdm keep` is the subcom
   assert.match(errors.join(""), /^tandem keep: --max-starts takes a whole number of 1 or more, not "none"\nUsage: tandem-mcp keep /);
   const printed: string[] = [];
   assert.equal(await runKeepCli(["--help"], { out: (line) => void printed.push(line) }), KEEP_EXIT.ok);
-  assert.match(printed.join("\n"), /^Usage: tandem-mcp keep \[--code CODE\] \[--epic EPIC\] \[--for DURATION\] \[--max-starts N\] \[--interval DURATION\] \[--once\]\n/);
+  assert.match(printed.join("\n"), /^Usage: tandem-mcp keep \[--code CODE\] \[--epic EPIC\] \[--for DURATION\] \[--max-starts N\] \[--interval DURATION\] \[--once\] \[--continue\]\n/);
 
   assert.ok(SUBCOMMANDS.has("keep"));
   assert.deepEqual(tdmArgs(["keep", "--once"]), ["keep", "--once"]);
+});
+
+// ── TDM-49: a start that could not be made counts ────────────────────────────
+
+test("TDM-49: a start whose command could not be started counts as a start, so a ticket whose agent CLI is missing is given up on, and another refusal still counts nothing", async (t) => {
+  const dirs = keep48Dirs(t);
+  // A harness whose command is not on this machine, as when a ticket's `Agent:` line names a CLI nobody installed.
+  const file = harnessesPath(dirs.env);
+  const owner = JSON.parse(fs.readFileSync(file, "utf8")) as { harnesses: Record<string, unknown> };
+  owner.harnesses.missing = { command: path.join(dirs.data, "no-such-agent-cli"), args: ["{prompt}"] };
+  fs.writeFileSync(file, JSON.stringify(owner));
+
+  // TDM-3 names a harness that does not exist: agent_launch refuses it before any start, on every tick.
+  const tickets = [keep48Ticket(1, "approved", { harness: "missing" }), keep48Ticket(3, "approved", { harness: "nosuch" })];
+  keep48Api(t, tickets);
+  const state = () => readKeep(KEEP48_CODE, dirs.env) as KeepFile;
+
+  const run = keep48Run(dirs.work, [
+    // After tick 1: the command could not be started, and that is one start.
+    () => assert.deepEqual([state().starts, state().gaveUp], [{ [keep48Uuid(1)]: 1 }, []]),
+    // After tick 2: tried again, and that was the last start it had.
+    () => assert.deepEqual([state().starts, state().gaveUp], [{ [keep48Uuid(1)]: 2 }, []]),
+    // After tick 3: given up on, and not tried again. Then the other ticket leaves the queue.
+    () => {
+      assert.equal(keep48Rows(dirs.env, 1).length, 2, "no third try");
+      assert.deepEqual(state().gaveUp.map((g) => [g.ticketId, g.starts]), [["TDM-1", 2]]);
+      tickets[1].state = "done";
+    },
+  ]);
+
+  const exit = await runKeepCli(["--code", KEEP48_CODE, "--max-starts", "2"], run.deps);
+  assert.equal(exit, KEEP_EXIT.ok, run.lines.join("\n") + run.errors.join(""));
+
+  const rows = keep48Rows(dirs.env, 1);
+  assert.deepEqual(rows.map((l) => [l.alive, l.pid]), [[false, null], [false, null]], "each try is a row with no process");
+  assert.deepEqual(readLaunches(KEEP48_CODE, dirs.env).length, 2, "nothing was started or recorded for the refused ticket");
+  assert.deepEqual(state().starts, { [keep48Uuid(1)]: 2 }, "spawn_failed counts, unknown_harness does not");
+  assert.deepEqual(state().gaveUp, [{ taskId: keep48Uuid(1), ticketId: "TDM-1", starts: 2, log: launchLogPath(KEEP48_CODE, rows[0].name, dirs.env) }]);
+  assert.match(fs.readFileSync(state().gaveUp[0].log as string, "utf8"), /no-such-agent-cli could not be started/, "the log the owner is sent to says why");
+
+  const failed = /^not started: TDM-1, spawn_failed\. .*no-such-agent-cli could not be started: .*ENOENT.* Counted as start (\d) of 2\.$/;
+  assert.deepEqual(run.lines.slice(1).map((line) => failed.exec(line)?.[1] ?? line.split(/[:.]/)[0]), [
+    "1",
+    "not started", // TDM-3, said once and not on every tick
+    "2",
+    "gave up",
+    "stopped",
+  ]);
+  assert.match(run.lines[2], /^not started: TDM-3, unknown_harness\./);
+  assert.match(run.lines[4], /^gave up: TDM-1 needs its owner: .* the limit is 2, so it is left as it is\./);
+  assert.equal(run.lines[5], "stopped: drained. 0 workers started on 0 tickets, 1 ticket needs the owner. Workers that are running are left running.");
+});
+
+// ── TDM-49: --continue ───────────────────────────────────────────────────────
+
+test("TDM-49: --continue goes on from the counts of the run it replaces when that run had the same scope and ended less than a day ago, and without the flag the counts start at zero", async (t) => {
+  const dirs = keep48Dirs(t);
+  // TDM-2 is somebody's, inside its lease: it is never started. TDM-1 is ready.
+  const tickets = [keep48Ticket(1, "approved"), keep48Ticket(2, "executing", { holder: "worker-busy" })];
+  keep48Api(t, tickets);
+  const [one, five] = [keep48Uuid(1), keep48Uuid(5)];
+  const HOUR = 60 * KEEP48_MIN;
+  const at = (ms: number) => new Date(KEEP48_T0 + ms).toISOString();
+
+  /** The keep.json of an earlier run, whose keeper is gone: it used TDM-1's three starts and gave up on TDM-5. */
+  const earlier = (over: Partial<KeepFile> = {}): KeepFile => ({
+    pid: 999_999,
+    startedAt: at(-3 * HOUR),
+    scope: {},
+    starts: { [one]: 3, [five]: 1 },
+    gaveUp: [{ taskId: five, ticketId: "TDM-5", starts: 1 }],
+    lastTickAt: at(-HOUR),
+    stopped: { at: at(-HOUR), reason: "signal" },
+    ...over,
+  });
+  const file = keepPath(KEEP48_CODE, dirs.env) as string;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  /** One tick of a new keeper over `before`, and the keep.json it left. */
+  const tick = async (before: KeepFile, ...flags: string[]) => {
+    fs.writeFileSync(file, JSON.stringify(before));
+    const run = keep48Run(dirs.work);
+    run.ages.set(keep48Uuid(2), 3);
+    assert.equal(await runKeepCli(["--code", KEEP48_CODE, "--once", ...flags], run.deps), KEEP_EXIT.ok, run.lines.join("\n") + run.errors.join(""));
+    const keep = readKeep(KEEP48_CODE, dirs.env) as KeepFile;
+    assert.equal(keep.pid, process.pid, "the new keeper's file replaced the earlier one");
+    return { keep, lines: run.lines };
+  };
+
+  // Carried: TDM-1 has no start left, so the new keeper gives it up and starts nothing. Starting a keeper again resets no limit.
+  const carried = await tick(earlier(), "--continue");
+  assert.deepEqual(readLaunches(KEEP48_CODE, dirs.env), [], "TDM-1 was not started a fourth time");
+  assert.deepEqual(carried.keep.starts, { [one]: 3, [five]: 1 });
+  assert.deepEqual(carried.keep.gaveUp, [
+    { taskId: five, ticketId: "TDM-5", starts: 1 },
+    { taskId: one, ticketId: "TDM-1", starts: 3 },
+  ]);
+  assert.equal(carried.lines[1], `continuing the run that ended ${at(-HOUR)}: 4 starts on 2 tickets and 1 ticket given up on are counted on.`);
+  assert.match(carried.lines[2], /^gave up: TDM-1 needs its owner: 3 workers were started for it and the limit is 3/);
+  assert.equal(carried.lines.at(-1), "stopped: once. 0 workers started on 0 tickets, 2 tickets need the owner. Workers that are running are left running.");
+
+  // A keeper that was killed wrote no `stopped`: its last tick is when it ended.
+  const { stopped: _stopped, ...killed } = earlier({ lastTickAt: at(-23 * HOUR) });
+  assert.deepEqual((await tick(killed, "--continue")).keep.starts, { [one]: 3, [five]: 1 });
+  assert.deepEqual(readLaunches(KEEP48_CODE, dirs.env), []);
+
+  // The same epic both times is the same scope.
+  const epic = await tick(earlier({ scope: { epicId: KEEP48_EPIC.id } }), "--continue", "--epic", "reel");
+  assert.deepEqual([epic.keep.scope, epic.keep.starts, epic.keep.gaveUp.length], [{ epicId: KEEP48_EPIC.id }, { [one]: 3, [five]: 1 }, 1]);
+
+  // Not carried: a day old, another scope either way, and no flag. Nothing is ready for these, so only the counts are looked at.
+  tickets[0].state = "done";
+  const fresh = (run: { keep: KeepFile; lines: string[] }, why: string) => {
+    assert.deepEqual([run.keep.starts, run.keep.gaveUp], [{}, []], why);
+    assert.equal(run.lines.some((line) => line.startsWith("continuing")), false, why);
+  };
+  fresh(await tick(earlier({ stopped: { at: at(-24 * HOUR), reason: "drained" } }), "--continue"), "it stopped a day ago");
+  fresh(await tick({ ...killed, lastTickAt: at(-25 * HOUR) }, "--continue"), "it was killed more than a day ago");
+  fresh(await tick(earlier({ scope: { epicId: KEEP48_EPIC.id } }), "--continue"), "it kept one epic, and this run keeps the board");
+  fresh(await tick(earlier(), "--continue", "--epic", "reel"), "it kept the board, and this run keeps one epic");
+  fresh(await tick(earlier()), "no --continue");
+
+  // And without the flag the limit is new: the owner's own run starts TDM-1 again.
+  tickets[0].state = "approved";
+  const owner = await tick(earlier());
+  assert.deepEqual(owner.keep.starts, { [one]: 1 });
+  assert.equal(keep48Rows(dirs.env, 1).length, 1);
+  await keep48Ended(dirs.env);
+
+  // The rule by itself: the scope, and the day.
+  const now = KEEP48_T0;
+  assert.equal(carriedFrom(undefined, undefined, now), undefined);
+  assert.ok(carriedFrom(earlier({ stopped: { at: new Date(now - KEEP_CONTINUE_MS + 1).toISOString(), reason: "time_up" } }), undefined, now));
+  assert.equal(carriedFrom(earlier({ stopped: { at: new Date(now - KEEP_CONTINUE_MS).toISOString(), reason: "time_up" } }), undefined, now), undefined);
+  assert.equal(carriedFrom(earlier({ stopped: { at: "some time ago", reason: "time_up" } }), undefined, now), undefined, "a time that cannot be read is not gone on from");
+  assert.equal(carriedFrom(earlier(), "another-epic", now), undefined);
 });

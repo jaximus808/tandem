@@ -240,12 +240,12 @@ test("agent_launch is advertised with a short description, takes `task` or `epic
   assert.equal(manifestFor(false).at(-1)?.name, "agent_launch");
   assert.equal(tool.description, AGENT_LAUNCH_TOOL.description);
   assert.ok(tool.description.length < 650, `description is ${tool.description.length} characters`);
-  const shortest = Math.min(...FACADE_TOOLS.filter((t) => t.name !== "agent_launch").map((t) => t.description.length));
-  assert.ok(tool.description.length < shortest, "shorter than every other facade description");
+  // With the sentence on `keep` (TDM-49) one facade description is shorter, and no other.
+  assert.deepEqual(FACADE_TOOLS.filter((t) => t.description.length < tool.description.length).map((t) => t.name), ["context_get"]);
   assert.match(tool.description, /claims the ticket and completes it itself/);
   assert.match(tool.description, /launched: false, refusal/);
-  // The `epic` form and its cases are in test/launch-epic.test.ts (TDM-13).
-  assert.deepEqual(Object.keys(tool.inputSchema.properties ?? {}).sort(), ["epic", "harness", "model", "session", "task"]);
+  // The `epic` form and its cases are in test/launch-epic.test.ts (TDM-13), the `keep` form and its in test/launch-keep.test.ts (TDM-49).
+  assert.deepEqual(Object.keys(tool.inputSchema.properties ?? {}).sort(), ["epic", "for", "harness", "keep", "maxStarts", "model", "session", "task"]);
   assert.equal("required" in tool.inputSchema, false, "exactly one of `task` and `epic`, which the call checks");
   assert.equal(tool.annotations.readOnlyHint, false);
 });

@@ -51,7 +51,7 @@ export type KeepGaveUp = {
   taskId: string;
   /** Absent only for a task that has no ticket id. */
   ticketId?: string;
-  /** Workers started for it in this run. */
+  /** The starts counted for it (`KeepFile.starts`) when it was given up on. */
   starts: number;
   /** The log of the last worker started for it. Absent when no launch row is left for it. */
   log?: string;
@@ -66,7 +66,12 @@ export type KeepFile = {
   scope: { epicId?: string };
   /** The run's time limit. Absent: none. */
   until?: string;
-  /** Workers started per task id in this run. A task with no entry has had none. */
+  /**
+   * Starts per task id: one per worker started, and one per start whose command
+   * could not be started (`spawn_failed`). They are this run's, and with
+   * `--continue` also those of the run it goes on from (run.ts `carriedFrom`).
+   * A task with no entry has had none.
+   */
   starts: Record<string, number>;
   gaveUp: KeepGaveUp[];
   /** When the keeper last ticked, whether or not the tick could read the board. Before its first tick: when it started. */

@@ -73,7 +73,7 @@ import {
   type ProposalText,
 } from "./vcs.js";
 import { folderRepos, proposalRepoWarnings, repoHandoffStep } from "./ticket-repos.js";
-import { AGENT_LAUNCH_TOOL, agentLaunch, launchEnabled, type ClaimLease, type LaunchDeps, type LaunchTicket } from "./launch/tool.js";
+import { AGENT_LAUNCH_TOOL, agentKeep, agentLaunch, keepAsked, launchEnabled, type ClaimLease, type LaunchDeps, type LaunchTicket } from "./launch/tool.js";
 import { agentLineWarnings, agentOf, parseAgentLine } from "./launch/agent-line.js";
 import { readHarnesses } from "./launch/harness.js";
 import { launchedForBoard, liveTicketLaunches } from "./launch/status.js";
@@ -4669,7 +4669,8 @@ async function dispatchFacadeTool(
     }
 
     case "agent_launch":
-      return agentLaunch(gateway, args, launchDeps(gateway));
+      // `keep` starts the board's keeper and no agent. Both forms borrow the same `launchDeps`.
+      return keepAsked(args) ? agentKeep(gateway, args, launchDeps(gateway)) : agentLaunch(gateway, args, launchDeps(gateway));
 
     default:
       throw new Error(`Unknown tool: ${toolName}`);

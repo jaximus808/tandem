@@ -53,6 +53,26 @@
  * Anything else that goes wrong (the API is down, the token expired) throws
  * like in every other tool.
  *
+ * The `keep` form (`agentKeep`) starts no agent. It starts the board's keeper,
+ * the `tandem-mcp keep` process (keep/run.ts), detached (keep/start.ts), so the
+ * run goes on after the session that asked has ended. With `epic` the keeper
+ * keeps that epic's tickets only, and no child orchestrator is started. The
+ * answer is `{ kept: true, pid, log, scope, _next }`. Its refusals have the
+ * shape above, in this order:
+ *   launch_off       as above
+ *   too_deep         this gateway belongs to a launched process: a keeper runs at depth 0,
+ *                    so only the main orchestrator starts one
+ *   keep_with_task   `keep` together with `task`
+ *   bad_keep_args    `keep` together with `harness` or `model`, or a `for` or `maxStarts` the
+ *                    command's own parser refuses (keep/args.ts). Also answered to a call
+ *                    without `keep` that has `for` or `maxStarts`
+ *   not_registered   as above
+ *   epic_not_found   as above
+ *   already_kept     a live keeper is on this board (keep.json)
+ *   keep_failed      the keeper could not be started, or it ended before it wrote keep.json
+ * The caller's `session` handle and agent id are not given to the keeper: it
+ * connects and registers by itself.
+ *
  * Which harness a worker runs in is `harnessForTicket`: the call's `harness`,
  * else the ticket's `Agent:` line (launch/agent-line.ts), else DEFAULT_HARNESS.
  * A ticket with no such line is answered exactly as before the line existed.
@@ -72,6 +92,10 @@
  */
 import type { Gateway } from "../gateway.js";
 import { folderRoot } from "../folders.js";
+import { DEFAULT_MAX_STARTS, KeepUsageError, parseKeepArgs } from "../keep/args.js";
+import { keepArgv, startKeeper } from "../keep/start.js";
+import { keeperAlive, readKeep, type KeepFile } from "../keep/state.js";
+import { keepLogPath } from "../keep/status.js";
 import { selfCommand } from "../pane/open.js";
 import type { RawTaskAction, RawTool } from "../tools.js";
 import { launchDir } from "../workspace.js";
@@ -121,12 +145,13 @@ export const AGENT_LAUNCH_TOOL: RawTool = {
     "Start one agent process: pass `task` for a worker on ONE ready ticket, or `epic` for a child orchestrator " +
     "that dispatches ONE approved epic's tickets. It connects under you. A worker claims the ticket and " +
     "completes it itself, so never claim or complete it for the worker, and leave a launched epic's tickets to " +
-    "its orchestrator; board_status shows where it stands. You need a registered `session` (canvas_connect with " +
+    "its orchestrator; board_status shows where it stands. `keep: true` starts a keeper instead: it launches " +
+    "ready tickets, so your turn can end. You need a registered `session` (canvas_connect with " +
     "a `role`), and the handle never reaches the process. A refusal comes back as data, " +
     "{ launched: false, refusal, reason, _next }, not as an error.",
   inputSchema: {
     type: "object" as const,
-    // No `required`: exactly one of `task` and `epic`, which a call checks (`bad_target`).
+    // No `required`: exactly one of `task` and `epic`, or `keep`, which a call checks (`bad_target`, `keep_with_task`).
     properties: {
       task: {
         type: "string",
@@ -136,6 +161,13 @@ export const AGENT_LAUNCH_TOOL: RawTool = {
       epic: { type: "string", description: "For a child orchestrator, the epic: its id, or enough of its title to name it alone. Not together with `task`." },
       harness: { type: "string", description: "The agent CLI to run it in: 'claude', 'codex', or a name the owner defined. Left out: the ticket's `Agent:` line, else 'claude'. A name, never a command." },
       model: { type: "string", description: "Optional model name for that harness." },
+      keep: {
+        type: "boolean",
+        description:
+          "true: start this board's keeper, a process with no model that starts a worker for every ready ticket and again for one a dead worker left, until nothing is ready or in flight. With `epic`: that epic's tickets only. Not with `task`, `harness` or `model`.",
+      },
+      for: { type: "string", description: "With `keep`: stop the keeper after this long, like '8h' or '90m'. Left out: no limit." },
+      maxStarts: { type: "integer", description: `With \`keep\`: workers started per ticket at most, the first included. Left out: ${DEFAULT_MAX_STARTS}.` },
     },
   },
 };
@@ -210,6 +242,10 @@ export type AgentLaunchRefusal =
   | "epic_not_approved"
   | "nothing_ready"
   | "unknown_harness"
+  | "keep_with_task"
+  | "bad_keep_args"
+  | "already_kept"
+  | "keep_failed"
   | LaunchRefusal;
 
 export type AgentLaunchRefused = {
@@ -251,9 +287,25 @@ export type AgentLaunchStarted = {
 
 export type AgentLaunchAnswer = AgentLaunchStarted | AgentLaunchRefused;
 
+/** The answer to the `keep` form when the keeper was started. */
+export type AgentLaunchKept = {
+  kept: true;
+  /** The keeper process. */
+  pid: number;
+  /** The file the keeper's own lines are appended to (`launches/<CODE>/keep.log`). */
+  log: string;
+  /** What the keeper keeps, as keep.json has it: one epic's tickets, or with no `epicId` the whole board. */
+  scope: { epicId?: string };
+  _next: string;
+};
+
+export type AgentKeepAnswer = AgentLaunchKept | AgentLaunchRefused;
+
 const refuse = (refusal: AgentLaunchRefusal, reason: string, next: string): AgentLaunchRefused => ({ launched: false, refusal, reason, _next: next });
 
 const OWN_SUBAGENTS = "your harness's own subagents (give each one a ticket's `handoff` from queue_next)";
+
+const LAUNCH_OFF_NEXT = `Do not retry. Dispatch with ${OWN_SUBAGENTS}, or tell the user that launching is off here.`;
 
 /** What to do about each thing `startProcess` refuses with. A new code in spawn.ts does not compile until it has a line here. */
 const START_NEXT: Record<LaunchRefusal, string> = {
@@ -592,6 +644,21 @@ async function nothingReady(epic: LaunchEpic, queue: { held?: string; blocked?: 
   return refuse("nothing_ready", `${label} has no ticket an agent can start now. Of its ${all}: ${counted.join("; ")}.`, next.join(" "));
 }
 
+/** The `epic_not_found` refusal: `given` names no epic of the board, or `several`. */
+function epicNotFound(given: string, several: LaunchEpic[], all: LaunchEpic[], deps: LaunchDeps): AgentLaunchRefused {
+  const ticket = deps.ticketRef(given);
+  return refuse(
+    "epic_not_found",
+    several.length > 1
+      ? `${JSON.stringify(given)} matches ${several.length} epics here: ${epicNames(several)}.`
+      : all.length === 0
+        ? "This board has no epics."
+        : `No epic here matches ${JSON.stringify(given)}. The epics on this board: ${epicNames(all)}.`,
+    "Call agent_launch again with one epic's id as `epic`, or enough of its title to name it alone." +
+      (ticket ? ` ${ticket} reads like a ticket: one ticket is launched with \`task\`.` : "")
+  );
+}
+
 /**
  * The plan for a child orchestrator on one epic: resolve `epic`, check that it
  * is approved and that queue_next would hand out at least one of its tickets,
@@ -601,19 +668,7 @@ async function nothingReady(epic: LaunchEpic, queue: { held?: string; blocked?: 
 async function orchestratorPlan(args: Args, code: string, parentAgentId: string, deps: LaunchDeps, env: Env): Promise<LaunchPlan | AgentLaunchRefused> {
   const given = text(args.epic);
   const { epic, several, all } = await deps.findEpic(given);
-  if (!epic) {
-    const ticket = deps.ticketRef(given);
-    return refuse(
-      "epic_not_found",
-      several.length > 1
-        ? `${JSON.stringify(given)} matches ${several.length} epics here: ${epicNames(several)}.`
-        : all.length === 0
-          ? "This board has no epics."
-          : `No epic here matches ${JSON.stringify(given)}. The epics on this board: ${epicNames(all)}.`,
-      "Call agent_launch again with one epic's id as `epic`, or enough of its title to name it alone." +
-        (ticket ? ` ${ticket} reads like a ticket: one ticket is launched with \`task\`.` : "")
-    );
-  }
+  if (!epic) return epicNotFound(given, several, all, deps);
   const label = `Epic ${JSON.stringify(epic.title)}`;
   if (epic.state !== "approved") {
     return refuse(
@@ -650,6 +705,33 @@ async function orchestratorPlan(args: Args, code: string, parentAgentId: string,
 
 // ── The call ─────────────────────────────────────────────────────────────────
 
+const REGISTER = 'Call canvas_connect with the board\'s code, role "planner" and a name, then call agent_launch again with the `session` it returns.';
+
+/**
+ * The board this session is connected to and the caller's agent id, checked on
+ * the board, or the `not_registered` refusal. Every form asks it: an agent
+ * that is on no board's fleet starts nothing.
+ */
+async function registeredCaller(gateway: Gateway, deps: LaunchDeps): Promise<{ code: string; parentAgentId: string } | AgentLaunchRefused> {
+  if (!gateway.isConnected()) return refuse("not_registered", "This session is not connected to a board.", REGISTER);
+  const session = gateway.getSession();
+  if (!session.agentId) {
+    return refuse("not_registered", "This session has no agent id, so a launched agent would have no agent to register under.", REGISTER);
+  }
+  const { parentAgentId } = await deps.verifyParent();
+  if (!parentAgentId) {
+    return refuse(
+      "not_registered",
+      `This session's agent id (${session.agentId}) is not a registered agent on this board. The usual cause is a \`session\` handle that was cut or changed on the way.`,
+      REGISTER
+    );
+  }
+  return { code: session.canvasCode, parentAgentId };
+}
+
+/** An argument that was given: not left out, not null and not empty text. */
+const isGiven = (v: unknown) => v !== undefined && v !== null && !(typeof v === "string" && v.trim() === "");
+
 /**
  * One agent_launch call. Never throws for a refusal (see the list at the top of
  * this file). `env` is this gateway's environment: the flag, the depth, the
@@ -657,7 +739,7 @@ async function orchestratorPlan(args: Args, code: string, parentAgentId: string,
  */
 export async function agentLaunch(gateway: Gateway, args: Args, deps: LaunchDeps, env: Env = process.env): Promise<AgentLaunchAnswer> {
   const off = launchOffReason(env);
-  if (off) return refuse("launch_off", off, `Do not retry. Dispatch with ${OWN_SUBAGENTS}, or tell the user that launching is off here.`);
+  if (off) return refuse("launch_off", off, LAUNCH_OFF_NEXT);
 
   // A process that is too deep is told before any read: a launched worker
   // launches nothing whatever the target, and a child orchestrator launches no
@@ -680,6 +762,15 @@ export async function agentLaunch(gateway: Gateway, args: Args, deps: LaunchDeps
     );
   }
 
+  // A keeper's limits on a call that starts no keeper would be dropped without a word.
+  if (isGiven(args.for) || isGiven(args.maxStarts)) {
+    return refuse(
+      "bad_keep_args",
+      "`for` and `maxStarts` are a keeper's limits, and this call has no `keep`: they limit no worker and no child orchestrator.",
+      "Call agent_launch again without them, or with `keep: true` and no `task` to start the board's keeper."
+    );
+  }
+
   if (wantsTask === wantsEpic) {
     return refuse(
       "bad_target",
@@ -691,28 +782,15 @@ export async function agentLaunch(gateway: Gateway, args: Args, deps: LaunchDeps
     );
   }
 
-  const REGISTER = 'Call canvas_connect with the board\'s code, role "planner" and a name, then call agent_launch again with the `session` it returns.';
-  if (!gateway.isConnected()) return refuse("not_registered", "This session is not connected to a board.", REGISTER);
-  const session = gateway.getSession();
-  if (!session.agentId) {
-    return refuse("not_registered", "This session has no agent id, so a launched agent would have no agent to register under.", REGISTER);
-  }
-  const { parentAgentId } = await deps.verifyParent();
-  if (!parentAgentId) {
-    return refuse(
-      "not_registered",
-      `This session's agent id (${session.agentId}) is not a registered agent on this board. The usual cause is a \`session\` handle that was cut or changed on the way.`,
-      REGISTER
-    );
-  }
+  const caller = await registeredCaller(gateway, deps);
+  if ("launched" in caller) return caller;
+  const { code, parentAgentId } = caller;
 
-  const plan = wantsEpic
-    ? await orchestratorPlan(args, session.canvasCode, parentAgentId, deps, env)
-    : await workerPlan(gateway, args, session.canvasCode, parentAgentId, deps, env);
+  const plan = wantsEpic ? await orchestratorPlan(args, code, parentAgentId, deps, env) : await workerPlan(gateway, args, code, parentAgentId, deps, env);
   if ("launched" in plan) return plan;
 
   const started = await startProcess({
-    code: session.canvasCode,
+    code,
     target: plan.target,
     harnessName: plan.found.name,
     harness: plan.found.harness,
@@ -730,7 +808,7 @@ export async function agentLaunch(gateway: Gateway, args: Args, deps: LaunchDeps
     env: { ...env },
   });
   if (!started.started) {
-    const holderLog = started.holder ? launchLogPath(session.canvasCode, started.holder.name, env) : undefined;
+    const holderLog = started.holder ? launchLogPath(code, started.holder.name, env) : undefined;
     // A live process on a ticket whose claim went quiet. Ending a process is the owner's, never a tool's.
     const stalled =
       plan.takeover && started.refusal === "already_launched"
@@ -752,5 +830,143 @@ export async function agentLaunch(gateway: Gateway, args: Args, deps: LaunchDeps
     ...plan.ids,
     ...(plan.takeover ?? {}),
     _next: plan.next,
+  };
+}
+
+// ── The `keep` form ──────────────────────────────────────────────────────────
+
+/** Whether a call is the `keep` form: `keep` is true, or the text "true" from a client that sends text. */
+export function keepAsked(args: Args): boolean {
+  return args.keep === true || text(args.keep).toLowerCase() === "true";
+}
+
+/** What starting a keeper touches outside this file. Each has the real thing as its default, and a test passes its own. */
+export type KeepStartDeps = {
+  /** How this gateway was started (pane/open.ts `selfCommand`): the keeper is that command with `keep`. */
+  self?: string[];
+  /** How long to wait for the keeper to write keep.json, in ms (keep/start.ts `KEEP_START_WAIT_MS`). */
+  waitMs?: number;
+};
+
+/** `for` or `maxStarts` as the text the keeper's command line gets, or undefined when it was not given or is neither text nor a number. */
+const keepValue = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? String(v) : text(v) || undefined);
+
+const keeperText = (keep: KeepFile) =>
+  `pid ${keep.pid}, started ${keep.startedAt}, for ${keep.scope.epicId ? `epic ${keep.scope.epicId}` : "the whole board"}, last tick ${keep.lastTickAt}`;
+
+const KEEP_RULES = "Do NOT launch, claim or complete the tickets it keeps: its workers claim and complete their own.";
+
+/**
+ * One agent_launch call with `keep`: start the board's keeper, or with `epic`
+ * a keeper for that epic's tickets. Never throws for a refusal (see the list
+ * at the top of this file). The keeper is started only by a process at depth
+ * 0: it runs at depth 0 itself, so a launched process that started one would
+ * get around its own depth.
+ */
+export async function agentKeep(gateway: Gateway, args: Args, deps: LaunchDeps, env: Env = process.env, start: KeepStartDeps = {}): Promise<AgentKeepAnswer> {
+  const off = launchOffReason(env);
+  if (off) return refuse("launch_off", off, LAUNCH_OFF_NEXT);
+
+  const depth = launchDepth(env);
+  if (depth > 0) {
+    return refuse(
+      "too_deep",
+      `This process is at launch depth ${depth}, and a keeper is started from depth 0 only: it runs at depth 0 and starts workers for a whole board or epic.`,
+      START_NEXT.too_deep
+    );
+  }
+
+  if (text(args.task) !== "") {
+    return refuse(
+      "keep_with_task",
+      "`keep` was given together with `task`. A keeper starts a worker for every ready ticket of the board, or of one epic: it is not started for one ticket.",
+      "Call agent_launch again with `keep` alone for the whole board, or with `keep` and `epic` for one epic's tickets. For a worker on one ticket, pass `task` and no `keep`."
+    );
+  }
+  if (text(args.harness) !== "" || text(args.model) !== "") {
+    return refuse(
+      "bad_keep_args",
+      "`harness` and `model` do not go with `keep`: a keeper starts each worker in the harness its ticket's `Agent:` line names, else claude.",
+      "Call agent_launch again with `keep` and without them. A ticket's harness is chosen by an `Agent: <harness>` line in its body."
+    );
+  }
+  const limits = { for: keepValue(args.for), maxStarts: keepValue(args.maxStarts) };
+  for (const name of ["for", "maxStarts"] as const) {
+    if (isGiven(args[name]) && limits[name] === undefined) {
+      return refuse("bad_keep_args", `\`${name}\` is neither text nor a number.`, "Call agent_launch again with `for` as a duration like \"8h\" and `maxStarts` as a whole number of 1 or more, or without them.");
+    }
+  }
+  // The command's own parser reads the values, so what is accepted here is what the keeper accepts. It takes the flags after `keep`.
+  try {
+    parseKeepArgs(keepArgv({ code: "CODE", ...limits }).slice(1));
+  } catch (err) {
+    if (!(err instanceof KeepUsageError)) throw err;
+    return refuse(
+      "bad_keep_args",
+      `The keeper's command refuses these limits: ${err.message}.`,
+      "Call agent_launch again with `for` as a duration like \"8h\" or \"90m\" and `maxStarts` as a whole number of 1 or more, or without them."
+    );
+  }
+
+  const caller = await registeredCaller(gateway, deps);
+  if ("launched" in caller) return caller;
+  const { code } = caller;
+
+  let epic: LaunchEpic | undefined;
+  const given = text(args.epic);
+  if (given) {
+    const found = await deps.findEpic(given);
+    if (!found.epic) return epicNotFound(given, found.several, found.all, deps);
+    epic = found.epic;
+  }
+
+  const log = keepLogPath(code, env);
+  const alreadyKept = (holder: KeepFile) =>
+    refuse(
+      "already_kept",
+      `Board ${code} already has a live keeper (${keeperText(holder)}). One keeper per board.`,
+      "Do not start another. That keeper goes on with no agent session, so you may end your turn: board_status shows the run" +
+        `${log ? `, and its own lines are in ${log}` : ""}. ${KEEP_RULES} Stopping a keeper is the owner's.`
+    );
+  const holder = readKeep(code, env);
+  if (holder && keeperAlive(holder)) return alreadyKept(holder);
+
+  const started = await startKeeper({
+    code,
+    argv: keepArgv({ code, ...(epic ? { epicId: epic.id } : {}), ...limits }),
+    // The folder this board is used from, as for a worker: the keeper's workers start in its repo.
+    cwd: await folderRoot(launchDir(env)),
+    self: start.self ?? selfCommand(),
+    // A copy: the keeper outlives this call.
+    env: { ...env },
+    ...(start.waitMs === undefined ? {} : { waitMs: start.waitMs }),
+  });
+  if (!started.started) {
+    if (started.why === "kept" && started.holder) return alreadyKept(started.holder);
+    const last = started.tail.length ? ` Its last lines: ${started.tail.map((line) => JSON.stringify(line)).join(" | ")}` : "";
+    return refuse(
+      "keep_failed",
+      `${started.reason}${last}`,
+      `No keeper is running. ${started.log ? `Its output is in ${started.log}. ` : ""}Tell the user what it says, and until it is fixed launch ready tickets yourself with \`task\`, or dispatch with ${OWN_SUBAGENTS}.`
+    );
+  }
+
+  const what = epic ? `each ready ticket of epic ${JSON.stringify(oneLine(epic.title))}` : "each ready ticket of this board";
+  const stopped = started.keep?.stopped;
+  const runs =
+    `It starts a worker for ${what} while there is room, and starts one again for a ticket a dead worker left executing, ` +
+    `at most ${limits.maxStarts ?? DEFAULT_MAX_STARTS} times per ticket. It stops by itself when nothing is ready and nothing is in flight` +
+    `${limits.for ? `, or after ${limits.for}` : ""}, and it does not wait for an approval: start it again when more tickets are ready.`;
+  return {
+    kept: true,
+    pid: started.pid,
+    log: started.log,
+    scope: epic ? { epicId: epic.id } : {},
+    _next: stopped
+      ? `The keeper started and has already stopped (${stopped.reason}): nothing is being kept now. ` +
+        (stopped.reason === "drained" ? "Nothing was ready and nothing was in flight. " : "") +
+        "Call agent_launch with `keep` again when tickets are ready (queue_wait returns then). Its own lines are in `log`."
+      : `${started.keep ? "The keeper runs on its own, with no agent session." : "The keeper process is running, but had not written keep.json yet when this answer was made: if board_status does not show it, read `log`."} ` +
+        `${runs} You may end your turn: the run goes on without you. board_status shows the run, and the keeper's own lines are in \`log\`. ${KEEP_RULES}`,
   };
 }
