@@ -98,6 +98,7 @@ import {
   writeReason,
   type ConflictBody,
 } from "./tapout.js";
+import { keptForBoard } from "./keep/status.js";
 
 // ── Ticket quality ───────────────────────────────────────────────────────────
 
@@ -4586,6 +4587,17 @@ async function dispatchFacadeTool(
         launchOn: launchEnabled(),
       });
 
+      // The board's keeper (keep/status.ts): whether it is alive, what it covers,
+      // and the tickets it gave up on. Undefined on a board with no keep.json:
+      // that costs one failed file read and no key. Nothing here starts, stops
+      // or restarts a keeper, and a ticket it gave up on stays as it is.
+      const kept = keptForBoard({
+        code: gateway.getSession().canvasCode,
+        tasks,
+        epicTitle: (id) => rollups?.find((e) => e.id === id)?.title ?? epicsRes.actions?.find((e) => e.id === id)?.payload?.title,
+        launchOn: launchEnabled(),
+      });
+
       // The epics that started since this session's last read, from the rollups just read.
       const startedNow = await startedFor(gateway, rollups).catch(() => ({}));
 
@@ -4594,6 +4606,7 @@ async function dispatchFacadeTool(
         tasks: { total: tasks.length, byState: countByState(tasks) },
         inFlight,
         ...(launched ? { launched: launched.launched } : {}),
+        ...(kept ? { kept: kept.kept } : {}),
         epics,
         unassignedTasks: tasks.filter((t) => !t.payload?.epicId).length,
         ...(expansion.epic ? { expandedEpic: expansion.epic.id } : {}),
@@ -4609,6 +4622,7 @@ async function dispatchFacadeTool(
             }
           : {}),
         ...(launched?._launched ? { _launched: launched._launched } : {}),
+        ...(kept ? { _kept: kept._kept } : {}),
         ...(unsummarizedAll.length > 0
           ? {
               _unsummarizedEpics:
