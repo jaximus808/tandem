@@ -58,9 +58,9 @@ export type KeptGaveUp = {
   /** The ticket, e.g. `TDM-12`. Absent only for a task that has no ticket id: `taskId` is given then. */
   ticketId?: string;
   taskId?: string;
-  /** Workers the keeper started for it. */
+  /** The starts the keeper counted for it: workers it started, and starts whose command could not be started. */
   starts: number;
-  /** The log of the last worker started for it, when keep.json has it. */
+  /** The log of its last start, when keep.json has it. */
   log?: string;
 };
 

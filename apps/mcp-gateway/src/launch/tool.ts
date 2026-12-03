@@ -62,6 +62,8 @@
  *   launch_off       as above
  *   too_deep         this gateway belongs to a launched process: a keeper runs at depth 0,
  *                    so only the main orchestrator starts one
+ *   keep_unavailable this gateway's own command has no `keep` subcommand: it is the HTTP
+ *                    gateway (keep/start.ts `canRunKeep`). Answered before the board is read
  *   keep_with_task   `keep` together with `task`
  *   bad_keep_args    `keep` together with `harness` or `model`, or a `for` or `maxStarts` the
  *                    command's own parser refuses (keep/args.ts). Also answered to a call
@@ -93,7 +95,7 @@
 import type { Gateway } from "../gateway.js";
 import { folderRoot } from "../folders.js";
 import { DEFAULT_MAX_STARTS, KeepUsageError, parseKeepArgs } from "../keep/args.js";
-import { keepArgv, startKeeper } from "../keep/start.js";
+import { canRunKeep, keepArgv, startKeeper } from "../keep/start.js";
 import { keeperAlive, readKeep, type KeepFile } from "../keep/state.js";
 import { keepLogPath } from "../keep/status.js";
 import { selfCommand } from "../pane/open.js";
@@ -242,6 +244,7 @@ export type AgentLaunchRefusal =
   | "epic_not_approved"
   | "nothing_ready"
   | "unknown_harness"
+  | "keep_unavailable"
   | "keep_with_task"
   | "bad_keep_args"
   | "already_kept"
@@ -876,6 +879,17 @@ export async function agentKeep(gateway: Gateway, args: Args, deps: LaunchDeps, 
     );
   }
 
+  // Before anything is read: the HTTP gateway's command has no `keep`, so a keeper cannot be started from it.
+  const self = start.self ?? selfCommand();
+  if (!canRunKeep(self)) {
+    return refuse(
+      "keep_unavailable",
+      "This is the HTTP gateway, and its command has no `keep` subcommand, so it cannot start a keeper. A keeper is started on the machine that runs the agents, with `tdm keep`.",
+      "Do not retry: no argument changes it. Tell the user to run `tdm keep` on the machine that runs the agents, in the folder this board is used from " +
+        `(\`tdm keep --epic <name>\` for one epic's tickets). Until a keeper runs there, launch ready tickets yourself with \`task\`, or dispatch with ${OWN_SUBAGENTS}.`
+    );
+  }
+
   if (text(args.task) !== "") {
     return refuse(
       "keep_with_task",
@@ -936,7 +950,7 @@ export async function agentKeep(gateway: Gateway, args: Args, deps: LaunchDeps, 
     argv: keepArgv({ code, ...(epic ? { epicId: epic.id } : {}), ...limits }),
     // The folder this board is used from, as for a worker: the keeper's workers start in its repo.
     cwd: await folderRoot(launchDir(env)),
-    self: start.self ?? selfCommand(),
+    self,
     // A copy: the keeper outlives this call.
     env: { ...env },
     ...(start.waitMs === undefined ? {} : { waitMs: start.waitMs }),

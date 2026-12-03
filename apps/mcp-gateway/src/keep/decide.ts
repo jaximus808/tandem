@@ -27,7 +27,7 @@
  *   live_process       a launched process for it is alive and has not claimed yet
  *   epic_orchestrator  a launched orchestrator is alive on its epic and dispatches it
  *   gave_up            the keeper gave up on it on an earlier tick (`snapshot.gaveUp`)
- *   no_starts_left     `maxStarts` workers were started for it      -> giveUp
+ *   no_starts_left     `maxStarts` starts were counted for it       -> giveUp
  *   time_up            `now` is at or past `until`
  *   no_room            the board is at `maxProcesses`, counting this tick's starts
  *   ready              none of the above, no worker started before  -> start
@@ -89,7 +89,7 @@ export type KeepSnapshot = {
   inFlight: readonly KeepInFlight[];
   /** Every launch row of the board (spawn.ts `readLaunches`), not only this run's: the limit counts them all. */
   launches: readonly Launch[];
-  /** Workers started per task id so far (keep.json `starts`). A task with no entry has had none. */
+  /** Starts counted per task id so far (keep.json `starts`): workers started, and starts whose command failed. A task with no entry has had none. */
   starts: Readonly<Record<string, number>>;
   /** The tickets given up on at earlier ticks (keep.json `gaveUp` fits as it is). Left out: none. */
   gaveUp?: readonly { taskId: string }[];
@@ -128,7 +128,7 @@ export type KeepEntry = {
   why: KeepWhy;
   /** One or two plain sentences. */
   reason: string;
-  /** Workers started for it before this tick (`snapshot.starts`). */
+  /** Starts counted for it before this tick (`snapshot.starts`). */
   starts: number;
   /** Who holds its claim, when somebody does. */
   holder?: string;
@@ -223,7 +223,8 @@ export function decide(snapshot: KeepSnapshot): KeepDecision {
       return leave("not_launched", `${label} is executing under a claim${by} that is past its lease, and no launch row is for it. The keeper restarts only what a launch started.`);
     }
     if (starts >= maxStarts) {
-      out.giveUp.push(entry("no_starts_left", `${label} needs its owner: ${starts} worker${starts === 1 ? " was" : "s were"} started for it and the limit is ${maxStarts}, so it is left as it is.${ended}`));
+      // True for a worker that died and for a command that could not be started: both are counted starts (run.ts).
+      out.giveUp.push(entry("no_starts_left", `${label} needs its owner: its ${starts} start${starts === 1 ? "" : "s"} did not finish it and the limit is ${maxStarts}, so it is left as it is.${ended}`));
       return;
     }
     if (timeUp) return leave("time_up", `${label} is not started: the run's time limit was reached.`);

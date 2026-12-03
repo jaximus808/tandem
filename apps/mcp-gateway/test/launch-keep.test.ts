@@ -11,6 +11,9 @@
  *   - a keeper that ends before it wrote keep.json answers `keep_failed`
  *   - depth 1 answers `too_deep`, TANDEM_LAUNCH=0 answers `launch_off`, and
  *     `keep_with_task`, `bad_keep_args`, `not_registered`, `epic_not_found`
+ *   - TDM-56: the HTTP gateway's command has no `keep` subcommand
+ *     (keep/start.ts `canRunKeep`), so there the call answers
+ *     `keep_unavailable` before the board is read, and nothing is started
  *
  * The keeper is a process of its own, so the fake API is a real HTTP server on
  * a loopback port, given to the keeper as API_URL. It throws on every write
@@ -40,11 +43,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { handleFacadeTool, keepReads } from "../src/facade.js";
 import { settleBoardNotes } from "../src/folders.js";
 import { Gateway } from "../src/gateway.js";
-import { keepArgv } from "../src/keep/start.js";
+import { canRunKeep, keepArgv } from "../src/keep/start.js";
 import { keepPath, keeperAlive, pidAlive, readKeep, type KeepFile } from "../src/keep/state.js";
 import { keepLogPath } from "../src/keep/status.js";
 import { launchStatePath, readLaunches } from "../src/launch/spawn.js";
 import { AGENT_LAUNCH_TOOL, agentKeep, keepAsked, type AgentKeepAnswer, type KeepStartDeps } from "../src/launch/tool.js";
+import { selfCommand } from "../src/pane/open.js";
 import { FACADE_TOOLS } from "../src/server.js";
 import { handleTool } from "../src/tools.js";
 
@@ -479,4 +483,96 @@ test("too_deep at depth 1, launch_off with TANDEM_LAUNCH=0, keep_with_task, bad_
   assert.equal(fs.existsSync(keepLogPath(KEEP49_CODE, dirs.env) as string), false);
   assert.deepEqual(readLaunches(KEEP49_CODE, dirs.env), []);
   assert.equal(api.tokens.length, 2, "the two connects of this test, and no keeper's");
+});
+
+// ── TDM-56: the HTTP gateway starts no keeper ────────────────────────────────
+
+test("TDM-56: canRunKeep is false for the HTTP gateway's entry only, so the stdio entry, the bins and `tdm` still start a keeper", () => {
+  const node = process.execPath;
+  // What `selfCommand` answers under each way this package is started.
+  for (const script of [
+    "/srv/app/dist/index.js",
+    "/srv/app/dist/tdm.js",
+    "/srv/app/src/index.ts",
+    "/srv/app/src/tdm.ts",
+    "/opt/homebrew/bin/tandem-mcp",
+    "/opt/homebrew/bin/tdm",
+    "/home/u/.npm/_npx/0a1b/node_modules/.bin/tandem-mcp",
+    "C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\@jaximus\\tandem-mcp\\dist\\index.js",
+    "/srv/http/dist/index.js", // a folder's name is not the script's
+    "/srv/app/dist/http-surface.js",
+  ]) {
+    assert.equal(canRunKeep(selfCommand(node, script)), true, script);
+  }
+  // No script known: `selfCommand` answers the bare `tandem-mcp`, which has the subcommand.
+  assert.equal(canRunKeep(["tandem-mcp"]), true);
+  assert.equal(canRunKeep([]), true);
+
+  // http.js takes no subcommand: `http.js keep` would be a second HTTP server.
+  for (const script of ["/srv/app/dist/http.js", "/srv/app/src/http.ts", "dist/http.js", "http.js", "/srv/app/dist/http.mjs", "C:\\srv\\tandem\\dist\\HTTP.JS"]) {
+    assert.equal(canRunKeep(selfCommand(node, script)), false, script);
+  }
+
+  // This process, under the test runner, and the commands the tests above start a keeper with.
+  assert.equal(canRunKeep(selfCommand()), true);
+  for (const self of [KEEP49_SELF, KEEP49_DUMP]) assert.equal(canRunKeep(self), true);
+});
+
+test("TDM-56: on the HTTP gateway with TANDEM_LAUNCH=1, `keep` answers keep_unavailable before the board is read, and nothing is started", async (t) => {
+  const api = await keep49Api(t);
+  const dirs = keep49Dirs(t, api);
+  const { gw, handle } = await keep49Planner(api);
+  const reads = () => api.calls.filter((c) => c.method === "GET").length;
+
+  // The HTTP gateway's command: a script named http.js. Run with anything after it, it leaves a file behind.
+  const dist = path.join(dirs.data, "dist");
+  fs.mkdirSync(dist);
+  const script = path.join(dist, "http.js");
+  const ran = path.join(dirs.data, "http-was-started");
+  fs.writeFileSync(script, `require("node:fs").writeFileSync(${JSON.stringify(ran)}, process.argv.slice(2).join(" "));\n`);
+  const self = selfCommand(process.execPath, script);
+
+  const unavailable = (answer: AgentKeepAnswer) => {
+    const refused = keep49Refused(answer, "keep_unavailable");
+    assert.equal(refused.reason, "This is the HTTP gateway, and its command has no `keep` subcommand, so it cannot start a keeper. A keeper is started on the machine that runs the agents, with `tdm keep`.");
+    assert.match(refused._next, /^Do not retry: no argument changes it\. Tell the user to run `tdm keep` on the machine that runs the agents/);
+    assert.match(refused._next, /launch ready tickets yourself with `task`, or dispatch with your harness's own subagents/);
+    // Nothing of the host is in the answer: an HTTP gateway's clients are on other machines.
+    assert.equal(JSON.stringify(answer).includes(dirs.data), false);
+  };
+
+  const before = reads();
+  const calls = api.calls.length;
+  await keep49WithEnv({ TANDEM_LAUNCH: "1" }, async () => {
+    // Asked with the gateway's command, for the board, for one epic, with limits, and with arguments another refusal would name.
+    for (const args of [{ keep: true }, { keep: true, epic: "reel" }, { keep: true, for: "8h", maxStarts: 2 }, { keep: true, task: "TDM-2" }, { keep: true, harness: "codex" }, { keep: true, epic: "no such epic" }]) {
+      unavailable(await keep49Start(gw, args, { self, waitMs: 200 }));
+    }
+    // Not connected: still this refusal, since no keeper can be started from here by anybody.
+    unavailable(await agentKeep(new Gateway({ apiUrl: api.url, log: () => {} }), { keep: true }, keepReads(gw).launch, process.env, { self }));
+
+    // The way a model calls it, in a process whose own script is http.js: the facade asks `selfCommand`.
+    const own = process.argv[1];
+    process.argv[1] = script;
+    try {
+      unavailable(await keep49Ask(gw, handle, { keep: true }));
+      unavailable(await keep49Ask(gw, handle, { keep: "true", epic: "reel", maxStarts: 2 }));
+    } finally {
+      process.argv[1] = own;
+    }
+  });
+  assert.equal(reads(), before, "refused before any read");
+  assert.equal(api.calls.length, calls, "and before any write");
+
+  // launch_off and too_deep come first, as for every form.
+  keep49Refused(await keep49WithEnv({ TANDEM_LAUNCH: "http" }, () => keep49Start(gw, { keep: true }, { self })), "launch_off");
+  keep49Refused(await keep49WithEnv({ TANDEM_LAUNCH: "1", TANDEM_LAUNCH_DEPTH: "1" }, () => keep49Start(gw, { keep: true }, { self })), "too_deep");
+
+  // Nothing was started: the script never ran, and no keeper file or launch row was written.
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(fs.existsSync(ran), false, "http.js was started");
+  assert.equal(readKeep(KEEP49_CODE, dirs.env), undefined);
+  assert.equal(fs.existsSync(keepLogPath(KEEP49_CODE, dirs.env) as string), false);
+  assert.deepEqual(readLaunches(KEEP49_CODE, dirs.env), []);
+  assert.equal(api.tokens.length, 1, "the one connect of this test, and no keeper's");
 });

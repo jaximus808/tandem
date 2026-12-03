@@ -318,7 +318,7 @@ test("a worker that exits without completing is started again once its claim is 
     `keeping board ${KEEP48_CODE}, every epic: a tick every 30s, at most 2 starts per ticket. State: ${keepPath(KEEP48_CODE, dirs.env)}`,
     `started ${first.name} (fake) for TDM-1: TDM-1 is ready and there is room. This is start 1 of 2. Log: ${launchLogPath(KEEP48_CODE, first.name, dirs.env)}`,
     `started ${second.name} (fake) for TDM-1: TDM-1 was left executing: its launched process ${first.name} exited and its claim by "worker-a" is past the lease. This is start 2 of 2. Log: ${launchLogPath(KEEP48_CODE, second.name, dirs.env)}`,
-    `gave up: TDM-1 needs its owner: 2 workers were started for it and the limit is 2, so it is left as it is. The last one was ${second.name}. Its log: ${launchLogPath(KEEP48_CODE, second.name, dirs.env)}`,
+    `gave up: TDM-1 needs its owner: its 2 starts did not finish it and the limit is 2, so it is left as it is. The last one was ${second.name}. Its log: ${launchLogPath(KEEP48_CODE, second.name, dirs.env)}`,
     "stopped: drained. 2 workers started on 1 ticket, 1 ticket needs the owner. Workers that are running are left running.",
   ]);
 
@@ -595,7 +595,8 @@ test("TDM-49: a start whose command could not be started counts as a start, so a
     "stopped",
   ]);
   assert.match(run.lines[2], /^not started: TDM-3, unknown_harness\./);
-  assert.match(run.lines[4], /^gave up: TDM-1 needs its owner: .* the limit is 2, so it is left as it is\./);
+  // No worker was ever started for it, and the sentence is the one a dead worker's ticket gets.
+  assert.ok(run.lines[4].startsWith(`gave up: TDM-1 needs its owner: its 2 starts did not finish it and the limit is 2, so it is left as it is. The last one was ${rows[0].name}.`), run.lines[4]);
   assert.equal(run.lines[5], "stopped: drained. 0 workers started on 0 tickets, 1 ticket needs the owner. Workers that are running are left running.");
 });
 
@@ -643,7 +644,7 @@ test("TDM-49: --continue goes on from the counts of the run it replaces when tha
     { taskId: one, ticketId: "TDM-1", starts: 3 },
   ]);
   assert.equal(carried.lines[1], `continuing the run that ended ${at(-HOUR)}: 4 starts on 2 tickets and 1 ticket given up on are counted on.`);
-  assert.match(carried.lines[2], /^gave up: TDM-1 needs its owner: 3 workers were started for it and the limit is 3/);
+  assert.match(carried.lines[2], /^gave up: TDM-1 needs its owner: its 3 starts did not finish it and the limit is 3/);
   assert.equal(carried.lines.at(-1), "stopped: once. 0 workers started on 0 tickets, 2 tickets need the owner. Workers that are running are left running.");
 
   // A keeper that was killed wrote no `stopped`: its last tick is when it ended.

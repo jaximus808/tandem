@@ -203,6 +203,10 @@ test("TDM-47 a ticket at maxStarts is given up on once and never started again",
   assert.equal(gone.why, "no_starts_left");
   assert.equal(gone.starts, 3);
   assert.equal(gone.launch, "tdm-1-fake-45m", "the process whose log says what went wrong");
+  // The count is of starts, so the sentence is as true for a command that could not be started as for a worker that died.
+  assert.equal(gone.reason, "TDM-1 needs its owner: its 3 starts did not finish it and the limit is 3, so it is left as it is. The last one was tdm-1-fake-45m.");
+  const once = decide(snapshotTdm47({ ...stale, starts: { [uuidTdm47(1)]: 1 }, maxStarts: 1 })).giveUp[0];
+  assert.match(once.reason, /^TDM-1 needs its owner: its 1 start did not finish it and the limit is 1, /);
 
   // The next ticks are told what was given up on (keep.json `gaveUp`), and the ticket is not listed again.
   const gaveUp = first.giveUp.map((e) => ({ taskId: e.taskId, ticketId: e.ticketId, starts: e.starts, log: `${e.launch}.log` }));

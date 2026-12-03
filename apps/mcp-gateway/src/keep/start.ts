@@ -80,6 +80,30 @@ export function keepArgv(scope: KeeperScope): string[] {
   ];
 }
 
+/** The HTTP gateway's entry (http.ts, built as dist/http.js): the one entry of this package that has no subcommands. */
+const HTTP_ENTRY = /^http\.[cm]?[jt]s$/i;
+
+/**
+ * Whether `self` followed by `keepArgv` is a keeper: whether the command this
+ * gateway was started with (pane/open.ts `selfCommand`, the node binary and
+ * its script) has the `keep` subcommand.
+ *
+ * It has, unless the script is the HTTP gateway's entry. http.js reads no
+ * arguments, so `http.js keep …` would be a second HTTP server and not a
+ * keeper. Every other command is the stdio entry or runs it: index.js, the
+ * `tandem-mcp` and `tdm` bins (tdm.ts hands its arguments to index.js), and
+ * the bare `tandem-mcp` that `selfCommand` answers with when the script is not
+ * known.
+ *
+ * This is the only place that reads the script's file name. agent_launch's
+ * `keep` form asks it before it reads the board (launch/tool.ts `agentKeep`,
+ * the refusal `keep_unavailable`).
+ */
+export function canRunKeep(self: readonly string[]): boolean {
+  const script = self[1] ?? "";
+  return !HTTP_ENTRY.test(script.split(/[\\/]/).pop() ?? "");
+}
+
 export type KeeperStartInput = {
   /** The board's code: where keep.json and keep.log are. */
   code: string;

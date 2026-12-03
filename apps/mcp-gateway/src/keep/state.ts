@@ -53,7 +53,7 @@ export type KeepGaveUp = {
   ticketId?: string;
   /** The starts counted for it (`KeepFile.starts`) when it was given up on. */
   starts: number;
-  /** The log of the last worker started for it. Absent when no launch row is left for it. */
+  /** The log of its last start. Absent when no launch row is left for it. */
   log?: string;
 };
 
