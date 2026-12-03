@@ -49,7 +49,7 @@ the `tandem-watch` skill in `.claude/skills/tandem-watch/`.
 | [`doc_write`](#doc_write) | Leave markdown context on a document tab. |
 | [`doc_read`](#doc_read) | Read one document tab back, budgeted and paged. |
 | [`board_status`](#board_status) | Where the project stands: counts, epics, who holds what. |
-| [`agent_launch`](#agent_launch) | Start one agent process: a worker on one ticket, or a child orchestrator on one epic. |
+| [`agent_launch`](#agent_launch) | Start one agent process: a worker on one ticket, or a child orchestrator on one epic. With `keep`: start the board's keeper, which starts the workers itself. |
 
 `agent_launch` is the one tool that can be missing from the manifest: it is not
 advertised with `TANDEM_LAUNCH=0` or on the HTTP gateway (`docs/LAUNCH.md`). It
@@ -1038,7 +1038,7 @@ per-ticket account — its id, or enough of its title to name it alone ("E15",
                 needsAttention?, note?, log? }],
   epics: [ compact rows | one expanded ],
   unassignedTasks, expandedEpic?, unsummarizedEpics?,
-  _epicNotExpanded?, _staleClaims?, _launched?, _unsummarizedEpics?,
+  _epicNotExpanded?, _staleClaims?, _launched?, _kept?, _unsummarizedEpics?,
   _returned?, _epics?, _next }
 ```
 
@@ -1079,6 +1079,17 @@ returned?, … }`.
   with no launch state gets no `launched` key, for one `stat` and no other
   read. It is shown with `TANDEM_LAUNCH=0` too. Every key and note is in
   `docs/LAUNCH.md`, "Watching".
+- **`kept`** is the board's keeper, when it has or had one: `{ alive, since,
+  scope, until?, lastTickMinutesAgo, gaveUp, stopped? }`. `scope` is `"board"`
+  or `{ epicId, title? }`. `gaveUp` lists the tickets the keeper started as
+  often as it may and then left for their owner. `stopped.reason` is
+  `drained`, `time_up`, `signal` or `once`, or `died` for a keeper whose
+  process is gone and that recorded no stop. The answer then carries `_kept`,
+  one sentence: with a live keeper, dispatch nothing by hand in its scope. A
+  stopped keeper is shown for 24 hours, and for as long as a ticket it gave up
+  on still needs its owner. The block holds no pid, command line, environment
+  or session handle. A board with no `keep.json` gets no `kept` key. Every key
+  is in `docs/LAUNCH.md`, "`board_status`: the `kept` block".
 - An `epic` ref matching nothing (or several batches) expands nothing and says so
   in `_epicNotExpanded`; the rest of the board read still answers.
 - Cheap by default, and it never dumps canvas contents. For work you can start,
@@ -1096,7 +1107,10 @@ returned?, … }`.
 **Purpose:** Start one agent process in a named harness (an agent CLI): a
 worker on ONE ready ticket, or a child orchestrator that dispatches ONE
 approved epic's tickets. The process connects under the caller, and a worker
-claims and completes its own ticket. The full reference is `docs/LAUNCH.md`.
+claims and completes its own ticket. With `keep` it starts no agent: it starts
+the board's keeper, a process with no model that makes these launches itself
+until nothing is ready and nothing is in flight. The full reference is
+`docs/LAUNCH.md`.
 
 **Key parameters**
 
@@ -1106,9 +1120,12 @@ claims and completes its own ticket. The full reference is `docs/LAUNCH.md`.
 | `epic` | For a child orchestrator: the epic's id, or enough of its title to name it alone. Not together with `task`. |
 | `harness` | `claude`, `codex`, or a name the owner defined in `~/.tandem/harnesses.json`. A name, never a command. Left out: the ticket's `Agent:` line, else `claude`. |
 | `model` | Optional model name for that harness. |
+| `keep` | `true`: start this board's keeper instead of an agent. Alone for the whole board, or with `epic` for that epic's tickets only. Not with `task`, `harness` or `model`. |
+| `for` | With `keep`: stop the keeper after this long, like `8h` or `90m`. Left out: no time limit. |
+| `maxStarts` | With `keep`: workers started per ticket at most, the first included. Left out: 3. |
 
-Exactly one of `task` and `epic`. The schema requires neither, and the call
-checks it.
+Exactly one of `task` and `epic`, or `keep`. The schema requires none of them,
+and the call checks it.
 
 **Returns**
 
@@ -1125,6 +1142,16 @@ the file the process's stdout and stderr are appended to. `chosenBy` (`ticket`,
 ticket that was `executing`, and `relaunchOf` (the newest ended launched
 process for that ticket) only when there is one.
 
+With `keep`:
+
+```
+{ kept: true, pid, log, scope: { epicId? }, _next }
+```
+
+`log` is `launches/<CODE>/keep.log` in the data dir, where the keeper's own
+lines go. `scope` is `{}` for the whole board. After this answer the caller
+may end its turn: the keeper runs detached, with no agent session.
+
 **Refusals / edges**
 
 - **Launching is dispatching.** The caller claims nothing and completes
@@ -1138,8 +1165,16 @@ process for that ticket) only when there is one.
   `outside_epic`, `human_ticket`, `not_ready`, `bad_agent_line`, `bad_model`, `epic_not_found`,
   `epic_not_approved`, `nothing_ready`, `unknown_harness`, `bad_board_code`,
   `already_launched`, `epic_already_launched`, `at_limit`, `state_unavailable`,
-  `spawn_failed`. `docs/LAUNCH.md`, "Refusals", has the condition and the
-  `_next` of each.
+  `spawn_failed`. The `keep` form adds `keep_unavailable` (this is the HTTP
+  gateway, which cannot start a keeper), `keep_with_task`, `bad_keep_args`,
+  `already_kept` (one live keeper per board) and `keep_failed`.
+  `bad_keep_args` also answers a call with `for` or `maxStarts` and no `keep`.
+  `docs/LAUNCH.md`, "Refusals", has the condition and the `_next` of each.
+- **A keeper dispatches and nothing else.** It never claims, completes, fails
+  or releases a ticket, and it restarts only a ticket a launch started. It
+  starts a ticket 3 times at most (`maxStarts`), then leaves it as it is and
+  reports it in `board_status`'s `kept.gaveUp`. While it is alive, launch,
+  claim and complete nothing in its scope. Stopping it is the owner's.
 - The gateway enforces the limits: 3 live processes per board unless the owner
   set another number, one live process per ticket, one live orchestrator per
   epic, and depth (a child orchestrator launches workers only and only for its
@@ -1158,8 +1193,9 @@ process for that ticket) only when there is one.
   sooner on the board.
 - Not advertised with `TANDEM_LAUNCH=0` or on the HTTP gateway without
   `TANDEM_LAUNCH=1`. A call there answers `launch_off`.
-- No real agent has been run through it yet. The built-in `claude` and `codex`
-  commands pass no `--dangerously-*` flag (`docs/LAUNCH.md`, "Harnesses").
+- No real agent has been run through it yet, by a call or by a keeper. The
+  built-in `claude` and `codex` commands pass no `--dangerously-*` flag
+  (`docs/LAUNCH.md`, "Harnesses").
 
 ```json
 { "task": "TDM-12", "harness": "codex" }
@@ -1167,6 +1203,10 @@ process for that ticket) only when there is one.
 
 ```json
 { "epic": "MCP docs pass", "harness": "claude", "model": "sonnet" }
+```
+
+```json
+{ "keep": true, "epic": "MCP docs pass", "for": "8h" }
 ```
 
 ---

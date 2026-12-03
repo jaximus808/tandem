@@ -1006,6 +1006,27 @@ A ticket can name its harness with an `Agent:` line (`Agent: codex`,
 `Agent: claude sonnet`). `queue_next` then shows it as `agent` on the row, and
 `agent_launch` uses it when the call names no `harness`.
 
+**Keeping a run going with no session alive.** `agent_launch` with `keep`
+starts the board's keeper: a detached process with no model in it. On each
+tick it starts a worker for every ready ticket while there is room, and starts
+one again for a ticket whose launched worker died, once that ticket's claim is
+past the lease. It starts a ticket three times at most, then leaves it as it
+is and reports it as needing its owner. It stops when nothing is ready and
+nothing is in flight, and it does not wait for an approval. With `epic` it
+keeps that epic's tickets only. The owner starts the same process with
+`tdm keep`.
+
+```json
+{ "keep": true, "for": "8h" }
+```
+
+After a `kept: true` answer the orchestrator may end its turn. It launches,
+claims and completes nothing in the keeper's scope. `board_status` reports
+the keeper in `kept`, with the tickets it gave up on. The keeper claims and
+completes nothing either: its workers do their own. The flags, `keep.json`,
+the refusals and what is unproven: [LAUNCH.md](LAUNCH.md), "Keeping a run
+going".
+
 No real agent has been run through it yet. The commands the built-in harnesses
 run, `~/.tandem/harnesses.json`, every refusal code, where the logs and the
 state file are, and the known limits: [LAUNCH.md](LAUNCH.md).

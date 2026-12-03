@@ -728,8 +728,14 @@ async function writeEpicSummary(
  * server's setting, so this is only used to LABEL a claim as stale in
  * board_status — it enforces nothing, and the server remains the authority on
  * whether a lease actually lapsed.
+ *
+ * TANDEM_CLAIM_LEASE_MINUTES in the gateway's own environment replaces the 15:
+ * a whole number of minutes, 1 or more, read once when this file is loaded.
+ * Anything else is ignored. The owner sets it to the server's
+ * CLAIM_TTL_MINUTES when that is not 15, and scripts/keep-run.mjs sets it so a
+ * run with a killed worker ends in under two minutes.
  */
-const DEFAULT_CLAIM_LEASE_MINUTES = 15;
+const DEFAULT_CLAIM_LEASE_MINUTES = /^[1-9]\d*$/.test(process.env.TANDEM_CLAIM_LEASE_MINUTES?.trim() ?? "") ? Number(process.env.TANDEM_CLAIM_LEASE_MINUTES) : 15;
 
 /**
  * THE test of a stale claim, once: whole minutes since `claimedAt` (the stamp

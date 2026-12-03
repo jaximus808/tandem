@@ -5,22 +5,29 @@ separate headless process in the harness the call names (an agent CLI such as
 `claude` or `codex`). That process connects to the same board under the caller,
 claims its own ticket and completes it.
 
-Tandem never launches on its own: a process starts only when an agent calls the
-tool. The launcher never claims or completes for the process, and its `session`
-handle is in nothing the process is given.
+A process starts in one of two ways: an agent calls the tool, or a keeper is
+alive on the board. A keeper is a process with no model in it, started by an
+agent (`agent_launch` with `keep`) or by the owner (`tdm keep`). On each tick
+it makes the same launch for every ready ticket, and for a ticket a dead
+worker left `executing` (see "Keeping a run going"). Nothing else starts a
+process. Whoever starts one never claims or completes for it, and no `session`
+handle is in anything the process is given.
 
-Only the gateway changes (`apps/mcp-gateway/src/launch/`). The server, the
-schema and the board are untouched. The tool is on the default surface
+Only the gateway changes (`apps/mcp-gateway/src/launch/` and
+`apps/mcp-gateway/src/keep/`). The server, the schema and the board are
+untouched. The tool is on the default surface
 ([TOOLS.md](TOOLS.md)). It is on by default on a local stdio gateway and off on
 the HTTP gateway (see "Limits and switches").
 
-No real agent has been run through it yet. Every test uses a fake harness (a
-small node script). The built-in commands below were written against the
+No real agent has been run through it yet, by a call or by a keeper. Every
+test uses a fake harness (a small node script). The built-in commands below were written against the
 `--help` output of claude 2.1.334 and codex-cli 0.172.0. See "Known limits".
 
 ## The two forms
 
-One call starts one process. Pass exactly one of `task` and `epic`.
+One call starts one process. To start an agent, pass exactly one of `task` and
+`epic`. A third form, `keep`, starts the board's keeper and no agent: its
+parameters, its answer and its refusals are in "Keeping a run going".
 
 | Param | Notes |
 |---|---|
@@ -138,7 +145,9 @@ expiry turned off (`0`), the launch is accepted here and the server then
 refuses the worker's `task_claim` (`claimed: false`). The worker stops, as
 every launched worker's prompt says for a lost claim, and the ticket keeps its
 holder. On a server with a shorter lease the answer here stays `not_ready`
-until 15 minutes. The owner's release on the board works at any time.
+until 15 minutes. The owner's release on the board works at any time. The
+owner can give the gateway another number with `TANDEM_CLAIM_LEASE_MINUTES`
+(see "Settings"). The examples in this file use 15.
 
 ### A child orchestrator on one epic
 
@@ -176,8 +185,11 @@ itself.
 ### A refusal
 
 A refusal is data, not an error. Nothing was started and nothing was written.
-The one exception is a `spawn_failed` for a command that could not be started:
-it leaves an `exited` row with the reason, and a line in the log.
+There are two exceptions. A `spawn_failed` for a command that could not be
+started leaves an `exited` row with the reason, and a line in the log. A
+`keep_failed`, and an `already_kept` answered because two keepers were started
+at the same moment, come after a keeper process was started and ended: its
+lines are in `keep.log`.
 
 ```json
 {
@@ -200,6 +212,9 @@ the token expired) throws, as in every other tool.
 - **The owner and the gateway** decide the limits: the owner in
   `harnesses.json` and the gateway's environment, the gateway by enforcing
   them. An agent cannot change either from a tool call.
+- **A keeper** decides none of this. It starts a worker for every ready ticket
+  in its scope, with `task` and nothing else: the harness is the ticket's
+  `Agent:` line, else `claude`, and the model is the line's or none.
 
 ### The `Agent:` line
 
@@ -478,12 +493,20 @@ its gateway's environment:
 
 | Depth | Who | May launch |
 |---|---|---|
-| 0 | The main orchestrator (the variable is not set). | Both forms. |
+| 0 | The main orchestrator (the variable is not set). A keeper also runs at depth 0. | Both forms, and `keep`. A keeper itself starts workers only. |
 | 1 | A child orchestrator. | Workers only (`task`), for its own epic's tickets. |
 | 2 | Every launched worker. | Nothing. |
 
 A worker is started at depth 2 whoever launches it. A child orchestrator is
 started at its launcher's depth plus 1.
+
+A keeper's starts go through the same checks as a call's. The keeper itself is
+not a launched process: it has no row in `state.json` and takes no place under
+`maxProcesses`. A board has one live keeper at most (`already_kept`).
+`agent_launch` with `keep` is refused at depth 1 and 2 (`too_deep`): a keeper
+runs at depth 0, so a launched process that started one would get around its
+own depth. The command `tandem-mcp keep` exits 3 at depth 2, where it could
+start no worker. At depth 1 the command is not refused.
 
 These limits stop runaway launching by mistake. They are not a security
 boundary: an agent with a shell can already start any program.
@@ -503,8 +526,12 @@ With it off:
   `launch_off`.
 - Queue rows carry no `agent`, and proposals no `agentWarnings`. A row still
   carries `launched` while a process for its ticket is alive.
-- `board_status` still shows the `launched` block. Turning launching off does
-  not end a process that is already running.
+- `board_status` still shows the `launched` block, and the `kept` block.
+  Turning launching off does not end a process that is already running.
+- `tandem-mcp keep` started with it off starts nothing and exits 3.
+- A keeper that is already running is not ended either, and it goes on
+  starting workers. It reads `TANDEM_LAUNCH` from its own environment, which
+  is the one it was started with.
 
 ### The HTTP gateway
 
@@ -514,6 +541,11 @@ process on the machine the gateway runs on. For the stdio gateway that is the
 caller's own machine. The HTTP gateway serves clients from other machines, so
 launching there is the host owner's decision. When `TANDEM_LAUNCH` is not set,
 the HTTP gateway gives it the value `http` at start, which reads as off.
+
+With `TANDEM_LAUNCH=1` there, `task` and `epic` work and `keep` does not. The
+HTTP gateway's command has no `keep` subcommand, so it cannot start a keeper,
+and the call answers `keep_unavailable` before the board is read. A keeper for
+such a board is started with `tdm keep` on the machine that runs the agents.
 
 ### Settings
 
@@ -525,6 +557,7 @@ Every environment value the feature reads or sets.
 | `TANDEM_LAUNCH_DEPTH` | The launching gateway, for the process it starts. | The process's depth: `2` for a worker, the launcher's depth plus 1 for a child orchestrator. The child's gateway reads it for the depth limit. Not set means 0. |
 | `TANDEM_LAUNCH_EPIC` | The launching gateway, for a child orchestrator only. | The epic's id. The child's gateway reads it: it alone may launch that epic's tickets while it is alive, and it launches no ticket outside that epic (`outside_epic`). It is removed from a worker's environment. |
 | `TANDEM_PARENT_AGENT_ID` | The launching gateway. | The agent id of the launcher. Nothing in the gateway reads it: the prompt carries the same id as `parentAgentId`. It is removed when the launcher has no agent id. |
+| `TANDEM_CLAIM_LEASE_MINUTES` | The owner, in the gateway's environment. | The claim lease the gateway assumes: a whole number of minutes, 1 or more. Not set, or anything else: 15. Read once, when the gateway starts. It changes what this gateway calls a stale claim (`staleClaim`, `stalled`, a relaunch, a keeper's restart) and nothing on the server. It is not written into a child's MCP entry. |
 | `TANDEM_DATA_DIR` | The owner. | Where `harnesses.json` and `launches/` are. Default `~/.tandem`. Passed on to the child. |
 | `TANDEM_VCS_REPO` | The owner. | The launch folder, when set. Otherwise the gateway's working directory. The process starts in that folder's root (see "Where state lives"). |
 | `API_URL`, `PUBLIC_URL`, `TANDEM_VCS` | The owner. | Copied into the child's Tandem MCP entry when set, so the child's gateway talks to the same server with the same settings. |
@@ -534,17 +567,389 @@ The three launch values are written in two places: the child's Tandem MCP
 entry and the process's own environment. The MCP entry is the one that counts,
 because the gateway that enforces the limits is the one the agent CLI starts.
 
+A keeper that `agent_launch` starts gets the gateway's whole environment,
+without `TANDEM_LAUNCH_DEPTH`, `TANDEM_LAUNCH_EPIC` and
+`TANDEM_PARENT_AGENT_ID`. One the owner starts has his shell's. From it the
+keeper reads `API_URL` (not set: the local server), `PUBLIC_URL`,
+`TANDEM_TOKEN`, `REQUEST_TIMEOUT_MS`, `TANDEM_DATA_DIR`, `TANDEM_LAUNCH` and
+`TANDEM_CLAIM_LEASE_MINUTES`, and it starts its workers from it as a gateway
+does.
+
+## Keeping a run going
+
+Without a keeper, a run needs an orchestrator session alive: something has to
+call `agent_launch` for each ticket that becomes ready, and again for a ticket
+a dead worker left `executing`. A keeper makes both calls for one board, with
+no agent session alive.
+
+A keeper is the process `tandem-mcp keep` (`tdm keep` is the same command). It
+has no model in it. It connects to the board, registers as a planner named
+`keeper-<4 characters>`, and on each tick calls the code an `agent_launch`
+call with `task` runs (`agentLaunch` in `apps/mcp-gateway/src/launch/tool.ts`).
+No launch rule is written a second time for it. `maxProcesses`, the depth, the
+one-process-per-ticket rule, the `Agent:` line and every refusal under
+"Refusals" apply to its starts unchanged. Its code is `apps/mcp-gateway/src/keep/`.
+
+### The two ways it starts
+
+**The owner runs the command**, in the folder the board is used from:
+
+```bash
+tdm keep                              # this folder's board
+tdm keep --code ABCD1234              # that board
+tdm keep --epic "Refunds" --for 8h    # one epic's tickets, for 8 hours at most
+```
+
+It runs in the foreground and prints one line for each thing it does. Ctrl-C
+stops it.
+
+**An agent calls `agent_launch` with `keep`:**
+
+```json
+{ "keep": true, "epic": "Refunds", "for": "8h" }
+```
+
+| Param | Notes |
+|---|---|
+| `keep` | `true`. Starts the board's keeper and no agent. Not together with `task`, `harness` or `model`. |
+| `epic` | With `keep`: keep only that epic's tickets. The epic is named as for the `epic` form. No child orchestrator is started. Left out: the whole board. |
+| `for` | Stop the keeper after this long: `8h`, `90m`, `1h30m`. A bare number is seconds. Left out: no time limit. |
+| `maxStarts` | Workers started per ticket at most, the first included. A whole number of 1 or more. Left out: 3. |
+| `session` | The caller's handle. The caller must be registered. |
+
+```json
+{
+  "kept": true,
+  "pid": 4100,
+  "log": "/Users/you/.tandem/launches/MRH2JLK8/keep.log",
+  "scope": { "epicId": "d18eac2d-738f-4136-9caf-d8ab4aab2ede" },
+  "_next": "The keeper runs on its own, with no agent session. It starts a worker for each ready ticket of epic \"Refunds\" while there is room, and starts one again for a ticket a dead worker left executing, at most 3 times per ticket. It stops by itself when nothing is ready and nothing is in flight, or after 8h, and it does not wait for an approval: start it again when more tickets are ready. You may end your turn: the run goes on without you. board_status shows the run, and the keeper's own lines are in `log`. Do NOT launch, claim or complete the tickets it keeps: its workers claim and complete their own."
+}
+```
+
+`scope` is `{}` for the whole board. What the call does:
+
+- It starts `<the gateway's own command> keep --code <CODE> [--epic <id>]
+  [--for=<duration>] [--max-starts=<n>] --continue`, from an argv array and
+  with no shell, in the root of the launch folder, as a worker is started.
+- The process is detached, in its own session and process group, with no
+  stdin. Its stdout and stderr are appended to `keep.log`.
+- Nothing of the caller is in the command line or the environment: no
+  `session` handle and no agent id. The keeper connects and registers by
+  itself, and its workers register under the keeper.
+- The call waits up to 2 seconds for `keep.json` to name the new process. A
+  keeper that is alive and has not written the file yet is answered as
+  `kept: true`, and `_next` says to read `log` if `board_status` does not show
+  it. A keeper that wrote the file and has already stopped is also
+  `kept: true`, and `_next` then says so with the reason (for example
+  `drained`: nothing was ready).
+
+What the agent does next: nothing for the tickets the keeper keeps. It may end
+its turn.
+
+The two ways differ in two things. A keeper an agent starts always has
+`--continue` (see "The starts limit"); one the owner starts has it only when
+he passes it. A keeper an agent starts writes to `keep.log`; one the owner
+starts prints to his terminal and writes no `keep.log`.
+
+### What it does on each tick
+
+A tick is made at the start and then every `--interval` (30 seconds by
+default). In order:
+
+1. It reads the ready tickets, as `queue_next` lists them, and the executing
+   tickets, for its scope. It reads the board's launch rows from
+   `state.json`.
+2. It decides, with one function that reads nothing else (`decide` in
+   `apps/mcp-gateway/src/keep/decide.ts`). Executing tickets are decided
+   first, so a ticket a dead worker left gets room before a ticket nobody has
+   begun.
+3. It records each ticket it gives up on in `keep.json` and prints a
+   `gave up:` line.
+4. It calls `agentLaunch` with `task` for each start it planned, restarts
+   first. Each call checks everything again on the board as it is by then, so
+   a planned start can still be refused.
+5. It writes `keep.json`.
+
+What it starts:
+
+- **A ready ticket**, while the board has room under `maxProcesses`, counting
+  the starts already planned on this tick.
+- **An executing ticket**, when all of these hold: a launch row is for the
+  ticket, no launched process for it is alive, its claim is past the lease
+  (the test `board_status` marks `staleClaim` with), and it has starts left.
+
+What it leaves alone:
+
+| The ticket | What the keeper does |
+|---|---|
+| A human's ticket (assignee `human`, or `Agent: human`). | Never starts it. It does not hold the run open. |
+| An approved ticket somebody already holds. | Nothing. |
+| A ticket with a live launched process, whether its claim is fresh or past the lease. | Nothing. Stopping a process is the owner's. |
+| A ticket of an epic a live child orchestrator dispatches. | Nothing. That orchestrator starts it. |
+| An executing ticket whose claim is inside the lease, or has no known age. | Waits. |
+| An executing ticket whose claim is past the lease, with no launch row for it. | Nothing, and prints one `left alone:` line. An agent nobody launched holds it, and the keeper restarts only what a launch started. |
+| A ticket it gave up on. | Nothing. It does not hold the run open. |
+| A ticket in line for a start when the board has no room. | Waits for room. |
+
+A proposed ticket, and a ticket an `After:` line holds back or blocks, are not
+in what the keeper reads.
+
+A tick that fails (the server is down, a read throws) prints one
+`tick failed:` line. The loop goes on, and the next tick connects again first,
+so a canvas token that expired in a long run is replaced. Only the first
+connect is fatal. The keeper starts no server.
+
+When it stops:
+
+| `stopped.reason` | When |
+|---|---|
+| `drained` | A tick started nothing, no ticket holds the run open, and no launched process is alive on the board. Every ticket the keeper read holds the run open, except a human's and one it gave up on. |
+| `time_up` | The time limit was reached. Nothing is started on that tick. |
+| `signal` | It got SIGINT or SIGTERM: Ctrl-C in its terminal, `T` on the keeper line in the pane, or `kill`. |
+| `once` | It was started with `--once` and made its one tick. |
+
+Each of the four is written to `keep.json` as `stopped`. Workers that are
+running when the keeper stops are left running: they are detached processes,
+and the keeper signals none of them. A keeper does not wait for an approval.
+When nothing is ready and nothing is in flight the run is drained, also with
+proposed tickets on the board. A keeper is started again when more tickets are
+ready.
+
+### The starts limit
+
+A worker is started at most `maxStarts` times per ticket: 3 by default, the
+first start included. What counts as a start:
+
+- Every `agentLaunch` that answers `launched: true`, whether or not that
+  worker ever claims. A worker that exits before claiming is counted, and so
+  is one whose claim the server refuses.
+- An `agentLaunch` that answers `spawn_failed`: the harness's command could
+  not be started. It will not start on the next tick either, so it is counted,
+  and a ticket whose agent CLI is missing is given up on like any other.
+
+No other refusal counts as a start.
+
+A ticket that is in line for a start and has `maxStarts` counted is given up
+on. It is left as it is, approved or `executing`. `keep.json` gets an entry
+for it under `gaveUp`, and the keeper prints, on one line:
+
+```text
+2026-12-03T02:14:09Z gave up: TDM-12 needs its owner: its 3 starts did not finish it and the limit is 3, so it is left as it is. The last one was tdm-12-claude-9c41. Its log: /Users/you/.tandem/launches/MRH2JLK8/tdm-12-claude-9c41.log
+```
+
+That keeper never starts the ticket again, and the ticket does not hold the
+run open. `board_status` reports it as needing its owner until the board has
+it as done, failed or rejected.
+
+The counts begin at zero with each keeper. With `--continue` they are taken
+from the `keep.json` the new keeper replaces, when that keeper had the same
+scope (the same epic, or the whole board both times) and ended less than 24
+hours before. It ended when it wrote `stopped`, or at its last tick when it
+was killed. So an agent that starts the keeper again does not get three more
+starts for a ticket the last keeper gave up on. A keeper that continues prints
+a `continuing the run that ended …` line.
+
+### What it never does
+
+- It never claims, completes, fails or releases a ticket. Workers do their
+  own, as with any launch.
+- It restarts only a ticket a launch row is for. A stale claim held by an
+  agent nobody launched is left alone and reported.
+- It stops no process. A live worker whose claim went quiet is left alone.
+- It gives no `session` handle to anything it starts, and keeps none itself.
+- It approves nothing, proposes nothing and waits for no approval.
+- It starts no server.
+- It does not sandbox a worker and does not cap what a worker spends (see
+  "Known limits").
+
+### Flags and exit codes
+
+`tandem-mcp keep --help` prints the usage.
+
+| Flag | Meaning |
+|---|---|
+| `--code CODE` | The board. Default: the one board used from this folder. With several boards used from the folder the command lists them and exits 64. |
+| `--epic EPIC` | Only that epic's tickets, by id or title. Default: every epic. |
+| `--for DURATION` | Stop after this long: `8h`, `90m`, `1h30m`. Default: no time limit. |
+| `--max-starts N` | Workers started per ticket at most, the first included. Default 3. |
+| `--interval DURATION` | The time between two ticks: `30s`, `2m`. 1 second at the least. Default 30 seconds. |
+| `--once` | One tick, then exit. |
+| `--continue` | Count on from the last keeper's starts and given-up tickets, when it had the same scope and ended less than 24 hours ago. Default: the counts start at zero. |
+| `--help`, `-h` | Print the usage. |
+
+A duration is one or more `<number><unit>` parts with the units `ms`, `s`,
+`m`, `h` and `d`. A bare number is seconds.
+
+| Exit code | When |
+|---|---|
+| 0 | It stopped as `drained` or `time_up`, or `--once` made its tick. |
+| 1 | The board already has a live keeper. |
+| 2 | `--epic` names no epic, or several. |
+| 3 | The board could not be connected, the keeper could not register as a planner, launching is off here, this process is a launched worker, `keep.json` could not be written, or the one tick of `--once` failed. |
+| 64 | Usage: an unknown flag or a bad value, no board, or several boards and no `--code`. |
+| 130 | SIGINT. |
+| 143 | SIGTERM. |
+
+### `keep.json`
+
+`launches/<CODE>/keep.json` in the data dir, beside `state.json`. One file
+per board. It is created with mode `0600`, and each write is a temp file and a
+rename. The keeper is its only writer.
+
+```json
+{
+  "pid": 4100,
+  "startedAt": "2026-12-03T01:43:32.238Z",
+  "scope": { "epicId": "d18eac2d-738f-4136-9caf-d8ab4aab2ede" },
+  "until": "2026-12-03T09:43:32.238Z",
+  "starts": { "<task uuid>": 2 },
+  "gaveUp": [
+    { "taskId": "<task uuid>", "ticketId": "TDM-12", "starts": 3,
+      "log": "/Users/you/.tandem/launches/MRH2JLK8/tdm-12-claude-9c41.log" }
+  ],
+  "lastTickAt": "2026-12-03T02:14:09.101Z",
+  "stopped": { "at": "2026-12-03T02:30:02.560Z", "reason": "drained" }
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `pid` | The keeper process. |
+| `startedAt` | When it started. |
+| `scope` | `{ epicId }` for one epic's tickets, `{}` for the whole board. |
+| `until` | The run's time limit. Absent: none. |
+| `starts` | Starts counted per task id: this keeper's, and with `--continue` also those of the keeper it goes on from. A task with no entry has had none. |
+| `gaveUp` | The tickets it gave up on: `taskId`, `ticketId` when the task has one, the `starts` counted, and the `log` of its last start when a launch row was left for it. The keeper never takes an entry out. |
+| `lastTickAt` | When it last ticked, whether or not the tick could read the board. |
+| `stopped` | `{ at, reason }`, written once, when the keeper stops. Absent while it runs, and for a keeper that was killed outright. |
+
+A keeper is alive when the file has no `stopped` and a process with its `pid`
+exists. A write never replaces a live keeper's file: that is how a board has
+one keeper. When two are started at the same moment, the one whose file was
+replaced learns it at its next write and stops. The file holds no command
+line, no environment and no `session` handle.
+
+### `keep.log`
+
+`launches/<CODE>/keep.log`, created with mode `0600`. It holds the lines of
+every keeper `agent_launch` started on the board, appended. Each start begins
+with one line from Tandem, and the rest is what the keeper printed:
+
+```text
+[tandem] 2026-12-03T01:43:32.101Z starting the keeper: keep --code MRH2JLK8 --continue in /Users/you/project
+2026-12-03T01:43:32Z keeping board MRH2JLK8, every epic: a tick every 30s, at most 3 starts per ticket. State: /Users/you/.tandem/launches/MRH2JLK8/keep.json
+2026-12-03T01:43:32Z started tdm-12-codex-3f9a (codex) for TDM-12: TDM-12 is ready and there is room. This is start 1 of 3. Log: /Users/you/.tandem/launches/MRH2JLK8/tdm-12-codex-3f9a.log
+2026-12-03T02:01:02Z started tdm-22-claude-9c41 (claude) for TDM-22: TDM-22 was left executing: its launched process tdm-22-claude-e022 exited and its claim by "worker-left" is past the lease. This is start 2 of 3. Log: /Users/you/.tandem/launches/MRH2JLK8/tdm-22-claude-9c41.log
+2026-12-03T02:30:02Z stopped: drained. 2 workers started on 2 tickets. Workers that are running are left running.
+```
+
+The other lines a keeper prints: `not started: <ticket>, <refusal>. <reason>`
+for a start `agentLaunch` refused (printed once while the refusal stays the
+same, and each time for `spawn_failed`, with the count), `left alone:`,
+`gave up:`, `tick failed:`, and `continuing the run that ended …`. A keeper
+the owner starts prints the same lines to its terminal.
+
+### `board_status`: the `kept` block
+
+`board_status` gains `kept`, after `launched`, and a `_kept` sentence. A board
+with no `keep.json` gets neither key, for one failed file read.
+
+```json
+"kept": {
+  "alive": true,
+  "since": "2026-12-03T01:43:32.238Z",
+  "scope": { "epicId": "d18eac2d-738f-4136-9caf-d8ab4aab2ede", "title": "Refunds" },
+  "until": "2026-12-03T09:43:32.238Z",
+  "lastTickMinutesAgo": 0,
+  "gaveUp": [
+    { "ticketId": "TDM-12", "starts": 3,
+      "log": "/Users/you/.tandem/launches/MRH2JLK8/tdm-12-claude-9c41.log" }
+  ]
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `alive` | `true` when `keep.json` has no `stopped` and a process with its pid exists. |
+| `since` | When the keeper started. |
+| `scope` | `"board"`, or `{ epicId, title? }`. `title` is absent when the board no longer has the epic. |
+| `until` | The run's time limit. Absent: none. |
+| `lastTickMinutesAgo` | Whole minutes since its last tick, rounded down. A failed tick counts as a tick. |
+| `gaveUp` | The tickets it gave up on that still need their owner: `ticketId` (or `taskId` for a task with none), `starts`, and `log` when `keep.json` has it. A ticket the board has as done, failed or rejected is left out. |
+| `stopped` | Absent while it is alive. `{ at, reason }` with one of the four reasons above, or `{ reason: "died" }` with no `at`. |
+
+`died` is a fifth reason that only this block has. It means the file has no
+`stopped` and its pid is gone: the keeper was killed outright (SIGKILL, a
+crash, the machine going down), and nobody saw it end. `lastTickMinutesAgo`
+is the last sign of it. There is no "stalled" keeper: one whose process
+exists is `alive` however old its last tick is.
+
+`_kept` is one sentence for whoever dispatches the board:
+
+| The keeper | What `_kept` says |
+|---|---|
+| Alive | It starts a worker for every ready ticket in its scope and starts a ticket again when its worker dies, so dispatch nothing there by hand. |
+| Stopped, with a reason it wrote | Why it stopped, that it starts nothing now, and how a new one is started: with `agent_launch` `keep`, or by the owner with `tdm keep`. With launching off here it names only `tdm keep`. |
+| `died` | It ended without saying why and starts nothing now. The sentence gives the path of `keep.log`, whether or not that keeper wrote one. |
+
+Each ends with the tickets it gave up on, when there are any: up to 4 by name,
+the rest counted.
+
+How long the block shows: always for a live keeper; for 24 hours after one
+stopped (one that died: after its last tick); and for as long as a ticket it
+gave up on still needs its owner. The block holds no pid, command line,
+environment or `session` handle. Log paths are given and no log is read.
+Nothing in `board_status` starts, stops or restarts a keeper.
+
+### The keeper in the pane
+
+The pane's Fleet shows the keeper as its first row, with each ticket it gave
+up on as a red row under it, and `T` on that row stops the keeper and nothing
+else: see [PANE.md](PANE.md), "The keeper".
+
+### Try it
+
+`apps/mcp-gateway/scripts/keep-run.mjs` is one repeatable run of all of the
+above with a fake harness:
+
+```bash
+pnpm --filter ./apps/mcp-gateway build
+node apps/mcp-gateway/scripts/keep-run.mjs
+```
+
+It builds a server from this checkout into a temp folder and starts it on a
+free port with its own data dir. It makes a board with one epic of three
+approved tickets and starts `tandem-mcp keep` on it. The fake harness is
+defined in `harnesses.json` in that data dir. Its worker is a node script that
+starts the Tandem MCP server it is given, as an agent CLI would, and calls
+`canvas_connect`, `task_claim`, `task_progress` and `task_complete`. The first
+worker for the second ticket is killed with SIGKILL while it holds the claim.
+The keeper starts that ticket again once the claim is past the lease. The run
+ends with three tickets done, one of them on its second start, and the keeper
+stopped as `drained`, and exits 0. Any other outcome exits non-zero and prints
+the keeper's output and the workers' logs. The temp folder is removed either
+way.
+
+The run turns the lease down in two places: `CLAIM_TTL_MINUTES=1` on its
+server, and `TANDEM_CLAIM_LEASE_MINUTES=2` for its keeper. The second is 2 and
+not 1 for the reason under "Known limits", "The gateway assumes a 15-minute
+claim lease". The run takes about 100 seconds, nearly all of it the wait for
+the lease. It never uses `~/.tandem`, port 7891 or a board it did not make.
+
 ## Refusals
 
 Every refusal answers `{ launched: false, refusal, reason, _next }`. The codes
-are stable. The rows are in the order the checks run: the first four for every
-call, then the `task` rows or the `epic` rows, then the rest. The first check
-that fails answers.
+are stable. The rows are in the order the checks run for a call without
+`keep`: the first five for every such call, then the `task` rows or the `epic`
+rows, then the rest. The first check that fails answers. The `keep` form has
+its own order and five codes of its own, in "The `keep` form" below.
 
 | `refusal` | When | What `_next` tells the caller |
 |---|---|---|
 | `launch_off` | `TANDEM_LAUNCH` is `0`, `false`, `off` or `no`, or this is the HTTP gateway without `TANDEM_LAUNCH=1`. | Do not retry. Dispatch with the harness's own subagents, or tell the user launching is off here. |
 | `too_deep` | The caller is a launched worker (depth 2), or it is a child orchestrator (depth 1) and the call is the `epic` form. | Do not retry: nothing changes the depth. A worker does its own ticket. A child orchestrator launches its tickets one at a time with `task`, or uses its own subagents. |
+| `bad_keep_args` | The call has `for` or `maxStarts` and no `keep`. They are a keeper's limits and would limit nothing here. | Call again without them, or with `keep: true` and no `task` to start the board's keeper. |
 | `bad_target` | Both `task` and `epic` were given, or neither. | Call again with exactly one of them. |
 | `not_registered` | The session is not connected to a board, has no agent id, or its agent id is not a registered agent on this board. | `canvas_connect` with the board's code, role `planner` and a name, then call again with the `session` it returns. |
 | `task_not_found` | `task` is not a ticket ref or a uuid, names no task on this board, or names an epic or another kind of row. | `queue_next` lists the ready tickets with their `ticketId`. `task_find` looks one up by title. |
@@ -566,8 +971,8 @@ that fails answers.
 
 Notes on the order:
 
-- `launch_off`, `too_deep` and `bad_target` answer before any read of the
-  board.
+- `launch_off`, `too_deep`, `bad_keep_args` and `bad_target` answer before any
+  read of the board.
 - For a ticket, `outside_epic` answers first, before the ticket's state, its
   `After:` line or its harness is looked at. Then `human_ticket` answers
   before `not_ready`. A line that says `human` refuses whatever the call
@@ -581,6 +986,27 @@ Notes on the order:
   `state_unavailable`, `spawn_failed`. The limit check and the write of the new row are one write
   of `state.json`, so a start in progress counts against the limit.
 
+### The `keep` form
+
+A call with `keep` runs these checks, in this order. The answer has the same
+shape, `{ launched: false, refusal, reason, _next }`.
+
+| `refusal` | When | What `_next` tells the caller |
+|---|---|---|
+| `launch_off` | As above. | As above. |
+| `too_deep` | The caller is a launched process, at depth 1 or 2. A keeper is started from depth 0 only. | Do not retry: nothing changes the depth. Do the work the process was launched for. |
+| `keep_unavailable` | This is the HTTP gateway, whose command has no `keep` subcommand. Answered before any read of the board. Nothing is started. | Do not retry: no argument changes it. Tell the user to run `tdm keep` on the machine that runs the agents, in the folder the board is used from. Until a keeper runs there, launch ready tickets with `task`, or dispatch with the harness's own subagents. |
+| `keep_with_task` | `keep` together with `task`. | Call again with `keep` alone for the whole board, or with `keep` and `epic` for one epic's tickets. For a worker on one ticket: `task` and no `keep`. |
+| `bad_keep_args` | `keep` together with `harness` or `model`. Or `for` or `maxStarts` is neither text nor a number. Or the command's own parser refuses the value: `for` is not a duration, `maxStarts` is not a whole number of 1 or more. | Call again without `harness` and `model`: a ticket's harness is its `Agent:` line. Pass `for` as a duration like `8h` or `90m` and `maxStarts` as a whole number of 1 or more, or leave them out. |
+| `not_registered` | As above. | As above. |
+| `epic_not_found` | As above. | As above. |
+| `already_kept` | The board's `keep.json` names a live keeper. Also when two keepers were started at the same moment and the other one took the board. | Do not start another. That keeper goes on with no agent session, so the caller may end its turn. Do not launch, claim or complete the tickets it keeps. Stopping a keeper is the owner's. |
+| `keep_failed` | The keeper's command could not be started, or the process ended before it wrote `keep.json` (for example, the server is down). The `reason` carries the last lines the process wrote to `keep.log`, 5 at most. | No keeper is running. Tell the user what the log says. Until it is fixed, launch ready tickets with `task`, or dispatch with the harness's own subagents. |
+
+The first five answer before any read of the board. The `keep` form does not
+ask whether the epic is approved: a keeper for an epic with nothing approved
+finds nothing ready, and stops as `drained` on its first tick.
+
 ## Where state lives
 
 Per board, in the Tandem data dir (`~/.tandem`, or `TANDEM_DATA_DIR`):
@@ -588,11 +1014,14 @@ Per board, in the Tandem data dir (`~/.tandem`, or `TANDEM_DATA_DIR`):
 ```text
 ~/.tandem/launches/<CODE>/state.json    one row per launched process
 ~/.tandem/launches/<CODE>/<name>.log    that process's stdout and stderr
+~/.tandem/launches/<CODE>/keep.json     the board's keeper, when it has had one
+~/.tandem/launches/<CODE>/keep.log      the lines of a keeper an agent started
 ```
 
-`state.json` is the only interface to `board_status` and to the pane. Both
-files are created with mode `0600`. The folder is created with the process's
-default mode.
+`state.json` and `keep.json` are the only interface to `board_status` and to
+the pane. All four are created with mode `0600`. The folder is created with
+the process's default mode. The two keeper files are described in "Keeping a
+run going".
 
 A launch's name is `<ticket or epic>-<harness>-<4 characters>`, for example
 `tdm-12-codex-3f9a` or `epic-cut-the-reel-claude-7b2e`. It is unique on the
@@ -762,6 +1191,11 @@ changes: it says to dispatch the ticket again, does not name `agent_launch`,
 and its third sentence says that another agent's `task_claim` takes the claim
 over once the claim has had no heartbeat for about 15 minutes.
 
+`_launched` is the same with a keeper on the board. A live keeper makes that
+launch itself, and the answer then also carries `_kept`, which says to
+dispatch nothing by hand in the keeper's scope (see "`board_status`: the
+`kept` block").
+
 ### The pane
 
 The pane's Fleet shows the same processes from the same rule
@@ -774,9 +1208,16 @@ rows, the log view and the stop question.
 Stop sends SIGTERM to the process's group, so what the agent started ends with
 it, and marks the row `stopping`. The row becomes `exited` when the process is
 gone. Nothing on the board is closed for it. Stop is in the pane only: no tool
-stops a launched process.
+stops a launched process, and none stops a keeper.
+
+The keeper's own line in the Fleet is under "The keeper in the pane".
 
 ## When a process dies
+
+What follows is the whole of it when no keeper is alive on the board, and for
+a ticket outside a keeper's scope. With a live keeper nothing below changes
+except who makes the next launch: see "With a keeper", at the end of this
+section.
 
 What is reported:
 
@@ -834,6 +1275,26 @@ A worker that holds its claim and cannot finish is told, in its prompt, to
 call `task_complete` with status `failed` and say why. That is the worker's own
 report, under its own identity.
 
+### With a keeper
+
+A live keeper whose scope holds the ticket starts it again, and nobody has to
+call `agent_launch`:
+
+- A ticket the dead process never claimed is ready, so the keeper starts a
+  worker for it on its next tick.
+- A ticket it left `executing` is started again on the first tick after the
+  claim is past the lease. The ticket stays `executing` until then, and the
+  new worker's own `task_claim` takes the claim over, as in "A relaunch".
+- Both are counted against the ticket's starts (3 by default, the first
+  included). A ticket with no starts left is given up on: it is left as it
+  is, and `board_status` reports it as needing its owner.
+- A ticket left `executing` by an agent nobody launched is not started again.
+  The keeper reports it and leaves it alone.
+
+The keeper completes, fails and releases nothing, like the launcher. While it
+is alive the orchestrator launches and dispatches nothing in its scope: it
+reads the `log`, and tells the human about a ticket the keeper gave up on.
+
 ## States and transitions
 
 [STATECHART.md](STATECHART.md) describes charts in tickets, epics and results,
@@ -880,8 +1341,8 @@ stale one is `executing`.
 | stale | executing | After the lease ran out, any other agent's `task_claim` takes the claim over. |
 | stale | ready | The owner releases it. |
 
-**One `agent_launch` call**: called, then `refused` (any row of "Refusals") or
-`started`. Both are final. For the `epic` form the steps between are: the
+**One `agent_launch` call**: called, then `refused` (any row of "Refusals"),
+`started`, or for the `keep` form `kept`. Each is final. For the `epic` form the steps between are: the
 caller is registered, the epic is found and approved, a ticket of it is ready,
 the process is started and recorded.
 
@@ -899,16 +1360,61 @@ does not enforce these steps):
 **A launched process's log and stop in the pane**: browsing, log open, confirm
 stop, stopping. The keys are in [PANE.md](PANE.md).
 
+**A kept run** (one keeper on one board):
+
+| From | To | When |
+|---|---|---|
+| off | watching | `keep` is started, and no live keeper is on the board. |
+| off | off | `keep` is started, and a keeper is alive: `already_kept`, or exit code 1 from the command. |
+| watching | watching | A tick: a ticket is ready and there is room. A worker is started. |
+| watching | watching | A tick: a launched worker exited, its ticket's claim is past the lease, and starts are left. A worker is started again. |
+| watching | watching | A tick: a launched worker exited and no starts are left. The ticket is given up on. |
+| watching | stopped | A tick: nothing is ready and nothing is in flight (`drained`). |
+| watching | stopped | The time limit is reached (`time_up`). |
+| watching | stopped | The owner stops it (`signal`). |
+
+`stopped` is final for that keeper. Two more ends are not in the table: a
+keeper started with `--once` stops after its one tick (`once`), and a keeper
+killed outright writes no stop and is reported as `died`. A keeper started
+after any of them is a new run, from off.
+
+**A ticket in a kept run.** As above, `launched` and `stale` are not board
+states. Nor is `needs owner`: the ticket stays approved or `executing`, and is
+listed under `gaveUp`.
+
+| From | To | When |
+|---|---|---|
+| ready | launched | The keeper starts a worker: starts are left. |
+| ready | needs owner | A tick finds it ready with no starts left. |
+| launched | executing | The worker claims it. |
+| launched | ready | The worker exits before claiming. |
+| executing | done | The worker completes it. |
+| executing | failed | The worker reports failure. |
+| executing | stale | The worker dies. |
+| stale | launched | The lease has passed and starts are left: the keeper starts a worker again. |
+| stale | needs owner | The lease has passed and no starts are left. |
+
+`needs owner` is final for the run: that keeper does not start the ticket
+again, and neither does one that continues from it.
+
 ## Known limits
 
 - **No real agent run has been done yet.** Every test starts a fake harness.
   The built-in commands for `claude` and `codex` are unproven until the first
   real run, including the three points under "What the built-ins do not pass".
+- **No keeper has run a real agent.** Every keeper test, and
+  `scripts/keep-run.mjs`, uses a fake harness. What a real agent does when it
+  is started a second time on a half-done ticket is not known.
 - **A launched agent runs headless.** It cannot ask the owner a question or
   wait for an approval, and it has the permissions its harness command gives
   it.
 - **Tandem does not sandbox the process.** It runs as the owner's user, in the
   launch folder, with the gateway's environment.
+- **A keeper does not sandbox a worker and does not cap what it spends.** What
+  it limits is counts: `maxStarts` per ticket, `maxProcesses` at once, and the
+  run's time with `--for`. It does not read a worker's tokens or cost, and a
+  worker that runs for hours with heartbeats is never stopped by it. With no
+  `--for` a keeper has no time limit.
 - **The limits are not a security boundary.** They stop runaway launching by
   mistake. An agent with a shell can start any program, and can edit
   `harnesses.json`.
@@ -930,7 +1436,19 @@ stop, stopping. The keys are in [PANE.md](PANE.md).
   the process starts, stops without working and leaves a row. With a shorter
   one, `agent_launch` keeps answering `not_ready` until 15 minutes. The age is
   counted in whole minutes, rounded, so the gateway can call a claim stale up
-  to 30 seconds before the server does.
+  to 30 seconds before the server does. `TANDEM_CLAIM_LEASE_MINUTES` in the
+  gateway's environment sets the gateway's number. Nothing checks it against
+  the server's.
+- **A keeper can restart a ticket up to 30 seconds early, and lose starts to
+  it.** This follows from the rounding above, also with both leases at 15. A
+  tick in those 30 seconds starts a worker, the server refuses its claim, the
+  worker stops, and the start is counted. With a short `--interval` every
+  start left can go that way: in a run with both leases at 1 minute and a
+  2-second interval, the keeper used starts 2 and 3 within 4 seconds, gave
+  the ticket up and stopped as `drained` with the ticket still `executing`.
+  At the default 30-second interval about one tick falls in the 30 seconds.
+  A worker that takes longer than what is left of them to reach its
+  `task_claim` is not refused.
 - **A relaunched worker that never claims is not flagged.** Its row reads
   `running`, because the quiet claim is older than the process and so not its
   own. The ticket's `inFlight` row still says `staleClaim`, and
@@ -940,7 +1458,35 @@ stop, stopping. The keys are in [PANE.md](PANE.md).
   what keeps it from dispatching such a ticket to its harness's own subagents.
 - **A launched epic does not pick up a ticket left `executing`.** A child
   orchestrator reads `queue_next`, which does not list it. The ticket is
-  launched again by name, with `task`.
+  launched again by name, with `task`. A keeper does not pick it up either
+  while that orchestrator is alive: it leaves the epic's tickets to it.
+- **A stale claim nobody launched holds a kept run open.** The keeper does not
+  restart it and does not stop for it. The run ends at the time limit. With
+  no `--for` it goes on until the ticket moves or the owner stops the keeper.
+  The same holds for an approved ticket somebody holds and does not work, and
+  for a live launched process whose claim went quiet.
+- **A ready ticket whose start is refused holds a kept run open too.** A
+  refusal other than `spawn_failed` (for example `bad_agent_line` or
+  `unknown_harness`) is not counted as a start. The keeper tries the ticket
+  on every tick, prints the refusal once and never gives it up.
+- **A keeper that was killed outright can read as alive.** It writes no
+  `stopped`, so `keep.json` keeps its pid. When the operating system gives
+  that pid to another process, `board_status` and the pane report a live
+  keeper and `keep` answers `already_kept`, until that process ends or the
+  owner removes `keep.json`. The pane's stop checks the process's start time
+  before it signals. Nothing else does.
+- **Starting a keeper by hand resets the counts.** `tdm keep` without
+  `--continue` begins every ticket at zero starts, also one the last keeper
+  gave up on. `agent_launch` with `keep` always continues. Counts are not
+  carried over from a keeper that ended 24 hours ago or more, or that had
+  another scope.
+- **A keeper does not wait for an approval.** It stops as `drained` when
+  nothing is ready and nothing is in flight, with proposed tickets on the
+  board or not. Something has to start it again after the approval.
+- **A keeper the owner starts writes no `keep.log`.** Its lines are in its
+  terminal only. `keep.log` is appended to and never trimmed.
+- **The HTTP gateway cannot start a keeper** (`keep_unavailable`). One is
+  started with `tdm keep` on the machine that runs the agents.
 - **The exit code is known only to the gateway that started the process.** If
   that gateway has ended, the row says `exited` with no code.
 - **A reused pid can make a dead row read as alive.** This applies only to
@@ -951,12 +1497,15 @@ stop, stopping. The keys are in [PANE.md](PANE.md).
   that ignores the signal stays `stopping`.
 - **Stopping blocks the pane for up to 2 seconds.** The `ps` call is
   synchronous and has a 2-second time limit.
-- **There is no way to launch from the pane.** It shows, tails and stops.
-- **No tool stops a launched process.** Stopping is the owner's, with `T` in
-  the pane.
-- **Launched processes are this machine's.** `state.json` is in this machine's
-  data dir, so `board_status` and the pane on another machine do not show
-  them.
+- **There is no way to launch from the pane.** It shows, tails and stops. It
+  starts no keeper.
+- **No tool stops a launched process or a keeper.** Stopping is the owner's:
+  `T` in the pane on the process's row or on the keeper's line. A keeper also
+  stops on Ctrl-C in its terminal, and on SIGINT or SIGTERM from anywhere.
+- **Launched processes and the keeper are this machine's.** `state.json` and
+  `keep.json` are in this machine's data dir, so `board_status` and the pane
+  on another machine do not show them, and a keeper on another machine is not
+  seen by `already_kept`.
 - **A broken `harnesses.json` is quiet.** What was not used is reported only
   in an `unknown_harness` refusal.
 - **Each CLI's headless flags change between releases.** The built-in
