@@ -1,8 +1,29 @@
 # Changelog — @jaximus/tandem-mcp
 
-## Unreleased
+## 3.8.0 (2026-12-02)
 
-Gateway only: no server change and no schema change.
+No server release: it runs against v0.2.2. Gateway only: no schema change.
+
+### The pane shows what is in motion first
+
+- The Board lists the epics with a ticket executing first, then your own
+  todos, then every other epic (proposed, approved with work left, finished,
+  rejected), then the tickets outside an epic. An epic with some tickets done
+  and none executing no longer ranks with the ones being worked. With nothing
+  executing your todos are first, as before.
+- The selection starts on the first executing ticket of the first epic in
+  motion. With none in motion it starts on the first unfinished epic.
+- Behaviour draws the machine of the newest charted epic with a ticket
+  executing when the selection names no charted epic. The selection still
+  wins on a charted epic.
+- Behaviour's heading names the state of the plan it shows: `in motion ·
+  TDM-n`, `waiting on you`, `approved`, `finished` or `rejected`. On a plan
+  that is not in motion it adds `in motion: <title>` for the epic that is.
+- The machine is drawn whenever the Board can keep 8 rows of its list beside
+  it, for any plan. A machine too tall for the rows left is cut at the bottom
+  with `↓ N more lines · tab to Behaviour, then j/k scrolls`. Before, the
+  machine gave way to its heading line unless the Board kept its whole list
+  or half the free rows.
 
 ### Keeping a run going
 
