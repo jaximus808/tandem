@@ -14,8 +14,21 @@
  * process, whether a child orchestrator dispatches its epic and whether the
  * board has room are spawn.ts `canStart`'s answers. Whether a ticket's
  * `Agent:` line says `human` is agent-line.ts `parseAgentLine`'s. Whether a
- * claim is stale is the `ClaimLease` the caller got from
+ * claim is past the lease is the `ClaimLease` the caller got from
  * `LaunchDeps.claimLease`.
+ *
+ * The one rule that is the keeper's own is how long it waits past the lease
+ * (`waitLeft`). board_status and agent_launch call a claim stale at the lease,
+ * counted in whole minutes, rounded, which can be up to 30 seconds before the
+ * server lets another agent take it. A worker started in those seconds is
+ * refused its task_claim and stops. So the keeper starts a ticket again only
+ * when its claim has had no heartbeat for the lease and KEEP_LEASE_WAIT_MINUTES
+ * more, as the gateway counts: at least 30 seconds past the lease in real
+ * time. And after a start that was not counted, because the claim was not
+ * taken over (`KeepInFlight.refusedAtMinutes`, run.ts), it waits until the
+ * claim is one more lease older than it was at that start: the server holds
+ * a longer lease than this gateway assumes, and a worker started on every tick
+ * would be refused on every tick.
  *
  * Every ticket of the snapshot ends in exactly one of the four lists. A ticket
  * listed twice (the two reads were made at different moments) is decided once,
@@ -39,22 +52,27 @@
  *   human_ticket, live_process, epic_orchestrator   as above. A live process is
  *                      left alone whether its claim is fresh or stale: stopping a
  *                      process is the owner's.
- *   claim_fresh        its claim is still inside the lease, or has no known age
+ *   claim_fresh        the keeper still waits on its claim: it is inside the lease,
+ *                      inside the minute the keeper waits past the lease, inside the
+ *                      further lease it waits after a start that was not counted, or
+ *                      has no known age. The reason says how long is left.
  *   gave_up            as above
- *   not_launched       its claim is stale and no launch row is for it: an agent
+ *   not_launched       the wait is over and no launch row is for it: an agent
  *                      nobody launched holds it, so it is reported and not restarted
  *   no_starts_left, time_up, no_room                as above
- *   exited_claim_stale its launched process exited and its claim is stale -> startAgain
+ *   exited_claim_stale its launched process exited and the wait is over  -> startAgain
  *
  * Tickets in flight are decided first, so a ticket left executing by a dead
  * worker gets room before a ticket nobody has begun: its work is half done and
  * its `After:` successors wait on it.
  *
  * Starts are counted by the caller, in `snapshot.starts`: one per worker
- * started, whether or not that worker ever claimed. A worker that exited
- * before claiming therefore counts, and so does a start whose command could
- * not be started (run.ts). `decide` compares the count with `maxStarts` and
- * never changes it.
+ * started for a ready ticket, whether or not that worker ever claimed. A
+ * worker that exited before claiming therefore counts, and so does a start
+ * whose command could not be started (run.ts). A worker started for a ticket
+ * left executing counts too, unless it ended with the claim as it was before
+ * the start: run.ts then takes that start off the count again. `decide`
+ * compares the count with `maxStarts` and never changes it.
  *
  * `stop`:
  *   drained   nothing was started on this tick, no ticket holds the run open and
@@ -79,7 +97,32 @@ export type KeepInFlight = {
   lease: ClaimLease;
   /** Who holds the claim, as the board names them. Left out: the ticket's `claimedBy`. */
   holder?: string;
+  /**
+   * Set when the keeper's last start for this ticket was not counted, and the
+   * claim is still the same one: how old the claim was at that start, in
+   * minutes as the lease counts them. The keeper then waits until the claim
+   * is one more lease older than that. Left out: no such start.
+   */
+  refusedAtMinutes?: number;
 };
+
+/** The whole minutes past the lease, as the gateway counts them, that the keeper waits before it starts a ticket again. */
+export const KEEP_LEASE_WAIT_MINUTES = 1;
+
+/**
+ * How many minutes are left before the keeper acts on an executing ticket's
+ * claim: 0 when it does now, undefined when the claim's age is not known (it
+ * then never does). The claim has to be past the lease by the facade's test,
+ * KEEP_LEASE_WAIT_MINUTES more than the lease old, and after a start that was
+ * not counted one more lease older than at that start.
+ */
+export function waitLeft(flight: KeepInFlight): number | undefined {
+  const { leaseMinutes, ageMinutes, stale } = flight.lease;
+  if (ageMinutes === undefined) return undefined;
+  const from = Math.max(leaseMinutes + KEEP_LEASE_WAIT_MINUTES, flight.refusedAtMinutes === undefined ? 0 : flight.refusedAtMinutes + leaseMinutes);
+  // A lease that says the claim is not stale is never acted on, whatever its numbers say.
+  return Math.max(stale ? 0 : 1, from - ageMinutes);
+}
 
 /** Everything one tick is decided from. */
 export type KeepSnapshot = {
@@ -208,12 +251,18 @@ export function decide(snapshot: KeepSnapshot): KeepDecision {
       return leave(check.refusal === "epic_already_launched" ? "epic_orchestrator" : "live_process", `${check.reason}${quiet}`, check.holder);
     }
 
-    if (flight && !flight.lease.stale) {
-      const { lease } = flight;
+    const wait = flight ? waitLeft(flight) : 0;
+    if (flight && wait !== 0) {
+      const { lease, refusedAtMinutes } = flight;
+      const past = `the keeper waits ${minutes(KEEP_LEASE_WAIT_MINUTES)} past the lease, so that the server lets the claim be taken`;
       const left =
-        lease.ageMinutes === undefined
+        wait === undefined || lease.ageMinutes === undefined
           ? "When its claim last had a heartbeat is not known, so nothing says its holder has gone quiet."
-          : `Its claim has about ${minutes(Math.max(1, lease.leaseMinutes - lease.ageMinutes))} of its lease left.`;
+          : refusedAtMinutes !== undefined && refusedAtMinutes + lease.leaseMinutes - lease.ageMinutes === wait
+            ? `The last start for it was not counted: the claim was ${minutes(refusedAtMinutes)} old and was not taken over. The keeper waits one more lease of ${minutes(lease.leaseMinutes)} from then: about ${minutes(wait)} ${wait === 1 ? "is" : "are"} left.`
+            : lease.stale
+              ? `Its claim is past the lease of ${minutes(lease.leaseMinutes)}, and ${past}: about ${minutes(wait)} ${wait === 1 ? "is" : "are"} left.`
+              : `Its claim has about ${minutes(Math.max(1, lease.leaseMinutes - lease.ageMinutes))} of its lease left, and ${past}: about ${minutes(wait)} in all.`;
       return leave("claim_fresh", `${label} is executing, held${by}.${newest ? ` Its launched process ${newest.name} has exited.` : ""} ${left}`);
     }
 

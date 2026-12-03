@@ -68,7 +68,9 @@ export type KeepFile = {
   until?: string;
   /**
    * Starts per task id: one per worker started, and one per start whose command
-   * could not be started (`spawn_failed`). They are this run's, and with
+   * could not be started (`spawn_failed`). A worker started for a ticket left
+   * executing that ended without the claim being taken over is taken off
+   * again (run.ts). They are this run's, and with
    * `--continue` also those of the run it goes on from (run.ts `carriedFrom`).
    * A task with no entry has had none.
    */

@@ -657,27 +657,39 @@ starts prints to his terminal and writes no `keep.log`.
 A tick is made at the start and then every `--interval` (30 seconds by
 default). In order:
 
-1. It reads the ready tickets, as `queue_next` lists them, and the executing
-   tickets, for its scope. It reads the board's launch rows from
-   `state.json`.
-2. It decides, with one function that reads nothing else (`decide` in
+1. It reads the board's launch rows from `state.json`, then the ready
+   tickets, as `queue_next` lists them, and the executing tickets, for its
+   scope.
+2. It takes a start off the count again when a worker it started for a ticket
+   left `executing` ended and the claim was not taken over, and prints a
+   `start not counted:` line (see "The starts limit").
+3. It decides, with one function that reads nothing else (`decide` in
    `apps/mcp-gateway/src/keep/decide.ts`). Executing tickets are decided
    first, so a ticket a dead worker left gets room before a ticket nobody has
    begun.
-3. It records each ticket it gives up on in `keep.json` and prints a
+4. It records each ticket it gives up on in `keep.json` and prints a
    `gave up:` line.
-4. It calls `agentLaunch` with `task` for each start it planned, restarts
+5. It calls `agentLaunch` with `task` for each start it planned, restarts
    first. Each call checks everything again on the board as it is by then, so
    a planned start can still be refused.
-5. It writes `keep.json`.
+6. It writes `keep.json`.
 
 What it starts:
 
 - **A ready ticket**, while the board has room under `maxProcesses`, counting
   the starts already planned on this tick.
 - **An executing ticket**, when all of these hold: a launch row is for the
-  ticket, no launched process for it is alive, its claim is past the lease
-  (the test `board_status` marks `staleClaim` with), and it has starts left.
+  ticket, no launched process for it is alive, its claim has had no heartbeat
+  for the lease and one whole minute more, and it has starts left.
+
+The keeper waits that minute and `agent_launch` does not. The gateway counts a
+claim's age in whole minutes, rounded, so `board_status` marks a claim
+`staleClaim` up to 30 seconds before the server lets another agent take it. A
+worker started in those seconds is refused its `task_claim` and stops. A
+whole minute more as the gateway counts is at least 30 seconds past the lease
+in real time, and the server lets the claim be taken by then. With the
+default lease the keeper starts a ticket again when its claim is 16 minutes
+old as the gateway counts, which is 15 minutes 30 seconds or more.
 
 What it leaves alone:
 
@@ -687,8 +699,9 @@ What it leaves alone:
 | An approved ticket somebody already holds. | Nothing. |
 | A ticket with a live launched process, whether its claim is fresh or past the lease. | Nothing. Stopping a process is the owner's. |
 | A ticket of an epic a live child orchestrator dispatches. | Nothing. That orchestrator starts it. |
-| An executing ticket whose claim is inside the lease, or has no known age. | Waits. |
-| An executing ticket whose claim is past the lease, with no launch row for it. | Nothing, and prints one `left alone:` line. An agent nobody launched holds it, and the keeper restarts only what a launch started. |
+| An executing ticket whose claim is inside the lease, or inside the minute the keeper waits past it, or has no known age. | Waits. |
+| An executing ticket whose last start was not counted, until its claim is one more lease older than at that start. | Waits. |
+| An executing ticket whose claim is a minute past the lease, with no launch row for it. | Nothing, and prints one `left alone:` line. An agent nobody launched holds it, and the keeper restarts only what a launch started. |
 | A ticket it gave up on. | Nothing. It does not hold the run open. |
 | A ticket in line for a start when the board has no room. | Waits for room. |
 
@@ -721,14 +734,39 @@ ready.
 A worker is started at most `maxStarts` times per ticket: 3 by default, the
 first start included. What counts as a start:
 
-- Every `agentLaunch` that answers `launched: true`, whether or not that
-  worker ever claims. A worker that exits before claiming is counted, and so
-  is one whose claim the server refuses.
+- Every `agentLaunch` that answers `launched: true` for a ready ticket,
+  whether or not that worker ever claims. A worker that exits before claiming
+  is counted.
+- Every `agentLaunch` that answers `launched: true` for a ticket left
+  `executing`, when the worker took the claim over. What it did after that
+  does not matter: a worker that took the claim and died is counted.
 - An `agentLaunch` that answers `spawn_failed`: the harness's command could
   not be started. It will not start on the next tick either, so it is counted,
   and a ticket whose agent CLI is missing is given up on like any other.
 
 No other refusal counts as a start.
+
+One start is taken off the count again: a worker started for a ticket left
+`executing` whose process ended with the claim as it was before that start.
+The ticket has the same holder and the same time of its last heartbeat, so no
+takeover happened. Either the server refused that worker's `task_claim`,
+which it does when its lease is longer than the gateway assumes, or the
+worker never asked. The keeper sees it on the first tick after the process is
+gone, takes one off the ticket's count (once for that start, and never below
+zero) and prints, on one line:
+
+```text
+2026-12-03T02:01:32Z start not counted: TDM-22's worker tdm-22-claude-9c41 ended and the claim is as it was before that start (held by "worker-left", last heartbeat 2026-12-03T01:45:02.113Z), so it was not taken over. TDM-22 is back at 1 of 3 starts. The keeper starts it again when the claim is 15 minutes older.
+```
+
+It then waits one more lease, counted from the claim's age at that start,
+before it starts the ticket again. So on a server with a longer lease a
+ticket gets one such worker per gateway lease until the server lets the claim
+go, and is not given up on for them. A claim whose time is not known is never
+started again, so no start is taken off for one. What the keeper needs for
+this is in its memory and not in `keep.json`: when a keeper stops between
+such a start and the tick that would take it off, the start stays counted,
+also for a keeper that continues from it.
 
 A ticket that is in line for a start and has `maxStarts` counted is given up
 on. It is left as it is, approved or `executing`. `keep.json` gets an entry
@@ -819,7 +857,7 @@ rename. The keeper is its only writer.
 | `startedAt` | When it started. |
 | `scope` | `{ epicId }` for one epic's tickets, `{}` for the whole board. |
 | `until` | The run's time limit. Absent: none. |
-| `starts` | Starts counted per task id: this keeper's, and with `--continue` also those of the keeper it goes on from. A task with no entry has had none. |
+| `starts` | Starts counted per task id: this keeper's, and with `--continue` also those of the keeper it goes on from. A start that was not counted is taken off again. A task with no entry has none counted. |
 | `gaveUp` | The tickets it gave up on: `taskId`, `ticketId` when the task has one, the `starts` counted, and the `log` of its last start when a launch row was left for it. The keeper never takes an entry out. |
 | `lastTickAt` | When it last ticked, whether or not the tick could read the board. |
 | `stopped` | `{ at, reason }`, written once, when the keeper stops. Absent while it runs, and for a keeper that was killed outright. |
@@ -847,7 +885,8 @@ with one line from Tandem, and the rest is what the keeper printed:
 The other lines a keeper prints: `not started: <ticket>, <refusal>. <reason>`
 for a start `agentLaunch` refused (printed once while the refusal stays the
 same, and each time for `spawn_failed`, with the count), `left alone:`,
-`gave up:`, `tick failed:`, and `continuing the run that ended …`. A keeper
+`gave up:`, `start not counted:`, `tick failed:`, and
+`continuing the run that ended …`. A keeper
 the owner starts prints the same lines to its terminal.
 
 ### `board_status`: the `kept` block
@@ -925,17 +964,18 @@ defined in `harnesses.json` in that data dir. Its worker is a node script that
 starts the Tandem MCP server it is given, as an agent CLI would, and calls
 `canvas_connect`, `task_claim`, `task_progress` and `task_complete`. The first
 worker for the second ticket is killed with SIGKILL while it holds the claim.
-The keeper starts that ticket again once the claim is past the lease. The run
-ends with three tickets done, one of them on its second start, and the keeper
-stopped as `drained`, and exits 0. Any other outcome exits non-zero and prints
-the keeper's output and the workers' logs. The temp folder is removed either
-way.
+The keeper starts that ticket again once the claim is a minute past the
+lease. The run ends with three tickets done, one of them on its second start,
+and the keeper stopped as `drained`, and exits 0. Any other outcome exits
+non-zero and prints the keeper's output and the workers' logs. The temp folder
+is removed either way.
 
-The run turns the lease down in two places: `CLAIM_TTL_MINUTES=1` on its
-server, and `TANDEM_CLAIM_LEASE_MINUTES=2` for its keeper. The second is 2 and
-not 1 for the reason under "Known limits", "The gateway assumes a 15-minute
-claim lease". The run takes about 100 seconds, nearly all of it the wait for
-the lease. It never uses `~/.tandem`, port 7891 or a board it did not make.
+The run turns the lease down to 1 minute in both places: `CLAIM_TTL_MINUTES=1`
+on its server, and `TANDEM_CLAIM_LEASE_MINUTES=1` for its keeper. The two are
+equal, as the two defaults are. The keeper starts the ticket again when the
+claim is 2 minutes old as the gateway counts, which is about 90 seconds. The
+run takes about 100 seconds, nearly all of it that wait. It never uses
+`~/.tandem`, port 7891 or a board it did not make.
 
 ## Refusals
 
@@ -1283,11 +1323,15 @@ call `agent_launch`:
 - A ticket the dead process never claimed is ready, so the keeper starts a
   worker for it on its next tick.
 - A ticket it left `executing` is started again on the first tick after the
-  claim is past the lease. The ticket stays `executing` until then, and the
-  new worker's own `task_claim` takes the claim over, as in "A relaunch".
+  claim is a whole minute past the lease, as the gateway counts. The ticket
+  stays `executing` until then, and the new worker's own `task_claim` takes
+  the claim over, as in "A relaunch".
 - Both are counted against the ticket's starts (3 by default, the first
   included). A ticket with no starts left is given up on: it is left as it
   is, and `board_status` reports it as needing its owner.
+- A restart whose worker ended without the claim being taken over is not
+  counted, and the keeper waits one more lease before the next one (see "The
+  starts limit").
 - A ticket left `executing` by an agent nobody launched is not started again.
   The keeper reports it and leaves it alone.
 
@@ -1367,7 +1411,7 @@ stop, stopping. The keys are in [PANE.md](PANE.md).
 | off | watching | `keep` is started, and no live keeper is on the board. |
 | off | off | `keep` is started, and a keeper is alive: `already_kept`, or exit code 1 from the command. |
 | watching | watching | A tick: a ticket is ready and there is room. A worker is started. |
-| watching | watching | A tick: a launched worker exited, its ticket's claim is past the lease, and starts are left. A worker is started again. |
+| watching | watching | A tick: a launched worker exited, its ticket's claim is a minute past the lease, and starts are left. A worker is started again. |
 | watching | watching | A tick: a launched worker exited and no starts are left. The ticket is given up on. |
 | watching | stopped | A tick: nothing is ready and nothing is in flight (`drained`). |
 | watching | stopped | The time limit is reached (`time_up`). |
@@ -1391,8 +1435,11 @@ listed under `gaveUp`.
 | executing | done | The worker completes it. |
 | executing | failed | The worker reports failure. |
 | executing | stale | The worker dies. |
-| stale | launched | The lease has passed and starts are left: the keeper starts a worker again. |
-| stale | needs owner | The lease has passed and no starts are left. |
+| stale | stale | A tick: the claim is not yet a minute past the lease, or the last start was not counted and the claim is not yet one more lease older. |
+| stale | launched | The lease and a minute have passed and starts are left: the keeper starts a worker again. |
+| launched | executing | The new worker's `task_claim` takes the claim over. The start is counted. |
+| launched | stale | The worker ends and the claim was not taken over: the server refused it, or the worker never asked. The start is not counted. |
+| stale | needs owner | The lease and a minute have passed and no starts are left. |
 
 `needs owner` is final for the run: that keeper does not start the ticket
 again, and neither does one that continues from it.
@@ -1439,16 +1486,36 @@ again, and neither does one that continues from it.
   to 30 seconds before the server does. `TANDEM_CLAIM_LEASE_MINUTES` in the
   gateway's environment sets the gateway's number. Nothing checks it against
   the server's.
-- **A keeper can restart a ticket up to 30 seconds early, and lose starts to
-  it.** This follows from the rounding above, also with both leases at 15. A
-  tick in those 30 seconds starts a worker, the server refuses its claim, the
-  worker stops, and the start is counted. With a short `--interval` every
-  start left can go that way: in a run with both leases at 1 minute and a
-  2-second interval, the keeper used starts 2 and 3 within 4 seconds, gave
-  the ticket up and stopped as `drained` with the ticket still `executing`.
-  At the default 30-second interval about one tick falls in the 30 seconds.
-  A worker that takes longer than what is left of them to reach its
-  `task_claim` is not refused.
+- **A keeper restarts a ticket 30 seconds or more after the server would let
+  its claim go.** It waits one whole minute past the lease as the gateway
+  counts, so that the rounding above cannot start a worker the server
+  refuses. At the default interval the restart is within a minute of the
+  lease's end. This holds when the gateway's lease is the server's. The two
+  clocks are not compared: a gateway on another machine whose clock is more
+  than 30 seconds ahead of the server's can still start a worker early. That
+  start is not counted, and the next one is a lease later.
+- **On a server with a longer lease, a keeper starts one refused worker per
+  gateway lease.** It cannot read `CLAIM_TTL_MINUTES`. A restart the server
+  refuses is not counted and the ticket is not given up on, and the keeper
+  tries again one gateway lease later, until the server's lease is over.
+  Each such worker is a process that connects, is refused and stops. Set
+  `TANDEM_CLAIM_LEASE_MINUTES` to the server's number to have none.
+- **A restart that never asks for the claim is not counted either.** The
+  keeper cannot tell a worker the server refused from one that ended before
+  its `task_claim`: both leave the claim as it was. For a ticket left
+  `executing` whose agent CLI starts and exits every time, `maxStarts` does
+  not end the restarts. The keeper starts one worker per gateway lease for
+  it (4 an hour by default) until the ticket moves, the time limit is
+  reached or the owner stops the keeper. A command that cannot be started at
+  all (`spawn_failed`) is counted, as before. One more case reads the same:
+  on a server whose lease is not over, a worker that registers under the
+  dead holder's own name has its `task_claim` answered as a repeat of the old
+  claim, and the claim's time does not move until that worker's first
+  `task_progress`. If it dies before that, its start is not counted.
+- **A start not yet taken off the count is lost with its keeper.** The keeper
+  holds what it needs for that in memory. When it stops between a restart
+  and the tick that sees that worker gone, the start stays counted, also for
+  a keeper that continues from it.
 - **A relaunched worker that never claims is not flagged.** Its row reads
   `running`, because the quiet claim is older than the process and so not its
   own. The ticket's `inFlight` row still says `staleClaim`, and

@@ -9,13 +9,15 @@ Gateway only: no server change and no schema change.
 - `tandem-mcp keep` (`tdm keep`) is the keeper of one board: a process with no
   model in it. On each tick it starts a worker for every ready ticket while
   there is room, and starts one again for a ticket whose launched worker
-  exited and whose claim is past the lease. It stops when nothing is ready and
-  nothing is in flight (`drained`), at its time limit, or on SIGINT or
-  SIGTERM. It claims, completes, fails and releases nothing. Flags: `--code`,
-  `--epic`, `--for`, `--max-starts`, `--interval`, `--once`, `--continue`.
+  exited and whose claim is a minute past the lease. It stops when nothing is
+  ready and nothing is in flight (`drained`), at its time limit, or on SIGINT
+  or SIGTERM. It claims, completes, fails and releases nothing. Flags:
+  `--code`, `--epic`, `--for`, `--max-starts`, `--interval`, `--once`,
+  `--continue`.
 - A ticket is started 3 times at most (`--max-starts`), the first start
   included. After that the keeper leaves it as it is and reports it as
-  needing its owner. A start whose command could not be started counts.
+  needing its owner. A start whose command could not be started counts. A
+  restart whose worker ended without the claim being taken over does not.
 - `agent_launch` takes `keep: true`, with `epic`, `for` and `maxStarts`. It
   starts the keeper detached, with `--continue`, and answers `{ kept: true,
   pid, log, scope, _next }`, so the session that asked can end. Its lines go
@@ -38,10 +40,20 @@ Gateway only: no server change and no schema change.
 - `scripts/keep-run.mjs` is one repeatable run with a fake harness: three
   tickets, one worker killed with SIGKILL while it holds its claim, and the
   keeper starting that ticket again. No real agent has been run by a keeper.
-- Known limit: the gateway counts a claim's age in whole minutes, rounded, so
-  a keeper can restart a ticket up to 30 seconds before the server lets its
-  claim be taken. The server refuses that worker's claim and the start is
-  counted. `docs/LAUNCH.md`, "Known limits", has the rest.
+- The keeper starts a ticket left `executing` again only when its claim has
+  had no heartbeat for the lease and one whole minute more, as the gateway
+  counts. The gateway counts a claim's age in whole minutes, rounded, so a
+  claim reads as stale up to 30 seconds before the server lets it be taken,
+  and a keeper that started a worker then lost that start to a refused claim.
+  `board_status` and `agent_launch` call a claim stale as before.
+- A worker the keeper started for a ticket left `executing` that ended with
+  the claim as it was (the same holder, the same last heartbeat) is taken off
+  the ticket's count again, with one `start not counted:` line. The keeper
+  then waits one more lease before it starts that ticket again. So a server
+  whose lease is longer than the gateway assumes does not get a ticket given
+  up on. Known limit: a worker that ends before it asks for the claim looks
+  the same, so such a ticket is restarted once per lease and `maxStarts` does
+  not end it. `docs/LAUNCH.md`, "Known limits", has the rest.
 
 ## 3.7.0 (2026-12-02)
 

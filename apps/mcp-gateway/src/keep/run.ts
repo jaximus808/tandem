@@ -16,8 +16,8 @@
  * `runKeepCli` reads the flags, finds the board, connects to it as a planner
  * named `keeper-<4 chars>` and calls `runKeep`, which is the loop.
  *
- * One tick: read the ready queue and the executing tickets through the
- * facade's own reads (facade.ts `keepReads`), read the board's launch rows,
+ * One tick: read the board's launch rows, read the ready queue and the
+ * executing tickets through the facade's own reads (facade.ts `keepReads`),
  * ask `decide` (decide.ts), record every ticket it gives up on, call
  * `agentLaunch` (launch/tool.ts) for every start it planned, and write
  * keep.json (state.ts). A start is counted when `agentLaunch` answers
@@ -28,6 +28,21 @@
  * counts nothing. No launch rule is here. `decide` plans with spawn.ts
  * `canStart`, and `agentLaunch` checks everything again on the board as it is
  * by then.
+ *
+ * One start is taken off the count again: a worker started for a ticket left
+ * executing whose process is gone while the claim is as it was before that
+ * start, with the same holder and the same time of its last heartbeat. No
+ * takeover happened: the server refused that worker's task_claim (its lease
+ * is longer than this gateway assumes), or the worker never asked. The count
+ * goes back by one, once for that start and never below zero, and one
+ * `start not counted:` line is printed. `decide` then waits until the claim is
+ * one more lease older before it plans the next start (decide.ts
+ * `refusedAtMinutes`), so such starts are one per lease and not one per tick.
+ * A start that took the claim is never taken off, whatever happened to the
+ * worker after: the claim's holder or time changed. Nor is a `spawn_failed`,
+ * a start for a ready ticket, or a start whose claim had no known time. What
+ * this needs is kept in memory for the run and is not in keep.json: a run that
+ * goes on with `--continue` leaves a start the last run made counted.
  *
  * The counts (`starts`, `gaveUp`) begin at zero, unless the run was started
  * with `--continue`: then they are taken from the keep.json this run replaces
@@ -63,11 +78,11 @@ import { boardsForFolder } from "../folders.js";
 import { Gateway } from "../gateway.js";
 import { readHarnesses } from "../launch/harness.js";
 import { canStart, launchDepth, launchLogPath, readLaunches } from "../launch/spawn.js";
-import { agentLaunch, launchEnabled } from "../launch/tool.js";
+import { agentLaunch, launchEnabled, type LaunchTicket } from "../launch/tool.js";
 import { DEFAULT_API_URL } from "../server.js";
 import { handleTool } from "../tools.js";
 import { DEFAULT_KEEP_INTERVAL_MS, DEFAULT_MAX_STARTS, KeepUsageError, parseKeepArgs, type KeepArgs } from "./args.js";
-import { decide, type KeepEntry, type KeepStop } from "./decide.js";
+import { decide, type KeepEntry, type KeepInFlight, type KeepStop } from "./decide.js";
 import { keepPath, keeperAlive, pidAlive, readKeep, writeKeep, type KeepFile, type KeepStopReason } from "./state.js";
 
 type Env = Record<string, string | undefined>;
@@ -135,6 +150,23 @@ const oneLine = (v: string) => v.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").replace(
 const iso = (ms: number) => new Date(ms).toISOString();
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+
+/** A worker started for a ticket left executing: its launch row, and the claim as the board had it before that start. */
+type Restart = {
+  /** The launch row's name. */
+  launch: string;
+  /** The ticket's `claimedBy` before the start. */
+  holder: string;
+  /** The ticket's `claimedAt` before the start: every claim and every heartbeat moves it. */
+  claimedAt: string;
+  /** How old the claim was at the start, in minutes as the lease counts them. */
+  ageMinutes: number;
+};
+
+/** Whether the ticket's claim is the one `r` was started to take over: nobody took it and nobody renewed it. */
+const sameClaim = (ticket: LaunchTicket | undefined, r: Restart) => !!ticket && text(ticket.claimedBy) === r.holder && ticket.claimedAt === r.claimedAt;
 
 /** "30s", "5m", "8h", "1h30m" for a whole number of seconds, else the ms. */
 function durationText(ms: number): string {
@@ -288,13 +320,48 @@ export async function runKeep(gateway: Gateway, opts: KeepOptions = {}, deps: Ke
   /** The workers this run started, for its last line. `keep.starts` also holds the counts carried in and the starts that failed. */
   const started = { workers: 0, tickets: new Set<string>() };
 
+  /** By task id: the worker this run started for a ticket left executing, until its process is seen gone. */
+  const restarts = new Map<string, Restart>();
+  /** By task id: the last such start that was not counted, while the claim stays the one it found. */
+  const refused = new Map<string, Restart>();
+
   /** One tick. Changes `keep.starts` and `keep.gaveUp`, and returns `decide`'s `stop`. Throws when the board cannot be read. */
   const tick = async (at: number): Promise<KeepStop | undefined> => {
+    // The rows are read before the board. A worker that is gone in them had ended before the board was read, so the board
+    // shows everything it did, its claim included. And `decide` gets the same rows, so a worker still alive in them holds
+    // its ticket (`live_process`) on this tick.
+    const launches = readLaunches(code, env);
     const [ready, executing] = await Promise.all([board.ready(epicId), board.executing(epicId)]);
+
+    // A restart that ended with the claim as it was is not counted. See the top of this file.
+    for (const [taskId, r] of restarts) {
+      if (launches.some((l) => l.name === r.launch && l.alive)) continue;
+      restarts.delete(taskId);
+      const ticket = executing.find((t) => t.id === taskId);
+      if (!ticket || !sameClaim(ticket, r)) continue;
+      const n = Math.max(0, (keep.starts[taskId] ?? 0) - 1);
+      if (n > 0) keep.starts[taskId] = n;
+      else delete keep.starts[taskId];
+      refused.set(taskId, r);
+      said.delete(taskId);
+      const label = ticket.ticketId || `task ${taskId}`;
+      say(
+        `start not counted: ${label}'s worker ${r.launch} ended and the claim is as it was before that start (held by ${JSON.stringify(oneLine(r.holder))}, last heartbeat ${oneLine(r.claimedAt)}), so it was not taken over. ` +
+          `${label} is back at ${n} of ${plural(maxStarts, "start")}. The keeper starts it again when the claim is ${plural(board.launch.claimLease(ticket).leaseMinutes, "minute")} older.`
+      );
+    }
+    for (const [taskId, r] of refused) {
+      if (!sameClaim(executing.find((t) => t.id === taskId), r)) refused.delete(taskId);
+    }
+
+    const inFlight: KeepInFlight[] = executing.map((ticket) => {
+      const r = refused.get(ticket.id);
+      return { ticket, lease: board.launch.claimLease(ticket), ...(r ? { refusedAtMinutes: r.ageMinutes } : {}) };
+    });
     const decision = decide({
       ready,
-      inFlight: executing.map((ticket) => ({ ticket, lease: board.launch.claimLease(ticket) })),
-      launches: readLaunches(code, env),
+      inFlight,
+      launches,
       starts: keep.starts,
       gaveUp: keep.gaveUp,
       maxProcesses: readHarnesses(env).maxProcesses,
@@ -331,6 +398,11 @@ export async function runKeep(gateway: Gateway, opts: KeepOptions = {}, deps: Ke
         continue;
       }
       keep.starts[e.taskId] = (keep.starts[e.taskId] ?? 0) + 1;
+      // A worker for a ticket left executing is remembered with the claim it was started to take over. A claim with no time is not: nothing could show it unchanged.
+      const before = decision.startAgain.includes(e) ? inFlight.find((f) => f.ticket.id === e.taskId) : undefined;
+      if (before?.ticket.claimedAt && before.lease.ageMinutes !== undefined) {
+        restarts.set(e.taskId, { launch: answer.name, holder: text(before.ticket.claimedBy), claimedAt: before.ticket.claimedAt, ageMinutes: before.lease.ageMinutes });
+      }
       started.workers += 1;
       started.tickets.add(e.taskId);
       said.delete(e.taskId);
@@ -397,9 +469,10 @@ export function keepHelp(): string {
     `\n` +
     `Keeps a board's run going with no agent session alive. On every tick it\n` +
     `starts a worker for each ready ticket while there is room, and starts one\n` +
-    `again for a ticket whose launched worker exited and whose claim is past the\n` +
-    `lease. It stops when nothing is ready and nothing is in flight, at its time\n` +
-    `limit, or on Ctrl-C. It claims and completes nothing: workers do their own.\n` +
+    `again for a ticket whose launched worker exited and whose claim is a minute\n` +
+    `past the lease. It stops when nothing is ready and nothing is in flight, at\n` +
+    `its time limit, or on Ctrl-C. It claims and completes nothing: workers do\n` +
+    `their own.\n` +
     `One keeper per board. Its state is launches/<CODE>/keep.json in the Tandem\n` +
     `data dir.\n` +
     `\n` +

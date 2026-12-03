@@ -22,20 +22,21 @@
 //
 // The first worker for the second ticket claims it, reports progress once and
 // then waits. This script kills it with SIGKILL. The keeper starts a second
-// worker for that ticket once the claim is past the lease.
+// worker for that ticket once the claim is a minute past the lease.
 //
 // The lease. A claim can be taken over after 15 minutes without a heartbeat,
-// and two programs each have that number. This run turns both down:
+// and two programs each have that number. This run turns both down to 1:
 //   - the server's, with CLAIM_TTL_MINUTES=1 in the server's environment
 //     (whole minutes; 1 is the least that still expires);
-//   - the gateway's, with TANDEM_CLAIM_LEASE_MINUTES=2 in the keeper's
+//   - the gateway's, with TANDEM_CLAIM_LEASE_MINUTES=1 in the keeper's
 //     environment (src/facade.ts, where the 15 is defined).
-// The gateway's is 2 and not 1 because the gateway counts a claim's age in
-// whole minutes, rounded. With 1 it would call the claim stale after 30
-// seconds, the server would refuse the new worker's claim until 60, and each
-// refused worker would count as a start. With 2 the keeper waits until the
-// claim is 90 seconds old, which the server accepts. So the run takes about
-// 100 seconds, nearly all of it that wait.
+// The two are equal, as the two 15s are. The gateway counts a claim's age in
+// whole minutes, rounded, so it calls this claim stale after 30 seconds, and
+// the server refuses a new worker's claim until 60. The keeper does not start
+// the ticket again then: it waits one whole minute past the lease as the
+// gateway counts (src/keep/decide.ts), which is when the claim is 90 seconds
+// old, and the server accepts that. So the run takes about 100 seconds,
+// nearly all of it that wait.
 //
 // Everything is under one temp folder this script makes and removes, also when
 // a step fails: the server binary, its data dir, a home folder, the launch
@@ -67,7 +68,10 @@ const FORBIDDEN_PORTS = new Set([7891, 7899]);
 const NOT_THIS_BOARD = "MRH2JLK8";
 
 const SERVER_LEASE_MINUTES = 1;
-const GATEWAY_LEASE_MINUTES = 2;
+/** Equal to the server's. */
+const GATEWAY_LEASE_MINUTES = 1;
+/** The whole minutes past the lease the keeper waits before it starts a ticket again (src/keep/decide.ts KEEP_LEASE_WAIT_MINUTES). */
+const KEEPER_WAIT_MINUTES = 1;
 /** The keeper's own time limit: a run that goes wrong ends by itself with `time_up`, which this script reports as a failure. */
 const KEEP_FOR = "3m";
 const KEEP_INTERVAL = "2s";
@@ -379,7 +383,7 @@ async function main() {
 
     say(`temp folder   ${tmp}`);
     say(`data dir      ${dataDir}`);
-    say(`leases        server CLAIM_TTL_MINUTES=${SERVER_LEASE_MINUTES}, keeper TANDEM_CLAIM_LEASE_MINUTES=${GATEWAY_LEASE_MINUTES}`);
+    say(`leases        server CLAIM_TTL_MINUTES=${SERVER_LEASE_MINUTES}, keeper TANDEM_CLAIM_LEASE_MINUTES=${GATEWAY_LEASE_MINUTES} (equal; the keeper waits ${KEEPER_WAIT_MINUTES} minute past its lease)`);
 
     // A free port can be taken between the look and the server's own listen, so a start that lost it is made again on another.
     let url;
@@ -512,8 +516,8 @@ async function main() {
     const held = await planner.call("task_get", { id: doomed.id });
     expect(held.action?.state === "executing", `${doomed.ref} is still executing, under the dead worker's claim (${JSON.stringify(held.action?.claimedBy ?? "?")})`);
 
-    step(`Step 5: the keeper waits for the lease, then starts ${doomed.ref} again`);
-    say(`The keeper starts nothing for ${doomed.ref} until its claim is ${GATEWAY_LEASE_MINUTES} minutes old as the gateway counts it (whole minutes, rounded: about ${GATEWAY_LEASE_MINUTES * 60 - 30} seconds).`);
+    step(`Step 5: the keeper waits for the lease and a minute more, then starts ${doomed.ref} again`);
+    say(`The keeper starts nothing for ${doomed.ref} until its claim is ${GATEWAY_LEASE_MINUTES + KEEPER_WAIT_MINUTES} minutes old as the gateway counts it (whole minutes, rounded: about ${(GATEWAY_LEASE_MINUTES + KEEPER_WAIT_MINUTES) * 60 - 30} seconds). The server lets the claim be taken at ${SERVER_LEASE_MINUTES * 60}.`);
     const waiting = setInterval(() => say(`  waiting   ${Math.round((Date.now() - claimedAt) / 1000)}s since the claim`), 20_000);
     let limitTimer;
     const limit = new Promise((resolve) => (limitTimer = setTimeout(() => resolve("limit"), RUN_LIMIT_MS - (Date.now() - began))));

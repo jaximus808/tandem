@@ -7,6 +7,9 @@
  * returns, and a claim's lease is the `ClaimLease` `LaunchDeps.claimLease`
  * would give. Every snapshot is frozen, so a `decide` that changed its input
  * would throw.
+ *
+ * TDM-57: the keeper waits a whole minute past the lease, as the gateway
+ * counts, and one more lease after a start that was not counted.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -328,4 +331,43 @@ test("TDM-47 a human's ticket is never started", () => {
   assert.equal(whyTdm47(spent, 1), "leftAlone:human_ticket");
   // Alone on the board it does not keep the run going: no agent will ever work it.
   assert.equal(spent.stop, "drained");
+});
+
+test("TDM-57 a ticket is started again only a whole minute past the lease, and a claim_fresh reason says how long is left", () => {
+  const at = (age: number, more: Partial<KeepInFlight> = {}) =>
+    decide(snapshotTdm47({ inFlight: [{ ...flightTdm47(1, age), ...more }], launches: [rowTdm47(1, "exited", 45)], starts: { [uuidTdm47(1)]: 1 } }));
+
+  // At the lease: board_status and agent_launch call this claim stale, and the server may not let it be taken for 30 seconds more.
+  const atLease = at(15);
+  assert.equal(leaseTdm47(15).stale, true);
+  assert.deepEqual(atLease.startAgain, []);
+  assert.equal(whyTdm47(atLease, 1), "leftAlone:claim_fresh");
+  assert.equal(
+    whereTdm47(atLease, 1).entry.reason,
+    'TDM-1 is executing, held by "worker-1". Its launched process tdm-1-fake-45m has exited. Its claim is past the lease of 15 minutes, and the keeper waits 1 minute past the lease, so that the server lets the claim be taken: about 1 minute is left.'
+  );
+  assert.equal(atLease.stop, undefined, "the ticket still holds the run open");
+
+  // A minute past it.
+  assert.equal(whyTdm47(at(16), 1), "startAgain:exited_claim_stale");
+
+  // Inside the lease the reason counts the lease and the minute.
+  assert.match(whereTdm47(at(9), 1).entry.reason, /Its claim has about 6 minutes of its lease left, and the keeper waits 1 minute past the lease, .*: about 7 minutes in all\.$/);
+
+  // The same minute for a claim nobody launched: it is reported a minute later, not at the lease.
+  const nobody = (age: number) => decide(snapshotTdm47({ inFlight: [flightTdm47(1, age)] }));
+  assert.equal(whyTdm47(nobody(15), 1), "leftAlone:claim_fresh");
+  assert.equal(whyTdm47(nobody(16), 1), "leftAlone:not_launched");
+
+  // After a start that was not counted (the claim was 16 minutes old and was not taken over): one more lease from then.
+  for (const age of [16, 17, 30]) assert.equal(whyTdm47(at(age, { refusedAtMinutes: 16 }), 1), "leftAlone:claim_fresh", `${age} minutes`);
+  assert.match(
+    whereTdm47(at(20, { refusedAtMinutes: 16 }), 1).entry.reason,
+    /The last start for it was not counted: the claim was 16 minutes old and was not taken over\. The keeper waits one more lease of 15 minutes from then: about 11 minutes are left\.$/
+  );
+  assert.equal(whyTdm47(at(31, { refusedAtMinutes: 16 }), 1), "startAgain:exited_claim_stale");
+  // A ticket with no starts left is given up on only when the wait is over, as it is started only then.
+  const spent = (age: number) => decide(snapshotTdm47({ inFlight: [flightTdm47(1, age)], launches: [rowTdm47(1, "exited", 45)], starts: { [uuidTdm47(1)]: 3 } }));
+  assert.equal(whyTdm47(spent(15), 1), "leftAlone:claim_fresh");
+  assert.equal(whyTdm47(spent(16), 1), "giveUp:no_starts_left");
 });

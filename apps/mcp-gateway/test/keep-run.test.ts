@@ -16,6 +16,13 @@
  *   - `--continue` takes `starts` and `gaveUp` from the keep.json the run
  *     replaces, when it had the same scope and ended less than a day ago
  *
+ * TDM-57, the claim a restart has to take over:
+ *   - no restart while the claim is less than the lease and a whole minute old
+ *     as the gateway counts (lease plus 29 seconds: none, lease plus 60: one)
+ *   - a restart that ended with the claim as it was is taken off the count, so
+ *     a server that refuses the takeover does not get the ticket given up on,
+ *     and the next one waits one more lease
+ *
  * No network: fetch is a fake API that serves a board of tickets, and it
  * throws on every write but the keeper's own registration, so a keeper that
  * claimed, completed or released anything fails its test. No agent is started:
@@ -208,11 +215,12 @@ type Keep48Run = {
  * tick). A sleep with no step left fails the test: the run went on longer than
  * planned.
  */
-function keep48Run(work: string, steps: Array<() => void | Promise<void>> = []): Keep48Run {
+function keep48Run(work: string, steps: Array<() => void | Promise<void>> = [], o: { realLease?: boolean } = {}): Keep48Run {
   const gateway = new Gateway({ apiUrl: "http://api.test", log: () => {} });
   const real = keepReads(gateway);
   const ages = new Map<string, number>();
-  const board: KeepReads = { ...real, launch: { ...real.launch, claimLease: (ticket) => keep48Lease(ages.get(ticket.id)) } };
+  // `realLease`: the facade's own lease, counted from each ticket's `claimedAt` on the machine's clock.
+  const board: KeepReads = o.realLease ? real : { ...real, launch: { ...real.launch, claimLease: (ticket) => keep48Lease(ages.get(ticket.id)) } };
   const clock = { at: KEEP48_T0 };
   const run: Keep48Run = { gateway, deps: {}, ages, clock, lines: [], errors: [], slept: [], signal: () => assert.fail("the keeper is not listening for signals") };
   run.deps = {
@@ -682,4 +690,145 @@ test("TDM-49: --continue goes on from the counts of the run it replaces when tha
   assert.equal(carriedFrom(earlier({ stopped: { at: new Date(now - KEEP_CONTINUE_MS).toISOString(), reason: "time_up" } }), undefined, now), undefined);
   assert.equal(carriedFrom(earlier({ stopped: { at: "some time ago", reason: "time_up" } }), undefined, now), undefined, "a time that cannot be read is not gone on from");
   assert.equal(carriedFrom(earlier(), "another-epic", now), undefined);
+});
+
+// ── TDM-57: the wait past the lease ──────────────────────────────────────────
+
+test("TDM-57: no restart at the lease plus 29 seconds, and one at the lease plus 60, by the facade's own count of a claim's age", async (t) => {
+  const dirs = keep48Dirs(t);
+  const tickets = [keep48Ticket(1, "approved")];
+  keep48Api(t, tickets);
+  const one = tickets[0];
+  const state = () => readKeep(KEEP48_CODE, dirs.env) as KeepFile;
+  /** The claim's last heartbeat was this long before now, on the clock the facade counts with. */
+  const quietFor = (ms: number) => void (one.claimedAt = new Date(Date.now() - ms).toISOString());
+
+  let lease = 0;
+  const run = keep48Run(
+    dirs.work,
+    [
+      // After tick 1 started the first worker: it claimed and died, and the claim is 29 seconds past the lease.
+      async () => {
+        await keep48Ended(dirs.env);
+        one.state = "executing";
+        one.claimedBy = "worker-a";
+        quietFor(lease * KEEP48_MIN + 29_000);
+        // board_status and agent_launch call that claim stale already. That is not changed.
+        assert.deepEqual(run.deps.board?.launch.claimLease(one), { leaseMinutes: lease, ageMinutes: lease, stale: true });
+      },
+      // After tick 2: nothing was started. Now the claim is 60 seconds past the lease.
+      () => {
+        assert.equal(keep48Rows(dirs.env, 1).length, 1, "no restart at the lease plus 29 seconds");
+        assert.deepEqual(state().starts, { [one.id]: 1 });
+        quietFor(lease * KEEP48_MIN + 60_000);
+      },
+      // After tick 3: started again. This worker takes the claim over and completes the ticket.
+      async () => {
+        assert.equal(keep48Rows(dirs.env, 1).length, 2, "a restart at the lease plus 60 seconds");
+        assert.deepEqual(state().starts, { [one.id]: 2 });
+        await keep48Ended(dirs.env);
+        one.state = "done";
+      },
+    ],
+    { realLease: true }
+  );
+  lease = (run.deps.board as KeepReads).launch.claimLease(one).leaseMinutes;
+  assert.ok(lease >= 1);
+
+  assert.equal(await runKeepCli(["--code", KEEP48_CODE], run.deps), KEEP_EXIT.ok, run.lines.join("\n") + run.errors.join(""));
+  assert.deepEqual(state().starts, { [one.id]: 2 }, "a restart that took the claim over stays counted");
+  assert.deepEqual(run.lines.map((line) => line.split(" ")[0]), ["keeping", "started", "started", "stopped:"], "one line per start, and no start was taken off");
+});
+
+// ── TDM-57: a refused takeover is not a start ────────────────────────────────
+
+test("TDM-57: a restart that ended with the claim as it was is not counted, three in a row do not get the ticket given up on, and each waits one more lease; a restart that took the claim stays counted", async (t) => {
+  const dirs = keep48Dirs(t);
+  const tickets = [keep48Ticket(1, "approved")];
+  keep48Api(t, tickets);
+  const one = tickets[0];
+  const state = () => readKeep(KEEP48_CODE, dirs.env) as KeepFile;
+  const rows = () => keep48Rows(dirs.env, 1).length;
+  let claims = 0;
+  /** A worker takes the claim (as the server stamps it: a new holder, a new time) and dies. */
+  const workerClaimedAndDied = async (holder: string) => {
+    await keep48Ended(dirs.env);
+    one.state = "executing";
+    one.claimedBy = holder;
+    one.claimedAt = new Date(KEEP48_T0 + ++claims * 1000).toISOString();
+    run.ages.set(one.id, 1);
+  };
+  /** The server refused the worker's task_claim (its lease is longer than the gateway's 15 minutes): the worker stopped and the ticket is as it was. */
+  const workerWasRefused = () => keep48Ended(dirs.env);
+  /** What the tick after a refused restart leaves: the start taken off again, nothing given up, nothing started. */
+  const notCounted = (workers: number) => {
+    assert.deepEqual([state().starts, state().gaveUp, rows()], [{ [one.id]: 1 }, [], workers]);
+  };
+
+  // Two starts per ticket, so one refused takeover that counted would be the last start it had.
+  const run = keep48Run(dirs.work, [
+    () => workerClaimedAndDied("worker-a"), // after tick 1 started the first worker
+    () => void run.ages.set(one.id, 16), // after tick 2: inside the lease
+    async () => {
+      // After tick 3 started it again: counted for now, as every start is.
+      assert.deepEqual([state().starts, rows()], [{ [one.id]: 2 }, 2]);
+      await workerWasRefused();
+    },
+    () => {
+      // After tick 4: that start was taken off, and the same tick started nothing: the keeper waits one more lease.
+      notCounted(2);
+      run.ages.set(one.id, 30);
+    },
+    () => {
+      // After tick 5: 14 minutes on, still waiting.
+      notCounted(2);
+      run.ages.set(one.id, 31);
+    },
+    () => workerWasRefused(), // after tick 6 started it again, a lease after the refused start
+    () => {
+      notCounted(3); // after tick 7
+      run.ages.set(one.id, 46);
+    },
+    () => workerWasRefused(), // after tick 8 started it again
+    () => {
+      notCounted(4); // after tick 9: three refused in a row under one claim, and the ticket is not given up
+      run.ages.set(one.id, 61);
+    },
+    // After tick 10 started it again. This time the server lets the claim be taken, and that worker dies too.
+    () => workerClaimedAndDied("worker-b"),
+    () => {
+      // After tick 11: the claim is another one, so that start stays counted.
+      assert.deepEqual([state().starts, state().gaveUp, rows()], [{ [one.id]: 2 }, [], 5]);
+      run.ages.set(one.id, 16);
+    },
+  ]);
+
+  const exit = await runKeepCli(["--code", KEEP48_CODE, "--max-starts", "2"], run.deps);
+  assert.equal(exit, KEEP_EXIT.ok, run.lines.join("\n") + run.errors.join(""));
+
+  // Tick 12 gave it up: two counted starts, the first worker and the one that took the claim over.
+  const names = keep48Rows(dirs.env, 1).map((l) => l.name).reverse();
+  assert.equal(names.length, 5, "no start after it was given up");
+  assert.deepEqual(state().starts, { [one.id]: 2 });
+  assert.deepEqual(state().gaveUp, [{ taskId: one.id, ticketId: "TDM-1", starts: 2, log: launchLogPath(KEEP48_CODE, names[4], dirs.env) }]);
+  assert.deepEqual(Object.keys(state()).sort(), KEEP48_KEYS.filter((k) => k !== "until"), "keep.json has no new key");
+
+  const firstClaim = new Date(KEEP48_T0 + 1000).toISOString();
+  const refused = (name: string) =>
+    `start not counted: TDM-1's worker ${name} ended and the claim is as it was before that start (held by "worker-a", last heartbeat ${firstClaim}), so it was not taken over. ` +
+    "TDM-1 is back at 1 of 2 starts. The keeper starts it again when the claim is 15 minutes older.";
+  const again = (name: string, before: string) =>
+    `started ${name} (fake) for TDM-1: TDM-1 was left executing: its launched process ${before} exited and its claim by "worker-a" is past the lease. This is start 2 of 2. Log: ${launchLogPath(KEEP48_CODE, name, dirs.env)}`;
+  assert.deepEqual(run.lines.slice(1), [
+    `started ${names[0]} (fake) for TDM-1: TDM-1 is ready and there is room. This is start 1 of 2. Log: ${launchLogPath(KEEP48_CODE, names[0], dirs.env)}`,
+    again(names[1], names[0]),
+    refused(names[1]),
+    again(names[2], names[1]),
+    refused(names[2]),
+    again(names[3], names[2]),
+    refused(names[3]),
+    again(names[4], names[3]),
+    `gave up: TDM-1 needs its owner: its 2 starts did not finish it and the limit is 2, so it is left as it is. The last one was ${names[4]}. Its log: ${launchLogPath(KEEP48_CODE, names[4], dirs.env)}`,
+    "stopped: drained. 5 workers started on 1 ticket, 1 ticket needs the owner. Workers that are running are left running.",
+  ]);
 });

@@ -1010,7 +1010,7 @@ A ticket can name its harness with an `Agent:` line (`Agent: codex`,
 starts the board's keeper: a detached process with no model in it. On each
 tick it starts a worker for every ready ticket while there is room, and starts
 one again for a ticket whose launched worker died, once that ticket's claim is
-past the lease. It starts a ticket three times at most, then leaves it as it
+a minute past the lease. It starts a ticket three times at most, then leaves it as it
 is and reports it as needing its owner. It stops when nothing is ready and
 nothing is in flight, and it does not wait for an approval. With `epic` it
 keeps that epic's tickets only. The owner starts the same process with
