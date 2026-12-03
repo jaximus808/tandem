@@ -1,5 +1,17 @@
 # Changelog — @jaximus/tandem-mcp
 
+## 3.8.1 (2026-12-02)
+
+No server release: it runs against v0.2.2.
+
+- Fixed: a keeper started as `tdm keep` gave each worker `tdm` as its Tandem
+  MCP server, which is the pane. No worker could reach the board, each ticket
+  used its 3 starts in about two minutes and the keeper gave up on all of
+  them. `tdm` now names `tandem-mcp`'s own file as the script to start again,
+  so a worker's server, a keeper started from an agent and a hook written by
+  `tdm init` all run the real program. `tandem-mcp keep` and `agent_launch`
+  `keep` did not have the fault.
+
 ## 3.8.0 (2026-12-02)
 
 No server release: it runs against v0.2.2. Gateway only: no schema change.
