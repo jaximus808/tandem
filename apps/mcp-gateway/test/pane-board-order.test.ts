@@ -167,6 +167,6 @@ test("a filter still lists only matching tickets, in the Board's order", () => {
   assert.equal(defaultBoardKey(boardModel(s), { filter: "0" }), "ticket:t-20", "with a filter the selection starts on the first ticket listed");
   const text = renderPane(s, { width: 90, section: "board", board: { filter: "bank" }, color: false, now: Date.parse(s.readAt) }).join("\n");
   assert.match(text, /filter: bank/);
-  assert.match(text, /Your todos[^\n]*\n[^\n]*□ TDM-60 +● approved +Call the bank/);
+  assert.match(text, /Your todos[^\n]*\n[^\n]*□ TDM-60 +● todo +Call the bank/);
   assert.ok(!/Motion one|Half done|TDM-61|TDM-22/.test(text), text);
 });

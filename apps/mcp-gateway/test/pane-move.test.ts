@@ -12,7 +12,7 @@ import type { AddressInfo } from "node:net";
 
 import { renderFrame } from "../src/pane/index.js";
 import { initialUi, reduceKey, reofferMoves, withState, type PaneKey, type PaneUi } from "../src/pane/keys.js";
-import { describeMove, epicMovesFor, moveFromPane, ticketMovesFor, type MoveOption, type MoveTarget } from "../src/pane/move.js";
+import { describeMove, epicMovesFor, moveAsks, moveFromPane, notePromptLine, ticketMovesFor, type MoveOption, type MoveTarget } from "../src/pane/move.js";
 import type { PaneState, PaneTicketRow } from "../src/pane/state.js";
 
 const CODE = "MOVECODE";
@@ -110,48 +110,99 @@ test("the moves offered are the server's matrix, per state; proposed has none", 
   assert.deepEqual(epic("proposed"), []);
 });
 
-test("M lists the moves, a number asks for the note, Enter asks, y sends; any other key cancels; the confirm names the holder", () => {
+test("a move asks for a y only where it takes work from an agent, discards a result, or is an epic's", () => {
+  const ticket = (state: string, holder?: string): MoveTarget => ({ kind: "ticket", id: "t-1", ref: "TDM-1", title: "T", state, ...(holder ? { holder } : {}) });
+  const asks = (t: MoveTarget) => (t.kind === "epic" ? epicMovesFor(t.state) : ticketMovesFor(t.state)).map((m) => moveAsks(t, m));
+  // Sent when picked: each has a move that puts it back.
+  assert.deepEqual(asks(ticket("approved")), [false, false], "start, send back to proposed");
+  assert.deepEqual(asks(ticket("failed")), [false], "re-queue");
+  assert.deepEqual(asks(ticket("rejected")), [false], "re-propose");
+  assert.deepEqual(asks(ticket("executing", "human")), [false, false, false], "the owner's own claim: done, failed, release");
+  // Asked first.
+  assert.deepEqual(asks(ticket("executing", "worker-1")), [true, true, true], "an agent holds it");
+  assert.deepEqual(asks(ticket("executing")), [true, true, true], "the board did not say who holds it");
+  assert.deepEqual(asks(ticket("done")), [true, true], "the result is cleared");
+  for (const state of ["approved", "done", "rejected"]) assert.ok(asks({ kind: "epic", id: "e-1", title: "E", state }).every(Boolean), `an epic that is ${state}`);
+  // The note prompt says what Enter does.
+  assert.match(notePromptLine(ticket("failed"), ticketMovesFor("failed")[0]), /Enter moves it, with or without one\.$/);
+  assert.match(notePromptLine(ticket("done"), ticketMovesFor("done")[0]), /Enter with none goes on\.$/);
+});
+
+test("M lists the moves and a number sends one at once; n takes a note first; a move that asks waits for y; any other key cancels", () => {
   const board = press(withState(initialUi(), moveState()), "tab").ui;
-  // The Board: the epic heading, then TDM-13 (executing, where the selection starts), TDM-14.
+  const frame = (u: PaneUi, w: number) => renderFrame(moveState(), u, { width: w, height: 30, color: false, frames: true });
+  type Sent = { type: string; target: MoveTarget; move: MoveOption; note: string };
+
+  // TDM-15, failed: M then 1 re-queues it. Nothing between the number and the request.
+  const failed = press(board, "j", "j", "M").ui;
+  assert.match(frame(failed, 80).join("\n"), /Move TDM-15 "Ticket 15", now failed:\n1 re-queue\n1 moves it now · n add a note {2}· any other key cancels$/);
+  const requeued = press(failed, "1");
+  assert.equal(requeued.ui.mode, "browse");
+  const sentNow = requeued.intent as Sent;
+  assert.deepEqual([sentNow.type, sentNow.target, sentNow.move.label, sentNow.note], ["move", { ...FAILED, title: "Ticket 15" }, "re-queue", ""]);
+  // TDM-17, approved: 1 starts it, 2 sends it back, each at once.
+  const approved = press(board, "j", "j", "j", "j", "M").ui;
+  assert.match(frame(approved, 80).join("\n"), /1 start · 2 send back to proposed\n1-2 moves it now · n add a note {2}· any other key cancels$/);
+  assert.deepEqual([(press(approved, "1").intent as Sent).move.label, (press(approved, "2").intent as Sent).move.label], ["start", "send back to proposed"]);
+
+  // n on the list: the number then opens the note prompt, and Enter sends. n again: no note after all.
+  const noting = press(failed, "n").ui;
+  assert.deepEqual([noting.mode, noting.moving?.withNote], ["move", true]);
+  assert.match(frame(noting, 80).join("\n"), /1 then type the note · n no note {2}· any other key cancels$/);
+  assert.equal(press(noting, "n").ui.moving?.withNote, false);
+  const typing = press(noting, "1");
+  assert.deepEqual([typing.ui.mode, typing.intent], ["prompt", undefined]);
+  assert.match(frame(typing.ui, 80).join("\n"), /Enter moves it, with or without one\./);
+  const withNote = press(typing.ui, ..."flaky test".split(""), "return");
+  assert.deepEqual([withNote.ui.mode, (withNote.intent as Sent).move.label, (withNote.intent as Sent).note], ["browse", "re-queue", "flaky test"]);
+  // Esc in the note prompt: nothing.
+  assert.deepEqual([press(typing.ui, "escape").ui.mode, press(typing.ui, "escape").intent], ["browse", undefined]);
+
+  // The Board: the epic heading, then TDM-13 (executing, where the selection starts), TDM-14. An agent holds it: the move asks.
   const listed = press(board, "j", "M").ui;
   assert.equal(listed.mode, "move");
   assert.deepEqual(listed.moving?.moves.map((m) => m.label), ["mark done", "mark failed", "release"]);
-  const frame = (u: PaneUi, w: number) => renderFrame(moveState(), u, { width: w, height: 30, color: false, frames: true });
-  for (const w of [80, 140]) for (const l of frame(listed, w)) assert.ok([...l].length <= w, l);
-  assert.match(frame(listed, 80).join("\n"), /Move TDM-14 "Ticket 14", now executing:\n1 mark done · 2 mark failed · 3 release\n1-3 pick one {2}· any other key cancels$/);
+  for (const w of [80, 140]) for (const u of [listed, failed, noting]) for (const l of frame(u, w)) assert.ok([...l].length <= w, l);
+  assert.match(frame(listed, 80).join("\n"), /Move TDM-14 "Ticket 14", now executing:\n1 mark done · 2 mark failed · 3 release\n1-3 then y · n add a note {2}· any other key cancels$/);
 
-  const noted = press(listed, "3", ..."lease dead".split(""), "return");
+  // With no note: the number goes straight to the question.
+  const bare = press(listed, "3");
+  assert.deepEqual([bare.ui.mode, bare.intent, bare.ui.moving?.chosen?.label, bare.ui.moving?.note], ["move", undefined, "release", ""], "nothing is sent before the y");
+  assert.match(frame(bare.ui, 80).join("\n"), /Release TDM-14 "Ticket 14"\?\nThe claim is cleared/);
+  // With one: n, the number, the note, Enter, then the question.
+  const noted = press(listed, "n", "3", ..."lease dead".split(""), "return");
   assert.deepEqual([noted.ui.mode, noted.intent], ["move", undefined], "Enter asks before anything is sent");
   const asked = frame(noted.ui, 80).join("\n");
   assert.match(asked, /Release TDM-14 "Ticket 14"\?\nNote: "lease dead"\n/);
   assert.match(asked, /worker-refunds has held it for 47m and is stalled/);
   assert.match(asked, /y moves it {2}· any other key cancels$/);
-  const sent = press(noted.ui, "y").intent as { type: string; target: MoveTarget; move: MoveOption; note: string };
+  const sent = press(noted.ui, "y").intent as Sent;
   assert.deepEqual([sent.type, sent.target, sent.move.label, sent.note], ["move", { ...STALLED, title: "Ticket 14" }, "release", "lease dead"]);
 
-  // No note: Enter goes on. A live claim says so.
-  const live = press(board, "M", "3", "return").ui;
+  // A live claim says so.
+  const live = press(board, "M", "3").ui;
   assert.match(frame(live, 80).join("\n"), /Still live: worker-receipts has held it for 12m/);
-  // Any other key cancels, at the list and at the question; a number past the list cancels too.
-  for (const other of ["n", "escape", "return", "q", "M"]) {
-    assert.deepEqual([press(listed, other).ui.mode, press(listed, other).intent], ["browse", undefined], other);
-    assert.deepEqual([press(noted.ui, other).ui.mode, press(noted.ui, other).intent], ["browse", undefined], other);
-  }
+  // Any other key cancels, at the list and at the question (n too, there); a number past the list cancels too.
+  for (const other of ["escape", "return", "q", "M"]) assert.deepEqual([press(listed, other).ui.mode, press(listed, other).intent], ["browse", undefined], other);
+  for (const other of ["n", "escape", "return", "q", "M"]) assert.deepEqual([press(noted.ui, other).ui.mode, press(noted.ui, other).intent], ["browse", undefined], other);
   assert.equal(press(listed, "4").ui.mode, "browse");
   assert.equal(press(listed, "y").intent, undefined, "y on the list picks nothing");
-  // Esc in the note prompt: nothing.
-  assert.deepEqual([press(listed, "1", "escape").ui.mode, press(listed, "1", "escape").intent], ["browse", undefined]);
 
   // A proposed ticket: no move, and why.
   const proposed = press(board, "j", "j", "j", "M").ui;
   assert.deepEqual([proposed.mode, proposed.moving?.moves.length], ["move", 0]);
   assert.match(frame(proposed, 80).join("\n"), /TDM-16 is proposed: no move takes it out/);
   assert.equal(press(proposed, "1").ui.mode, "browse");
+  assert.equal(press(proposed, "n").ui.mode, "browse", "with no move, n closes it as any key does");
   // Working: the selected row's ticket. An epic heading, and a blocked pane: nothing.
   assert.equal(press(withState(initialUi(), moveState()), "tab", "tab", "M").ui.moving?.target.id, "t-13");
   // The epic heading: the epic's moves, with its approved tickets counted.
   const epicMoves = press(board, "k", "M").ui.moving;
   assert.deepEqual([epicMoves?.target.kind, epicMoves?.target.approved, epicMoves?.moves.map((m) => m.label)], ["epic", 1, ["send back to proposed"]]);
+  // An epic's move asks: the number is not the last key.
+  const epicAsked = press(board, "k", "M", "1");
+  assert.deepEqual([epicAsked.ui.mode, epicAsked.intent, epicAsked.ui.moving?.chosen?.label], ["move", undefined, "send back to proposed"]);
+  assert.equal((press(epicAsked.ui, "y").intent as { type: string }).type, "move");
   const blocked = withState(initialUi({ answerBlocked: "stdin is not a terminal" }), moveState());
   assert.equal(press(blocked, "tab", "j", "M").ui.mode, "browse");
   assert.doesNotMatch(frame(press(blocked, "tab", "j").ui, 80).join("\n"), /M move/);
@@ -275,7 +326,7 @@ test("a refused move offers the moves of the state the server names, with the re
     const ui = reofferMoves(withState(initialUi(), moveState()), EPIC, out.now!);
     assert.deepEqual([ui.mode, ui.moving?.target.state, ui.moving?.moves.map((m) => m.label)], ["move", "done", ["reopen", "retire"]]);
     const text = renderFrame(moveState(), ui, { width: 80, height: 30, color: false, frames: true, notice }).join("\n");
-    assert.match(text, /moves now are below\.\nMove epic "Billing", now done:\n1 reopen · 2 retire\n1-2 pick one/);
+    assert.match(text, /moves now are below\.\nMove epic "Billing", now done:\n1 reopen · 2 retire\n1-2 then y · n add a note/);
     // Not in browse (the owner is typing something else): nothing is offered over it.
     const typing = press(withState(initialUi(), moveState()), "tab", "/").ui;
     assert.equal(reofferMoves(typing, EPIC, out.now!), typing);

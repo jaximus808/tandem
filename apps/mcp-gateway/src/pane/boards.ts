@@ -176,8 +176,6 @@ export const describeForgotten = (name: string, folder: string, gone: number) =>
 
 // ── renaming ────────────────────────────────────────────────────────────────
 
-/** The question before the `y`. */
-export const renameBoardQuestion = (code: string, from: string, to: string) => `Rename "${plain(from) || code}" (${code}) to "${plain(to)}"?`;
 
 export type RenameBoardOutcome = { code: string; from: string; to: string; renamed: boolean; refused?: string };
 

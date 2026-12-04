@@ -45,7 +45,7 @@ import { drawStatechart, type ChartDrawing, type ChartMark, type ChartStyle } fr
 import type { ApproveOptions } from "./approve.js";
 import { createTaskFromPane, type ComposeOutcome } from "./compose.js";
 import { docLine, wrapText } from "./docs.js";
-import { boardModel, everyBoardTicket, heading, plural, renderTicketView, screenHead, ticketRefOf, type BoardModel } from "./render.js";
+import { boardModel, everyBoardTicket, heading, plural, renderTicketView, screenHead, standingOf, ticketRefOf, type BoardModel } from "./render.js";
 import type { PaneState, PaneTicket, PaneTicketError, PaneTicketRow } from "./state.js";
 import { STATE_TONE, fit, padTo, painter, stateChip, visibleWidth, type Color, type Paint, type Tone } from "./theme.js";
 
@@ -105,6 +105,8 @@ export type LegendEntry = {
   /** The task's id, for opening it in full. */
   id?: string;
   state: string;
+  /** The word the legend shows for `state`, as the Board says it (render.ts `standingOf`): an approved ticket is `ready`, or `waits on TDM-n`. */
+  shown: string;
   title: string;
   open: boolean;
   on: TicketOnMachine;
@@ -223,6 +225,7 @@ function machineModel(mv: MachineView, numbers: Map<string, number>, rowOf: Map<
         ref: t.ref,
         ...(row ? { id: row.id } : {}),
         state,
+        shown: standingOf({ state, ...(row?.waits ? { waits: row.waits } : {}) }).word,
         title: docLine(t.title ?? row?.title) || "(no title)",
         open: !finished,
         on: t,
@@ -680,7 +683,7 @@ function legendLines(model: AppModel, m: MachineModel, entry: LegendEntry | unde
   for (const e of m.legend) {
     const sel = e === entry;
     const tone: Tone = focused && !sel ? "dim" : (STATE_TONE[e.state] ?? "mid");
-    const lead = `${sel ? paint("cyan", "› ") : "  "}${paint(tone, padTo(`(${e.num})`, numW))} ${paint(sel ? "bold" : "mid", padTo(e.ref, refW))}  ${stateChip(e.state, paint)}  `;
+    const lead = `${sel ? paint("cyan", "› ") : "  "}${paint(tone, padTo(`(${e.num})`, numW))} ${paint(sel ? "bold" : "mid", padTo(e.ref, refW))}  ${stateChip(e.state, paint, e.shown)}  `;
     const title = `${sel ? paint("bold", e.title) : e.title}${e.verdict ? `  ${paint("accent", e.verdict === "differs" ? "built differently" : "built chart not stated")}` : ""}`;
     // The selected one says it item by item instead.
     const detail = sel ? detailLines(m, e, width, paint, flip) : [];

@@ -242,7 +242,7 @@ test("after A then y the plan stays open and shows what the server now says for 
   const lines = renderFrame(after, ui, { width: 62, height: 50, color: false, plan: { epicId: "e-bill", approved: "read" } });
   const text = lines.join("\n");
   assert.match(text, /APPROVED {2}what the server says now/);
-  assert.match(text, /TDM-41 {2}approved {2}released to agents/);
+  assert.match(text, /TDM-41 {2}ready +released to agents/);
   assert.match(text, /TDM-44 {2}proposed {2}still waits for its own approval/);
   const reading = renderFrame(after, ui, { width: 62, height: 50, color: false, plan: { epicId: "e-bill", approved: "reading" } }).join("\n");
   assert.match(reading, /Reading what the server now says/);
@@ -420,7 +420,8 @@ test("p opens the plan of an approved epic and of a finished one; decisions, tou
       const lines = renderFrame(state, opened.ui, { width, height, color: false, frames: true, plan: { epicId: "e-bill", read, decisions: { hits: [] } } });
       for (const l of lines) assert.ok(visible(l) <= width, `over ${width}: ${l}`);
       const at = (re: RegExp) => lines.findIndex((l) => re.test(l));
-      assert.ok(at(new RegExp(`PLAN {2}Billing · ${epicState}`)) >= 0, `${epicState} ${width}`);
+      // An approved epic with nothing executing reads `ready`; the server's other words are shown as they are.
+      assert.ok(at(new RegExp(`PLAN {2}Billing · ${epicState === "approved" ? "ready" : epicState}`)) >= 0, `${epicState} ${width}`);
       assert.ok(at(/DECISIONS/) < at(/TOUCHES/) || (width >= 140 && at(/DECISIONS/) === at(/TOUCHES/)), `${width}`);
       assert.ok(at(/TOUCHES/) < at(/PROGRESS/) && at(/PROGRESS/) < at(/TICKETS/), `${epicState} ${width}`);
       assert.match(lines.join("\n"), new RegExp(`PROGRESS {2}\\S+ ${epicState === "done" ? "3/3" : "0/3"}`));
@@ -490,7 +491,7 @@ test("FLOW draws the After: order as waves: a ticket waiting on two others is in
   // Narrow: the waves stack, each ticket that waits says on what.
   const narrow = flowOf(80).join("\n");
   assert.match(narrow, /wave 1 {2}3 at once\n +TDM-41 +● done +Invoice table\n +TDM-42 .*\n +TDM-40 +● failed/);
-  assert.match(narrow, /wave 2 {2}2 at once\n +TDM-43 +● approved +Invoice page\n +waits on TDM-41, TDM-42\n +TDM-44 +● blocked +Dunning\n +waits on TDM-40 \(failed\)/);
+  assert.match(narrow, /wave 2 {2}2 at once\n +TDM-43 +● waiting +Invoice page\n +waits on TDM-41, TDM-42\n +TDM-44 +● blocked +Dunning\n +waits on TDM-40 \(failed\)/);
   assert.doesNotMatch(narrow, /[╭╮╰╯]/, "no boxes in the stacked form");
 
   // No After: line anywhere: one line, no diagram.

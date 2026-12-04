@@ -6,7 +6,7 @@ import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the g
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { parsePaneArgs, PaneUsageError } from "../src/pane/index.js";
+import { paneHelp, parsePaneArgs, PaneUsageError } from "../src/pane/index.js";
 import { runPaneOpen, TMUX_PANE_MARKER, type OpenDeps, type OpenRan } from "../src/pane/open.js";
 
 /** A directory with a space, a single quote and a double quote in it. */
@@ -45,7 +45,7 @@ test("tmux: splits the agent's pane to the right, in the cwd, focus kept, and wi
   const { calls, errs, deps } = openRig(TMUX_ENV, "darwin");
   assert.equal(await runPaneOpen(OPEN_PASS, deps), 0);
   assert.deepEqual(calls, [
-    { cmd: "tmux", args: ["list-panes", "-t", "%3", "-F", "#{pane_start_command}"] },
+    { cmd: "tmux", args: ["list-panes", "-t", "%3", "-F", "#{pane_id}\t#{pane_start_command}"] },
     {
       cmd: "tmux",
       args: ["split-window", "-h", "-d", "-l", "38%", "-t", "%3", "-c", OPEN_DIR, `${OPEN_CMD} # ${TMUX_PANE_MARKER}`],
@@ -55,16 +55,34 @@ test("tmux: splits the agent's pane to the right, in the cwd, focus kept, and wi
 });
 
 test("tmux: no second split when a pane --open started is already in the window", async () => {
-  const listed = `-zsh\n"/usr/local/bin/node '/opt/tandem mcp/dist/index.js' pane # ${TMUX_PANE_MARKER}"\n`;
+  const listed = `%3\t-zsh\n%4\t"/usr/local/bin/node '/opt/tandem mcp/dist/index.js' pane # ${TMUX_PANE_MARKER}"\n`;
   const { calls, errs, deps } = openRig(TMUX_ENV, "darwin", () => ({ code: 0, stdout: listed, stderr: "" }));
   assert.equal(await runPaneOpen(OPEN_PASS, deps), 0);
   assert.deepEqual(calls.map((c) => c.args[0]), ["list-panes"]);
   assert.deepEqual(errs, []);
 
   // Some other node program in the window is not the pane.
-  const other = openRig(TMUX_ENV, "darwin", () => ({ code: 0, stdout: "node server.js pane\n", stderr: "" }));
+  const other = openRig(TMUX_ENV, "darwin", () => ({ code: 0, stdout: "%3\t-zsh\n%4\tnode server.js pane\n", stderr: "" }));
   await runPaneOpen(OPEN_PASS, other.deps);
   assert.deepEqual(other.calls.map((c) => c.args[0]), ["list-panes", "split-window"]);
+
+  // A pane started by hand in the window (a live pane on one of its pane ids) is not doubled either.
+  const hand = openRig(TMUX_ENV, "darwin", () => ({ code: 0, stdout: "%3\t-zsh\n%4\tnode /x/index.js pane\n", stderr: "" }));
+  await runPaneOpen(OPEN_PASS, { ...hand.deps, panes: [{ pid: 4141, terminal: { kind: "tmux", id: "%4" } }] });
+  assert.deepEqual(hand.calls.map((c) => c.args[0]), ["list-panes"]);
+});
+
+test("--open tells the pane which terminal it was opened beside; the line for the owner to run names none", async () => {
+  const { calls, deps } = openRig(TMUX_ENV, "darwin");
+  await runPaneOpen(OPEN_PASS, { ...deps, beside: "tmux:%3" });
+  assert.equal(calls[1].args.at(-1), `${OPEN_CMD} --beside tmux:%3 # ${TMUX_PANE_MARKER}`);
+  assert.equal(parsePaneArgs(["--beside", "tmux:%3"]).beside, "tmux:%3");
+  assert.equal(parsePaneArgs(["--beside=ghostty:0x3f0c", "--code", "AB12CD34"]).beside, "ghostty:0x3f0c");
+  assert.ok(!paneHelp().includes("--beside"), "the opener sets it: it is not in --help");
+
+  const plain = openRig({ TERM_PROGRAM: "Apple_Terminal" }, "darwin");
+  await runPaneOpen(OPEN_PASS, { ...plain.deps, beside: "x:1" });
+  assert.ok(plain.errs[0].endsWith(`&& ${OPEN_CMD}`), plain.errs[0]);
 });
 
 /** `ps -o tty=,ppid=` for a process on ttys004. */
@@ -85,7 +103,7 @@ test("Ghostty on macOS: finds the agent's own terminal by its tty, splits it rig
   assert.ok(script.includes(`set agentTerm to terminal id agentId`), script);
   assert.ok(script.includes(`split agentTerm direction right with configuration cfg`));
   assert.ok(!/focused terminal of tabNow|set agentTerm to focused terminal/.test(script), "never the terminal that happens to be in front");
-  assert.ok(script.includes(`if (item i of nameLists) contains "tandem pane" then return "already open"`), "a second --open in the agent's tab does nothing");
+  assert.ok(script.includes(`if (item j of namesHere) is "tandem pane" then return "already open " & ttyJ`), "a second --open in the agent's tab does nothing");
   assert.ok(script.includes(`if agentId is "" then return "no terminal"`), script);
   assert.ok(
     script.trim().endsWith(`focus agentTerm\n  if frontId is not "" and frontId is not agentId then focus (terminal id frontId)\nend tell`),

@@ -919,23 +919,21 @@ test("R renames and D deletes as the owner: the cookie and no canvas token, the 
   assert.deepEqual(left, ["GARD1234"]);
 });
 
-test("R and D in the list: R asks for the name then a y; D asks for the code typed out; nothing is sent on any other answer; the list after the board on screen goes", () => {
+test("R and D in the list: R asks for the name, and Enter renames; D asks for the code typed out; nothing is sent on any other answer; the list after the board on screen goes", () => {
   const state = mergePaneState(local, board("SHOP0001", "Shop"));
   const read: PaneBoardList = { ok: true, boards: [{ code: "SHOP0001", name: "Shop" }, { code: "GARD1234", name: "Garden planner" }] };
   const open = withBoardList(reduceKey(withState(initialUi(), state), k("b")).ui, read, { current: "SHOP0001" });
   const R = { name: "r", sequence: "R", shift: true };
   const D = { name: "d", sequence: "D", shift: true };
 
-  // Rename: the prompt holds the name it has; Enter asks; y sends; n does not.
+  // Rename: the prompt holds the name it has; Enter sends it, with no y after; Esc does not.
   const naming = reduceKey(open, R).ui;
   assert.equal(naming.prompt?.text, "Shop");
-  const asking = reduceKey(press(naming, k("2")), k("return")).ui;
-  assert.equal(asking.mode, "board");
-  assert.match(frame(state, asking, 80).join(" "), /Rename "Shop" \(SHOP0001\) to "Shop2"\?/);
-  assert.deepEqual(reduceKey(asking, k("y")).intent, { type: "renameBoard", code: "SHOP0001", from: "Shop", to: "Shop2" });
-  assert.equal(reduceKey(asking, k("n")).intent, undefined);
-  // The same name asks nothing.
-  assert.equal(reduceKey(naming, k("return")).ui.mode, "browse");
+  const renamed = reduceKey(press(naming, k("2")), k("return"));
+  assert.deepEqual([renamed.ui.mode, renamed.intent], ["browse", { type: "renameBoard", code: "SHOP0001", from: "Shop", to: "Shop2" }]);
+  assert.equal(reduceKey(press(naming, k("2")), k("escape")).intent, undefined);
+  // The same name sends nothing.
+  assert.deepEqual([reduceKey(naming, k("return")).ui.mode, reduceKey(naming, k("return")).intent], ["browse", undefined]);
 
   // Delete: D only asks for the read; the code typed out sends it; y, or the wrong code, does not.
   assert.deepEqual(reduceKey(open, D).intent, { type: "deleteCheck", code: "SHOP0001", name: "Shop" });

@@ -44,6 +44,12 @@ export type FlowModel = {
   outside: FlowOutside[];
   /** Blocked tickets, each with the refs that block it. */
   blocked: Map<string, string[]>;
+  /**
+   * Approved tickets no agent can take yet, because a ticket they wait on is
+   * not done: the plan's by id, a predecessor outside the plan as `out:<ref>`.
+   * Their chip says `waiting`; every other approved ticket's says `ready`.
+   */
+  waiting: Set<string>;
   /** Tickets in a cycle: drawn in the last wave, their lines back left out. */
   cycle: Set<string>;
 };
@@ -92,6 +98,16 @@ export function flowModel(plan: FlowTask[], board: OrderTask[]): FlowModel {
   for (const b of gate.blocked) {
     blocked.set(b.task.id, b.blockedBy.map((p) => p.ref));
     if (b.cycle) cycle.add(b.task.id);
+  }
+  // Approved and not takeable yet: the plan's own held tickets, and any approved predecessor outside it that is held or blocked itself.
+  const waiting = new Set<string>(gate.held.filter((h) => h.task.state === "approved").map((h) => h.task.id));
+  const outsideRefs = new Set(outside.keys());
+  if (outsideRefs.size) {
+    const others = orderGate(
+      all.filter((t) => t.state === "approved" && !tasks.has(t.id) && t.ticketId !== undefined && outsideRefs.has(t.ticketId)),
+      all
+    );
+    for (const t of [...others.held.map((h) => h.task), ...others.blocked.map((b) => b.task)]) waiting.add(`out:${t.ticketId}`);
   }
 
   // Waves: the longest chain of plan predecessors before each ticket. A cycle's
@@ -150,7 +166,7 @@ export function flowModel(plan: FlowTask[], board: OrderTask[]): FlowModel {
   for (let i = waves.length - 2; i >= 1; i--) sortBy(waves[i], (id) => succ.get(id) ?? [], pos());
   for (let i = 1; i < waves.length; i++) sortBy(waves[i], inPreds, pos());
 
-  return { declared, waves, tasks, edges, outside: [...outside.values()], blocked, cycle };
+  return { declared, waves, tasks, edges, outside: [...outside.values()], blocked, waiting, cycle };
 }
 
 // ── drawing ─────────────────────────────────────────────────────────────────
@@ -195,6 +211,8 @@ type Node = {
   holder?: string;
   stalled?: boolean;
   blocked: boolean;
+  /** Approved, and a ticket it waits on is not done (FlowModel `waiting`). */
+  waiting?: boolean;
   /** For a folded box: the refs in it. */
   refs?: string[];
 };
@@ -202,9 +220,10 @@ type BandEdge = { from: Node; to: Node; blocking: boolean; lane?: number };
 
 type Wire = { id: string; fail: boolean; h: { row: number; x0: number; x1: number; openL?: boolean; openR?: boolean }[]; v?: { x: number; y0: number; y1: number } };
 
-/** The ticket's chip word: blocked wins over its state. */
-const chipWord = (n: { state: string; blocked: boolean }) => (n.blocked ? "blocked" : n.state);
-const chipTone = (n: { state: string; blocked: boolean }): Tone | undefined => (n.blocked ? "failed" : n.state === "missing" ? "failed" : STATE_TONE[n.state]);
+/** The ticket's chip word: blocked wins over its state; an approved ticket is `ready`, or `waiting` on one that is not done (the Board's words, render.ts `standingOf`). */
+const chipWord = (n: { state: string; blocked: boolean; waiting?: boolean }) => (n.blocked ? "blocked" : n.state === "approved" ? (n.waiting ? "waiting" : "ready") : n.state);
+const chipTone = (n: { state: string; blocked: boolean; waiting?: boolean }): Tone | undefined =>
+  n.blocked ? "failed" : n.state === "missing" ? "failed" : n.state === "approved" && n.waiting ? "dim" : STATE_TONE[n.state];
 
 /**
  * FLOW at `width`: its heading, then the diagram (from FLOW_DIAGRAM_MIN) or
@@ -238,7 +257,7 @@ export function flowLines(m: FlowModel, o: { width: number; paint: Paint }): str
 function stacked(m: FlowModel, width: number, paint: Paint): string[] {
   const out: string[] = [];
   const refW = Math.max(0, ...[...m.tasks.values()].map((t) => visibleWidth(refOf(t))));
-  const chipW = Math.max(0, ...[...m.tasks.values()].map((t) => visibleWidth(chipWord({ state: t.state, blocked: m.blocked.has(t.id) }))));
+  const chipW = Math.max(0, ...[...m.tasks.values()].map((t) => visibleWidth(chipWord({ state: t.state, blocked: m.blocked.has(t.id), waiting: m.waiting.has(t.id) }))));
   const byTo = new Map<string, { ref: string; state: string; blocking: boolean; outside: boolean }[]>();
   for (const e of m.edges) {
     const f = m.tasks.get(e.from)!;
@@ -251,8 +270,8 @@ function stacked(m: FlowModel, width: number, paint: Paint): string[] {
     for (const id of w) {
       const t = m.tasks.get(id)!;
       const b = m.blocked.has(id);
-      const tone = chipTone({ state: t.state, blocked: b });
-      const chipText = padTo(chipWord({ state: t.state, blocked: b }), chipW);
+      const tone = chipTone({ state: t.state, blocked: b, waiting: m.waiting.has(id) });
+      const chipText = padTo(chipWord({ state: t.state, blocked: b, waiting: m.waiting.has(id) }), chipW);
       const chip = `${tone ? paint(tone, "●") : paint("dim", "●")} ${tone ? paint(tone, chipText) : chipText}`;
       const holder = t.state === "executing" && t.holder ? `  ${paint(agentTone(t.holder), t.holder)}${t.stalled ? ` ${paint("yellow", "stalled")}` : ""}` : "";
       const base = `    ${paint("bold", padTo(refOf(t), refW))}  ${chip}  `;
@@ -309,7 +328,7 @@ function band(m: FlowModel, from: number, count: number, width: number, paint: P
     const shown = ids.length > FLOW_WAVE_ROWS ? ids.slice(0, FLOW_WAVE_ROWS - 1) : ids;
     shown.forEach((id, slot) => {
       const t = m.tasks.get(id)!;
-      const n: Node = { key: id, kind: "box", col: i + 1, slot, row: HEADER + slot * SLOT + 1, ref: refOf(t), state: t.state, title: t.title || "(no title)", blocked: m.blocked.has(id), ...(t.holder ? { holder: t.holder } : {}), ...(t.stalled ? { stalled: true } : {}) };
+      const n: Node = { key: id, kind: "box", col: i + 1, slot, row: HEADER + slot * SLOT + 1, ref: refOf(t), state: t.state, title: t.title || "(no title)", blocked: m.blocked.has(id), ...(m.waiting.has(id) ? { waiting: true } : {}), ...(t.holder ? { holder: t.holder } : {}), ...(t.stalled ? { stalled: true } : {}) };
       nodes.push(n);
       nodeOf.set(id, n);
     });
@@ -324,7 +343,7 @@ function band(m: FlowModel, from: number, count: number, width: number, paint: P
   const edges: BandEdge[] = [];
   const ghosts = new Map<string, Node>();
   const ghost = (key: string, ref: string, state: string, title: string, blocked: boolean) => {
-    const g = ghosts.get(key) ?? { key, kind: "ghost" as const, col: 0, slot: -1, row: -1, ref, state, title, blocked };
+    const g = ghosts.get(key) ?? { key, kind: "ghost" as const, col: 0, slot: -1, row: -1, ref, state, title, blocked, ...(m.waiting.has(key) ? { waiting: true } : {}) };
     ghosts.set(key, g);
     return g;
   };

@@ -298,7 +298,7 @@ test("what rang is marked new on its rows until a key is pressed", () => {
   const board = renderPane(after, { width: 80, color: false, now: NOW, fresh: marks, section: "board" }).join("\n");
   assert.match(board, /TDM-41 +● failed +Ticket 41 +new\n/);
   assert.match(board, /TDM-61 +● proposed +Ticket 61 +new\n/);
-  assert.match(board, /TDM-42 +● approved +Ticket 42\n/, "a row that did not ring is not marked");
+  assert.match(board, /TDM-42 +● ready +Ticket 42\n/, "a row that did not ring is not marked");
   const seen = seenOnKey(marks, undefined);
   assert.deepEqual(seen.board, []);
   assert.doesNotMatch(renderPane(after, { width: 80, color: false, now: NOW, fresh: seen }).join("\n"), /\bnew\b/);

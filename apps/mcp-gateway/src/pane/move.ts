@@ -24,6 +24,11 @@
  * A proposed ticket or epic has no move: it leaves only through approve or
  * reject. The note or reason is optional on every door.
  *
+ * Most moves are sent the moment they are picked. Three kinds wait for a `y`
+ * first (`moveAsks`): a move on a ticket an agent holds, since it takes the
+ * work from it; a move on a done ticket, since it discards the result; and
+ * every epic move, since it moves the epic's tickets too.
+ *
  * The pane takes reject's steps (`ownerPost` in pane/approve.ts): the terminal
  * check it is handed, a fresh `/api/config` that must say `local: true`, the
  * canvas token, then one read of the ticket or epic that refuses unless it is
@@ -130,6 +135,22 @@ export type MoveTarget = {
 /** The moves for `t` in its state. */
 export function movesFor(t: Pick<MoveTarget, "kind" | "state">): readonly MoveOption[] {
   return t.kind === "epic" ? epicMovesFor(t.state) : ticketMovesFor(t.state);
+}
+
+/** Who holds a ticket the owner started: the name the server's `start` claims it under. */
+export const OWNER_HOLDER = "human";
+
+/**
+ * Whether the pane asks (a `y`) before it sends this move. It does where the
+ * move cannot be put back with one more move: it takes an executing ticket
+ * from an agent (any holder but the owner, or one the board did not name), it
+ * clears a done ticket's result, or it is an epic's and moves tickets with it.
+ * Every other move is sent when it is picked.
+ */
+export function moveAsks(t: MoveTarget, m: MoveOption): boolean {
+  if (t.kind === "epic" || m.door === "epic") return true;
+  if (t.state === "done") return true;
+  return t.state === "executing" && t.holder !== OWNER_HOLDER;
 }
 
 /** The longest note the pane sends (and the note prompt takes). */
@@ -346,7 +367,7 @@ export function notePromptLine(t: MoveTarget, m: MoveOption): string {
         : m.door === "board"
           ? "it is kept word for word on the ticket's history"
           : `it is kept word for word on the ${t.kind === "epic" ? "epic's" : "ticket's"} history, where the next worker reads it`;
-  return `${moveQuestion(t, m).replace(/\?$/, "")}. ${m.door === "board" ? "A note" : "A reason"} is optional: ${where}. Enter with none goes on.`;
+  return `${moveQuestion(t, m).replace(/\?$/, "")}. ${m.door === "board" ? "A note" : "A reason"} is optional: ${where}. ${moveAsks(t, m) ? "Enter with none goes on." : "Enter moves it, with or without one."}`;
 }
 
 /** The pick footer's first line: what `M` acts on, and its state. */

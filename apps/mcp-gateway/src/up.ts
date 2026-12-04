@@ -635,7 +635,7 @@ export async function showBoard(opts: UpOptions, deps: UpDeps, url: string, say:
   if (!opts.web && deps.openPane) {
     const pane = await deps.openPane(opts.code);
     if (pane.opened || "already" in pane) {
-      say(`  Pane    ${pane.opened ? "opened beside this terminal" : "already open for this folder"}; \`tandem-mcp open --web${opts.code ? ` ${opts.code}` : ""}\` opens the web page`);
+      say(`  Pane    ${pane.opened ? "opened beside this terminal" : "already open beside this terminal"}; \`tandem-mcp open --web${opts.code ? ` ${opts.code}` : ""}\` opens the web page`);
       return;
     }
   }

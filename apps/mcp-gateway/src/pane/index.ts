@@ -117,7 +117,7 @@ import {
   offerOfRejection,
   type CorrectionSource,
 } from "./correction.js";
-import { describeMove, holderSentence, moveConsequence, moveFromPane, movePickLine, moveQuestion, noMoveSentence, notePromptLine, movesFor } from "./move.js";
+import { describeMove, holderSentence, moveAsks, moveConsequence, moveFromPane, movePickLine, moveQuestion, noMoveSentence, notePromptLine, movesFor } from "./move.js";
 import {
   approveTarget,
   behavePlanOf,
@@ -146,7 +146,6 @@ import {
   withBoardList,
   withBoardStats,
   withViewRows,
-  askSaveNote,
   askSeed,
   withDocList,
   withDocTab,
@@ -191,7 +190,7 @@ import { createKeepReads, isKeepPick, keepIo, stopKeeperFromPane, type PaneKeep 
 import { apiHost, renderSplash, revealStepMs, splashConnecting, splashHoldMs, splashLineCount, splashWanted } from "./splash.js";
 import { HOME_REVEAL_STEPS, renderHome, type HomeBoard, type HomeInfo } from "./home.js";
 import { runPaneOpen, selfCommand, spawnExec } from "./open.js";
-import { announcePane } from "./auto.js";
+import { allLivePanes, announcePane, besideKey } from "./auto.js";
 import { startWatch, type WatchData, type Watcher } from "./watch.js";
 import { spawn } from "node:child_process";
 import { everyBoardTicket, boardModel } from "./render.js";
@@ -216,7 +215,7 @@ import {
 import { appChartHint, chartTickets, describeSeeded, focusedEntry, loadAppChart, regionsOfText, regionsText, renderAppChart, repoRegions, seedAppChart, seedQuestion } from "./appview.js";
 import { appView, type StoredAppChart } from "../appchart.js";
 import { openChartFile, writeChartHtml } from "../charthtml.js";
-import { describeNoteEdit, describeSavedNote, docsHint, editNote, keptSentence, loadDocList, loadDocTab, removeEditFile, renderDocs, saveNoteFromPane, saveNoteQuestion, shellEditor, type NoteToEdit } from "./docs.js";
+import { describeNoteEdit, describeSavedNote, docsHint, editNote, keptSentence, loadDocList, loadDocTab, removeEditFile, renderDocs, saveNoteFromPane, shellEditor, type NoteToEdit } from "./docs.js";
 import { composePromptLine, composeQuestion, createTaskFromPane, describeCreated } from "./compose.js";
 import {
   CREATE_POLICIES,
@@ -237,7 +236,6 @@ import {
   recordCreatedBoard,
   recordOpenedBoard,
   renameBoardFromPane,
-  renameBoardQuestion,
   switchToCreated,
 } from "./boards.js";
 import {
@@ -323,12 +321,16 @@ export type PaneArgs = {
   help: boolean;
   /** `--no-splash`: the live screen starts on the board, with no splash. Absent: the splash shows. */
   noSplash?: true;
+  /** `--beside KEY`: the terminal an opener started this pane beside (auto.ts besideKey). Written to the presence file. */
+  beside?: string;
 };
 
 type FlagSpec = {
   /** Placeholder for a flag that takes a value; absent for a switch. */
   value?: string;
   help: string;
+  /** Set by the opener, not typed: left out of --help. */
+  hidden?: true;
   set: (args: PaneArgs, value: string) => void;
 };
 
@@ -367,6 +369,14 @@ const FLAGS: Record<string, FlagSpec> = {
     help: "Open the pane beside this terminal (tmux, Zellij, WezTerm, kitty, iTerm2, or Ghostty on macOS), then exit.",
     set: (a) => (a.open = true),
   },
+  "--beside": {
+    value: "TERMINAL",
+    help: "The terminal this pane was opened beside. The opener sets it.",
+    hidden: true,
+    set: (a, v) => {
+      if (v.trim()) a.beside = v.trim();
+    },
+  },
   "--help": { help: "Show this help.", set: (a) => (a.help = true) },
 };
 const ALIASES: Record<string, string> = { "-h": "--help" };
@@ -394,7 +404,7 @@ export function parsePaneArgs(argv: string[]): PaneArgs {
 }
 
 export function paneHelp(): string {
-  const rows = Object.entries(FLAGS).map(([name, spec]) => [`${name}${spec.value ? ` ${spec.value}` : ""}`, spec.help]);
+  const rows = Object.entries(FLAGS).filter(([, spec]) => !spec.hidden).map(([name, spec]) => [`${name}${spec.value ? ` ${spec.value}` : ""}`, spec.help]);
   const w = Math.max(...rows.map(([f]) => f.length));
   return (
     `Usage: tandem-mcp pane [options]    (or: tdm [PATH] [options])\n` +
@@ -448,13 +458,14 @@ export function paneHelp(): string {
     `by exception (agents start at once; a ticket waits for you only when it\n` +
     `trips one of your rules or names something new) or e for epic. The pane\n` +
     `switches to it and records it for this folder. R renames\n` +
-    `the selected board (the new name, Enter, then y). D deletes it, with\n` +
+    `the selected board (the new name, then Enter renames it). D deletes it, with\n` +
     `everything on it: the pane reads what it holds, refuses while a ticket on\n` +
     `it is executing, and asks for its code typed out. The same checks as A.\n` +
     `d lists the board's documents: j/k move, / filters by name, enter reads\n` +
     `one (j/k scroll, g top, G end), esc goes back. They are read only while open.\n` +
     `e in a tab opens the selected note (its line marked ›) in $VISUAL, $EDITOR\n` +
-    `or vi; a changed note is saved after a y, unless it changed on the server.\n` +
+    `or vi; a changed note is saved when the editor closes, unless it changed\n` +
+    `on the server (your text is then kept in a file the footer names).\n` +
     `c shows the app chart: the board's state machines by region, the selected\n` +
     `one drawn as boxes and arrows, the open and recently finished tickets that\n` +
     `change it numbered on it and listed under it. j/k move over the machines,\n` +
@@ -488,8 +499,11 @@ export function paneHelp(): string {
     `approve by exception (auto): P switches to it after you type auto, x hides\n` +
     `the offer for that board for good.\n` +
     `Board lists the epics with a ticket executing first, then your own todos\n` +
-    `(tasks for you, not the agents), then the other epics: proposed, approved\n` +
-    `with work left, finished, rejected. With no ticket executing your todos\n` +
+    `(tasks for you, not the agents), then the other epics: proposed, ready\n` +
+    `(approved, with work left), finished, rejected. An approved ticket reads\n` +
+    `ready when an agent can take it now, waits on TDM-n while a ticket its\n` +
+    `After: lines name is not done, blocked by TDM-n when that one never will\n` +
+    `be, and todo when it is yours. With no ticket executing your todos\n` +
     `are first. The selection starts on the first executing ticket. Finished\n` +
     `epics fold to one line saying when each drained and what it delivered.\n` +
     `The heading names the oldest open ticket.\n` +
@@ -507,10 +521,11 @@ export function paneHelp(): string {
     `last answer.\n` +
     `A ticket the proposal check held back (it trips one of your rules or names\n` +
     `something new) is a card too, after the landing questions: PLAN on its\n` +
-    `heading where a landing question says CODE. There y approves it and n\n` +
-    `rejects it with your reason, each after a confirmation and saving no rule;\n` +
-    `Y (capital) approves it and saves an allow rule for what tripped, in this\n` +
-    `repo; N (capital) rejects it and saves your reason as a deny rule.\n` +
+    `heading where a landing question says CODE. There y approves it at once,\n` +
+    `and n rejects it once you type a reason and press enter, each saving no\n` +
+    `rule; Y (capital) approves it and saves an allow rule for what tripped, in\n` +
+    `this repo; N (capital) rejects it and saves your reason as a deny rule. Y\n` +
+    `and N name the rules first and wait for a y.\n` +
     `Two or more held back under one epic are ONE card, for the epic: y approves\n` +
     `the epic, which releases them all, and i opens its plan, where A or X on a\n` +
     `ticket open in full answers that ticket alone.\n` +
@@ -530,7 +545,8 @@ export function paneHelp(): string {
     `approves a proposed epic from there too.\n` +
     `\n` +
     `A (capital) approves the proposed epic or ticket selected under Waiting on\n` +
-    `you, after asking: y approves, any other key cancels. Only in local mode\n` +
+    `you. One ticket is approved at once. An epic is asked about first, since\n` +
+    `it starts every ticket under it: y approves, any other key cancels. Only in local mode\n` +
     `(checked each time) and only from your own terminal; otherwise approve on\n` +
     `the web page. Approving an epic releases every proposed ticket under it,\n` +
     `held-back ones included. In an open plan A approves its epic (again, when\n` +
@@ -538,9 +554,10 @@ export function paneHelp(): string {
     `\n` +
     `X (capital) rejects the proposed epic or ticket selected under Waiting on\n` +
     `you or on the Board, or the plan (or its ticket open in full). It asks for\n` +
-    `your reason first (the agent reads it, word for word; empty does nothing),\n` +
-    `then says what rejecting does: y rejects, any other key cancels. Rejecting\n` +
-    `an epic leaves its tickets as they are. M on it later re-proposes it. The\n` +
+    `your reason first (the agent reads it, word for word; empty does nothing).\n` +
+    `Enter on the reason rejects one ticket at once. For an epic it then says\n` +
+    `what rejecting does: y rejects, any other key cancels. Rejecting an epic\n` +
+    `leaves its tickets as they are. M on it later re-proposes it. The\n` +
     `same local-mode and terminal checks as A.\n` +
     `\n` +
     `Space under Waiting on you picks the selected proposed ticket, or un-picks\n` +
@@ -564,11 +581,13 @@ export function paneHelp(): string {
     `lists the moves the server allows from its state, numbered. A ticket:\n` +
     `start or send back to proposed; mark done, mark failed or release;\n` +
     `re-queue; reopen to the queue or to proposed; re-propose. An epic: send\n` +
-    `back to proposed; reopen or retire; re-propose. A number picks one, then a\n` +
-    `note or reason is asked for (optional: enter with none goes on), then the\n` +
-    `pane says what the move does and who holds the ticket: y moves it, any\n` +
-    `other key cancels. Proposed work has no move: approve or reject it. The\n` +
-    `same checks as A.\n` +
+    `back to proposed; reopen or retire; re-propose. A number moves it at\n` +
+    `once. n before the number adds a note or reason first: type it, and enter\n` +
+    `moves it. Three kinds of move ask first, and y moves it: one on a ticket\n` +
+    `an agent holds (it takes the work from it), one on a done ticket (its\n` +
+    `result is cleared), and any move of an epic (its tickets move with it).\n` +
+    `Any other key cancels. Proposed work has no move: approve or reject it.\n` +
+    `The same checks as A.\n` +
     `\n` +
     `N (capital) on the Board adds a task: its title, then its body on one line\n` +
     `(enter with none goes on), then y adds it for agents (born approved, in the\n` +
@@ -863,8 +882,18 @@ function promptLine(ui: PaneUi, width: number): string {
   const p = ui.prompt;
   if (!p) return "";
   const head = `${p.label}: `;
-  const tail =
-    p.purpose.kind === "filter"
+  // What Enter does where it is the last key: one ticket rejected, a move that does not ask, a board renamed.
+  const sends =
+    p.purpose.kind === "reason" && p.purpose.target.kind === "ticket" && !p.purpose.always
+      ? "rejects it"
+      : p.purpose.kind === "note" && !moveAsks(p.purpose.target, p.purpose.move)
+        ? "moves it"
+        : p.purpose.kind === "boardRename"
+          ? "renames it"
+          : "";
+  const tail = sends
+    ? `█  enter ${sends} · esc cancels`
+    : p.purpose.kind === "filter"
       ? "█  enter keeps it · esc clears it"
       : p.purpose.kind === "reason" || p.purpose.kind === "batchReason" || p.purpose.kind === "note"
         ? "█  enter, then y · esc cancels"
@@ -901,12 +930,6 @@ function composeLines(ui: PaneUi, width: number, bold: (s: string) => string): s
   return [...cap(wrap(oneLine(question), width), 2), ...cap(wrap(oneLine(body), width), 3), ...cap(wrap(oneLine(meaning), width), 3), keys];
 }
 
-/** The edit footer: which note, how many lines, that it is checked first, then the question. */
-function noteEditLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
-  const asked = ui.noteEdit ? wrap(oneLine(saveNoteQuestion(ui.noteEdit)), width).slice(0, 4) : [];
-  return [...asked, fit(`${bold("y saves")}  · any other key keeps your text in its file`, width)];
-}
-
 /**
  * The policy footer. On the list: the policy in force, then the four, numbered,
  * one sentence each (the one in force marked `now`). Once one is picked that a
@@ -927,7 +950,6 @@ function policyLines(ui: PaneUi, width: number, bold: (s: string) => string): st
 function boardChangeLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
   const c = ui.boardChange;
   if (!c) return [fit("any key closes", width)];
-  if (c.kind === "rename") return [...wrap(oneLine(renameBoardQuestion(c.code, c.from, c.to)), width).slice(0, 3), fit(`${bold("y renames it")}  · any other key cancels`, width)];
   if (c.kind === "forget") return [...wrap(oneLine(forgetBoardQuestion(c.code, c.name, c.folder)), width).slice(0, 3), fit(`${bold("y forgets it")}  · any other key cancels`, width)];
   // A new board: which policy it starts on, approve by exception first (the default).
   const choices = CREATE_POLICIES.flatMap((p) => wrap(`${bold(p.key)} ${p.words}`, width).slice(0, 2));
@@ -982,11 +1004,13 @@ function rejectLines(ui: PaneUi, width: number, bold: (s: string) => string, sta
 
 /**
  * The move footer. On the list: what is being moved and its state, then each
- * move the server allows, numbered, then the keys; with none, why. Once a move
- * is chosen and its note given: the question, the note in quotes, what the
- * move does (who holds the ticket and for how long, when it takes it from
- * them), then `y`. Each part is capped and cut with an ellipsis; the last line
- * is never cut.
+ * move the server allows, numbered, then the keys, which say what a number
+ * does here: moves it now, asks first (`then y`, for the moves `moveAsks`
+ * names), or after `n` takes a note first; with no move, why. At the question
+ * a move that asks puts: the question, the note in quotes, what the move does
+ * (who holds the ticket and for how long, when it takes it from them), then
+ * `y`. Each part is capped and cut with an ellipsis; the last line is never
+ * cut.
  */
 function moveLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
   const m = ui.moving;
@@ -998,7 +1022,7 @@ function moveLines(ui: PaneUi, width: number, bold: (s: string) => string): stri
     return [
       ...cap(wrap(oneLine(movePickLine(m.target)), width), 2),
       ...cap(wrap(list, width), 2),
-      fit(`${bold(m.moves.length === 1 ? "1 picks it" : `1-${m.moves.length} pick one`)}  · any other key cancels`, width),
+      fit(`${bold(`${m.moves.length === 1 ? "1" : `1-${m.moves.length}`} ${m.withNote ? "then type the note" : m.moves.some((x) => moveAsks(m.target, x)) ? "then y" : "moves it now"}`)} · ${bold(m.withNote ? "n no note" : "n add a note")}  · any other key cancels`, width),
     ];
   }
   return [
@@ -1537,8 +1561,6 @@ function frameUnder(state: PaneState | null, ui: PaneUi, opts: FrameOptions): st
     footer = batchLines(ui, width, height, bold);
   } else if (ui.mode === "compose") {
     footer = composeLines(ui, width, bold);
-  } else if (ui.mode === "edit") {
-    footer = noteEditLines(ui, width, bold);
   } else if (ui.mode === "policy") {
     footer = policyLines(ui, width, bold);
   } else if (ui.mode === "board") {
@@ -3028,16 +3050,13 @@ function runLive(opts: LiveOptions): Promise<number> {
           const note: NoteToEdit = { docId: read.id, docName: read.name, noteId: n.id, index, count: read.notes.length, body: n.body };
           void editNote(note, { env: opts.env, run: shellEditor(spawn), suspend: suspendScreen, resume: resumeScreen }).then((out) => {
             if (ended) return;
-            if (out.kind === "changed") ui = askSaveNote(ui, out.draft);
+            // Saving and closing the editor is the decision: the changed note is sent, after the same check against the server.
+            if (out.kind === "changed") handleIntent({ type: "saveNote", draft: out.draft });
             else notice = describeNoteEdit(out);
             draw();
             // The board may have moved on while the editor had the terminal: the tab as the server has it now.
             if (ui.docs?.open) readDoc(ui.docs.open.id);
           });
-          return;
-        }
-        case "keepNote": {
-          notice = `Not saved. ${keptSentence(intent.draft.file)}`;
           return;
         }
         case "saveNote": {
@@ -3620,6 +3639,9 @@ export async function runPane(argv: string[], env: Env = process.env, cwd: strin
       exec: spawnExec,
       self: selfCommand(),
       stderr: (line) => process.stderr.write(`${line}\n`),
+      // The terminal this ran in, and the panes running now: a pane already in this tab or window is left alone.
+      ...(besideKey(env) ? { beside: besideKey(env)! } : {}),
+      panes: allLivePanes(env),
     });
   }
 
@@ -3655,8 +3677,8 @@ export async function runPane(argv: string[], env: Env = process.env, cwd: strin
   }
   const start = await resolvePaneStart({ code: args.code, cwd, env, connect: (code) => gateway.connectWithCode(code), listBoards: () => loadBoardList({ apiUrl }) });
   const splash = splashWanted({ env, terminal, once: args.once, line: args.line, ...(args.noSplash ? { noSplash: true } : {}) });
-  // Say a pane is showing for this folder (auto.ts), so an agent connecting here opens no second one.
-  const leave = announcePane({ folder: folderRootSync(cwd), cwd, code: start.kind === "board" ? start.code : args.code, env });
+  // Say a pane is showing (auto.ts), and beside which terminal when an opener started it, so that session opens no second one.
+  const leave = announcePane({ folder: folderRootSync(cwd), cwd, code: start.kind === "board" ? start.code : args.code, ...(args.beside ? { beside: args.beside } : {}), env });
   process.on("exit", leave);
   try {
     return await runLive({ env, cwd, code: args.code, intervalMs: args.interval * 1000, quiet: args.quiet, gateway, apiUrl, start, splash });

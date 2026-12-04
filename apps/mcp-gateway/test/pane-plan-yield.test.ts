@@ -118,7 +118,7 @@ test("a board read that adds an epic already approved announces it; enter opens 
     const text = renderPane(state, { width: 80, height: 40, section: "board", plan: { epicId: "e-new", selected: 0, started: true } }).join("\n");
     assert.match(text, /Honest progress/);
     assert.match(text, /STARTED {2}nothing here waits on you/);
-    assert.match(text, /TDM-10 {2}approved {2}released to agents/);
+    assert.match(text, /TDM-10 {2}ready {2}released to agents/);
     assert.doesNotMatch(text, /IF YOU APPROVE|A approves/);
   }
   // The same board as a first read: everything is new then, and nothing is announced.

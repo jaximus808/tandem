@@ -97,11 +97,13 @@ const type = (s: string) => [...s];
 test("the reason typed after X goes to the server as {reason}, with the owner cookie and the canvas token and no agent header; the outcome holds no cookie", async () => {
   const ui = withState(initialUi(), rejectState());
   // Waiting on you: the epic row, then the ticket row.
-  const asked = press(ui, "j", X, ...type("  Belongs in billing, not here.  "), "return");
-  assert.equal(asked.ui.mode, "reject", "Enter asks before anything is sent");
-  assert.equal(asked.intent, undefined);
-  const sent = press(asked.ui, "y").intent as { type: string; target: RejectTarget; reason: string };
+  // One ticket: Enter on the typed reason rejects it. (An epic is asked about first: the next test.)
+  const entered = press(ui, "j", X, ...type("  Belongs in billing, not here.  "), "return");
+  assert.equal(entered.ui.mode, "browse", "no question after the reason");
+  const sent = entered.intent as { type: string; target: RejectTarget; reason: string };
   assert.deepEqual(sent, { type: "reject", target: TICKET, reason: "Belongs in billing, not here." });
+  // An empty reason still sends nothing, on a ticket too.
+  assert.deepEqual([press(ui, "j", X, " ", "return").ui.mode, press(ui, "j", X, " ", "return").intent], ["prompt", undefined]);
 
   const srv = await rejectServer(ROUTES);
   try {
@@ -126,9 +128,10 @@ test("an empty reason sends nothing: Enter keeps the prompt open, and rejectFrom
   const ui = withState(initialUi(), rejectState());
   const empty = press(ui, X, " ", " ", "return");
   assert.deepEqual([empty.ui.mode, empty.ui.prompt?.purpose.kind, empty.intent], ["prompt", "reason", undefined]);
-  // Esc in the prompt, or any key but y once asked: nothing.
+  // Esc in the prompt, or any key but y once asked (the first row is an epic, which is asked about): nothing.
   assert.deepEqual([press(empty.ui, "escape").ui.mode, press(empty.ui, "escape").intent], ["browse", undefined]);
   const asked = press(ui, X, "n", "o", "return").ui;
+  assert.equal(asked.mode, "reject", "an epic's rejection waits for a y");
   for (const other of ["n", "escape", "return", "q", X]) assert.deepEqual([press(asked, other).ui.mode, press(asked, other).intent], ["browse", undefined]);
 
   const srv = await rejectServer(ROUTES);

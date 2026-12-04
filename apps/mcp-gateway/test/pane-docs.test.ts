@@ -14,7 +14,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { renderFrame, terminalHandover } from "../src/pane/index.js";
-import { initialUi, reduceKey, withDocList, withDocTab, withState, type PaneKey, type PaneUi } from "../src/pane/keys.js";
+import { KEYMAPS, initialUi, reduceKey, withDocList, withDocTab, withState, type PaneKey, type PaneUi } from "../src/pane/keys.js";
 import {
   CHANGED_ON_SERVER,
   describeNoteEdit,
@@ -377,7 +377,7 @@ test("y saves: one PATCH as the owner after the note is read again; a note chang
   }
 });
 
-test("e and y in the keys: e asks the screen for the editor; y sends the draft; any other key keeps it", async () => {
+test("e asks the screen for the editor; no key asks whether to save: the screen sends a changed note when the editor closes", async () => {
   const s = state();
   const ui = withDocTab(press(withDocList(press(withState(initialUi(), s), "d").ui, await readList()), "return").ui, "d1", await readTab());
   assert.deepEqual(press(ui, "e").intent, { type: "editNote" });
@@ -388,14 +388,8 @@ test("e and y in the keys: e asks the screen for the editor; y sends the draft; 
   assert.equal(layout.docNoteId, "n2");
   assert.match(frame, /›─ note 2 of 2/);
   assert.match(frame, /e[ ·]+edit/);
-  const draft = { ...NOTE, after: "x", file: "/tmp/x.md", added: 1, removed: 3 };
-  const asking = { ...ui, mode: "edit" as const, noteEdit: draft };
-  const footer = renderFrame(s, asking, { width: 80, height: 24, color: false, frames: true, now: NOW }).join("\n");
-  assert.match(footer, /Save note 2 of 2 in "Thesis"\? 3 lines out, 1 line in\./);
-  assert.match(footer, /y saves/);
-  assert.deepEqual(press(asking, "y").intent, { type: "saveNote", draft });
-  assert.deepEqual(press(asking, "n").intent, { type: "keepNote", draft });
-  assert.equal(press(asking, "n").ui.mode, "browse");
+  assert.doesNotMatch(frame, /y saves/);
+  assert.ok(!("edit" in KEYMAPS), "there is no save question for a key to answer");
 });
 
 test("the terminal handover: suspend lets go of the keys, raw mode and the alternate screen; resume takes them back and redraws", () => {

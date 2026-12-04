@@ -38,9 +38,22 @@ export type OpenDeps = {
   /** How to start this program again: [process.execPath, process.argv[1]], or ["tandem-mcp"]. */
   self: string[];
   stderr: (line: string) => void;
+  /** The terminal `--open` ran in (auto.ts besideKey): the opened pane records it. */
+  beside?: string;
+  /** The panes running now (auto.ts allLivePanes), so one started by hand in this tab or window is found. */
+  panes?: LivePane[];
 };
 
-export type OpenPassThrough = { code?: string; quiet: boolean; interval: number };
+export type OpenPassThrough = {
+  code?: string;
+  quiet: boolean;
+  interval: number;
+  /** The terminal the pane is opened beside (auto.ts besideKey), written to its presence file. */
+  beside?: string;
+};
+
+/** A live pane, as far as the duplicate check needs it: its process and the terminal it said it runs in. */
+export type LivePane = { pid: number; terminal: { kind: string; id: string | null } };
 
 /**
  * In tmux the pane command ends with this shell comment, so `tmux list-panes`
@@ -79,12 +92,13 @@ export function appleString(s: string): string {
   return `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
-/** The pane command line, `--code`, `--quiet` and `--interval` carried over. */
+/** The pane command line, `--code`, `--quiet` and `--interval` carried over, and `--beside` when the opener's terminal is known. */
 export function paneCommand(self: string[], pass: OpenPassThrough): string {
   const words = [...self, "pane"];
   if (pass.code) words.push("--code", pass.code);
   if (pass.quiet) words.push("--quiet");
   if (pass.interval !== 2) words.push("--interval", String(pass.interval));
+  if (pass.beside) words.push("--beside", pass.beside);
   return words.map(shellQuote).join(" ");
 }
 
@@ -99,10 +113,42 @@ export function tmuxSplitArgs(env: Env, cwd: string, command: string): string[] 
   return ["split-window", "-h", "-d", "-l", "38%", ...target, "-c", cwd, `${command} # ${TMUX_PANE_MARKER}`];
 }
 
-/** Every pane of the agent's window, by the command it was started with. */
+/** Every pane of the agent's window: its id, a tab, and the command it was started with. */
 export function tmuxListArgs(env: Env): string[] {
   const target = env.TMUX_PANE?.trim() ? ["-t", env.TMUX_PANE.trim()] : [];
-  return ["list-panes", ...target, "-F", "#{pane_start_command}"];
+  return ["list-panes", ...target, "-F", "#{pane_id}\t#{pane_start_command}"];
+}
+
+/**
+ * The Tandem pane in the agent's tmux window, from `list-panes`: one `--open`
+ * started (its command carries the marker), or a live pane whose presence
+ * file names one of the window's pane ids. Null when there is none.
+ */
+export function tmuxPaneThere(listed: string, panes: LivePane[] = []): { pid?: number } | null {
+  for (const line of listed.split("\n")) {
+    const tab = line.indexOf("\t");
+    const id = tab > 0 ? line.slice(0, tab).trim() : "";
+    const live = id ? panes.find((p) => p.terminal.kind === "tmux" && p.terminal.id === id) : undefined;
+    if (live) return { pid: live.pid };
+    if (line.includes(TMUX_PANE_MARKER)) return {};
+  }
+  return null;
+}
+
+/**
+ * The terminal device each of these processes runs on (`/dev/ttys016`), by
+ * pid, from one `ps`. A process that is gone, or has no terminal, is left out.
+ */
+export async function ttysOf(exec: OpenExec, cwd: string, pids: number[]): Promise<Map<number, string>> {
+  const out = new Map<number, string>();
+  if (!pids.length) return out;
+  const ran = await exec("ps", ["-o", "pid=,tty=", "-p", pids.join(",")], { cwd, timeoutMs: PS_TIMEOUT_MS });
+  // ps exits 1 when some pid is gone and still prints the others.
+  for (const line of ran.stdout.split("\n")) {
+    const m = line.trim().match(/^(\d+)\s+(tty\w+|pts\/\d+)$/);
+    if (m) out.set(Number(m[1]), `/dev/${m[2]}`);
+  }
+  return out;
 }
 
 /**
@@ -131,19 +177,24 @@ export const GHOSTTY_NO_TERMINAL = "no terminal";
  * The Ghostty script (its 1.3+ AppleScript dictionary, a preview API). It
  * splits the terminal the agent runs in, found by its tty, and never the
  * terminal that happens to be in front: the owner may be looking at another
- * tab or another session when an agent connects. Unless a split titled
- * GHOSTTY_PANE_TITLE is already in the agent's tab, it splits that terminal to
- * the right, starts the split in `cwd`, types the command (exec'd, so the
- * split closes with the pane) and titles it. Focus inside the agent's tab goes
- * back to the agent, and when the owner was somewhere else, back to there.
+ * tab or another session when an agent connects. A pane already in the agent's
+ * tab is left alone, and the script answers "already open" and that
+ * terminal's tty: a split titled GHOSTTY_PANE_TITLE, or a terminal on one of
+ * `paneTtys` (the ttys of the panes running now, so one started by hand
+ * counts). A pane in any other tab does not count. Otherwise it splits the
+ * agent's terminal to the right, starts the split in `cwd`, types the command
+ * (exec'd, so the split closes with the pane) and titles it. Focus inside the
+ * agent's tab goes back to the agent, and when the owner was somewhere else,
+ * back to there.
  *
  * Each window is asked for its tabs' terminals in one request (a list per
  * tab), because one request per tab or a `whose` filter takes over a second
  * with a few dozen terminals open.
  */
-export function ghosttyScript(cwd: string, command: string, tty: string): string {
+export function ghosttyScript(cwd: string, command: string, tty: string, paneTtys: string[] = []): string {
   const typed = `cd ${shellQuote(cwd)} && exec ${command}`;
   const agentTty = appleString(tty);
+  const others = paneTtys.filter((t) => t !== tty);
   return [
     `tell application "Ghostty"`,
     `  set agentId to ""`,
@@ -153,7 +204,12 @@ export function ghosttyScript(cwd: string, command: string, tty: string): string
     `      set ttysHere to item i of ttyLists`,
     `      if ttysHere contains ${agentTty} then`,
     `        set nameLists to name override of terminals of tabs of w`,
-    `        if (item i of nameLists) contains ${appleString(GHOSTTY_PANE_TITLE)} then return "already open"`,
+    `        set namesHere to item i of nameLists`,
+    `        repeat with j from 1 to count of ttysHere`,
+    `          set ttyJ to item j of ttysHere`,
+    `          if (item j of namesHere) is ${appleString(GHOSTTY_PANE_TITLE)} then return "already open " & ttyJ`,
+    ...(others.length ? [`          if {${others.map(appleString).join(", ")}} contains ttyJ then return "already open " & ttyJ`] : []),
+    `        end repeat`,
     `        set idLists to id of terminals of tabs of w`,
     `        set idsHere to item i of idLists`,
     `        repeat with j from 1 to count of ttysHere`,
@@ -221,7 +277,8 @@ export function detectTerminal(env: Env, platform: NodeJS.Platform): Detected {
 /** What opening the pane beside the terminal came to. */
 export type OpenOutcome =
   | { opened: true; terminal: TerminalKind }
-  | { opened: false; already: true; terminal: TerminalKind }
+  /** `pid`: the pane found there, when it is one of the live panes the caller listed. */
+  | { opened: false; already: true; terminal: TerminalKind; pid?: number }
   | { opened: false; reason: string; terminal?: TerminalKind };
 
 /** The pane runs as `sh -c 'exec <command>'` where a terminal takes a program and its arguments. */
@@ -328,11 +385,23 @@ export function itermScript(env: Env, cwd: string, command: string): string {
  * Open the pane beside the terminal `kind`, focus left with the agent. Never
  * throws and never waits on the pane itself: each command has a short
  * timeout. In tmux and Ghostty a pane already in the agent's window or tab is
- * found and left alone (`already`); elsewhere the caller's presence check is all.
+ * found and left alone (`already`): one an earlier open started, or one of
+ * `panes` (the live panes, so one started by hand there counts). A pane in
+ * another window or tab is never counted. Elsewhere the caller's presence
+ * check is all.
  */
 export async function openBeside(
   kind: TerminalKind,
-  ctx: { env: Env; cwd: string; command: string; exec: OpenExec; /** The process whose terminal is the agent's. Default: this one. */ pid?: number }
+  ctx: {
+    env: Env;
+    cwd: string;
+    command: string;
+    exec: OpenExec;
+    /** The process whose terminal is the agent's. Default: this one. */
+    pid?: number;
+    /** The panes running now, in any folder. */
+    panes?: LivePane[];
+  }
 ): Promise<OpenOutcome> {
   const { env, cwd, command, exec } = ctx;
   const failed = (step: string, detail: string): OpenOutcome => ({ opened: false, terminal: kind, reason: `${step} failed (${detail})` });
@@ -344,7 +413,8 @@ export async function openBeside(
         const left = () => Math.max(100, deadline - Date.now());
         const listed = await run("tmux", tmuxListArgs(env), left());
         if (listed.code !== 0) return failed("tmux list-panes", why(listed));
-        if (listed.stdout.includes(TMUX_PANE_MARKER)) return { opened: false, already: true, terminal: kind };
+        const there = tmuxPaneThere(listed.stdout, ctx.panes);
+        if (there) return { opened: false, already: true, terminal: kind, ...(there.pid !== undefined ? { pid: there.pid } : {}) };
         const split = await run("tmux", tmuxSplitArgs(env, cwd, command), left());
         return split.code === 0 ? { opened: true, terminal: kind } : failed("tmux split-window", why(split));
       }
@@ -352,10 +422,15 @@ export async function openBeside(
         // Split the agent's own terminal, never the one in front: without a tty there is no telling which that is.
         const tty = await sessionTty(exec, cwd, ctx.pid);
         if (!tty) return { opened: false, terminal: kind, reason: "could not tell which Ghostty terminal this session runs in (this process and its parents have no tty)" };
-        const ran = await run("osascript", ["-e", ghosttyScript(cwd, command, tty)], GHOSTTY_TIMEOUT_MS);
+        // Where the live panes sit, so one already in the agent's tab is found whoever started it.
+        const paneTtys = await ttysOf(exec, cwd, (ctx.panes ?? []).map((p) => p.pid));
+        const ran = await run("osascript", ["-e", ghosttyScript(cwd, command, tty, [...new Set(paneTtys.values())])], GHOSTTY_TIMEOUT_MS);
         if (ran.code !== 0) return failed("Ghostty split (osascript)", why(ran));
         if (ran.stdout.includes(GHOSTTY_NO_TERMINAL)) return { opened: false, terminal: kind, reason: `no Ghostty terminal is on ${tty}, so there is none of this session's to split` };
-        return ran.stdout.includes("already open") ? { opened: false, already: true, terminal: kind } : { opened: true, terminal: kind };
+        const found = ran.stdout.match(/already open(?:[ \t]+(\S+))?/);
+        if (!found) return { opened: true, terminal: kind };
+        const pid = found[1] ? [...paneTtys].find(([, t]) => t === found[1])?.[0] : undefined;
+        return { opened: false, already: true, terminal: kind, ...(pid !== undefined ? { pid } : {}) };
       }
       case "iterm": {
         const ran = await run("osascript", ["-e", itermScript(env, cwd, command)], GHOSTTY_TIMEOUT_MS);
@@ -395,14 +470,15 @@ export async function openBeside(
 /** `pane --open`. Always 0. */
 export async function runPaneOpen(pass: OpenPassThrough, deps: OpenDeps): Promise<number> {
   const { env, cwd, exec } = deps;
-  const command = paneCommand(deps.self, pass);
-  const hint = openHint(cwd, command);
+  const command = paneCommand(deps.self, { ...pass, ...(deps.beside ? { beside: deps.beside } : {}) });
+  // The line for the owner to run himself names no terminal: he runs it where he likes.
+  const hint = openHint(cwd, paneCommand(deps.self, pass));
   const found = detectTerminal(env, deps.platform);
   if (!found.kind) {
     deps.stderr(hint);
     return 0;
   }
-  const outcome = await openBeside(found.kind, { env, cwd, command, exec });
+  const outcome = await openBeside(found.kind, { env, cwd, command, exec, ...(deps.panes ? { panes: deps.panes } : {}) });
   if (!outcome.opened && "reason" in outcome) deps.stderr(`tandem pane --open: ${outcome.reason}; ${hint.replace(/^tandem pane: /, "")}`);
   return 0;
 }

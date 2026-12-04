@@ -363,8 +363,8 @@ test("/ on the Board filters the tickets as typed, by ref, title or holder; Esc 
   assert.equal(typing.mode, "prompt");
   const text = view(typing);
   assert.match(text, /▸ Board {2}filter: plan · 2 of 5 tickets/);
-  assert.match(text, /TDM-3 +● approved +Export the plan/);
-  assert.match(text, /TDM-5 +● approved +Plan view/);
+  assert.match(text, /TDM-3 +● ready +Export the plan/);
+  assert.match(text, /TDM-5 +● ready +Plan view/);
   assert.ok(!/TDM-4 |Finished/.test(text), "a ticket that does not match, and an epic with none, are gone");
   assert.match(view(paneKeysType(press(board, { name: "/", sequence: "/" }).ui, "worker-bot")), /TDM-4 +● executing/, "the holder matches");
   assert.match(view(paneKeysType(press(board, { name: "/", sequence: "/" }).ui, "tdm-2")), /TDM-2 +● done/, "the ref matches, and a finished epic is not folded under a filter");

@@ -304,6 +304,15 @@ export type PaneTicketRow = {
   /** The refs its `After:` lines name (order.ts `parseAfter`), upper-cased; absent for none. The plan's FLOW draws them. */
   after?: string[];
   /**
+   * While approved and kept out of the ready queue by its `After:` lines: the
+   * tickets it waits on that are not done, or the ones it can never get past
+   * (`blocked`: failed, rejected, named nowhere on the board, or in a cycle).
+   * Worked out by the Board model over every ticket on the board (render.ts
+   * `boardModel`, with order.ts `orderGate`), not by the read; absent on a
+   * ticket an agent can take now.
+   */
+  waits?: { kind: "held" | "blocked"; refs: string[] };
+  /**
    * Its body and result as the task list holds them, when either says
    * "statechart": what the app chart view (appview.ts) composes, with no
    * request of its own. `updatedAt` says how recently a finished one finished.

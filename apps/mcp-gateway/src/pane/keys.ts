@@ -41,9 +41,11 @@
  * cancels. `u` still only undoes this run's last answer.
  *
  * Approving is `A` (capital: a stray lowercase key cannot hit it) on a proposed
- * epic or ticket row of the waiting section. It asks first (`approve` mode):
- * `y` sends the `approve` intent, which the screen carries out through
- * pane/approve.ts; any other key cancels. Lowercase `a` is unbound.
+ * epic or ticket row of the waiting section. One ticket is approved at once:
+ * `A` sends the `approve` intent, which the screen carries out through
+ * pane/approve.ts. An epic, which releases every ticket under it, is asked
+ * about first (`approve` mode): `y` sends the intent; any other key cancels.
+ * Lowercase `a` is unbound.
  *
  * "Board" is the second section: every epic and its tickets. j and k move over
  * epic headings and ticket rows as one list, the selection held by the row's
@@ -67,10 +69,12 @@
  * under "Waiting on you", its heading or row on the Board (or the ticket open
  * there in full), and in a plan the epic, or the plan's ticket open in full.
  * It opens the prompt for the reason first (purpose `reason`); an empty reason
- * submits nothing and the prompt stays open. Enter then asks (`reject` mode),
- * stating what will be rejected, the reason and what rejecting does: `y`
- * sends the `reject` intent, which the screen carries out through
- * pane/reject.ts; any other key cancels. In "Your rules" `X` is `x`.
+ * submits nothing and the prompt stays open. For one ticket, Enter on the
+ * reason sends the `reject` intent, which the screen carries out through
+ * pane/reject.ts. For an epic, or a rejection that also saves a rule (`N` on a
+ * held-back card), Enter asks first (`reject` mode), stating what will be
+ * rejected, the reason and what rejecting does: `y` sends the intent; any
+ * other key cancels. In "Your rules" `X` is `x`.
  *
  * `b` opens the list of the boards on the server (`boards`), over the whole
  * screen, from any section, in browse mode only; the `boards` intent asks the
@@ -91,11 +95,13 @@
  * of Working, a Fleet card that holds one, an epic's heading on the Board, or
  * an open plan's epic. It lists the moves the server allows from the state,
  * numbered (`move` mode); one with none (proposed) says why, and any key
- * closes that. A number picks a move and
- * opens the prompt for an optional note (purpose `note`); Enter, even with no
- * note, then asks, stating what the move does and, for an executing ticket,
- * who holds it and for how long: `y` sends the `move` intent, which the screen
- * carries out through pane/move.ts; any other key cancels.
+ * closes that. A number sends that move at once (the `move` intent, which the
+ * screen carries out through pane/move.ts), with no note. `n` on the list asks
+ * for a note first: the number then opens the prompt for it (purpose `note`),
+ * and Enter sends. Three kinds of move ask before they are sent (move.ts
+ * `moveAsks`: on a ticket an agent holds, on a done ticket, and every epic
+ * move): the footer states what the move does and, for an executing ticket,
+ * who holds it and for how long, and `y` sends it; any other key cancels.
  *
  * Several proposed tickets under "Waiting on you" are picked with space (an
  * epic row cannot be: an epic is approved alone). While any are picked, `A`
@@ -147,7 +153,7 @@ import { appModelOf, selectedEntry, selectedMachine, type AppChartFocus, type Ap
 import { fleetPicks, launchOfPickKey, type FleetPick, type FleetPickLaunch } from "./fleet.js";
 import { isKeepPick, KEEPER_PICK } from "./keep.js";
 import type { WatchAgent } from "./watch.js";
-import { MOVE_NOTE_MAX, movesFor, type MoveOption, type MoveTarget } from "./move.js";
+import { MOVE_NOTE_MAX, moveAsks, movesFor, type MoveOption, type MoveTarget } from "./move.js";
 import { REJECT_REASON_MAX, type RejectTarget } from "./reject.js";
 import { BOARD_NAME_MAX, type BoardContents } from "./boards.js";
 import { homeItems, type HomeBoard } from "./home.js";
@@ -201,7 +207,7 @@ import type { PaneBoardList, PaneState, PaneTicketRow } from "./state.js";
  * whether to reject it with the reason just typed (`reject`), or asking
  * whether to retire or bring back the selected rule (`rule`).
  */
-export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "reject" | "rule" | "move" | "batch" | "compose" | "edit" | "policy" | "board" | "ruleForm" | "suggest" | "seed" | "stop";
+export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "reject" | "rule" | "move" | "batch" | "compose" | "policy" | "board" | "ruleForm" | "suggest" | "seed" | "stop";
 
 /**
  * What a submitted prompt becomes. A new use of the prompt is a new kind here and a case in `submitPrompt`.
@@ -281,7 +287,8 @@ export type PaneRuleForm = {
 export type PaneBatch = { verb: "approve" | "reject"; tickets: BatchTicket[]; reason?: string };
 
 /** What `move` mode is asking: which move (none chosen yet: the list), then, once chosen and noted, whether to send it. */
-export type PaneMoving = { target: MoveTarget; moves: readonly MoveOption[]; chosen?: MoveOption; note?: string };
+/** `M`'s state: the list, then (only for a move that asks, move.ts `moveAsks`) the move picked and its note. `withNote`: `n` was pressed on the list, so the number picked next opens the note prompt first. */
+export type PaneMoving = { target: MoveTarget; moves: readonly MoveOption[]; chosen?: MoveOption; note?: string; withNote?: boolean };
 
 /** Rows the selection can move over, per section. */
 export type PaneRows = Record<PaneSection, number>;
@@ -426,8 +433,6 @@ export type PaneUi = {
   composing?: TaskDraft;
   /** The board's documents, open over the whole screen (`d`): the list, or one tab; absent: closed. */
   docs?: DocsView;
-  /** What `edit` mode asks to save: a note changed in the owner's editor. */
-  noteEdit?: NoteDraft;
   /** The board's settings, open over the whole screen (`s`); absent: closed. */
   settings?: SettingsView;
   /** The app chart, open over the whole screen (`c`); absent: closed. */
@@ -459,13 +464,12 @@ export type PaneUi = {
 };
 
 /**
- * A change to a board from the board list that a `y` sends: make one, rename
- * one, or forget one for the folder it is listed under (`F`; `folder` is that
- * folder, short).
+ * A change to a board from the board list that a `y` sends: make one, or
+ * forget one for the folder it is listed under (`F`; `folder` is that folder,
+ * short). A rename is not one: Enter on the new name sends it.
  */
 export type BoardChange =
   | { kind: "create"; name: string }
-  | { kind: "rename"; code: string; from: string; to: string }
   | { kind: "forget"; code: string; name: string; folder: string };
 
 /** Something the screen must do, beyond drawing the new ui. */
@@ -517,10 +521,8 @@ export type PaneIntent =
   | { type: "doc"; id: string }
   /** Open the selected note of the open tab in the owner's editor (`e`). */
   | { type: "editNote" }
-  /** Save this changed note (the owner pressed y). */
+  /** Save this changed note. The screen sends it itself when the owner's editor returns the note changed; no key makes it. */
   | { type: "saveNote"; draft: NoteDraft }
-  /** Do not save it: the footer says where its text is kept (any other key). */
-  | { type: "keepNote"; draft: NoteDraft }
   /** Add this task, for agents or as the owner's todo (the owner pressed N, typed it, then y or h). */
   | { type: "create"; draft: TaskDraft; assignee: TaskAssignee }
   /** Read the board's settings: they were just opened (`s`), or the policy just changed. */
@@ -1445,7 +1447,7 @@ export function answerIds(ui: PaneUi): string[] {
 }
 
 const answerCard = (answer: Answer): Binding => (ui, key) => {
-  // A held-back ticket's card: y approves the ticket, n rejects it, each after the existing confirmation.
+  // A held-back ticket's card: y approves the ticket at once; n rejects it once its reason is typed and entered.
   if (heldOnScreen(ui)) return answer.verdict === "allow" ? approveHeld(false)(ui, key) : rejectHeld(false)(ui, key);
   // The card of an epic's held-back tickets: y asks to approve the epic. There is no n: one ticket is rejected in the plan.
   const epic = heldEpicOnScreen(ui);
@@ -1478,10 +1480,11 @@ export function heldEpicOnScreen(ui: PaneUi): ApproveTarget | undefined {
   return card?.heldEpic ? { kind: "epic", id: card.taskId, title: card.heldEpic.title, proposed: card.heldEpic.refs.length, refs: card.heldEpic.refs } : undefined;
 }
 
-/** `y` (or `Y`, `always`) on a held-back card: ask, as `A` asks; `Y` names the rules it saves too. */
+/** `y` on a held-back card: the ticket is approved at once, as `A` on one ticket. `Y` (`always`) saves rules too, so it asks first and names them. */
 const approveHeld = (always: boolean): Binding => (ui) => {
   const target = heldOnScreen(ui);
-  return target ? { ui: { ...ui, mode: "approve", approving: target, ...(always ? { approvingAlways: true as const } : {}) } } : { ui };
+  if (!target) return { ui };
+  return always ? { ui: { ...ui, mode: "approve", approving: target, approvingAlways: true as const } } : { ui, intent: { type: "approve", target } };
 };
 
 /** `n` (or `N`, `always`) on a held-back card: the prompt for the reason, as `X` opens it; with `N` it becomes the deny rule's sentence. */
@@ -1569,12 +1572,18 @@ const toggleMark: Binding = (ui) => {
   return { ui: { ...ui, marked: ui.marked.includes(row.id) ? ui.marked.filter((id) => id !== row.id) : [...ui.marked, row.id] } };
 };
 
-/** `A`: ask whether to approve the picked tickets, else the selected row. Nothing when there is none to approve here. */
+/**
+ * `A`: one ticket is approved at once (sending it back to proposed is one
+ * move, `M`). An epic, which releases every ticket under it, and several
+ * picked tickets are asked about first. Nothing when there is none to approve
+ * here.
+ */
 const askApprove: Binding = (ui) => {
   const tickets = batchTickets(ui);
   if (tickets.length) return { ui: { ...ui, mode: "batch", batch: { verb: "approve", tickets } } };
   const target = approveTarget(ui);
-  return target ? { ui: { ...ui, mode: "approve", approving: target } } : { ui };
+  if (!target) return { ui };
+  return target.kind === "ticket" ? { ui, intent: { type: "approve", target } } : { ui: { ...ui, mode: "approve", approving: target } };
 };
 
 const endApprove = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", approving: undefined, approvingAlways: undefined });
@@ -1718,15 +1727,29 @@ const askMove: Binding = (ui) => {
 
 const endMove = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", moving: undefined });
 
-/** A number in `move` mode, while the list shows: that move, then the prompt for its note. Any other number cancels. */
+/** A move picked, with its note ("" for none): asked about first where `moveAsks` says so, else sent now. `ui` is in browse mode. */
+const moveOrAsk = (ui: PaneUi, target: MoveTarget, move: MoveOption, note: string): KeyResult =>
+  moveAsks(target, move)
+    ? { ui: { ...ui, mode: "move", moving: { target, moves: movesFor(target), chosen: move, note } } }
+    : { ui, intent: { type: "move", target, move, note } };
+
+/** A number in `move` mode, while the list shows: that move, sent or asked about; after `n`, the prompt for its note first. Any other number cancels. */
 const pickMove = (n: number): Binding => (ui) => {
   const m = ui.moving;
   const move = m && !m.chosen ? m.moves[n - 1] : undefined;
   if (!m || !move) return { ui: endMove(ui) };
-  return { ui: openPrompt(endMove(ui), move.notePrompt, { kind: "note", target: m.target, move }) };
+  if (m.withNote) return { ui: openPrompt(endMove(ui), move.notePrompt, { kind: "note", target: m.target, move }) };
+  return moveOrAsk(endMove(ui), m.target, move, "");
 };
 
-/** `y` in `move` mode, once a move is chosen and its note given: the move intent. On the list it cancels. */
+/** `n` in `move` mode, while the list shows: the next number asks for a note first; `n` again, not. At the question it cancels, as any other key. */
+const noteFirst: Binding = (ui) => {
+  const m = ui.moving;
+  if (!m || m.chosen || !m.moves.length) return { ui: endMove(ui) };
+  return { ui: { ...ui, moving: { ...m, withNote: !m.withNote } } };
+};
+
+/** `y` in `move` mode, at the question a move that asks puts: the move intent. On the list it cancels. */
 const confirmMove: Binding = (ui) => {
   const m = ui.moving;
   if (!m?.chosen) return { ui: endMove(ui) };
@@ -1977,12 +2000,11 @@ const endBoardChange = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", boardCh
 const confirmBoardChange: Binding = (ui) => {
   const c = ui.boardChange;
   if (!c) return { ui: endBoardChange(ui) };
-  if (c.kind === "rename") return { ui: endBoardChange(ui), intent: { type: "renameBoard", code: c.code, from: c.from, to: c.to } };
   if (c.kind === "forget") return { ui: endBoardChange(ui), intent: { type: "forgetBoard", code: c.code, name: c.name, folder: c.folder } };
   return { ui: endBoardChange(ui), intent: { type: "createBoard", name: c.name, policy: "auto" } };
 };
 
-/** `e` in `board` mode, asked about a new board: make it on epic, the server's default. On a rename it cancels. */
+/** `e` in `board` mode, asked about a new board: make it on epic, the server's default. On a forget it cancels. */
 const createOnEpic: Binding = (ui) => {
   const c = ui.boardChange;
   return c?.kind === "create" ? { ui: endBoardChange(ui), intent: { type: "createBoard", name: c.name, policy: "epic" } } : { ui: endBoardChange(ui) };
@@ -2292,19 +2314,6 @@ const scrollDoc = (to: (scroll: number) => number): Binding => (ui) => {
 /** `e` in an open tab with notes: ask the screen to open the selected note in the owner's editor. */
 const editNoteKey: Binding = (ui) => (ui.docs?.open?.read?.ok && ui.docs.open.read.notes.length ? { ui, intent: { type: "editNote" } } : { ui });
 
-/** The ui asking whether to save `draft` (the editor returned it changed). */
-export function askSaveNote(ui: PaneUi, draft: NoteDraft): PaneUi {
-  return { ...ui, mode: "edit", noteEdit: draft };
-}
-
-const endNoteEdit = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", noteEdit: undefined });
-
-/** `y` in `edit` mode: save it. */
-const confirmNoteEdit: Binding = (ui) => (ui.noteEdit ? { ui: endNoteEdit(ui), intent: { type: "saveNote", draft: ui.noteEdit } } : { ui: endNoteEdit(ui) });
-
-/** Any other key in `edit` mode: nothing is sent, and the footer says where the text is kept. */
-const cancelNoteEdit: Binding = (ui) => (ui.noteEdit ? { ui: endNoteEdit(ui), intent: { type: "keepNote", draft: ui.noteEdit } } : { ui: endNoteEdit(ui) });
-
 /** Esc in an open tab: back to the list, on the same tab. */
 const closeDoc: Binding = (ui) => {
   if (!ui.docs?.open) return { ui };
@@ -2580,7 +2589,6 @@ export function switchedUi(ui: PaneUi): PaneUi {
     ui.mode === "move" ||
     ui.mode === "batch" ||
     ui.mode === "compose" ||
-    ui.mode === "edit" ||
     ui.mode === "policy" ||
     ui.mode === "board" ||
     ui.mode === "seed" ||
@@ -2601,7 +2609,6 @@ export function switchedUi(ui: PaneUi): PaneUi {
     moving: undefined,
     batch: undefined,
     composing: undefined,
-    noteEdit: undefined,
     policyChange: undefined,
     boardChange: undefined,
     offer: undefined,
@@ -2807,10 +2814,10 @@ function submitPrompt(ui: PaneUi): KeyResult {
   if (p?.purpose.kind === "filter" && ui.docs) return { ui: syncDocs({ ...toBrowse(ui), docs: { ...ui.docs, filter: text || undefined } }) };
   if (p?.purpose.kind === "filter" && ui.section === "board") return { ui: syncBoard({ ...toBrowse(ui), boardFilter: text || undefined }) };
   if (p?.purpose.kind === "filter") return { ui: { ...toBrowse(ui), ruleFilter: text || undefined } };
-  // A move's note is optional: Enter with none goes on. Nothing is sent yet: the footer states what the move does and waits for y.
+  // A move's note is optional: Enter with none goes on. Enter sends the move, unless it is one that asks first (moveAsks).
   if (p?.purpose.kind === "note") {
     const { target, move } = p.purpose;
-    return { ui: { ...toBrowse(ui), mode: "move", moving: { target, moves: movesFor(target), chosen: move, note: text } } };
+    return moveOrAsk(toBrowse(ui), target, move, text);
   }
   // The paths a typed pattern is kept to may be empty (every file): Enter goes on to the line it must catch.
   if (p?.purpose.kind === "rulePaths" && ui.ruleForm) {
@@ -2832,7 +2839,9 @@ function submitPrompt(ui: PaneUi): KeyResult {
       return verdict ? sayIntent(ui, p.purpose.ids, verdict, say) : { ui: { ...ui, mode: "confirm" } };
     }
     case "reason":
-      // Nothing is sent yet: the footer states what will be rejected, the reason and what it does, and waits for y.
+      // One ticket, saving no rule: Enter on its reason rejects it (re-proposing it is one move, `M`).
+      if (p.purpose.target.kind === "ticket" && !p.purpose.always) return { ui: toBrowse(ui), intent: { type: "reject", target: p.purpose.target, reason: text } };
+      // An epic, or a rejection that saves a rule: the footer states what will be rejected, the reason and what it does, and waits for y.
       return { ui: { ...toBrowse(ui), mode: "reject", rejecting: { target: p.purpose.target, reason: text, ...(p.purpose.always ? { always: true as const } : {}) } } };
     case "batchReason":
       // The same, for every picked ticket, with the one reason.
@@ -2846,9 +2855,9 @@ function submitPrompt(ui: PaneUi): KeyResult {
       return { ui: { ...toBrowse(ui), mode: "board", boardChange: { kind: "create", name: text } } };
     case "boardRename": {
       const { code, from } = p.purpose;
-      // The same name: nothing to ask.
+      // The same name: nothing to send. Else Enter renames it: the old name is one more rename away.
       if (text === from.trim()) return { ui: toBrowse(ui) };
-      return { ui: { ...toBrowse(ui), mode: "board", boardChange: { kind: "rename", code, from, to: text } } };
+      return { ui: toBrowse(ui), intent: { type: "renameBoard", code, from, to: text } };
     }
     case "deleteCode": {
       // The board's code, exactly (case aside), or nothing is sent.
@@ -2997,9 +3006,6 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     y: confirmCompose("agent"),
     h: confirmCompose("human"),
   },
-  edit: {
-    y: confirmNoteEdit,
-  },
   board: {
     y: confirmBoardChange,
     e: createOnEpic,
@@ -3023,6 +3029,7 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
   },
   move: {
     y: confirmMove,
+    n: noteFirst,
     ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [String(n), pickMove(n)])),
   },
   seed: {
@@ -3042,7 +3049,6 @@ const FALLBACK: Partial<Record<PaneMode, Binding>> = {
   move: cancelMove,
   batch: cancelBatch,
   compose: cancelCompose,
-  edit: cancelNoteEdit,
   policy: cancelPolicy,
   board: cancelBoardChange,
   ruleForm: cancelRuleForm,

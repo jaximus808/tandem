@@ -155,13 +155,12 @@ function onBoardRow(s: PaneState, id: string): PaneUi {
   return { ...ui, boardKey: boardRowKey(row) };
 }
 
-test("on the Board, A asks to approve the selected proposed ticket: a todo an agent proposed for the owner, or an approved epic's ticket", () => {
+test("on the Board, A approves the selected proposed ticket at once: a todo an agent proposed for the owner, or an approved epic's ticket", () => {
   const s = boardState();
   const todo = onBoardRow(s, "todo-1");
   assert.deepEqual(approveTarget(todo), { kind: "ticket", id: "todo-1", ref: "TDM-9", title: "Ticket TDM-9" });
-  const asked = press(todo, "A");
-  assert.equal(asked.ui.mode, "approve");
-  assert.deepEqual(press(asked.ui, "y").intent, { type: "approve", target: { kind: "ticket", id: "todo-1", ref: "TDM-9", title: "Ticket TDM-9" } });
+  const approved = press(todo, "A");
+  assert.deepEqual([approved.ui.mode, approved.intent], ["browse", { type: "approve", target: { kind: "ticket", id: "todo-1", ref: "TDM-9", title: "Ticket TDM-9" } }]);
   assert.match(boardHint(todo), /A approve/);
 
   assert.deepEqual(approveTarget(onBoardRow(s, "a-1")), { kind: "ticket", id: "a-1", ref: "TDM-1", title: "Ticket TDM-1" });

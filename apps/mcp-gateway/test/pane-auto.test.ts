@@ -17,7 +17,9 @@ const DATA = fs.mkdtempSync(path.join(os.tmpdir(), "tandem-pane-auto-"));
 process.env.TANDEM_DATA_DIR = DATA;
 
 import {
+  allLivePanes,
   announcePane,
+  besideKey,
   createPaneHost,
   decidePaneOpen,
   folderKey,
@@ -33,7 +35,9 @@ import {
   itermScript,
   KITTY_REMOTE_OFF,
   kittyLaunchArgs,
+  ghosttyScript,
   openBeside,
+  tmuxPaneThere,
   weztermSplitArgs,
   zellijRunArgs,
   zellijRunArgsLegacy,
@@ -150,9 +154,44 @@ test("iTerm2: split the agent's own session (from ITERM_SESSION_ID), type the co
 });
 
 test("Ghostty: a split already titled in the agent's tab is reported as already open", async () => {
-  const r = recorder((c) => (c.cmd === "ps" ? { code: 0, stdout: "ttys004  4242\n", stderr: "" } : { code: 0, stdout: "already open\n", stderr: "" }));
+  const r = recorder((c) => (c.cmd === "ps" ? { code: 0, stdout: "ttys004  4242\n", stderr: "" } : { code: 0, stdout: "already open /dev/ttys009\n", stderr: "" }));
   assert.deepEqual(await openBeside("ghostty", { env: GHOSTTY, cwd: "/w", command: CMD, exec: r.exec }), { opened: false, already: true, terminal: "ghostty" });
   assert.deepEqual(r.calls.map((c) => c.cmd), ["ps", "osascript"]);
+});
+
+test("Ghostty: only the agent's own tab is looked in; a live pane on one of its terminals counts, whoever started it, and is named by pid", async () => {
+  // The script: within the tab that holds the agent's tty, a titled split or a terminal on a live pane's tty.
+  const script = ghosttyScript("/w", CMD, "/dev/ttys035", ["/dev/ttys016", "/dev/ttys013"]);
+  const tab = script.slice(script.indexOf(`if ttysHere contains "/dev/ttys035" then`), script.indexOf(`set idLists`));
+  assert.ok(tab.includes(`if (item j of namesHere) is "tandem pane" then return "already open " & ttyJ`), script);
+  assert.ok(tab.includes(`if {"/dev/ttys016", "/dev/ttys013"} contains ttyJ then return "already open " & ttyJ`), "both checks sit inside the agent's tab");
+  assert.ok(!ghosttyScript("/w", CMD, "/dev/ttys035").includes("} contains ttyJ"), "no live panes: only the title is looked for");
+
+  // Two live panes, on ttys016 and ttys013. The terminal answers that ttys013 is in the agent's tab.
+  const panes = [
+    { pid: 22962, terminal: { kind: "ghostty", id: "0x79" } },
+    { pid: 48388, terminal: { kind: "ghostty", id: "0xcd" } },
+  ];
+  const r = recorder((c) => {
+    if (c.cmd === "osascript") return { code: 0, stdout: "already open /dev/ttys013\n", stderr: "" };
+    return c.args[1] === "pid=,tty=" ? { code: 1, stdout: "22962 ttys016\n48388 ttys013 \n", stderr: "" } : { code: 0, stdout: "ttys035  4242\n", stderr: "" };
+  });
+  assert.deepEqual(await openBeside("ghostty", { env: GHOSTTY, cwd: "/w", command: CMD, exec: r.exec, panes }), { opened: false, already: true, terminal: "ghostty", pid: 48388 });
+  assert.deepEqual(r.calls.map((c) => c.cmd), ["ps", "ps", "osascript"]);
+  assert.deepEqual(r.calls[1].args, ["-o", "pid=,tty=", "-p", "22962,48388"]);
+  assert.ok(r.calls[2].args[1].includes(`if {"/dev/ttys016", "/dev/ttys013"} contains ttyJ`));
+
+  // Panes in other tabs only: the terminal finds none in the agent's tab, so it splits.
+  const other = recorder((c) => (c.cmd === "osascript" ? { code: 0, stdout: "", stderr: "" } : c.args[1] === "pid=,tty=" ? { code: 0, stdout: "22962 ttys016\n", stderr: "" } : { code: 0, stdout: "ttys035  4242\n", stderr: "" }));
+  assert.deepEqual(await openBeside("ghostty", { env: GHOSTTY, cwd: "/w", command: CMD, exec: other.exec, panes: [panes[0]] }), { opened: true, terminal: "ghostty" });
+});
+
+test("tmux: a pane in the agent's window is one --open started, or a live pane on one of the window's pane ids", () => {
+  const live = [{ pid: 77, terminal: { kind: "tmux", id: "%9" } }, { pid: 78, terminal: { kind: "ghostty", id: "%4" } }];
+  assert.equal(tmuxPaneThere("%3\t-zsh\n%4\tnode server.js pane\n", live), null, "another terminal's id is not a tmux pane");
+  assert.deepEqual(tmuxPaneThere("%3\t-zsh\n%9\tnode /x/index.js pane\n", live), { pid: 77 });
+  assert.deepEqual(tmuxPaneThere(`%3\t-zsh\n%5\t"node /x/index.js pane # tandem-pane-open"\n`, live), {});
+  assert.equal(tmuxPaneThere("%3\t-zsh\n", []), null);
 });
 
 // ── presence ─────────────────────────────────────────────────────────────────
@@ -168,6 +207,8 @@ test("presence: a live pane's file has its folder, board and terminal; it goes o
   assert.deepEqual(written.terminal, { kind: "tmux", id: "%9" });
   assert.equal(livePanes(folder, process.env).length, 1);
   assert.equal(livePanes("/work/elsewhere", process.env).length, 0, "another folder's pane does not count");
+  assert.equal("beside" in written, false, "a pane started by hand names no terminal it was opened beside");
+  assert.ok(allLivePanes(process.env).some((p) => p.folder === folder), "every live pane is listed, whatever its folder");
   leave();
   assert.equal(fs.existsSync(file), false);
 
@@ -179,9 +220,10 @@ test("presence: a live pane's file has its folder, board and terminal; it goes o
 
 // ── the host: once, already there, two sessions ──────────────────────────────
 
-function host(folder: string, r = recorder(), over: Partial<Parameters<typeof createPaneHost>[0]> = {}) {
+/** A host whose session runs in the tmux pane `pane`: its terminal's key is `tmux:<pane>`. */
+function host(folder: string, r = recorder(), over: Partial<Parameters<typeof createPaneHost>[0]> = {}, pane = "%3") {
   const h = createPaneHost({
-    env: { ...process.env, TMUX: "/t,1,0", TMUX_PANE: "%3", TANDEM_PANE_AUTO: undefined, CI: undefined, SSH_CONNECTION: undefined, SSH_TTY: undefined, SSH_CLIENT: undefined },
+    env: { ...process.env, TMUX: "/t,1,0", TMUX_PANE: pane, TANDEM_PANE_AUTO: undefined, CI: undefined, SSH_CONNECTION: undefined, SSH_TTY: undefined, SSH_CLIENT: undefined },
     platform: "darwin",
     cwd: folder,
     self: SELF,
@@ -203,38 +245,92 @@ test("host: the first connect opens the pane with the board's code, once per pro
   assert.deepEqual(first.status, { opened: true, terminal: "tmux" });
   assert.deepEqual(await first.done, { opened: true, terminal: "tmux" });
   assert.deepEqual(r.calls.map((c) => c.args[0]), ["list-panes", "split-window"]);
-  assert.ok(r.calls[1].args.at(-1)!.startsWith(`${CMD} #`), r.calls[1].args.at(-1));
+  // The pane is told which terminal it was opened beside: the session's own.
+  assert.ok(r.calls[1].args.at(-1)!.startsWith(`${CMD} --beside tmux:%3 #`), r.calls[1].args.at(-1));
+  assert.equal(h.showing(), true, "being opened");
 
-  // The pane starts (its presence replaces the opening claim), then the owner closes it:
-  // the next connect does not reopen it.
-  announcePane({ folder: "/work/once", cwd: "/work/once", env: process.env })();
+  // The pane starts (its presence replaces the opening claim): it is the one beside this session.
+  const leave = announcePane({ folder: "/work/once", cwd: "/work/once", beside: "tmux:%3", env: process.env });
+  assert.equal(h.showing(), true);
+  assert.deepEqual(h.onConnect({ code: "AB12CD34", worker: false }).status, { opened: false, already: true });
+  // Then the owner closes it: the next connect does not reopen it.
+  leave();
+  assert.equal(h.showing(), false);
   const again = h.onConnect({ code: "AB12CD34", worker: false });
   assert.match((again.status as { reason: string }).reason, /was closed/);
   assert.equal(r.calls.length, 2);
 });
 
-test("host: a pane already showing for the folder means none is opened, and two sessions in one folder open one", async () => {
+test("host: a pane for the same folder in another tab does not count; each session's terminal gets its own pane", async () => {
   const folder = "/work/shared";
-  const leave = announcePane({ folder, cwd: folder, env: process.env });
-  const { h, r } = host(folder);
-  assert.deepEqual(h.onConnect({ code: "AB12CD34", worker: false }).status, { opened: false, already: true });
-  assert.equal(r.calls.length, 0);
-  assert.equal(h.showing(), true);
-  leave();
+  // Two panes are live for this folder already: one started by hand somewhere, one opened beside another session.
+  const byHand = announcePane({ folder, cwd: folder, env: { ...process.env, TMUX: "/t,1,0", TMUX_PANE: "%40" }, pid: process.pid });
+  const others = announcePane({ folder, cwd: folder, beside: "tmux:%41", env: { ...process.env, TMUX: "/t,1,0", TMUX_PANE: "%42" }, pid: process.ppid });
+  assert.equal(livePanes(folder, process.env).length, 2);
 
-  const a = host("/work/two");
-  const b = host("/work/two");
+  // This session's window (list-panes) holds neither: it is not told a pane is beside it, and one is opened.
+  const { h, r } = host(folder, recorder((c) => (c.args[0] === "list-panes" ? { code: 0, stdout: "%50\t-zsh\n", stderr: "" } : { code: 0, stdout: "", stderr: "" })), {}, "%50");
+  assert.equal(h.showing(), false, "a pane in another tab is not beside this session");
+  const s = h.onConnect({ code: "AB12CD34", worker: false });
+  assert.deepEqual(s.status, { opened: true, terminal: "tmux" });
+  assert.deepEqual(await s.done, { opened: true, terminal: "tmux" });
+  assert.deepEqual(r.calls.map((c) => c.args[0]), ["list-panes", "split-window"]);
+  assert.ok(r.calls[1].args.at(-1)!.includes("--beside tmux:%50 #"));
+
+  // Two sessions in one folder, each in its own terminal, at the same moment: two panes.
+  const a = host("/work/two", recorder(), {}, "%60");
+  const b = host("/work/two", recorder(), {}, "%61");
+  const one = a.h.onConnect({ code: "AB12CD34", worker: false });
+  const two = b.h.onConnect({ code: "AB12CD34", worker: false });
+  assert.deepEqual([one.status.opened, two.status.opened], [true, true]);
+  await Promise.all([one.done, two.done]);
+  assert.ok(a.r.calls[1].args.at(-1)!.includes("--beside tmux:%60 #") && b.r.calls[1].args.at(-1)!.includes("--beside tmux:%61 #"));
+  byHand();
+  others();
+});
+
+test("host: a pane beside this session means none is opened: one opened there before, one being opened, or one found in its window", async () => {
+  // Opened beside this terminal by an earlier session (the agent CLI was restarted in the same tab).
+  const mine = announcePane({ folder: "/work/any", cwd: "/work/any", beside: "tmux:%70", env: process.env });
+  const kept = host("/work/kept", recorder(), {}, "%70");
+  assert.deepEqual(kept.h.onConnect({ code: "AB12CD34", worker: false }).status, { opened: false, already: true });
+  assert.equal(kept.r.calls.length, 0);
+  assert.equal(kept.h.showing(), true);
+  mine();
+  assert.equal(kept.h.showing(), false);
+
+  // Two MCP servers in one terminal connecting at once open one pane.
+  const a = host("/work/pair", recorder(), {}, "%71");
+  const b = host("/work/pair-b", recorder(), {}, "%71");
   const one = a.h.onConnect({ code: "AB12CD34", worker: false });
   const two = b.h.onConnect({ code: "AB12CD34", worker: false });
   assert.equal(one.status.opened, true);
-  assert.deepEqual(two.status, { opened: false, already: true }, "the second session sees the first one opening");
+  assert.deepEqual(two.status, { opened: false, already: true }, "the second sees the first one opening beside the same terminal");
   await one.done;
   assert.equal(b.r.calls.length, 0);
+
+  // A pane the owner started by hand in this session's window: the terminal finds it by its pane id, and it counts while it runs.
+  const hand = announcePane({ folder: "/work/else", cwd: "/work/else", env: { ...process.env, TMUX: "/t,1,0", TMUX_PANE: "%81" } });
+  const seen = host("/work/hand", recorder((c) => (c.args[0] === "list-panes" ? { code: 0, stdout: "%80\t-zsh\n%81\tnode /x/index.js pane\n", stderr: "" } : { code: 0, stdout: "", stderr: "" })), {}, "%80");
+  const s = seen.h.onConnect({ code: "AB12CD34", worker: false });
+  assert.deepEqual(await s.done, { opened: false, already: true });
+  assert.deepEqual(seen.r.calls.map((c) => c.args[0]), ["list-panes"], "no second pane in the window");
+  assert.equal(seen.h.showing(), true);
+  assert.deepEqual(seen.h.onConnect({ code: "AB12CD34", worker: false }).status, { opened: false, already: true });
+  hand();
+});
+
+test("besideKey: the terminal a process runs in, from its environment; null when the terminal gives no id", () => {
+  assert.equal(besideKey({ TMUX: "/t,1,0", TMUX_PANE: "%3", TERM_PROGRAM: "ghostty", GHOSTTY_SURFACE_ID: "0x3f0c" }), "tmux:%3");
+  assert.equal(besideKey({ TERM_PROGRAM: "ghostty", GHOSTTY_SURFACE_ID: "0x3f0c" }), "ghostty:0x3f0c");
+  assert.equal(besideKey({ WEZTERM_PANE: "7" }), "wezterm:7");
+  assert.equal(besideKey({ TERM_PROGRAM: "ghostty" }), null);
+  assert.equal(besideKey({ TERM_PROGRAM: "Apple_Terminal" }), null);
 });
 
 test("host: a failed open is reported on done, logged, and frees the folder", async () => {
   const lines: string[] = [];
-  const { h } = host("/work/fails", recorder(() => ({ code: 1, stdout: "", stderr: "no server running" })), { log: (l) => lines.push(l) });
+  const { h } = host("/work/fails", recorder(() => ({ code: 1, stdout: "", stderr: "no server running" })), { log: (l) => lines.push(l) }, "%90");
   const s = h.onConnect({ code: "AB12CD34", worker: false });
   assert.match(((await s.done) as { reason: string }).reason, /tmux list-panes failed \(no server running\)/);
   assert.match(lines[0], /did not open/);
@@ -349,6 +445,9 @@ test("up and open: the pane instead of the browser, one line saying so; --web an
   assert.deepEqual(ok.opened, []);
   assert.deepEqual(ok.panes, ["AB12CD34"]);
   assert.ok(ok.out.includes("  Pane    opened beside this terminal; `tandem-mcp open --web AB12CD34` opens the web page"), ok.out.join("\n"));
+  const there = upDeps({ opened: false, already: true });
+  await runUp(parseUpArgs(["--code", "ab12cd34"], {}, "open", "/h"), there.deps);
+  assert.ok(there.out.includes("  Pane    already open beside this terminal; `tandem-mcp open --web AB12CD34` opens the web page"), there.out.join("\n"));
   assert.ok(ok.out.some((l) => /Board {3}http:\/\/127\.0\.0\.1:7891\/c\/AB12CD34/.test(l)), "the board URL is still printed");
 
   const web = upDeps({ opened: true });
@@ -375,4 +474,17 @@ test("openPaneFromCli: not from a terminal, or with the off switch, opens nothin
   assert.deepEqual(await openPaneFromCli({ ...common, env: { TMUX: "/t,1,0" }, interactive: true }), { opened: true });
   assert.deepEqual(r.calls.map((c) => c.args[0]), ["list-panes", "split-window"]);
   assert.ok(r.calls[1].args.at(-1)!.includes(" pane # "), "no --code: the folder's board or home");
+
+  // A pane for this folder in another terminal does not stop it; one beside this terminal does.
+  const env = { TANDEM_DATA_DIR: DATA, TMUX: "/t,1,0", TMUX_PANE: "%95" };
+  const elsewhere = announcePane({ folder: "/work/cli", cwd: "/work/cli", beside: "tmux:%96", env: process.env });
+  const again = recorder();
+  assert.deepEqual(await openPaneFromCli({ ...common, exec: again.exec, env, interactive: true }), { opened: true });
+  assert.ok(again.calls[1].args.at(-1)!.includes(" pane --beside tmux:%95 # "), again.calls[1].args.at(-1));
+  const here = announcePane({ folder: "/work/other", cwd: "/work/other", beside: "tmux:%95", env: process.env });
+  const none = recorder();
+  assert.deepEqual(await openPaneFromCli({ ...common, exec: none.exec, env, interactive: true }), { opened: false, already: true });
+  assert.equal(none.calls.length, 0);
+  elsewhere();
+  here();
 });

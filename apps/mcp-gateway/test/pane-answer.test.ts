@@ -391,7 +391,7 @@ async function heldServer() {
   return { seen, opts, writes: () => seen.filter((s) => s.method !== "GET").map((s) => `${s.method} ${s.path}`), close: () => new Promise<void>((r) => server.close(() => r())) };
 }
 
-test("a held-back ticket is a PLAN card naming what tripped and the line it was found in; y asks, then approves it alone", async () => {
+test("a held-back ticket is a PLAN card naming what tripped and the line it was found in; y approves it alone, at once", async () => {
   const { repo, state } = heldEnv();
   const s = withHeldReasons(state(), repo);
   const text = renderPane(s, { width: 80, now: Date.parse(s.readAt) }).join("\n");
@@ -402,10 +402,9 @@ test("a held-back ticket is a PLAN card naming what tripped and the line it was 
   assert.match(text, /Y {2}APPROVE, ALWAYS ALLOW[\s\S]*"Allow the dependency stripe in shop\."/);
 
   const ui = withState(initialUi(), s);
-  const asked = press(ui, "y");
-  assert.equal(asked.ui.mode, "approve");
-  assert.equal(asked.intent, undefined, "nothing is sent on the first y");
-  assert.deepEqual(press(asked.ui, "y").intent, { type: "approve", target: HELD_TICKET });
+  // The card is the question: one y answers it. (Y, which saves a rule too, asks first: the next test.)
+  const answered = press(ui, "y");
+  assert.deepEqual([answered.ui.mode, answered.intent], ["browse", { type: "approve", target: HELD_TICKET }]);
 
   const srv = await heldServer();
   try {
@@ -451,10 +450,11 @@ test("N rejects with the reason and saves it as a deny rule's sentence", async (
   r = press(r.ui, "return");
   assert.equal(r.ui.mode, "reject");
   assert.deepEqual(press(r.ui, "y").intent, { type: "reject", target: HELD_TICKET, reason: "Use the billing service", always: true });
-  // n alone saves nothing: no always on its intent.
+  // n alone saves nothing: no always on its intent, and Enter on the reason rejects with no y after it.
   let plain = press(ui, "n");
   for (const ch of "later") plain = press(plain.ui, ch);
-  assert.deepEqual(press(press(plain.ui, "return").ui, "y").intent, { type: "reject", target: HELD_TICKET, reason: "later" });
+  const rejected = press(plain.ui, "return");
+  assert.deepEqual([rejected.ui.mode, rejected.intent], ["browse", { type: "reject", target: HELD_TICKET, reason: "later" }]);
 
   const srv = await heldServer();
   try {

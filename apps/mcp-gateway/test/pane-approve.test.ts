@@ -164,12 +164,16 @@ const pressApprove = (ui: PaneUi, ...keys: (string | PaneKey)[]) =>
   keys.reduce<{ ui: PaneUi; intent?: unknown }>((r, k) => reduceKey(r.ui, typeof k === "string" ? { name: k } : k), { ui });
 const SHIFT_A: PaneKey = { name: "a", sequence: "A", shift: true };
 
-test("A asks about the selected epic or ticket, y approves it, any other key cancels; a, other sections and the count row do nothing", () => {
+test("A asks about the selected epic, and y approves it; A on one ticket approves it at once; a, other sections and the count row do nothing", () => {
   const ui = withState(initialUi(), approveState());
   const asked = pressApprove(ui, SHIFT_A).ui;
   assert.equal(asked.mode, "approve");
   assert.deepEqual(asked.approving, { kind: "epic", id: "e-1", title: "Search", proposed: 2 });
-  assert.deepEqual(pressApprove(ui, "j", SHIFT_A, "y").intent, { type: "approve", target: APPROVE_TICKET });
+  assert.equal(pressApprove(ui, SHIFT_A).intent, undefined, "an epic releases every ticket under it: nothing is sent before the y");
+  assert.equal((pressApprove(asked, "y").intent as { type: string }).type, "approve");
+  // One ticket: no question, and the pane stays in browse.
+  const ticket = pressApprove(ui, "j", SHIFT_A);
+  assert.deepEqual([ticket.ui.mode, ticket.intent], ["browse", { type: "approve", target: APPROVE_TICKET }]);
   for (const other of ["n", "escape", "return", "q"]) {
     const r = pressApprove(asked, other);
     assert.deepEqual([r.ui.mode, r.ui.approving, r.intent], ["browse", undefined, undefined], other);

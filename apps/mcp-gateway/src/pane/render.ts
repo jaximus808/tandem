@@ -24,7 +24,7 @@ import { watchDetail, watchLines, type WatchData } from "./watch.js";
 import { heldRules, matchWords, previewAnswer, ruleScope, rulesNear, type AnswerPreview, type HeldTicket } from "./answer.js";
 import { filterRules, ruleConsequence, ruleList, SUGGESTIONS_SHOWN, type RuleRow } from "./rules.js";
 import { suggestionMatches, type Suggestion } from "../suggest.js";
-import { BOX_INSET, ELLIPSIS, FRAME_CHARS, STATE_TONE, box, dot, dropColumns, fit, joinColumns, padTo, painter, rule, spread, stateChip, visibleWidth, type Color, type Paint, type Tone } from "./theme.js";
+import { BOX_INSET, ELLIPSIS, FRAME_CHARS, STATE_TONE, box, dot, dropColumns, fit, joinColumns, padTo, painter, rule, spread, visibleWidth, type Color, type Paint, type Tone } from "./theme.js";
 import {
   checkNotOnOwnLine,
   doneWhenOf,
@@ -50,7 +50,7 @@ import { planChartLines, planChartParts, progressWords, type PlanChartTicket } f
 import { drawStatechart } from "./chartdraw.js";
 import type { StoredAppChart } from "../appchart.js";
 import { flowLines, flowModel, type FlowTask } from "./flow.js";
-import type { OrderTask } from "../order.js";
+import { orderGate, type OrderTask } from "../order.js";
 
 /** The pane's sections, top to bottom: what `section` can focus. */
 export const PANE_SECTIONS = ["waiting", "board", "behave", "working", "recent", "rules"] as const;
@@ -1814,6 +1814,51 @@ function paintState(paint: Paint, state: string, text: string = state): string {
   return style ? paint(style, text) : text;
 }
 
+/**
+ * Where a ticket stands, in the words the pane shows. They are the server's
+ * state words, except `approved`, which the pane says as what it means for the
+ * work: `ready` (an agent can take it now), `waits on TDM-n` (its `After:`
+ * lines name a ticket that is not done), `blocked by TDM-n` (one that never
+ * will be), or `todo` (the owner's own task, which no agent takes). `group` is
+ * the word a count uses (`2 waiting`); `tone` its colour, none for a state the
+ * pane does not know.
+ */
+export type Standing = { word: string; group: string; tone?: Style };
+
+/** The standing of `t` as the Board model has it (`waits` set by `boardModel`). `todo`: it is one of the owner's own tasks. */
+export function standingOf(t: Pick<PaneTicketRow, "state" | "waits">, todo = false): Standing {
+  const st = clean(t.state) || "?";
+  if (st !== "approved") return { word: st, group: st, ...(Object.hasOwn(STATE_STYLE, st) ? { tone: STATE_STYLE[st] } : {}) };
+  if (todo) return { word: "todo", group: "todo", tone: STATE_STYLE.approved };
+  if (t.waits) {
+    const refs = t.waits.refs.length > 1 ? `${t.waits.refs[0]} +${t.waits.refs.length - 1}` : (t.waits.refs[0] ?? "another ticket");
+    return t.waits.kind === "blocked" ? { word: `blocked by ${refs}`, group: "blocked", tone: "ask" } : { word: `waits on ${refs}`, group: "waiting", tone: "dim" };
+  }
+  return { word: "ready", group: "ready", tone: STATE_STYLE.approved };
+}
+
+/** A standing's word (or `text` in its place) in its colour. */
+const paintStanding = (paint: Paint, s: Standing, text: string = s.word): string => (s.tone ? paint(s.tone, text) : text);
+
+/** A standing as a chip, `● ready`: the dot and the word in its colour; a state the pane does not know gets a dim dot and stays plain. */
+const standingChip = (paint: Paint, s: Standing, text: string = s.word): string => (s.tone ? `${paint(s.tone, "●")} ${paint(s.tone, text)}` : `${paint("dim", "●")} ${text}`);
+
+/** The words a count lists first, in this order; any other follows them, alphabetically. */
+const STANDING_ORDER = ["proposed", "ready", "waiting", "blocked", "executing", "done", "rejected", "failed"];
+
+/**
+ * How an epic's heading names where it stands. The server's word, except
+ * `approved`, which is said as what is happening: `in motion` (a ticket of it
+ * is executing), `finished` (every ticket is), or `ready`.
+ */
+export function epicStanding(e: BoardEpic): Standing {
+  const st = clean(e.state) || "?";
+  if (st !== "approved") return { word: st, group: st, ...(Object.hasOwn(STATE_STYLE, st) ? { tone: STATE_STYLE[st] } : {}) };
+  if (e.drained) return { word: "finished", group: "finished", tone: STATE_STYLE.done };
+  if (e.tickets.some((t) => t.state === "executing")) return { word: "in motion", group: "in motion", tone: STATE_STYLE.executing };
+  return { word: "ready", group: "ready", tone: STATE_STYLE.approved };
+}
+
 /** One epic as the Board draws it. */
 export type BoardEpic = {
   id: string;
@@ -1868,17 +1913,39 @@ function byProgress(epics: BoardEpic[]): BoardEpic[] {
   return epics.map((e, i) => ({ e, i, rank: epicRank(e) })).sort((a, b) => a.rank - b.rank || a.i - b.i).map((x) => x.e);
 }
 
-/** The Board of `state`. A state read before the board carried tickets has none. */
+/** A ticket as order.ts takes it: its `After:` refs as the one line they were read from. */
+const asOrderTask = (t: PaneTicketRow): OrderTask => ({ id: t.id, ...(t.ticketId ? { ticketId: t.ticketId } : {}), state: clean(t.state), title: clean(t.title), ...(t.after?.length ? { body: `After: ${t.after.join(", ")}` } : {}) });
+
+/**
+ * The approved agent tickets the gateway keeps out of the ready queue, by id:
+ * what each waits on, or is blocked by, from its `After:` lines (order.ts
+ * `orderGate`, the same split `queue_next` makes). Predecessors are looked up
+ * over every ticket on the board, the owner's todos included.
+ */
+function waitingTickets(agents: PaneTicketRow[], todos: PaneTicketRow[]): Map<string, NonNullable<PaneTicketRow["waits"]>> {
+  const out = new Map<string, NonNullable<PaneTicketRow["waits"]>>();
+  const candidates = agents.filter((t) => t.state === "approved" && t.after?.length);
+  if (!candidates.length) return out;
+  const gate = orderGate(candidates.map(asOrderTask), [...agents, ...todos].map(asOrderTask));
+  for (const h of gate.held) out.set(h.task.id, { kind: "held", refs: h.waitsOn.map((p) => clean(p.ref)) });
+  for (const b of gate.blocked) out.set(b.task.id, { kind: "blocked", refs: b.blockedBy.map((p) => clean(p.ref)) });
+  return out;
+}
+
+/** The Board of `state`. A state read before the board carried tickets has none. An approved ticket its `After:` lines hold back carries `waits`. */
 export function boardModel(state: PaneState): BoardModel {
   const tickets = state.tickets ?? { epics: [], loose: [] };
   const rollup = new Map(state.epics.map((e) => [e.id, e]));
+  const waiting = waitingTickets([...tickets.epics.flatMap((e) => e.tickets), ...tickets.loose], state.todos ?? []);
+  // The rows as read, unless one of them waits: then that row with what it waits on.
+  const marked = (rows: PaneTicketRow[]): PaneTicketRow[] => (rows.some((t) => waiting.has(t.id)) ? rows.map((t) => (waiting.has(t.id) ? { ...t, waits: waiting.get(t.id)! } : t)) : rows);
   return {
     epics: byProgress(tickets.epics.map((e) => ({
       id: e.id,
       title: e.title,
       state: e.state,
       drained: rollup.get(e.id)?.drained === true || (e.tickets.length > 0 && e.tickets.every((t) => FINISHED.has(t.state))),
-      tickets: e.tickets,
+      tickets: marked(e.tickets),
       ...(e.intro ? { intro: e.intro } : {}),
       ...(e.charts ? { charts: e.charts } : {}),
       ...(e.proposedBy ? { proposedBy: e.proposedBy } : {}),
@@ -1887,7 +1954,7 @@ export function boardModel(state: PaneState): BoardModel {
       ...(e.drainedAt ? { drainedAt: e.drainedAt } : {}),
       ...(e.decisionHits ? { decisionHits: e.decisionHits } : {}),
     }))),
-    loose: tickets.loose,
+    loose: marked(tickets.loose),
     ...(state.todos?.length ? { todos: state.todos } : {}),
   };
 }
@@ -2018,7 +2085,7 @@ function todosHeading(model: BoardModel, paint: Paint, width: number): string {
   return fit(`${" ".repeat(BOARD_LEAD)}${paint("bold", "Your todos")}  ${paint("dim", `${counts} · yours, not the agents'`)}`, width);
 }
 
-/** Tickets per state: the known states in TICKET_STATES order, then any other word, alphabetically. */
+/** Tickets per server state, for the bar: the known states in TICKET_STATES order, then any other word, alphabetically. */
 function stateCounts(tickets: PaneTicketRow[]): [string, number][] {
   const m = new Map<string, number>();
   for (const t of tickets) {
@@ -2029,8 +2096,20 @@ function stateCounts(tickets: PaneTicketRow[]): [string, number][] {
   return [...known.filter((s) => m.has(s)), ...[...m.keys()].filter((s) => !known.includes(s)).sort()].map((s) => [s, m.get(s)!]);
 }
 
-/** "3 done", "1 executing", each in its state's colour. */
-const countParts = (tickets: PaneTicketRow[], paint: Paint) => stateCounts(tickets).map(([s, n]) => paintState(paint, s, `${n} ${s}`));
+/** Tickets per standing (`standingOf`'s `group`): the known words in STANDING_ORDER, then any other, alphabetically. */
+function standingCounts(tickets: PaneTicketRow[]): { standing: Standing; n: number }[] {
+  const m = new Map<string, { standing: Standing; n: number }>();
+  for (const t of tickets) {
+    const s = standingOf(t);
+    const at = m.get(s.group);
+    if (at) at.n += 1;
+    else m.set(s.group, { standing: s, n: 1 });
+  }
+  return [...STANDING_ORDER.filter((g) => m.has(g)), ...[...m.keys()].filter((g) => !STANDING_ORDER.includes(g)).sort()].map((g) => m.get(g)!);
+}
+
+/** "3 done", "1 executing", "2 ready", "1 waiting", each in its colour. */
+const countParts = (tickets: PaneTicketRow[], paint: Paint) => standingCounts(tickets).map(({ standing, n }) => paintStanding(paint, standing, `${n} ${standing.group}`));
 
 /** Parts laid out over as many lines of `room` as they need, `sep` between the parts on a line. */
 function flow(parts: string[], sep: string, room: number): string[] {
@@ -2162,8 +2241,7 @@ function epicLines(row: Extract<BoardRow, { kind: "epic" }>, selected: boolean, 
   const mark = rowMark(selected, paint);
   const glyph = paint("dim", row.folded ? "▹ " : "▾ ");
   const title = clean(e.title) || clean(e.id).slice(0, 8);
-  const word = clean(e.state) || "?";
-  const state = `  ${paintState(paint, word)}`;
+  const state = `  ${paintStanding(paint, epicStanding(e))}`;
   const finished = e.drained ? drainedParts(e, now) : undefined;
   if (row.folded) {
     const tail = `${state}  ${progressFigure(e.tickets, paint, false)}`;
@@ -2210,10 +2288,11 @@ type TicketCols = { ref: number; state: number };
  */
 function ticketLines(t: PaneTicketRow, selected: boolean, cols: TicketCols, width: number, paint: Paint, flash?: BoardFlash, fresh = false, todo = false): string[] {
   const st = clean(t.state) || "?";
+  const shown = standingOf(t, todo);
   // Marked: the ref and title in the new state's colour, the marker word against the right edge.
   const tone = flash ? flashTone(flash) : undefined;
-  // The state as a chip, `● executing`: the dot and the word in the state's colour. An owner's todo has a box before its ref.
-  const head = `${rowMark(selected, paint)}${todo ? `${paint("bold", "□")} ` : "  "}${paint(tone ?? "bold", pad(ticketRefOf(t), cols.ref))}  ${stateChip(st, paint, pad(st, cols.state))}  `;
+  // Where it stands as a chip, `● executing`, `● ready`: the dot and the word in one colour. An owner's todo has a box before its ref.
+  const head = `${rowMark(selected, paint)}${todo ? `${paint("bold", "□")} ` : "  "}${paint(tone ?? "bold", pad(ticketRefOf(t), cols.ref))}  ${standingChip(paint, shown, pad(shown.word, cols.state))}  `;
   const lead = BOARD_LEAD + cols.ref + 2 + CHIP_DOT + cols.state + 2;
   const title = clean(t.title) || "(no title)";
   const finished = FINISHED.has(st);
@@ -2466,7 +2545,8 @@ function boardSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
   const tickets = rows.flatMap((r) => (r.kind === "ticket" ? [r.ticket] : []));
   const cols: TicketCols = {
     ref: Math.max(0, ...tickets.map((t) => visibleWidth(ticketRefOf(t)))),
-    state: Math.max(0, ...tickets.map((t) => visibleWidth(clean(t.state) || "?"))),
+    // As wide as the longest word shown: `waits on TDM-53` is longer than any state.
+    state: Math.max(0, ...rows.map((r) => (r.kind === "ticket" ? visibleWidth(standingOf(r.ticket, r.todo).word) : 0))),
   };
   const blocks: { lines: string[]; row: number }[] = [];
   let lastOpen = false;
@@ -2525,6 +2605,7 @@ function openTicketSection(state: PaneState, model: BoardModel, opts: RenderOpti
     color: opts.color,
     ...(Number.isFinite(now) ? { now } : {}),
     ...(epic ? { epicTitle: epic.title } : {}),
+    ...(row && model.todos?.some((t) => t.id === row.id) ? { todo: true } : {}),
   });
   return [...lines, ...scrolledView(body, maxLines - lines.length, open.scroll ?? 0, opts, paint)];
 }
@@ -2644,6 +2725,8 @@ export type TicketViewOptions = {
   now?: number;
   /** The title of the epic the ticket is under, when the full read has not said it yet. */
   epicTitle?: string;
+  /** It is one of the owner's own todos: approved, it reads TODO, since no agent takes it. */
+  todo?: boolean;
 };
 
 /**
@@ -2667,6 +2750,7 @@ export function renderTicketView(row: PaneTicketRow | undefined, read: PaneTicke
   const full = read?.ok ? read : undefined;
   const failed = read && !read.ok ? read : undefined;
   const state = clean(full?.state ?? row?.state) || "?";
+  const standing = standingOf({ state, ...(row?.waits ? { waits: row.waits } : {}) }, opts.todo === true);
   const ref = full ? ticketRefOf(full) : row ? ticketRefOf(row) : clean(read?.id).slice(0, 8);
   const when = (at: string | undefined) => {
     const age = at && opts.now !== undefined ? ago(at, opts.now) : "?";
@@ -2677,7 +2761,8 @@ export function renderTicketView(row: PaneTicketRow | undefined, read: PaneTicke
   // 1. The ref, the state, the title, the epic.
   const own = full ? full.requiresApproval : row?.requiresApproval;
   const head = [
-    `${paint("bold", ref)}  ${paintState(paint, state, state.toUpperCase())}${own && !FINISHED.has(state) ? `  ${paint("yellow", "needs its own approval")}` : ""}`,
+    // Where it stands, as its row says it: an approved ticket is READY, or WAITS ON what its After: lines name (the row has that), or the owner's TODO.
+    `${paint("bold", ref)}  ${paintStanding(paint, standing, standing.word.toUpperCase())}${own && !FINISHED.has(state) ? `  ${paint("yellow", "needs its own approval")}` : ""}`,
     ...wrap(clean(full?.title ?? row?.title) || "(no title)", 0, 4, "bold"),
   ];
   const epicTitle = clean(full?.epic?.title) || clean(opts.epicTitle);
@@ -2921,7 +3006,7 @@ function planMarkParts(c: PlanTicketCtx): string[] {
   const own = c.read?.ok ? c.read.requiresApproval : t.requiresApproval;
   const state = clean(c.read?.ok ? c.read.state : t.state) || "?";
   if (own && !FINISHED.has(state)) parts.push(paint("yellow", "needs its own approval"));
-  if (state !== "proposed") parts.push(paintState(paint, state));
+  if (state !== "proposed") parts.push(paintStanding(paint, standingOf({ state, ...(t.waits ? { waits: t.waits } : {}) })));
   return parts;
 }
 
@@ -3036,20 +3121,23 @@ function planActionLines(epic: BoardEpic, view: PlanRenderView, opts: RenderOpti
   const ticketsNow = (): string[] => {
     const lines: string[] = [];
     const refWidth = Math.max(0, ...tickets.map((t) => visibleWidth(ticketRefOf(t))));
-    const stateWidth = Math.max(0, ...tickets.map((t) => visibleWidth(clean(t.state) || "?")));
+    const stateWidth = Math.max(0, ...tickets.map((t) => visibleWidth(standingOf(t).word)));
     for (const t of tickets) {
       const st = clean(t.state) || "?";
+      const shown = standingOf(t);
       const said =
         st === "proposed"
           ? paint("yellow", "still waits for its own approval")
           : st === "approved"
-            ? "released to agents"
+            ? t.waits
+              ? "released; an agent takes it once that ticket is done"
+              : "released to agents"
             : st === "executing"
               ? `taken by ${clean(t.holder) || "an agent"}`
               : st === "done"
                 ? "done"
                 : paintState(paint, st);
-      lines.push(...hang(`${paint("bold", pad(ticketRefOf(t), refWidth))}  ${paintState(paint, pad(st, stateWidth))}  `, said, 2, 2));
+      lines.push(...hang(`${paint("bold", pad(ticketRefOf(t), refWidth))}  ${paintStanding(paint, shown, pad(shown.word, stateWidth))}  `, said, 2, 2));
     }
     if (!tickets.length) lines.push(...wrap("The epic has no tickets.", 2, 1, "dim"));
     return lines;
@@ -3203,7 +3291,7 @@ function planHeadBlock(c: PlanCtx, width: number): string[] {
     .join(paint("dim", " · "));
   const st = clean(epic.state) || "?";
   return [
-    ...lead(`${paint("bold", "PLAN")}  `, `${paint("bold", title)}${st !== "proposed" ? ` ${paint("dim", "·")} ${paintState(paint, st)}` : ""}`, 0, 3),
+    ...lead(`${paint("bold", "PLAN")}  `, `${paint("bold", title)}${st !== "proposed" ? ` ${paint("dim", "·")} ${paintStanding(paint, epicStanding(epic))}` : ""}`, 0, 3),
     ...(who ? wrap(who, 0, 2, "dim") : []),
     ...wrap(counts, 0, 2),
     ...planReviewLines(c.review, wrap, paint, width),
@@ -3483,7 +3571,7 @@ export function planDeclaresOrder(tickets: PaneTicketRow[]): boolean {
  */
 function planFlowBlock(c: PlanCtx, width: number): string[] {
   const model = boardModel(c.state);
-  const asOrder = (t: PaneTicketRow): OrderTask => ({ id: t.id, ...(t.ticketId ? { ticketId: t.ticketId } : {}), state: clean(t.state), title: clean(t.title), ...(t.after?.length ? { body: `After: ${t.after.join(", ")}` } : {}) });
+  const asOrder = asOrderTask;
   const board = [...model.epics.flatMap((e) => e.tickets), ...model.loose, ...(model.todos ?? [])].map(asOrder);
   const plan: FlowTask[] = c.tickets.map((t) => {
     const r = c.read?.tickets[t.id];
@@ -4411,8 +4499,8 @@ const newestEpic = (epics: BoardEpic[]): BoardEpic | undefined => epics.reduce<B
 
 /**
  * How the heading names the state of the plan it shows, by `epicRank`: `in
- * motion` with the refs of its executing tickets, `waiting on you`, `approved`
- * (work not finished and nobody on it now), `finished`, `rejected`.
+ * motion` with the refs of its executing tickets, `waiting on you`, `ready`
+ * (approved, work not finished and nobody on it now), `finished`, `rejected`.
  */
 function behaveState(epic: BoardEpic): { word: string; refs: string; tone: Tone; moving: boolean } {
   const rank = epicRank(epic);
@@ -4422,7 +4510,7 @@ function behaveState(epic: BoardEpic): { word: string; refs: string; tone: Tone;
     return { word: "in motion", refs: refs.length > BEHAVE_REFS ? `${named} +${refs.length - BEHAVE_REFS}` : named, tone: "executing", moving: true };
   }
   if (rank === 1) return { word: "waiting on you", refs: "", tone: "proposed", moving: false };
-  if (rank === 2) return { word: "approved", refs: "", tone: "approved", moving: false };
+  if (rank === 2) return { word: "ready", refs: "", tone: "approved", moving: false };
   if (rank === 3) return { word: "finished", refs: "", tone: "done", moving: false };
   return { word: "rejected", refs: "", tone: "rejected", moving: false };
 }

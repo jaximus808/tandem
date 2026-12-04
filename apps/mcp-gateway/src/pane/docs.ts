@@ -21,7 +21,8 @@
  * temp file only the owner can read (a fresh folder in the system temp dir,
  * mode 600), the pane gives the terminal to $VISUAL, else $EDITOR, else vi,
  * and takes it back when the editor exits (`editNote`: the one place the
- * suspend and resume are sequenced). A changed note is saved only after a `y`,
+ * suspend and resume are sequenced). A changed note is saved when the editor
+ * exits (closing it with the text changed is the decision; no `y` follows),
  * through the owner path (approve.ts `ownerPatch`), and only if the note on the
  * server is still what was opened (`saveNoteFromPane`). Whatever is not saved
  * stays in its temp file, and the footer names it.
@@ -595,12 +596,6 @@ export const keptSentence = (file: string) => `Your text is kept in ${file}. The
 export function describeNoteEdit(out: Exclude<NoteEdit, { kind: "changed" }>): string {
   if (out.kind === "unchanged") return `No change to ${noteLabel(out.note)}: nothing sent.`;
   return `Not saved: ${out.why}.${out.file ? ` ${keptSentence(out.file)}` : " Nothing was changed."}`;
-}
-
-/** The question before the `y`: which note, how many lines. */
-export function saveNoteQuestion(d: NoteDraft): string {
-  const lines = (n: number) => plural(n, "line");
-  return `Save ${noteLabel(d)}? ${lines(d.removed)} out, ${lines(d.added)} in. It is checked against the server first: if the note changed there since you opened it, nothing is sent.`;
 }
 
 export type SaveNoteOutcome = { draft: NoteDraft; saved: boolean; refused?: string };

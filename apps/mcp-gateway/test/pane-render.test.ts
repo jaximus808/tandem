@@ -559,11 +559,11 @@ for (const width of [100, 50]) {
     const text = plain.join("\n");
     assert.ok(!text.includes("\x1b"), "colour off: no escape bytes");
     assert.match(text, /▸ Board {2}3 epics · 4\/11 tickets done · 1 stalled/);
-    assert.match(text, /▹ Decision gate {2}approved {2}3\/3/, "the finished epic is one line");
+    assert.match(text, /▹ Decision gate {2}finished {2}3\/3/, "the finished epic is one line");
     assert.ok(!/TDM-1 /.test(text), "its tickets are folded away");
-    assert.match(text, /▾ The board in the pane {2}approved/);
+    assert.match(text, /▾ The board in the pane {2}in motion/);
     // The count per state, in the fixed order, over one line or two.
-    assert.match(text.replace(/\n {4}/g, " · "), /1 proposed · 1 approved · 2 executing · 1 done/);
+    assert.match(text.replace(/\n {4}/g, " · "), /1 proposed · 1 ready · 2 executing · 1 done/);
     assert.match(text, /▾ Board export {2}proposed/);
     for (const n of [31, 32, 33, 34, 35, 40, 41, 42]) assert.match(text, new RegExp(`TDM-${n} `), `TDM-${n} has a row`);
     // The holder and age follow the title, on its line or the next.
@@ -590,7 +590,7 @@ test("the owner's own todos: their own group on the Board under the epic in moti
   }
   const text = renderPane(state, { width: 80, section: "board", color: false, now: NOW }).join("\n");
   assert.match(text, /▸ Board {2}3 epics · 4\/11 tickets done · 1 stalled/, "the agent counts leave the todos out");
-  assert.match(text, /Your todos {2}2 open · 1 finished · yours, not the agents'\n +□ TDM-60 +● approved +Call the bank/);
+  assert.match(text, /Your todos {2}2 open · 1 finished · yours, not the agents'\n +□ TDM-60 +● todo +Call the bank/);
   assert.match(text, /□ TDM-61 +● executing +Renew the domain/);
   assert.ok(!/TDM-62/.test(text), "a finished todo is counted, not listed");
   const places = ["The board in the pane", "Your todos", "Board export", "Decision gate"].map((t) => text.indexOf(t));
@@ -680,7 +680,7 @@ test("without the focus the Board is a summary: a line per unfinished epic with 
     for (const l of lines) assert.ok(visible(l) <= width, JSON.stringify(l));
     const text = lines.join("\n");
     assert.match(text, /\n {2}Board {2}3 epics · 4\/11 tickets done · 1 stalled\n/);
-    assert.match(text.replace(/\n {6}/g, " · "), /\n {4}The board in the pane(  | · )1 proposed · 1 approved · 2 executing · 1 done\n/);
+    assert.match(text.replace(/\n {6}/g, " · "), /\n {4}The board in the pane(  | · )1 proposed · 1 ready · 2 executing · 1 done\n/);
     assert.match(text, /\n {4}Board export {2}3 proposed\n {4}1 finished epic\n/);
     assert.ok(!text.includes("TDM-3"), "no ticket rows");
     assert.ok(!text.includes("tab here"), "no key hint in a snapshot");
@@ -882,7 +882,7 @@ test("an epic's bar: one run per state in board order, widths in proportion summ
   });
   // Without colour the runs are still told apart, by their blocks; each ticket row has a chip.
   const plain = renderPane(state, { width: 80, section: "board", color: false, now: NOW }).join("\n");
-  assert.match(plain, /▾ Bars {2}approved {2}█████▓▓░░░ 3\/6/);
+  assert.match(plain, /▾ Bars {2}in motion {2}█████▓▓░░░ 3\/6/);
   assert.match(plain, /TDM-4 {2}● executing {2}Doing/);
   // With colour each run is in its state's colour.
   const colored = renderPane(state, { width: 80, section: "board", color: "16", now: NOW }).join("\n");
@@ -959,7 +959,7 @@ test("--once is as before: no escape codes, the same words, no frame", () => {
     "  Approve on the board.",
     "",
     "  Board  3 epics · 4/11 tickets done · 1 stalled",
-    "    The board in the pane  1 proposed · 1 approved · 2 executing · 1 done",
+    "    The board in the pane  1 proposed · 1 ready · 2 executing · 1 done",
     "    Board export  3 proposed",
     "    1 finished epic",
     "",
@@ -1329,7 +1329,7 @@ test("a marked row: its marker against the right edge in the new state's colour,
   };
   const marked = draw(now - 300);
   const settled = draw(now - 1600);
-  assert.match(marked.row, /TDM-34 {2}● approved +Reject a ticket with a reason +approved$/);
+  assert.match(marked.row, /TDM-34 {2}● ready +Reject a ticket with a reason +approved$/);
   assert.equal(visible(marked.row), 100, "the marker at the right edge");
   assert.ok(!settled.row.trimEnd().endsWith("reason approved") && settled.row.trimEnd().endsWith("Reject a ticket with a reason"));
   assert.notEqual(marked.row, settled.row);
@@ -1388,12 +1388,12 @@ test("a folded finished epic says when it drained and what it delivered, or no s
     // TDM-31 is done; TDM-32 is the oldest of the open ones, created 3d less an hour ago.
     assert.match(text, /▸ Board {2}4 epics · 5\/12 tickets done · 1 stalled · oldest open TDM-32 2d/);
     const folded = lines.find((l) => l.includes("Decision gate"))!;
-    assert.match(folded, /▹ Decision gate {2}approved {2}3\/3 {2}drained 2d ago · Shipped the decision gate/, "one line: when, then the summary's first line");
+    assert.match(folded, /▹ Decision gate {2}finished {2}3\/3 {2}drained 2d ago · Shipped the decision gate/, "one line: when, then the summary's first line");
     assert.doesNotMatch(text, /Follow-ups are filed/, "only the first line while folded");
-    assert.match(text, /▹ Terminal pane {2}approved {2}1\/1 {2}drained 5h ago · no summary/);
+    assert.match(text, /▹ Terminal pane {2}finished {2}1\/1 {2}drained 5h ago · no summary/);
   }
   // Without a summary the folded line says so.
-  assert.match(renderPane(state(false), { width: 80, section: "board", color: false, now: NOW }).join("\n"), /▹ Decision gate {2}approved {2}3\/3 {2}drained 2d ago · no summary/);
+  assert.match(renderPane(state(false), { width: 80, section: "board", color: false, now: NOW }).join("\n"), /▹ Decision gate {2}finished {2}3\/3 {2}drained 2d ago · no summary/);
   // Unfolded (the selection on it): the whole summary under its counts.
   const s = state(true);
   let ui = reduceKey(withState(initialUi(), s), { name: "tab" }).ui;

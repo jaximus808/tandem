@@ -13,7 +13,16 @@
  *                                                    pane the owner closed stays closed
  *   no terminal a split can be opened in             none, with the reason (open.ts detectTerminal)
  *   no controlling terminal (/dev/tty)               none: the agent is not in a terminal session
- *   a live pane for this folder (presence file)      none: it is already there
+ *   a live pane beside this session                  none: it is already there
+ *
+ * "Beside this session" means in the session's own terminal tab or window,
+ * never "somewhere for this folder": the owner may run several sessions in
+ * one folder, each in its own tab, and each gets its pane. It is known two
+ * ways. A pane an opener started carries `--beside KEY`, the opener's
+ * terminal (besideKey), and writes it to its presence file, so a session
+ * finds its own pane by its own key. And in tmux and Ghostty the terminal is
+ * asked what is in the agent's window or tab (open.ts), which also finds a
+ * pane the owner started there by hand.
  *
  * Only the stdio gateway wires this (index.ts passes a PaneHost to its
  * Gateway); the hosted HTTP sidecar never does. Under the node test runner the
@@ -23,12 +32,15 @@
  * when its screen starts and removes it when it exits:
  *   { "pid": 123, "folder": "/abs/main/checkout", "cwd": "/abs/cwd",
  *     "code": "ABCD1234" | null, "terminal": { "kind": "tmux", "id": "%5" },
- *     "startedAt": "<ISO time>" }
+ *     "beside": "tmux:%3", "startedAt": "<ISO time>" }
+ * `beside` is absent on a pane started by hand.
  * The folder key is the first 12 hex of sha1(folder), the folder being the one
  * folders.ts records a board use for (the repo's main checkout, else the cwd).
  * A file whose pid is gone is stale: ignored and removed. While a gateway is
- * opening a pane it holds `<folder key>-opening.json` ({ pid, at }) for at most
- * OPENING_MS, so two sessions connecting in one folder at once open one pane.
+ * opening a pane it holds `<key>-opening.json` ({ pid, at }) for at most
+ * OPENING_MS, the key being the first 12 hex of sha1 of its terminal's key
+ * (of the folder, when the terminal has none), so two MCP servers in one
+ * terminal connecting at once open one pane.
  */
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -36,7 +48,7 @@ import path from "node:path";
 
 import { folderRootSync } from "../folders.js";
 import { defaultDataDir } from "../up.js";
-import { detectTerminal, openBeside, paneCommand, spawnExec, type OpenExec, type TerminalKind } from "./open.js";
+import { detectTerminal, openBeside, paneCommand, spawnExec, type LivePane, type OpenExec, type TerminalKind } from "./open.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -89,6 +101,8 @@ export type PanePresence = {
   cwd: string;
   code: string | null;
   terminal: { kind: string; id: string | null };
+  /** The terminal this pane was opened beside (besideKey of the opener). Absent on one started by hand. */
+  beside?: string;
   startedAt: string;
 };
 
@@ -111,10 +125,24 @@ export function terminalIdentity(env: Env): PanePresence["terminal"] {
 }
 
 /**
+ * The key of the terminal a process runs in (`ghostty:0x3f0c…`, `tmux:%3`),
+ * from its environment alone, or null when the terminal gives it no id. An
+ * agent's MCP server and a command typed in a terminal inherit that
+ * terminal's environment, so this names the terminal the session is in.
+ */
+export function besideKey(env: Env): string | null {
+  const t = terminalIdentity(env);
+  return t.id ? `${t.kind}:${t.id}` : null;
+}
+
+/** What an opening claim is held on: the opener's terminal, else the folder. */
+const claimOn = (beside: string | null | undefined, folder: string) => (beside ? `beside:${beside}` : folder);
+
+/**
  * Announce a live pane for `folder`. Returns the function that removes the
  * file again (idempotent); a no-op when it could not be written.
  */
-export function announcePane(p: { folder: string; cwd: string; code?: string; env: Env; pid?: number; now?: Date }): () => void {
+export function announcePane(p: { folder: string; cwd: string; code?: string; beside?: string; env: Env; pid?: number; now?: Date }): () => void {
   if (offInTests(p.env)) return () => {};
   const pid = p.pid ?? process.pid;
   const file = path.join(panesDir(p.env), `${folderKey(p.folder)}-${pid}.json`);
@@ -124,6 +152,7 @@ export function announcePane(p: { folder: string; cwd: string; code?: string; en
     cwd: p.cwd,
     code: p.code?.trim() ? p.code.trim().toUpperCase() : null,
     terminal: terminalIdentity(p.env),
+    ...(p.beside?.trim() ? { beside: p.beside.trim() } : {}),
     startedAt: (p.now ?? new Date()).toISOString(),
   };
   try {
@@ -133,7 +162,7 @@ export function announcePane(p: { folder: string; cwd: string; code?: string; en
     return () => {};
   }
   // The pane a gateway was opening is here now: its claim has done its job.
-  dropOpening(p.folder, p.env);
+  dropOpening(claimOn(p.beside?.trim(), p.folder), p.env);
   let gone = false;
   return () => {
     if (gone) return;
@@ -174,6 +203,44 @@ export function livePanes(folder: string, env: Env, alive: (pid: number) => bool
   }
   return out;
 }
+
+/**
+ * Every live pane, whatever its folder: presence files whose pid still runs.
+ * Stale files are removed on the way. Never throws.
+ */
+export function allLivePanes(env: Env, alive: (pid: number) => boolean = pidAlive): PanePresence[] {
+  if (offInTests(env)) return [];
+  const dir = panesDir(env);
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const out: PanePresence[] = [];
+  for (const name of names) {
+    if (!name.endsWith(".json") || name.endsWith("-opening.json")) continue;
+    const file = path.join(dir, name);
+    try {
+      const p = JSON.parse(fs.readFileSync(file, "utf8")) as PanePresence;
+      if (typeof p.pid !== "number") continue;
+      if (alive(p.pid)) out.push(p);
+      else fs.rmSync(file, { force: true });
+    } catch {
+      /* half-written or unreadable: not a live pane */
+    }
+  }
+  return out;
+}
+
+/** The live panes that were opened beside the terminal `key` names. */
+export function panesBeside(key: string, env: Env, alive: (pid: number) => boolean = pidAlive): PanePresence[] {
+  return allLivePanes(env, alive).filter((p) => p.beside === key);
+}
+
+/** Live panes as the terminal's duplicate check takes them (open.ts). */
+const asLive = (panes: PanePresence[]): LivePane[] =>
+  panes.filter((p) => p.terminal && typeof p.terminal.kind === "string").map((p) => ({ pid: p.pid, terminal: { kind: p.terminal.kind, id: p.terminal.id ?? null } }));
 
 const openingFile = (folder: string, env: Env) => path.join(panesDir(env), `${folderKey(folder)}-opening.json`);
 
@@ -217,9 +284,9 @@ function dropOpening(folder: string, env: Env): void {
   }
 }
 
-/** A pane is showing for `folder`, or one is being opened for it. */
-export function paneShowing(folder: string, env: Env, now = Date.now(), alive: (pid: number) => boolean = pidAlive): boolean {
-  return livePanes(folder, env, alive).length > 0 || openingNow(folder, env, now);
+/** A pane opened beside the terminal `key` names is showing, or one is being opened there. */
+export function paneBeside(key: string, env: Env, now = Date.now(), alive: (pid: number) => boolean = pidAlive): boolean {
+  return panesBeside(key, env, alive).length > 0 || openingNow(claimOn(key, ""), env, now);
 }
 
 // ── the decision ─────────────────────────────────────────────────────────────
@@ -231,7 +298,7 @@ export type DecisionInput = {
   worker: boolean;
   /** What this gateway process decided before, if it did. */
   before?: { status: PaneStatus };
-  /** A live pane (or one being opened) for this folder. */
+  /** A live pane beside this session (or one being opened there). A pane in another tab does not count. */
   showing: () => boolean;
   /** This process has a controlling terminal. */
   tty: () => boolean;
@@ -271,7 +338,7 @@ export interface PaneHost {
    * with what happened. Never throws, `done` never rejects.
    */
   onConnect(c: { code: string; worker: boolean }): { status: PaneStatus; done: Promise<PaneStatus> };
-  /** A pane is showing for the launch folder (or is being opened for it). */
+  /** A pane is showing beside this session (or is being opened there). */
   showing(): boolean;
 }
 
@@ -301,10 +368,20 @@ export function createPaneHost(deps: PaneHostDeps): PaneHost {
   let folder: string | undefined;
   const folderNow = () => (folder ??= (deps.folderOf ?? folderRootSync)(cwd));
   let before: { status: PaneStatus } | undefined;
+  /** This session's terminal. Null: the terminal gives its processes no id. */
+  const key = besideKey(env);
+  const claim = () => claimOn(key, folderNow());
+  /** A pane the terminal found in this session's tab or window that carries no `beside` (started by hand, or by an older version). */
+  let seenPid: number | undefined;
+  /** The terminal answered that a pane is there, or that it opened one. */
+  let there = false;
 
   const showing = () => {
     try {
-      return paneShowing(folderNow(), env, now(), alive);
+      if (seenPid !== undefined && alive(seenPid)) return true;
+      if (key) return paneBeside(key, env, now(), alive);
+      // No id for this terminal: after the terminal said a pane is here, a live pane for the folder is taken to be it.
+      return openingNow(claim(), env, now()) || (there && livePanes(folderNow(), env, alive).length > 0);
     } catch {
       return false;
     }
@@ -329,7 +406,7 @@ export function createPaneHost(deps: PaneHostDeps): PaneHost {
         before = { status };
         return { status, done: Promise.resolve(status) };
       }
-      const where = folderNow();
+      const where = claim();
       if (!claimOpening(where, env, now())) {
         const status: PaneStatus = { opened: false, already: true };
         before = { status };
@@ -337,12 +414,18 @@ export function createPaneHost(deps: PaneHostDeps): PaneHost {
       }
       const status: PaneStatus = { opened: true, terminal: kind };
       before = { status };
-      const command = paneCommand(self, { code, quiet: false, interval: 2 });
-      const done = openBeside(kind, { env, cwd, command, exec })
-        .then((o): PaneStatus => (o.opened ? { opened: true, terminal: kind } : "already" in o ? { opened: false, already: true } : { opened: false, reason: o.reason }))
+      const command = paneCommand(self, { code, quiet: false, interval: 2, ...(key ? { beside: key } : {}) });
+      const done = openBeside(kind, { env, cwd, command, exec, panes: asLive(allLivePanes(env, alive)) })
+        .then((o): PaneStatus => {
+          if (o.opened) return { opened: true, terminal: kind };
+          if (!("already" in o)) return { opened: false, reason: o.reason };
+          seenPid = o.pid;
+          return { opened: false, already: true };
+        })
         .catch((e): PaneStatus => ({ opened: false, reason: e instanceof Error ? e.message : String(e) }))
         .then((final) => {
           before = { status: final };
+          there = final.opened || "already" in final;
           if (!final.opened) {
             dropOpening(where, env);
             if ("reason" in final) deps.log?.(`[tandem] the pane did not open beside this session: ${final.reason}`);
@@ -370,7 +453,7 @@ export async function paneForAnswer(started: { status: PaneStatus; done: Promise
  * Open the pane beside the terminal a command was typed in, for `up`, `open`
  * and `setup`. Waits for the terminal (a second or so at most). The same rules
  * as an agent's connect, minus the once-per-process one, plus: both stdin and
- * stdout must be a terminal.
+ * stdout must be a terminal. "Already" means a pane beside that terminal.
  */
 export async function openPaneFromCli(p: {
   code?: string;
@@ -391,15 +474,19 @@ export async function openPaneFromCli(p: {
   } catch {
     folder = p.cwd;
   }
+  const alive = p.alive ?? pidAlive;
+  const key = besideKey(p.env);
   const d = decidePaneOpen({
     env: p.env,
     platform: p.platform,
     worker: false,
-    showing: () => paneShowing(folder, p.env, Date.now(), p.alive ?? pidAlive),
+    // A pane opened beside this terminal. Without an id for the terminal, the terminal itself is asked (openBeside).
+    showing: () => (key ? paneBeside(key, p.env, Date.now(), alive) : openingNow(folder, p.env, Date.now())),
     tty: () => true,
   });
   if ("status" in d) return "already" in d.status ? { opened: false, already: true } : d.status.opened ? { opened: true } : { opened: false, reason: d.status.reason };
   if (!exec) return { opened: false, reason: "not opened under the test runner" };
-  const o = await openBeside(d.open, { env: p.env, cwd: p.cwd, command: paneCommand(p.self, { code: p.code, quiet: false, interval: 2 }), exec });
+  const command = paneCommand(p.self, { code: p.code, quiet: false, interval: 2, ...(key ? { beside: key } : {}) });
+  const o = await openBeside(d.open, { env: p.env, cwd: p.cwd, command, exec, panes: asLive(allLivePanes(p.env, alive)) });
   return o.opened ? { opened: true } : "already" in o ? { opened: false, already: true } : { opened: false, reason: o.reason };
 }

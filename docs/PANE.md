@@ -327,12 +327,38 @@ It opens only when all of these hold:
   opens again, so a pane you closed with `q` stays closed until the next
   session. Type `/tdm` in the session (after `init --pane`), or run `tdm` in
   a split, to bring it back.
-- No pane is showing for this folder already, in any terminal. Two sessions in
-  one folder get one pane. A pane already on another board is left alone.
+- No pane is beside this session already: in its own tab (Ghostty), window
+  (tmux) or split. A pane in another tab does not count, even one for the
+  same folder, so two sessions in one folder, each in its own tab, get a pane
+  each. A pane already beside the session is left alone, whatever board it
+  is on. How it is found is below (Which pane is beside a session).
 - A terminal it can split is found from the session's environment (the table
   below). Over SSH only tmux and Zellij count.
 - The session has a controlling terminal. An agent started by an editor or an
   app has none.
+
+### Which pane is beside a session
+
+A pane counts as beside a session only when it is in that session's own
+terminal tab or window. It is found two ways:
+
+- A pane an opener started (an agent's connect, `--open`, `up`, `open`,
+  `setup`) is started with `--beside KEY`, where the key names the opener's
+  terminal from its environment (`ghostty:<GHOSTTY_SURFACE_ID>`,
+  `tmux:<TMUX_PANE>`, and the same for WezTerm, kitty, iTerm2 and Zellij). The
+  pane writes it to its presence file as `beside`. A session looks for a live
+  pane whose `beside` is its own terminal's key. `--beside` is not in
+  `--help`: nobody types it.
+- In tmux and Ghostty the terminal is also asked what is in the agent's
+  window or tab: a pane an earlier open started (tmux: its command carries a
+  marker; Ghostty: the split is titled `tandem pane`), or a terminal that a
+  live pane runs on (tmux: its pane id; Ghostty: its tty). So a pane you
+  started by hand with `tdm` in a split of that tab counts too.
+
+Up to 3.8.1 the rule was "a live pane for this folder, in any terminal". With
+several sessions in one folder, each in its own tab, only the first got a
+pane, and the others were told a pane was already beside them when it was in
+another tab.
 
 The open never fails, delays or changes the connect beyond two fields. The
 answer gets `pane`: `{ opened: true, terminal }`, `{ opened: false, already:
@@ -440,10 +466,10 @@ Browse:
 | `1` to `9` | On a card with several lines: pick that line, so `y`, `n` and Enter act on it alone. The same number again un-picks it. |
 | Enter | Answer in your own words (prompt mode). |
 | `u` | Undo the last answer. |
-| `A` (capital) | Approve the selected epic or ticket under Waiting on you, or the epic of the open plan, after asking (approve mode). With tickets picked (space) under Waiting on you: all of them, after asking (batch mode). |
+| `A` (capital) | Approve the selected epic or ticket under Waiting on you, or the epic of the open plan. One ticket is approved at once; an epic, which starts every ticket under it, after asking (approve mode). With tickets picked (space) under Waiting on you: all of them, after asking (batch mode). |
 | `a` | In Your rules, on a suggested rule: save it, after you read it in full and press `y` (suggest mode). Elsewhere it does nothing. |
 | space | Under Waiting on you: pick the selected proposed ticket row, or un-pick it, so `A` and `X` act on every picked one. An epic row cannot be picked. Elsewhere it does nothing. |
-| `X` (capital) | Reject a proposed epic or ticket, with your reason: the selected row under Waiting on you, the selected epic heading or ticket row on the Board (or the ticket open there in full), and in a plan its epic, or the plan's ticket open in full. It opens the prompt for the reason (prompt mode), then asks (reject mode). With tickets picked under Waiting on you: all of them, with one reason (batch mode). On anything not proposed it does nothing. In Your rules it does what `x` does. |
+| `X` (capital) | Reject a proposed epic or ticket, with your reason: the selected row under Waiting on you, the selected epic heading or ticket row on the Board (or the ticket open there in full), and in a plan its epic, or the plan's ticket open in full. It opens the prompt for the reason (prompt mode). For one ticket, Enter on the reason rejects it; for an epic it then asks (reject mode). With tickets picked under Waiting on you: all of them, with one reason (batch mode). On anything not proposed it does nothing. In Your rules it does what `x` does. |
 | `x` | In Your rules: retire the selected rule, or bring back the selected retired one, after asking (rule mode); on a suggested rule, dismiss it for good, after a `y` (suggest mode). Under Waiting on you with the offer of approve by exception on screen: hide the offer for this board for good. Elsewhere it does nothing. |
 | `P` (capital) | Under Waiting on you with the offer of approve by exception on screen: change this board's policy to `auto`, after you type `auto` and Enter (prompt mode). In the settings: change the policy (below). Elsewhere it does nothing. |
 | `M` (capital) | Move a ticket or an epic: the selected ticket row or epic heading on the Board (or the ticket open there in full), an open plan's epic or its ticket open in full, the selected Working row, or the ticket the selected Fleet card holds. It lists the moves the server allows from its state (move mode, below). Under Waiting on you, in Recent and in Your rules it does nothing. Lowercase `m` is another key (next row). |
@@ -516,14 +542,14 @@ Compose (after `N`, a title and a body):
 | `h` | Adds it as your own todo. |
 | Any other key | Cancels. Nothing is added. |
 
-Approve (after `A`):
+Approve (after `A` on an epic, or `Y` on a held-back ticket's card; `A` on one ticket asks nothing):
 
 | Key | What it does |
 |---|---|
 | `y` | Approves. |
 | Any other key | Cancels. Nothing is approved. |
 
-Reject (after `X`, a reason and Enter):
+Reject (after `X` on an epic, or `N` on a held-back ticket's card, then a reason and Enter; for one ticket Enter on the reason rejects it and nothing is asked):
 
 | Key | What it does |
 |---|---|
@@ -534,8 +560,9 @@ Move (after `M`):
 
 | Key | What it does |
 |---|---|
-| `1` to `9` | On the list: pick that move, then the prompt for its note or reason. |
-| `y` | Once a move is picked and its note given: moves the ticket. On the list it cancels. |
+| `1` to `9` | On the list: that move, sent at once with no note. After `n`: the prompt for its note or reason first, and Enter sends it. A move that asks first (Moving a ticket or an epic, below) goes to its question in place of being sent. |
+| `n` | On the list: the next number takes a note first. `n` again: no note. |
+| `y` | At the question of a move that asks first: moves it. On the list it cancels. |
 | Any other key | Cancels. Nothing is moved. |
 
 Watch (an agent's session open, after `w`). These are the only keys while it is open:
@@ -599,24 +626,17 @@ Policy (after `P` in the settings):
 | `y` | Once strict or epic is picked: changes it. On the list it cancels. |
 | Any other key | Cancels. Nothing is changed. |
 
-Board (in the board list or on home, after `N`, `n` or `R` and a name, or after `F`):
+Board (in the board list or on home, after `N` or `n` and a name, or after `F`; a rename asks nothing):
 
 | Key | What it does |
 |---|---|
-| `y` | Makes the board on approve by exception (`auto`), then switches to it; renames it; forgets it for the folder. |
+| `y` | Makes the board on approve by exception (`auto`), then switches to it; forgets it for the folder. |
 | `e` | Makes the board on `epic`, then switches to it. Otherwise it cancels. |
 | Any other key | Cancels. Nothing is sent, and the list stays open. |
 
 To move to auto or peer you type the policy's name in the prompt and press
 Enter (any case). Any other text sends nothing and the footer says what you
 typed; Esc cancels.
-
-Edit (a note came back changed from your editor):
-
-| Key | What it does |
-|---|---|
-| `y` | Saves it, unless it changed on the server since you opened it. |
-| Any other key | Sends nothing. The footer says where your text is kept. |
 
 Rule form (after `R` and the sentence; each step names its keys in the footer):
 
@@ -877,7 +897,7 @@ The list's keys are the only ones while it is open:
 | Enter | On a group heading: fold it or open it. On a board: switch to it, and record it for this folder; the list closes. It asks nothing. On the board already on screen: just close the list. |
 | `F` (capital) | Forget the selected board for the folder it is listed under, after a `y` (board mode). Nothing on a board listed by age. |
 | `N` (capital) | Make a board: its name (prompt mode, 100 characters), Enter, then `y` for approve by exception or `e` for epic (board mode). Only when the list was read. |
-| `R` (capital) | Rename the selected board: the prompt holds its name, Enter, then `y` (board mode). |
+| `R` (capital) | Rename the selected board: the prompt holds its name, and Enter with a new one renames it. |
 | `D` (capital) | Delete the selected board: the pane reads what it holds, then asks for its code typed out (Deleting a board, below). |
 | Esc, `b` | Close the list. Everything under it is as it was. |
 | `q` | Quit. |
@@ -975,8 +995,8 @@ making and deleting (below) are the only things the board list writes to disk.
 ### Renaming a board
 
 `R` opens the prompt holding the selected board's name. Enter with a new one
-asks `Rename "Shop" (SHOPCODE) to "Shop 2026"?`; `y` renames it, any other key
-sends nothing. The same name asks nothing. It is sent as the owner: the
+renames it; there is no `y` after it, and `R` again puts the old name back.
+Esc sends nothing, and so does the same name. It is sent as the owner: the
 terminal check, a fresh `/api/config` that must say `local: true`, the board
 page for the owner cookie, then `PATCH /api/canvases/<code>/name` with
 `{"name": "..."}` and the cookie alone. The list is read again, and the header
@@ -1115,20 +1135,16 @@ What the pane does with what comes back:
 | The editor | The pane |
 |---|---|
 | Exits 0, the text unchanged | Removes the temp file. `No change to note 2 of 3 in "Thesis": nothing sent.` |
-| Exits 0, the text changed | Asks, with how many lines went out and came in (below). |
+| Exits 0, the text changed | Saves it (below). Closing the editor with the text changed is the decision: no `y` follows. |
 | Exits non-zero, is not found (`set $VISUAL or $EDITOR`), or is stopped by a signal | Sends nothing. With the text unchanged the file goes; changed, it is kept and the footer names it. |
 
 The newline an editor puts at the end of a file is not a change.
 
-```text
-Save note 2 of 2 in "Thesis"? 1 line out, 2 lines in. It is checked against the
-server first: if the note changed there since you opened it, nothing is sent.
-y saves  · any other key keeps your text in its file
-```
-
-`y` saves it; any other key sends nothing and the footer says `Not saved. Your
-text is kept in <path>. The pane does not remove it; your system's temp cleanup
-does.`
+The note is checked against the server first: if it changed there since you
+opened it, nothing is sent, and the footer says `Not saved: the note changed
+on the server since you opened it, so it was not overwritten. Your text is
+kept in <path>. The pane does not remove it; your system's temp cleanup does.`
+To leave the editor without saving anything, quit it without writing the file.
 
 Saving takes approve's steps, in this order: the terminal check (inside a
 Claude Code session `e` says it is off here and opens no editor); a fresh
@@ -1172,7 +1188,7 @@ payment ›  2 of 4`), and the diagram gets the whole width.
                                      email (4)
 
 ▸ Tickets
-› (4) TDM-42  ● approved  Lock the account after too many attempts
+› (4) TDM-42  ● ready     Lock the account after too many attempts
       adds state  locked
       adds        locked -> signed out : unlock by email
       changes     active -> locked : too many attempts  (was -> signed out)
@@ -1585,25 +1601,25 @@ Your rules to theirs below it.
 
 ```text
 ▸ Board  2 epics · 2/9 tickets done · 1 stalled
-  ▾ Billing  approved  ████▓▓▓▒▒▒ 2/6
-    2 approved · 2 executing · 2 done
+  ▾ Billing  in motion  ████▓▓▓▒▒▒ 2/6
+    2 ready · 2 executing · 2 done
     TDM-11  ● done       Invoices as PDF
     TDM-12  ● done       Card fees on the invoice
 ›   TDM-13  ● executing  Receipts by email  worker-receipts · 12m
     TDM-14  ● executing  Refunds from the admin page
                          worker-refunds · 47m · STALLED
-    TDM-15  ● approved   Tax lines
-    TDM-16  ● approved   Dunning emails
+    TDM-15  ● ready      Tax lines
+    TDM-16  ● ready      Dunning emails
 
     Your todos  2 open · 1 finished · yours, not the agents'
-  □ TDM-60  ● approved   Call the bank about the card fees
+  □ TDM-60  ● todo       Call the bank about the card fees
   □ TDM-61  ● executing  Renew the domain  human
 
-  ▾ Exports  approved  ▒▒▒▒▒▒▒▒▒▒ 0/3
-    3 approved
-    TDM-20  ● approved   Export the board as CSV
-    TDM-21  ● approved   Export one epic
-    TDM-22  ● approved   Export on a schedule
+  ▾ Exports  ready  ▒▒▒▒▒▒▒▒▒▒ 0/3
+    1 ready · 2 waiting
+    TDM-20  ● ready            Export the board as CSV
+    TDM-21  ● waits on TDM-20  Export one epic
+    TDM-22  ● waits on TDM-21  Export on a schedule
 ```
 
 - **Where the selection starts.** On the first executing ticket of the first
@@ -1633,8 +1649,8 @@ Your rules to theirs below it.
 ```text
 ▸ Board  4 epics · 11/18 tickets done · 1 stalled
 › ▾ The board in the pane: every ticket, managed
-    from the terminal  approved  ██▓▓▓▓▒▒░░ 1/5
-    1 proposed · 1 approved · 2 executing · 1 done
+    from the terminal  in motion  ██▓▓▓▓▒▒░░ 1/5
+    1 proposed · 1 ready · 2 executing · 1 done
     TDM-31  ● done       The pane's state carries every ticket …
     TDM-32  ● executing  Board view: epics, their tickets, and a
                          ticket opened in full
@@ -1642,8 +1658,8 @@ Your rules to theirs below it.
     TDM-33  ● executing  Plan view for a proposed epic
                          plan-worker · 47m · STALLED
 
-  ▹ Decision gate  approved  6/6
-  ▹ Terminal pane  approved  4/4
+  ▹ Decision gate  finished  6/6
+  ▹ Terminal pane  finished  4/4
 ```
 
 - **The order of the epics.** What is being worked on now is at the top:
@@ -1652,7 +1668,7 @@ Your rules to theirs below it.
   | --- | --- |
   | 1. in motion | it is approved, and a ticket of it is executing |
   | 2. proposed | it waits on you |
-  | 3. approved | it is approved, its work is not finished and no ticket of it is executing: nothing started, or some tickets done and nobody on the rest |
+  | 3. ready | it is approved, its work is not finished and no ticket of it is executing: nothing started, or some tickets done and nobody on the rest |
   | 4. finished | every ticket is done, rejected or failed (folded to one line) |
   | 5. rejected | you rejected it |
 
@@ -1662,6 +1678,30 @@ Your rules to theirs below it.
   has the focus, and two columns. When a board read moves an epic to another
   group (a worker takes a ticket of it, or finishes the only one executing),
   the selection stays on the row it was on, which moves with its epic.
+
+- **The words for where work stands.** The pane shows the server's state
+  words, except `approved`. On the server `approved` covers a ticket an agent
+  can take now, one that still waits on another ticket, and every ticket of an
+  epic whose work is over, so the pane says which it is:
+
+  | The pane shows | It is |
+  | --- | --- |
+  | `ready` (a ticket) | approved, and an agent can take it now: it is in the ready queue |
+  | `waits on TDM-20` | approved, but its `After:` lines name a ticket that is not done; with several, the first and `+1`. The gateway keeps it out of the queue until then (`TANDEM_VCS=0` turns that off, and an agent can then take it at once) |
+  | `blocked by TDM-20` | approved, but a ticket it waits on failed, was rejected, is not on the board, or the order loops: waiting will not free it |
+  | `todo` | approved, and yours: one of Your todos, which no agent takes |
+  | `in motion` (an epic) | approved, and a ticket of it is executing |
+  | `ready` (an epic) | approved, work left, nobody on it now |
+  | `finished` (an epic) | approved, and every ticket is done, rejected or failed |
+
+  The counts under an epic use the same words (`1 ready · 2 waiting`), and so
+  do a ticket open in full (`READY`, `WAITS ON TDM-20`), a plan's heading and
+  ticket list, the Behaviour heading, FLOW's chips (`ready`, `waiting`) and
+  the app chart's legend. `proposed`, `executing`, `done`, `failed` and
+  `rejected` are the server's words unchanged. What the keys do is still said
+  in the server's terms: `A` approves, `M` sends back to proposed, and the
+  footer after `M` names the state the server has (`now approved`). The web
+  board and the MCP tools say `approved` as before.
 
 - The heading counts the epics, the tickets done out of all of them, and the
   stalled claims, then names the oldest open ticket and how long it has been
@@ -1683,7 +1723,7 @@ Your rules to theirs below it.
   inside it, so what is unfolded is the work that is not finished. The line
   says, dim, when it drained and the first line of its summary (what the batch
   delivered, as its last worker or you wrote it), cut to the line, or `no
-  summary`: `▹ Decision gate  approved  6/6  drained 2d ago · Shipped the gate…`.
+  summary`: `▹ Decision gate  finished  6/6  drained 2d ago · Shipped the gate…`.
   Unfolded, its counts end with `drained 2d ago` and the summary follows in
   full, 6 lines at most. When it drained is the newest update among its
   tickets, as the web's timeline counts it. Both come from the board read
@@ -1772,7 +1812,7 @@ screen is one column while the plan is open (and while one of its tickets is
 open in full from it), the Fleet shrunk to its heading line.
 
 ```text
-  ┌ PLAN  Billing · approved
+  ┌ PLAN  Billing · in motion
   │ proposed by agent:billing-planner · 1h ago
   │ 12 tickets · 1 needs its own approval
   │ 1 names no surface
@@ -1803,7 +1843,7 @@ open in full from it), the Fleet shrunk to its heading line.
   │   no file named TDM-92
   │
   │ PROGRESS  ██▓▒▒▒▒▒▒░ 2/12
-  │   1 proposed · 7 approved · 2 executing · 2 done
+  │   1 proposed · 7 ready · 2 executing · 2 done
   │
   │ TICKETS  in order · j/k move, the selected one open
   │ ›  1  TDM-81  Invoice table  done
@@ -1910,11 +1950,11 @@ FLOW  3 waves · up to 3 at once · 1 blocked · 2 outside
 outside              wave 1                  wave 2                  wave 3
                      ╭ TDM-81 ─────────╮     ╭ TDM-82 ─────────╮     ╭ TDM-86 ─────────╮
                      │ Invoice table   ├──┬──┤ Invoice API     ├──┬──┤ Invoice PDF     │
-                     ╰ ● done ─────────╯  │  ╰ ● done ─────────╯  │  ╰ ● approved ─────╯
+                     ╰ ● done ─────────╯  │  ╰ ● done ─────────╯  │  ╰ ● waiting ──────╯
                                           │                       │
                      ╭ TDM-88 ─────────╮  │  ╭ TDM-85 ─────────╮  │
   TDM-12 ● done──────┤ Billing settin… │  ╰──┤ Invoice list p… ├──╯
-                     ╰ ● approved ─────╯     ╰ ● worker-list ──╯
+                     ╰ ● ready ────────╯     ╰ ● worker-list ──╯
 
                      ╭ TDM-90 ─────────╮
 TDM-91 ● failed──────┤ Dunning         │
@@ -2008,7 +2048,7 @@ The opened plan's action block says what each ticket is doing:
 ```text
   STARTED  nothing here waits on you
     TDM-10  executing  taken by progress-worker
-    TDM-11  approved   released to agents
+    TDM-11  ready      released to agents
     TDM-12  done       done
 ```
 
@@ -2146,7 +2186,7 @@ width, two columns or not, and the other sections are their heading lines.
 ```text
 ── Waiting on you ──────────────────────────────────────────────────────
 ╭─ Board  1 epic · 1/3 tickets done ───────────────────────────────────╮
-│     Share a note by email  approved  ████▓▓▓▒▒▒ 1/3                  │
+│     Share a note by email  in motion  ████▓▓▓▒▒▒ 1/3                 │
 ├─ ▸ Behaviour  Share a note by… · in motion · TDM-2 · machine 1 of 1 ─┤
 │ app / the send form  2/5 built · 2 being built                       │
 │ …the machine, its tickets' lines and the legend, whole…              │
@@ -2247,10 +2287,10 @@ colour: the list, a divider row with Behaviour's heading, then the machine.
 
 ```text
 ╭─ ▸ Board  2 epics · 2/4 tickets done ────────────────────────────────╮
-│ › ▾ Share a note by email  approved  ████▓▓▓▒▒▒ 1/3                  │
+│ › ▾ Share a note by email  in motion  ████▓▓▓▒▒▒ 1/3                 │
 │     TDM-1  ● done       Open the form                                │
 │     TDM-2  ● executing  Send it  send-worker · 12m                   │
-│     TDM-3  ● approved   Retry a failure                              │
+│     TDM-3  ● ready      Retry a failure                              │
 ├─ Behaviour  Share a note by e… · in motion · TDM-2 · machine 1 of 1 ─┤
 │ app / the send form  2/5 built · 2 being built                       │
 │ …the machine of the selected plan…                                   │
@@ -2953,9 +2993,11 @@ and the kind of check in its provenance where a ticket's records the ticket.
 ## Approving from the pane
 
 `A` on a proposed epic or ticket row under Waiting on you, in an open plan, or
-on a proposed ticket on the Board, shows what would be approved (for an epic,
-how many proposed tickets it has) and asks: `y` approves, any other key
-cancels. On the Board it is the selected ticket, or the one open in full,
+on a proposed ticket on the Board, approves it. One ticket is approved at
+once, with no question: `M` on it then sends it back to proposed, while nobody
+has started it. An epic is asked about first, since approving it starts every
+ticket under it: the footer shows how many proposed tickets it has, `y`
+approves, any other key cancels. On the Board it is the selected ticket, or the one open in full,
 while it is proposed: one of Your todos an agent proposed for you, or a ticket
 under an epic that is no longer proposed. A ticket under a proposed epic has
 no `A` there: its epic is what is approved. With another section focused the
@@ -3030,7 +3072,7 @@ is read again to show what the server now has.
 
 The trade-off: in local mode any process on this machine can already get that
 cookie by loading the board page, and so approve. This does not add that power.
-It gives it a terminal command, behind the terminal check and a confirm.
+It gives it a terminal command, behind the terminal check (and, for an epic, a `y`).
 
 ## Rejecting from the pane
 
@@ -3038,24 +3080,29 @@ It gives it a terminal command, behind the terminal check and a confirm.
 row on the Board, the ticket open there in full, or in a plan) asks for your
 reason first. The line over the prompt says what is being rejected and who
 reads the reason. An empty reason does nothing and the prompt stays open; Esc
-cancels. On Enter the footer says what will be rejected, your reason in
-quotes, and what rejecting does:
+cancels.
+
+For one ticket, Enter on the reason rejects it. Nothing is asked after it: the
+agent that proposed it gets it back with your reason and can change it and
+send it again, and `M` on it later re-proposes it.
+
+For an epic, Enter on the reason opens a question first: what will be
+rejected, your reason in quotes, and what rejecting does:
 
 ```text
-Reject TDM-9 "Send receipts"?
-Reason: "Receipts belong in the billing epic, not here."
-The agent that proposed it gets it back with your reason, and
-can change it and send it again. M on it later can re-propose
-it.
+Reject epic "Billing"?
+Reason: "Refunds first."
+Only the epic is rejected: none of its tickets is touched. Its 3
+proposed tickets stay proposed and each waits on you on its own. M
+on it later can re-propose it.
 y rejects  · any other key cancels
 ```
 
-For an epic it says instead: `Only the epic is rejected: none of its tickets is
-touched. Its 3 proposed tickets stay proposed and each waits on you on its
-own.` That is what the server does: rejecting an epic moves the epic alone, and
-its proposed tickets then show under Waiting on you, one row each.
+That is what the server does: rejecting an epic moves the epic alone, and its
+proposed tickets then show under Waiting on you, one row each. `y` rejects;
+any other key cancels and nothing is sent.
 
-`y` rejects; any other key cancels and nothing is sent. The reason is sent as
+The reason is sent as
 you typed it, trimmed, with any control character replaced by a space, 500
 characters at most. The server stores it on the epic or ticket and its audit
 trail; for a ticket, an agent waiting on the queue is woken with it.
@@ -3218,18 +3265,38 @@ An executing ticket has no move back to proposed: release it first. A failed
 one is re-queued, or rejected if it should not run again.
 
 ```text
-Move TDM-14 "Refunds from the admin page", now executing:
-1 mark done · 2 mark failed · 3 release
-1-3 pick one  · any other key cancels
+Move TDM-15 "Invoices as PDF", now failed:
+1 re-queue
+1 moves it now · n add a note  · any other key cancels
 ```
 
-A number picks one and opens the prompt for a note (a reason, for the moves
-back to proposed, retire and an epic's moves). It is optional: Enter with none
-goes on. On mark done it becomes the ticket's result, on mark failed the
-reason it failed; on the others it is kept word for word on the ticket's or
-epic's history, where the next worker reads it. The footer then says what the
-move does and, for an executing ticket, who holds it, for how long, and whether
-its claim is still live:
+A number sends that move at once, with no note: `M` then `1` re-queues the
+failed ticket above. There is no `y` after it. To give a note (a reason, for
+the moves back to proposed, retire and an epic's moves), press `n` on the list
+before the number: the number then opens the prompt for it, and Enter sends
+the move. On mark done the note becomes the ticket's result, on mark failed
+the reason it failed; on the others it is kept word for word on the ticket's
+or epic's history, where the next worker reads it.
+
+Three kinds of move ask before they are sent, and wait for a `y`:
+
+| The move | Why it asks |
+|---|---|
+| Any move on an executing ticket that an agent holds (every holder but `human`, which is you) | It takes the work from the agent. |
+| Any move on a done ticket | It clears the ticket's result. |
+| Any move of an epic | The epic's tickets move with it. |
+
+On their list the keys line says `then y`:
+
+```text
+Move TDM-14 "Refunds from the admin page", now executing:
+1 mark done · 2 mark failed · 3 release
+1-3 then y · n add a note  · any other key cancels
+```
+
+The number (or Enter in the note prompt, after `n`) opens the question. The
+footer says what the move does and, for an executing ticket, who holds it, for
+how long, and whether its claim is still live:
 
 ```text
 Release TDM-13 "Receipts by email after payment"?
@@ -3273,8 +3340,8 @@ and the footer after it names the tickets the server sent back:
 and TDM-16.` Retire archives a drained epic as rejected; re-propose brings it
 back later.
 
-`y` moves it; any other key cancels and nothing is sent. It takes the same
-steps as rejecting, in this order: the terminal check; a fresh `/api/config`
+At a question `y` moves it; any other key cancels and nothing is sent. Every
+move, asked about or not, takes the same steps as rejecting, in this order: the terminal check; a fresh `/api/config`
 that must say `local: true`; the canvas token; one read of `GET
 /api/canvas/actions/<id>`, which refuses unless the ticket is still in the
 state you saw and, while executing, still held by the same holder; the board
@@ -3477,9 +3544,13 @@ reads the board (a few local HTTP calls).
   compiled against Ghostty 1.4's dictionary but, as of this writing, never run.
   Ghostty splits 50/50 (no size is set), and the duplicate check only covers
   the current tab.
-- **The tmux duplicate check only sees panes that `--open` started**, in the
-  agent's window. A pane you started by hand is not counted by `--open`; the
-  automatic open counts every live pane through its presence file.
+- **A pane started by hand is found only in tmux and Ghostty**, where the
+  terminal can be asked what is in the agent's window or tab. In Zellij,
+  WezTerm, kitty and iTerm2 only a pane an opener started is found (by
+  `beside` in its presence file), so a session connecting next to a pane you
+  started by hand opens a second one there.
+- **A pane you move to another tab still counts as beside the session it was
+  opened for**, until it exits.
 - **Zellij, WezTerm and iTerm2 were written from their documentation** and kitty
   from its `--help`; none is installed here, so none has been run. Only the
   commands they would run are tested.

@@ -156,7 +156,7 @@ test("c opens the view and asks for the read; tab to the legend, enter opens the
   assert.deepEqual(open.intent, { type: "ticket", id: "t-3" });
   assert.equal(open.ui.appChart?.open?.id, "t-3");
   const shown = renderFrame(state, open.ui, { width: 100, height: 30, color: false }).join("\n");
-  assert.match(shown, /TDM-3 {2}APPROVED/);
+  assert.match(shown, /TDM-3 {2}READY/);
   const back = press(open.ui, "escape").ui;
   assert.deepEqual([back.appChart?.open, back.appChart?.focus, back.appChart?.ticket], [undefined, "legend", "TDM-3"]);
   assert.equal(press(back, "escape").ui.appChart, undefined);

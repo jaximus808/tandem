@@ -294,7 +294,7 @@ test("selecting another epic's ticket on the Board switches the plan, at its fir
   for (const width of [60, 130]) {
     const share = behaveMainFrame(state, ui, width, 60, {});
     // Nobody is on it: `approved`. At 130 columns the heading also names the epic that is being worked.
-    assert.match(behaveMainHead(share)!, width === 60 ? /Behaviour {2}Share a note b… · approved · machine 1 of 1 ─/ : /Behaviour {2}Share a note by email · approved · in motion: Launch agents f… · machine 1 of 1(?: · \d+(?:\/| of )\d+(?: transitions?)? built(?: · \d+ being built)?)? ─/);
+    assert.match(behaveMainHead(share)!, width === 60 ? /Behaviour {2}Share a note by e… · ready · machine 1 of 1 ─/ : /Behaviour {2}Share a note by email · ready · in motion: Launch agents f… · machine 1 of 1(?: · \d+(?:\/| of )\d+(?: transitions?)? built(?: · \d+ being built)?)? ─/);
     assert.match(share.join("\n"), /app \/ the send form {2}\d+\/\d+ built/);
     assert.doesNotMatch(share.join("\n"), /pane \/ the launch prompt|a launched process {2}not/);
     for (const l of share) assert.ok(behaveMainVisible(l) <= width);
@@ -900,14 +900,14 @@ test("with the selection on the heading row of the epic in motion, unfolded over
   assert.equal(behaveMainHead(behaveMainFrame(state, plan, 100, 45, { read: keepRead() })), undefined);
 });
 
-test("with nothing executing the plan chosen is the one chosen before, and the heading names its state: approved, waiting on you, finished, rejected", () => {
+test("with nothing executing the plan chosen is the one chosen before, and the heading names its state: ready, waiting on you, finished, rejected", () => {
   const idle = keepState({ idle: true, loose: 15 });
   // No epic in motion and none proposed: the newest with work not finished, whatever row of no charted epic the selection is on.
   assert.equal(behavePlanOf(behaveMainUi(idle))?.id, "ke-keep");
   const onTodo = behaveMainSelect(behaveMainUi(idle), "ticket:kt-60");
   assert.equal(behavePlanOf(onTodo)?.id, "ke-keep");
   const head = behaveMainHead(behaveMainFrame(idle, onTodo, 100, 50, { read: keepRead() }))!;
-  assert.match(head, /Behaviour {2}Keep: a run goes on with no agent session ali… · approved · machine 1 of 2 · m next/);
+  assert.match(head, /Behaviour {2}Keep: a run goes on with no agent session alive,… · ready · machine 1 of 2 · m next/);
   assert.doesNotMatch(head, /in motion/);
   // A finished epic selected while nothing is executing: `finished`, and no epic to name beside it.
   const fin = behaveMainHead(behaveMainFrame(idle, behaveMainSelect(behaveMainUi(idle), "epic:ke-share"), 100, 50, {}))!;
