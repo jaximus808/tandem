@@ -61,7 +61,7 @@ export const SERVER_INSTRUCTIONS =
 
 // Keep in sync with package.json `version`. Surfaced via `--version` and the
 // MCP server's self-identification over both transports.
-export const VERSION = "3.8.1";
+export const VERSION = "3.9.0";
 
 // The LOCAL Tandem server — Tandem is a locally run tool (`tandem-mcp up`
 // starts it; the stdio server auto-starts it on first use, see up.ts). Override

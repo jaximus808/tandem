@@ -1,5 +1,65 @@
 # Changelog — @jaximus/tandem-mcp
 
+## 3.9.0 (2026-12-03)
+
+No server release: it runs against v0.2.2. Gateway only: no schema change.
+Pane changes only: the MCP tools answer as before.
+
+### The pane says what an approved ticket is waiting for
+
+- The pane no longer shows the word `approved` for where work stands. A
+  ticket an agent can take now reads `ready`. One whose `After:` lines name a
+  ticket that is not done reads `waits on TDM-n`, and `blocked by TDM-n` when
+  that ticket failed, was rejected or is not on the board. An approved task
+  of your own reads `todo`.
+- An approved epic's heading reads `in motion` (a ticket of it is
+  executing), `ready` (work left, nobody on it) or `finished` (every ticket
+  is). Before, all three read `approved`.
+- The counts under an epic use the same words (`1 ready · 2 waiting`), and
+  so do a ticket open in full, a plan's heading and ticket list, the
+  Behaviour heading, FLOW's chips and the app chart's legend.
+- The server, the web board and the MCP tools keep the word `approved`. So
+  do the pane's lines about what a key does: `A` approves, `M` sends back to
+  proposed.
+
+### The pane opens beside every session, not once per folder
+
+- **Before:** when an agent connected, the pane was not opened if any live pane
+  existed for the same folder, in any terminal tab. With several sessions in
+  one folder, each in its own tab, only the first got a pane. The others got
+  none, and the connect answer told the agent to say "the Tandem pane already
+  open beside this session shows the board", which was not true.
+- **Now:** only a pane in the session's own tab or window counts. A pane an
+  opener starts is given `--beside KEY` (the opener's terminal, from its
+  environment) and writes it to its presence file; a session looks for a pane
+  with its own key. In tmux and Ghostty the terminal is also asked what is in
+  the agent's window or tab, so a pane started there by hand counts and is
+  not doubled. Two sessions in one folder in two tabs get a pane each.
+- The same rule holds for `pane --open`, `up`, `open` and `setup`. `up` and
+  `open` now say `already open beside this terminal`.
+- The presence file has a new optional field, `beside`. Panes started by an
+  older version have none; they are still found in tmux and Ghostty by their
+  marker or title.
+
+### The pane asks for a `y` only where an act is hard to put back
+
+- `M` then a number moves the ticket at once. The note prompt and the `y`
+  after it are gone from that path. `n` on the list of moves asks for a note
+  first, and Enter there sends the move. A `y` is still asked for before
+  three kinds of move: one on a ticket an agent holds, one on a done ticket
+  (its result is cleared), and any move of an epic (its tickets move with
+  it).
+- `A` on one proposed ticket approves it at once, and so does `y` on a
+  held-back ticket's card. An epic, several picked tickets, and `Y` (which
+  also saves a rule) are still asked about.
+- `X` on one proposed ticket: Enter on the typed reason rejects it. An epic,
+  several picked tickets, and `N` on a held-back card (which also saves a
+  rule) are still asked about.
+- `R` in the board list: Enter on the new name renames the board.
+- A note changed in your editor is saved when the editor closes. The check
+  against the server stays: a note that changed there is not overwritten,
+  and your text is kept in its file.
+
 ## 3.8.1 (2026-12-02)
 
 No server release: it runs against v0.2.2.
