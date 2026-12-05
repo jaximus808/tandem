@@ -12,8 +12,9 @@ said otherwise. Nothing else changed: same code as 3.9.2, same data in
   alias for the old command.
 - The MCP entry `setup` and `init` write is `npx -y tdmcli`. An entry that
   names the old package still starts the old package, which gets no more
-  releases: run `npx -y tdmcli setup` (and `init --write` in a pinned repo)
-  to rewrite it.
+  releases. `setup` and `init` leave an existing entry as it is, so remove it
+  first: `claude mcp remove tandem -s user`, then `npx -y tdmcli setup`. In a
+  repo with its own `.mcp.json`, change the package name in its `args` line.
 - A git hook written by `init --gate` holds the path of the program that wrote
   it. After you remove the old package, run `tdmcli init --gate` in each repo
   that has one, or its commits are let through unchecked with a warning.
