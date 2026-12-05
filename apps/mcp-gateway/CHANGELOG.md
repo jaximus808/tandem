@@ -1,5 +1,25 @@
 # Changelog — @jaximus/tandem-mcp
 
+## 3.9.2 (2026-12-04)
+
+No server release: it runs against v0.2.2. Gateway only: no schema change and
+no change in behaviour. This release changes what Tandem says it is.
+
+- The MCP server's instructions no longer open with "Tandem is a shared task
+  board humans and agents co-edit." They open with "Tandem checks agent
+  commits by script before they land." The rest of the instructions is
+  unchanged.
+- The pane's home screen shows "Trust the code your agents write." under the
+  wordmark.
+- The snippet `setup` appends to `CLAUDE.md` describes a Tandem board as the
+  place that holds the agents' tickets, where a script checks each commit a
+  ticket finishes against your rules before it lands. A snippet `setup`
+  already wrote is not rewritten.
+- The package and registry descriptions and this package's README say the
+  same.
+- The repo's [README](../../README.md) is rewritten around the landing page,
+  and [MANIFESTO.md](../../MANIFESTO.md) is new.
+
 ## 3.9.1 (2026-12-04)
 
 No server release: it runs against v0.2.2. Gateway only: no schema change.
