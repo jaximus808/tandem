@@ -1,5 +1,5 @@
 /**
- * TDM-48: `tandem-mcp keep` (keep/run.ts) and keep.json (keep/state.ts).
+ * TDM-48: `tdmcli keep` (keep/run.ts) and keep.json (keep/state.ts).
  *
  *   - a worker that exits without completing is started again once its claim
  *     is stale; after `maxStarts` its ticket is in `gaveUp` with its log path
@@ -547,10 +547,10 @@ test("the flags: defaults, durations, usage errors, and `tdm keep` is the subcom
   }
   const errors: string[] = [];
   assert.equal(await runKeepCli(["--max-starts", "none"], { err: (text) => void errors.push(text) }), KEEP_EXIT.usage);
-  assert.match(errors.join(""), /^tandem keep: --max-starts takes a whole number of 1 or more, not "none"\nUsage: tandem-mcp keep /);
+  assert.match(errors.join(""), /^tandem keep: --max-starts takes a whole number of 1 or more, not "none"\nUsage: tdmcli keep /);
   const printed: string[] = [];
   assert.equal(await runKeepCli(["--help"], { out: (line) => void printed.push(line) }), KEEP_EXIT.ok);
-  assert.match(printed.join("\n"), /^Usage: tandem-mcp keep \[--code CODE\] \[--epic EPIC\] \[--for DURATION\] \[--max-starts N\] \[--interval DURATION\] \[--once\] \[--continue\]\n/);
+  assert.match(printed.join("\n"), /^Usage: tdmcli keep \[--code CODE\] \[--epic EPIC\] \[--for DURATION\] \[--max-starts N\] \[--interval DURATION\] \[--once\] \[--continue\]\n/);
 
   assert.ok(SUBCOMMANDS.has("keep"));
   assert.deepEqual(tdmArgs(["keep", "--once"]), ["keep", "--once"]);

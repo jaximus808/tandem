@@ -1,5 +1,5 @@
 /**
- * `tandem-mcp listen` flag parsing. Same shape as `init`'s parser (both
+ * `tdmcli listen` flag parsing. Same shape as `init`'s parser (both
  * `--flag value` and `--flag=value`, unknown flags are a usage error rather
  * than a silent no-op).
  */
@@ -101,7 +101,7 @@ export function parseListenArgs(
         help = true;
         break;
       default:
-        throw new ListenUsageError(`Unknown option "${arg}" for \`tandem-mcp listen\``);
+        throw new ListenUsageError(`Unknown option "${arg}" for \`tdmcli listen\``);
     }
   }
 
@@ -126,13 +126,13 @@ export function parseListenArgs(
 
 export function listenHelp(): string {
   return (
-    `tandem-mcp listen — run a command when work is approved on your board.\n` +
+    `tdmcli listen — run a command when work is approved on your board.\n` +
     `\n` +
     `A local HTTP listener for Tandem outbound webhooks. A human approves tasks,\n` +
     `Tandem POSTs a signed event here, and this launches your orchestrator.\n` +
     `\n` +
     `Usage:\n` +
-    `  tandem-mcp listen --exec '<command>' [options]\n` +
+    `  tdmcli listen --exec '<command>' [options]\n` +
     `\n` +
     `Options:\n` +
     `  --exec <command>     REQUIRED. Run via the shell on trigger.\n` +
@@ -155,7 +155,7 @@ export function listenHelp(): string {
     `  TANDEM_TICKETS       Comma-separated tickets, e.g. TDM-56,TDM-57 ("" if none)\n` +
     `\n` +
     `Example:\n` +
-    `  tandem-mcp listen --exec 'claude -p "Connect to canvas $TANDEM_CANVAS_CODE, \\\n` +
+    `  tdmcli listen --exec 'claude -p "Connect to canvas $TANDEM_CANVAS_CODE, \\\n` +
     `    run queue_next, claim and complete the approved tasks"'\n`
   );
 }

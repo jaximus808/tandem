@@ -1,11 +1,11 @@
 /**
- * `tandem-mcp chart`: the board's app chart as text (appchart.ts).
+ * `tdmcli chart`: the board's app chart as text (appchart.ts).
  *
- *   tandem-mcp chart                  this folder's board
- *   tandem-mcp chart --code ABCD1234  that board
- *   tandem-mcp chart --check          also exit 1 when a stored machine has an error
- *   tandem-mcp chart --html [FILE]    write the whole chart as one HTML file (charthtml.ts), print its path
- *   tandem-mcp chart --html --open    and open it with the platform's opener
+ *   tdmcli chart                      this folder's board
+ *   tdmcli chart --code ABCD1234      that board
+ *   tdmcli chart --check              also exit 1 when a stored machine has an error
+ *   tdmcli chart --html [FILE]        write the whole chart as one HTML file (charthtml.ts), print its path
+ *   tdmcli chart --html --open        and open it with the platform's opener
  *
  * Regions in the tab's order, then each machine's Statechart: block with the
  * provenance the tab stores, then the problems of the notes themselves. One
@@ -35,7 +35,7 @@ export const CHART_EXIT = { ok: 0, problems: 1, error: 3, usage: 64 } as const;
 
 export function chartHelp(): string {
   return (
-    `Usage: tandem-mcp chart [--code CODE] [--check] [--html [FILE] [--open]]\n` +
+    `Usage: tdmcli chart [--code CODE] [--check] [--html [FILE] [--open]]\n` +
     `\n` +
     `Prints the board's app chart (the "App chart" tab): regions, then each\n` +
     `machine as a Statechart: block with the tickets that changed it.\n` +
@@ -128,7 +128,7 @@ export async function runChartCli(argv: string[], deps: ChartCliDeps = {}): Prom
   }
   const board = (code ?? resolvePaneCodeSync({ cwd, env }).code ?? "").trim().toUpperCase();
   if (!board) {
-    err("tandem chart: no board. Pass --code CODE, or run it in a folder set up with `tandem-mcp init`.\n");
+    err("tandem chart: no board. Pass --code CODE, or run it in a folder set up with `tdmcli init`.\n");
     return CHART_EXIT.usage;
   }
 

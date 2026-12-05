@@ -4,7 +4,7 @@
  * retiring or bringing back the selected rule.
  *
  * Retiring is `dropRule` and bringing back is `restoreRule`, the functions
- * `tandem-mcp rules drop` and `tandem-mcp rules restore` call, so the rules
+ * `tdmcli rules drop` and `tdmcli rules restore` call, so the rules
  * file is written the one checked, atomic way. Before either, `changeRule`
  * runs the terminal check it is handed (the pane hands it `answerRefusals`,
  * the check `decisions answer` makes) and writes nothing when that check says

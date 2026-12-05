@@ -14,11 +14,11 @@
   <a href="MANIFESTO.md">Manifesto</a> ·
   <a href="docs/DECISIONS.md">How the gate works</a> ·
   <a href="https://github.com/jaximus808/tandem/releases">Releases</a> ·
-  <a href="https://www.npmjs.com/package/@jaximus/tandem-mcp">npm: @jaximus/tandem-mcp</a>
+  <a href="https://www.npmjs.com/package/tdmcli">npm: tdmcli</a>
 </p>
 
 ```bash
-npx -y @jaximus/tandem-mcp setup
+npx -y tdmcli setup
 ```
 
 <p align="center">
@@ -66,7 +66,7 @@ What goes wrong when agents write faster than anyone reads:
 1. **Set the rules once.** `tdm` opens the pane in your terminal. It suggests rules from what the repo already uses, for example "This repo uses SQLite for storage. Ask before adding another datastore." You can also write one yourself:
 
    ```bash
-   tandem-mcp rule "Use the Factory SDK, not the Claude API." --deny \
+   tdmcli rule "Use the Factory SDK, not the Claude API." --deny \
      --dep @anthropic-ai/sdk --import @anthropic-ai/sdk --host api.anthropic.com \
      --example 'import Anthropic from "@anthropic-ai/sdk";'
    ```
@@ -129,7 +129,7 @@ Replayed over 634 commits from two agent-built repos, the three detectors asked 
 - How often it misses has not been measured.
 - Landing runs in the gateway on your machine. Agents on other machines are not covered.
 
-**Without a board.** For everyday work with no ticket, the same gate runs on the diff in the repo, whichever agent wrote it: `tandem-mcp check`, or `tandem-mcp init --gate` to install it as a `pre-commit` hook and at the end of an agent's turn.
+**Without a board.** For everyday work with no ticket, the same gate runs on the diff in the repo, whichever agent wrote it: `tdmcli check`, or `tdmcli init --gate` to install it as a `pre-commit` hook and at the end of an agent's turn.
 
 ## Running the fleet
 
@@ -140,7 +140,7 @@ Replayed over 634 commits from two agent-built repos, the three detectors asked 
 | **Any harness** | An agent can start workers with `agent_launch` in `claude`, `codex`, or a harness you define in `~/.tandem/harnesses.json`. A ticket or a repo can never define a command. |
 | **One queue** | Every session on the machine reads one queue. A claim is atomic: one winner, and the loser is told who holds the ticket. A claim nobody heartbeats for about 15 minutes can be taken over. |
 | **One commit per ticket** | Each claimed ticket gets its own git worktree. It lands as one commit on the epic's branch, in order, and never touches your checkout. |
-| **What shipped** | When an epic finishes, Tandem computes what changed from git history and writes it to the board. `tandem-mcp shipped` recomputes it. |
+| **What shipped** | When an epic finishes, Tandem computes what changed from git history and writes it to the board. `tdmcli shipped` recomputes it. |
 
 ## If you are an agent reading this
 
@@ -168,7 +168,7 @@ The full loop, written to paste into `AGENTS.md` or `CLAUDE.md`, is under [Teach
 ```mermaid
 flowchart LR
   CC[Claude Code / Codex / Cursor /<br/>any MCP client]
-  MCP["tandem-mcp<br/>(stdio MCP server)<br/>worktrees · rules · checks · landing"]
+  MCP["tdmcli<br/>(stdio MCP server)<br/>worktrees · rules · checks · landing"]
   T["tandem<br/>127.0.0.1:7891<br/>HTTP + WebSocket"]
   DB[("~/.tandem/tandem.db<br/>SQLite")]
   R[("~/.tandem/decisions.json<br/>your rules")]
@@ -216,10 +216,10 @@ Run them with `cd apps/api && go test ./internal/store/sqlite ./internal/api -ru
 ## Install
 
 ```bash
-npx -y @jaximus/tandem-mcp setup
+npx -y tdmcli setup
 ```
 
-1. Registers the MCP server with Claude Code at **user scope** (`claude mcp add --scope user tandem -- npx -y @jaximus/tandem-mcp`), so every project can reach Tandem. If `claude` isn't on your `PATH`, it prints the command for you to run.
+1. Registers the MCP server with Claude Code at **user scope** (`claude mcp add --scope user tandem -- npx -y tdmcli`), so every project can reach Tandem. If `claude` isn't on your `PATH`, it prints the command for you to run.
 2. Appends a short **Tandem** snippet to `~/.claude/CLAUDE.md` (idempotent) so plain phrases such as "make me a sprint board" or "a task board" map to Tandem instead of a markdown file.
 3. Downloads this platform's `tandem` binary from the [latest release](https://github.com/jaximus808/tandem/releases) into `~/.tandem/bin`, starts it on `http://127.0.0.1:7891`, and opens the board.
 
@@ -227,25 +227,25 @@ Restart Claude Code afterwards and check:
 
 ```bash
 claude mcp list
-# tandem: npx -y @jaximus/tandem-mcp - ✓ Connected
+# tandem: npx -y tdmcli - ✓ Connected
 ```
 
-Flags: `--project` registers in the current repo's `.mcp.json` instead of user scope; `--no-claude-md` skips the snippet; `--no-open` leaves the browser alone. Cursor, Codex and any other stdio MCP client spawn the same command: `npx -y @jaximus/tandem-mcp`.
+Flags: `--project` registers in the current repo's `.mcp.json` instead of user scope; `--no-claude-md` skips the snippet; `--no-open` leaves the browser alone. Cursor, Codex and any other stdio MCP client spawn the same command: `npx -y tdmcli`.
 
 The board in the terminal you are in, with nothing installed globally:
 
 ```bash
-npx -y @jaximus/tandem-mcp pane
+npx -y tdmcli pane
 ```
 
-After `npm install -g @jaximus/tandem-mcp` the same thing is `tdm`.
+After `npm install -g tdmcli` the same thing is `tdm`.
 
 ## Teach your sessions the loop
 
 `setup` gives Claude the phrases. For a repo that has its own board, pin it once:
 
 ```bash
-npx -y @jaximus/tandem-mcp init --write
+npx -y tdmcli init --write
 ```
 
 That creates a board, writes its code into the repo's `.mcp.json` as `TANDEM_CANVAS_CODE`, and appends the snippet below to `AGENTS.md`/`CLAUDE.md`. `init --pane --gate` also sets up the pane and the gate's hooks for the repo. If you'd rather paste the snippet yourself, replace `AB3XK9QZ` with your board's code:
@@ -275,7 +275,7 @@ Every session:
 5. `task_complete` with a `result` saying what was done and where — always
    include the commit hash(es) — plus `links` to the commit or PR.
 
-From gateway 3.3.0, in a git repo with a commit, the claim answer also carries
+In a git repo with a commit, the claim answer also carries
 a `workspace`: a git worktree for that ticket. The agent works and commits
 there, and `task_complete` squashes it into one commit on `tandem/<epic>`
 instead of leaving it in your checkout. `TANDEM_VCS=0` on the gateway turns
@@ -307,7 +307,7 @@ claim a task you won't personally do, and never hand a subagent your
 
 ## Commands
 
-All from `npx -y @jaximus/tandem-mcp <command>`, or `tandem-mcp <command>` and `tdm <command>` after `npm i -g @jaximus/tandem-mcp`. Each prints its options with `--help`.
+All from `npx -y tdmcli <command>`, or `tdmcli <command>` and `tdm <command>` after `npm i -g tdmcli`. Each prints its options with `--help`.
 
 | Command | What it does |
 |---------|--------------|
@@ -350,7 +350,7 @@ The MCP server also starts the backend itself the first time a tool call finds n
 |------|------------|
 | `apps/api` | Go server: HTTP + WebSocket hub, SQLite store (`internal/store/sqlite`, pure-Go `modernc.org/sqlite`), the web bundle embedded at build time |
 | `apps/web` | React + Vite + Tailwind board |
-| `apps/mcp-gateway` | `@jaximus/tandem-mcp`: the stdio MCP server, the gate, the pane and the CLI above |
+| `apps/mcp-gateway` | `tdmcli`: the stdio MCP server, the gate, the pane and the CLI above |
 | `apps/tandem-next` | The Next.js site (tdmcli.dev, deployed on Vercel) |
 | `internal/shared` | TypeScript types shared by web + gateway |
 | `scripts/build.sh` | Builds the web bundle, embeds it, cross-compiles the binary |
@@ -383,10 +383,10 @@ The schema is `apps/api/internal/store/sqlite/schema.sql`, applied by `migrate.g
 The server version is `apps/api/VERSION`. Tagging it publishes the binaries:
 
 ```bash
-git tag v0.2.2 && git push origin v0.2.2
+git tag v0.2.3 && git push origin v0.2.3
 ```
 
-[`release.yml`](.github/workflows/release.yml) builds darwin / linux / windows × amd64 / arm64 and attaches them (plus `SHA256SUMS`) to the GitHub Release, which is what `up` downloads (`TANDEM_VERSION` pins one; default latest). The gateway's npm release is separate: `mcp-v*` tags, [`release-mcp-gateway.yml`](.github/workflows/release-mcp-gateway.yml).
+[`release.yml`](.github/workflows/release.yml) builds darwin / linux / windows × amd64 / arm64 and attaches them (plus `SHA256SUMS`) to the GitHub Release, which is what `up` downloads (`TANDEM_VERSION` pins one; default latest). The gateway's npm release is separate: `tdmcli-v*` tags, [`release-mcp-gateway.yml`](.github/workflows/release-mcp-gateway.yml).
 
 ## MCP tool surface
 

@@ -116,7 +116,7 @@ func TestLocalModeNeedsNoEnv(t *testing.T) {
 	}
 }
 
-// The only receiver a local install ever has is a `tandem-mcp listen` on the
+// The only receiver a local install ever has is a `tdmcli listen` on the
 // same machine, so local mode allows private targets unless told otherwise.
 func TestLocalModeAllowsPrivateWebhooks(t *testing.T) {
 	cases := []struct {

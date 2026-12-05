@@ -266,7 +266,7 @@ export function workspaceOf(dir: string): WorkspaceAt | undefined {
   return own.length ? { root: own[0].mainRoot, repos: own, kind: "repo" } : undefined;
 }
 
-/** `tandem-mcp repos`: one line per repo, name, path, checked-out branch, in columns. */
+/** `tdmcli repos`: one line per repo, name, path, checked-out branch, in columns. */
 export function reposText(dir: string = launchDir(), env: Env = process.env): string {
   const repos = workspaceRepos(dir, env);
   const where = realDir(env.TANDEM_VCS_REPO?.trim() || dir);

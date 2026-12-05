@@ -1,12 +1,12 @@
 /**
- * `tandem-mcp pane`: the board and the owner's open decision questions in a
+ * `tdmcli pane`: the board and the owner's open decision questions in a
  * terminal pane.
  *
- *   tandem-mcp pane              the live screen (needs a terminal)
- *   tandem-mcp pane --once       one plain snapshot, then exit
- *   tandem-mcp pane --line       one summary line (renderLine), then exit
- *   tandem-mcp pane --quiet      the live screen, without the bell or notifications
- *   tandem-mcp pane --open       open the pane beside this one (tmux or Ghostty), see open.ts
+ *   tdmcli pane                  the live screen (needs a terminal)
+ *   tdmcli pane --once           one plain snapshot, then exit
+ *   tdmcli pane --line           one summary line (renderLine), then exit
+ *   tdmcli pane --quiet          the live screen, without the bell or notifications
+ *   tdmcli pane --open           open the pane beside this one (tmux or Ghostty), see open.ts
  *
  * The live screen takes the alternate screen, reads raw keys through the
  * reducer in keys.ts, and changes the moment something happens (pane/live.ts):
@@ -28,7 +28,7 @@
  * The one thing it writes is the owner's answer to a decision question: `y`
  * or `n` on the question card, or Enter and a sentence in his own words that
  * becomes the rule's sentence, all through pane/answer.ts and so through the
- * same `answerQuestion` and terminal check as `tandem-mcp decisions answer`;
+ * same `answerQuestion` and terminal check as `tdmcli decisions answer`;
  * `u` undoes the last answer through `dropRule` and the same check. Where that
  * check refuses (inside a Claude Code session), the answer keys do nothing and
  * the card says why.
@@ -407,13 +407,13 @@ export function paneHelp(): string {
   const rows = Object.entries(FLAGS).filter(([, spec]) => !spec.hidden).map(([name, spec]) => [`${name}${spec.value ? ` ${spec.value}` : ""}`, spec.help]);
   const w = Math.max(...rows.map(([f]) => f.length));
   return (
-    `Usage: tandem-mcp pane [options]    (or: tdm [PATH] [options])\n` +
+    `Usage: tdmcli pane [options]        (or: tdm [PATH] [options])\n` +
     `\n` +
     `The board and your open decision questions, in this terminal. Reads the\n` +
     `canvas in the nearest .mcp.json (or --code), else this folder's boards,\n` +
     `and the local decision files. tdm PATH (tdm ., tdm ~/code/shop) is\n` +
     `pane --dir PATH: the pane for that folder, as if started there.\n` +
-    `It never starts the server: start it with \`tandem-mcp up\`.\n` +
+    `It never starts the server: start it with \`tdmcli up\`.\n` +
     `\n` +
     rows.map(([f, h]) => `  ${f.padEnd(w)}  ${h}\n`).join("") +
     `\n` +
@@ -491,7 +491,7 @@ export function paneHelp(): string {
     `moves between the repos, the settings and that list. Enter on a setting\n` +
     `offers its choices (a number, the branches with / to filter, or a prompt),\n` +
     `then says what changes for tickets claimed from now on: y saves it to\n` +
-    `repos.json, as \`tandem-mcp repos set\` does: from your own terminal only,\n` +
+    `repos.json, as \`tdmcli repos set\` does: from your own terminal only,\n` +
     `never inside a Claude Code session.\n` +
     `Git is read when the view opens, when you move to a repo not yet read, and\n` +
     `after a board read while it is open; never on a timer, never while closed.\n` +
@@ -515,7 +515,7 @@ export function paneHelp(): string {
     `the list as you type (enter keeps it, esc clears it). x retires the selected\n` +
     `rule, or brings a retired one back, after a y; any other key cancels.\n` +
     `Open questions show as cards, one ticket's questions to a card; questions\n` +
-    `from \`tandem-mcp check\` have no ticket, so one repo and branch's go on a\n` +
+    `from \`tdmcli check\` have no ticket, so one repo and branch's go on a\n` +
     `card. Left/right (or h/l) flip cards; y allows and n denies everything on\n` +
     `the card at once, or press 1-9 first to answer one line alone. u undoes the\n` +
     `last answer.\n` +
@@ -567,7 +567,7 @@ export function paneHelp(): string {
     `\n` +
     `In Your rules, rules suggested from what this repo already has are listed\n` +
     `under Suggested: a saves the selected one and x dismisses it for good, each\n` +
-    `after a y. tandem-mcp rules suggest prints the same list.\n` +
+    `after a y. tdmcli rules suggest prints the same list.\n` +
     `\n` +
     `R (capital), right after a rejection or a send-back with a reason, while\n` +
     `the footer offers it: turn the reason into a rule. Edit its sentence, pick\n` +
@@ -702,10 +702,10 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number, at?: n
     const first = card.questions[0];
     return fields(
       [
-        // A ticket card names its ticket; a card from `tandem-mcp check` what was checked, and has no agent's account.
+        // A ticket card names its ticket; a card from `tdmcli check` what was checked, and has no agent's account.
         first.ticket
           ? ["Ticket", `${first.ticket.ticketId ?? first.ticket.taskId} ${first.ticket.title}`]
-          : ["Checked", `${[...new Set(card.questions.map((q) => fromWords(q.from ?? {})))].join(", ")} (tandem-mcp check)`],
+          : ["Checked", `${[...new Set(card.questions.map((q) => fromWords(q.from ?? {})))].join(", ")} (tdmcli check)`],
         ["Repo", `${first.repo} (${first.branch})`],
         ["Agent", first.ticket ? first.reason : undefined],
         ...card.questions.flatMap((q): [string, string | undefined][] => [
@@ -792,7 +792,7 @@ function stopLines(ui: PaneUi, width: number, bold: (s: string) => string): stri
   const asked = t?.keeper
     ? [
         ...cap(wrap(oneLine(`Stop the keeper (pid ${t.keeper.pid}), keeping ${t.ref}?`), width), 2).map(bold),
-        ...cap(wrap("It is sent SIGTERM, and only it: the workers it started keep running. After that no ready ticket is started and no dead worker's ticket is started again, until a keeper is started with tandem-mcp keep.", width), 4),
+        ...cap(wrap("It is sent SIGTERM, and only it: the workers it started keep running. After that no ready ticket is started and no dead worker's ticket is started again, until a keeper is started with tdmcli keep.", width), 4),
       ]
     : t
     ? [
@@ -3608,7 +3608,7 @@ export function paneDir(raw: string, cwd: string, home: string = os.homedir()): 
   return st.isDirectory() ? { ok: true, dir } : { ok: false, why: `not a folder: ${raw}` };
 }
 
-/** `tandem-mcp pane ...`. Returns the exit code. */
+/** `tdmcli pane ...`. Returns the exit code. */
 export async function runPane(argv: string[], env: Env = process.env, cwd: string = process.cwd()): Promise<number> {
   let args: PaneArgs;
   try {
@@ -3669,7 +3669,7 @@ export async function runPane(argv: string[], env: Env = process.env, cwd: strin
     process.stdout.write(`${renderPane(withHeldReasons(snap, repo?.mainRoot), { width, color: false, keys: false }).join("\n")}\n`);
     if (!args.once) {
       process.stdout.write(
-        `\nThe live screen needs a terminal: run \`tandem-mcp pane\` in one. ` +
+        `\nThe live screen needs a terminal: run \`tdmcli pane\` in one. ` +
           `(--once prints this snapshot, --line a one-line summary.)\n`
       );
     }

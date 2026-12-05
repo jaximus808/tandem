@@ -660,7 +660,7 @@ export function proposalAppChart(stored: StoredAppChart, board: BoardTicket[], c
 const DEFAULT_REGION_KEY = "app";
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-// ── as text, for `tandem-mcp chart` ─────────────────────────────────────────
+// ── as text, for `tdmcli chart` ─────────────────────────────────────────
 
 /** The stored app chart as plain text: regions in order, each machine's block and provenance line. */
 export function appChartText(app: StoredAppChart): string[] {

@@ -321,7 +321,7 @@ const ticketRef = (t: { taskId: string; ticketId?: string }) => t.ticketId ?? t.
 
 /**
  * One ticket's open questions, answered together: what the pane shows one at a
- * time. A question from `tandem-mcp check` has no ticket: its card is the open
+ * time. A question from `tdmcli check` has no ticket: its card is the open
  * questions of one repo and one branch.
  */
 export type QuestionCard = {
@@ -726,7 +726,7 @@ export function renderCard(cards: QuestionCard[], opts: CardOptions): string[] {
   const body = blocks.flatMap((b, i) => (i > 0 && level < 5 ? ["", ...b] : b));
   const away = opts.answerBlocked ? `Answering is off here: ${clean(opts.answerBlocked)}.` : "Tab here to answer it.";
   if (opts.elsewhere) body.push(...(level < 5 ? [""] : []), ...wrap(away, 0, 3, "dim"));
-  else if (!keys) body.push(...(level < 5 ? [""] : []), paint("dim", "Answer it in the live pane: tandem-mcp pane"));
+  else if (!keys) body.push(...(level < 5 ? [""] : []), paint("dim", "Answer it in the live pane: tdmcli pane"));
   else if (level < 6) {
     const nav = (k: string, what: string) => `${paint("bold", k)} ${paint("dim", what)}`;
     const n = card.questions.length;
@@ -866,7 +866,7 @@ export function renderHeldCard(t: HeldTicket, opts: CardOptions & { at: number; 
   // 5. Navigation, as the landing card.
   const body = blocks.flatMap((b, i) => (i > 0 && level < 5 ? ["", ...b] : b));
   if (opts.elsewhere) body.push(...(level < 5 ? [""] : []), ...wrap(opts.answerBlocked ? `Answering is off here: ${clean(opts.answerBlocked)}.` : "Tab here to answer it.", 0, 3, "dim"));
-  else if (!keys) body.push(...(level < 5 ? [""] : []), paint("dim", "Answer it in the live pane: tandem-mcp pane"));
+  else if (!keys) body.push(...(level < 5 ? [""] : []), paint("dim", "Answer it in the live pane: tdmcli pane"));
   else if (level < 6) {
     const nav = (k: string, what: string) => `${paint("bold", k)} ${paint("dim", what)}`;
     const parts = [opts.of > 1 ? nav("←/→", "next decision") : "", nav("i", "details")].filter(Boolean);
@@ -943,7 +943,7 @@ export function renderHeldGroupCard(g: HeldGroup, opts: CardOptions & { at: numb
   // 5. Navigation, as the other cards.
   const body = blocks.flatMap((b, i) => (i > 0 && level < 5 ? ["", ...b] : b));
   if (opts.elsewhere) body.push(...(level < 5 ? [""] : []), ...wrap(opts.answerBlocked ? `Answering is off here: ${clean(opts.answerBlocked)}.` : "Tab here to answer it.", 0, 3, "dim"));
-  else if (!keys) body.push(...(level < 5 ? [""] : []), paint("dim", "Answer it in the live pane: tandem-mcp pane"));
+  else if (!keys) body.push(...(level < 5 ? [""] : []), paint("dim", "Answer it in the live pane: tdmcli pane"));
   else if (level < 6) {
     const nav = (k: string, what: string) => `${paint("bold", k)} ${paint("dim", what)}`;
     const parts = [opts.of > 1 ? nav("←/→", "next decision") : "", nav("i", "the plan")].filter(Boolean);
@@ -1536,7 +1536,7 @@ function writtenFor(rule: PaneRule, paint: Paint): string {
 function changeBlock(rule: PaneRule, opts: RuleViewOptions, wrap: (text: string, indent: number, max?: number, style?: Style) => string[], paint: Paint): string[] {
   const restoring = !!opts.retired;
   const label = paint("dim", restoring ? "TO BRING BACK" : "TO RETIRE");
-  const command = `tandem-mcp rules ${restoring ? "restore" : "drop"} ${clean(rule.id)}`;
+  const command = `tdmcli rules ${restoring ? "restore" : "drop"} ${clean(rule.id)}`;
   if (opts.retired?.clash) {
     return [label, ...wrap(`An active rule has the id ${clean(rule.id)}, so this one cannot come back until that one is retired.`, 2, 4, "yellow")];
   }

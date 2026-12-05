@@ -1,4 +1,4 @@
-# Publish @jaximus/tandem-mcp (apps/mcp-gateway) to npm.
+# Publish tdmcli (apps/mcp-gateway) to npm.
 #
 # Why: 2.2.1 was on npm while 2.3.0's work sat unpublished in the repo, because
 # releasing meant a human remembering to run ./publish.sh. Releases now happen
@@ -8,27 +8,27 @@
 # Two ways to run it:
 #
 #   1. Push a tag — this is a real release:
-#        git tag mcp-v2.3.1 && git push origin mcp-v2.3.1
+#        git tag tdmcli-v0.3.1 && git push origin tdmcli-v0.3.1
 #      The tag's version MUST equal package.json's version.
 #
-#   2. Actions → "Release tandem-mcp to npm" → Run workflow. Defaults to a DRY
+#   2. Actions → "Release tdmcli to npm" → Run workflow. Defaults to a DRY
 #      RUN: it verifies, builds, tests, and does `npm publish --dry-run`, so it
 #      publishes nothing. Untick "dry_run" to publish the current version
 #      without tagging.
 #
 # One-time setup (Jaxon): add repo secret NPM_TOKEN — an npm **Automation**
-# access token for the account owning the @jaximus scope (Automation tokens
+# access token for the account that owns the package (Automation tokens
 # bypass 2FA, which a classic Publish token does not). Nothing here needs GCP.
 #
 # Note: this does NOT touch the GCP deploy. deploy.yml only triggers on pushes
-# to main, so pushing an mcp-v* tag releases the npm package and nothing else.
+# to main, so pushing an tdmcli-v* tag releases the npm package and nothing else.
 
-name: Release tandem-mcp to npm
+name: Release tdmcli to npm
 
 on:
   push:
     tags:
-      - 'mcp-v*'
+      - 'tdmcli-v*'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -185,8 +185,8 @@ jobs:
             else
               echo "### Published \`$PKG@$VERSION\` :package:"
               echo ""
-              echo "- <https://www.npmjs.com/package/@jaximus/tandem-mcp>"
-              echo "- Smoke test outside this repo: \`npx -y @jaximus/tandem-mcp\` (should wait on stdin)"
+              echo "- <https://www.npmjs.com/package/tdmcli>"
+              echo "- Smoke test outside this repo: \`npx -y tdmcli\` (should wait on stdin)"
               echo "- Restart Claude Code / any MCP client to pick up new tool metadata."
             fi
           } >> "$GITHUB_STEP_SUMMARY"

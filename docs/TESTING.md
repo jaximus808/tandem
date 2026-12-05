@@ -45,7 +45,7 @@ a session work the queue, or any MCP session doing task claims/completes.
       pans; follow wins over your pinned tab, but never fires when you were
       already on the surface
 
-## B. E8.1 `tandem-mcp listen` + SSRF gate (TDM-56, board: done)
+## B. E8.1 `tdmcli listen` + SSRF gate (TDM-56, board: done)
 
 Webhook receiver that turns task approval into a launched session. Gateway:
 `src/listen/`, `test/listen.test.ts`, `src/index.ts` wiring. API: the
@@ -55,7 +55,7 @@ tests). Full recipe: `docs/ORCHESTRATION.md` (already committed).
 - [ ] Local container env gets `TANDEM_WEBHOOKS_ALLOW_PRIVATE=1` (see
       `.env.example` — **never prod**; exact strings "1"/"true" only) and its
       startup log shows the `webhook SSRF guard disabled` WARNING
-- [ ] `npx tandem-mcp listen --exec '<cmd>'` starts, prints its URL; configure
+- [ ] `npx tdmcli listen --exec '<cmd>'` starts, prints its URL; configure
       that URL (`http://host.docker.internal:8787/webhook` from the container)
       + secret in the canvas webhook settings UI
 - [ ] Approve a task → delivery arrives (HMAC verifies), listener execs the

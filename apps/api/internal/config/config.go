@@ -69,7 +69,7 @@ type Config struct {
 	// link-local addresses.
 	//
 	// In LOCAL mode this defaults to ON: the only receiver that exists is a
-	// `tandem-mcp listen` on this same machine, which the guard would refuse.
+	// `tdmcli listen` on this same machine, which the guard would refuse.
 	// TANDEM_WEBHOOKS_ALLOW_PRIVATE=0|false turns it back off there.
 	//
 	// Under TANDEM_AUTH=google (a server other people reach) it stays a strict

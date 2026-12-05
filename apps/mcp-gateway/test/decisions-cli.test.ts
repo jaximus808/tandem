@@ -1,5 +1,5 @@
 /**
- * `tandem-mcp decisions`: list the parked questions, answer one as a rule, and
+ * `tdmcli decisions`: list the parked questions, answer one as a rule, and
  * refuse to answer without a terminal. Real throwaway git repos, no network.
  * Every test points TANDEM_DECISIONS at a temp dir, so ~/.tandem is never read.
  */
@@ -239,7 +239,7 @@ test("rules lists the retired ones after the active ones; drop then restore give
   assert.equal(
     listed,
     `1 rule in ${file}:\n\nfactory-sdk  deny  0 hits, never fired  "Use the Factory SDK, not the Claude API."\n` +
-      `\nRetired, not read by the gate (tandem-mcp rules restore <id> brings one back):\n\nallow-resend  allow  retired 2026-11-29  "Allow the dependency resend in notes-31."\n`
+      `\nRetired, not read by the gate (tdmcli rules restore <id> brings one back):\n\nallow-resend  allow  retired 2026-11-29  "Allow the dependency resend in notes-31."\n`
   );
 
   const cli = (...args: string[]) =>

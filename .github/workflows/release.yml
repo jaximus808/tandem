@@ -2,7 +2,7 @@
 #
 # Tandem is a locally run tool: ONE Go binary with the web bundle embedded and a
 # SQLite database in ~/.tandem. There is no server to deploy to — a "release" is
-# the set of binaries `npx @jaximus/tandem-mcp up` downloads (see
+# the set of binaries `npx tdmcli up` downloads (see
 # apps/mcp-gateway/src/up.ts) and that anyone can grab from the Releases page.
 #
 # Two ways to run it:
@@ -14,7 +14,7 @@
 #   2. Actions → "Release Tandem binaries" → Run workflow. Builds everything and
 #      uploads the binaries as a workflow artifact; publishes NO release.
 #
-# The gateway's npm release stays in release-mcp-gateway.yml (mcp-v* tags) so
+# The gateway's npm release stays in release-mcp-gateway.yml (tdmcli-v* tags) so
 # the two can move independently: a binary release does not imply a new
 # gateway, and vice versa.
 
@@ -99,7 +99,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           # Raw binaries are attached alongside the archives on purpose: the
-          # gateway's `tandem-mcp up` downloads tandem_<os>_<arch>[.exe] straight
+          # gateway's `tdmcli up` downloads tandem_<os>_<arch>[.exe] straight
           # to ~/.tandem/bin without needing an extractor.
           files: |
             dist/tandem_*

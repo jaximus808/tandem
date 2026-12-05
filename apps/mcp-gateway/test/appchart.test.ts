@@ -1,7 +1,7 @@
 /**
  * The app chart on the board (appchart.ts): a finished ticket's built chart
  * updates the `App chart` tab, one note per region, in place; task_get shows
- * the stored machine; `tandem-mcp chart` prints it. Against a fake board, no
+ * the stored machine; `tdmcli chart` prints it. Against a fake board, no
  * network.
  */
 import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)

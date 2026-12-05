@@ -1,12 +1,12 @@
 /**
- * `tandem-mcp shipped`: an epic's shipped map (shipped.ts), computed again
+ * `tdmcli shipped`: an epic's shipped map (shipped.ts), computed again
  * from git history and the board.
  *
- *   tandem-mcp shipped                 the epic that finished last, on this folder's board
- *   tandem-mcp shipped "Refunds"       the epic with that id or title
- *   tandem-mcp shipped --list          the finished epics, newest first
- *   tandem-mcp shipped --print         print the map and write nothing
- *   tandem-mcp shipped --code ABCD1234 that board
+ *   tdmcli shipped                     the epic that finished last, on this folder's board
+ *   tdmcli shipped "Refunds"           the epic with that id or title
+ *   tdmcli shipped --list              the finished epics, newest first
+ *   tdmcli shipped --print             print the map and write nothing
+ *   tdmcli shipped --code ABCD1234 that board
  *
  * Without --print the map is written to the board's `Shipped` tab: the epic's
  * note is rewritten in place, so its ship state is current after a push or a
@@ -27,7 +27,7 @@ export const SHIPPED_EXIT = { ok: 0, noEpic: 1, error: 3, usage: 64 } as const;
 
 export function shippedHelp(): string {
   return (
-    `Usage: tandem-mcp shipped [EPIC] [--list] [--print] [--code CODE]\n` +
+    `Usage: tdmcli shipped [EPIC] [--list] [--print] [--code CODE]\n` +
     `\n` +
     `Computes an epic's shipped map from git history and the board: its ship\n` +
     `state, its tickets' commits, what changed by area, the state machines its\n` +
@@ -92,7 +92,7 @@ export async function runShippedCli(argv: string[], deps: ShippedCliDeps = {}): 
   }
   const board = (code ?? resolvePaneCodeSync({ cwd, env }).code ?? "").trim().toUpperCase();
   if (!board) {
-    err("tandem shipped: no board. Pass --code CODE, or run it in a folder set up with `tandem-mcp init`.\n");
+    err("tandem shipped: no board. Pass --code CODE, or run it in a folder set up with `tdmcli init`.\n");
     return SHIPPED_EXIT.usage;
   }
 

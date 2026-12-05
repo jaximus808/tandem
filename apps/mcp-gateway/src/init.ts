@@ -1,9 +1,9 @@
 /**
- * `tandem-mcp init` — zero to a connected canvas in ONE command (TDM-33).
+ * `tdmcli init` — zero to a connected canvas in ONE command (TDM-33).
  *
  * Run inside a project directory:
  *
- *   npx @jaximus/tandem-mcp init
+ *   npx tdmcli init
  *
  * and it (1) creates a canvas on the hosted API, (2) registers the MCP server
  * in a project-scoped `.mcp.json` (merged, never clobbered) with the canvas
@@ -11,7 +11,7 @@
  * (4) prints an AGENTS.md/CLAUDE.md snippet teaching the queue-first workflow
  * (`--write` appends it for you).
  *
- * `--pane` also adds a SessionStart hook that opens `tandem-mcp pane` to the
+ * `--pane` also adds a SessionStart hook that opens `tdmcli pane` to the
  * project's `.claude/settings.json` (merged, never under the home folder),
  * writes the `/tdm` skill that opens the pane again
  * (`.claude/skills/tdm/SKILL.md`), and prints a Codex hook block and a status
@@ -79,7 +79,7 @@ export interface InitOptions {
   write: boolean;
   /** Create a new canvas even if this project is already wired up. */
   force: boolean;
-  /** Also add the session-start hook that opens `tandem-mcp pane` to .claude/settings.json. */
+  /** Also add the session-start hook that opens `tdmcli pane` to .claude/settings.json. */
   pane: boolean;
   /** Install the gate's hooks (git pre-commit, Claude Code turn end): no canvas step. */
   gate: boolean;
@@ -155,7 +155,7 @@ export function parseInitArgs(argv: string[], cwd: string): InitOptions {
         opts.help = true;
         break;
       default:
-        throw new InitUsageError(`Unknown option "${arg}" for \`tandem-mcp init\``);
+        throw new InitUsageError(`Unknown option "${arg}" for \`tdmcli init\``);
     }
   }
 
@@ -256,7 +256,7 @@ export function mergeMcpConfig(
   servers[MCP_SERVER_KEY] = {
     ...prior,
     command: prior.command ?? "npx",
-    args: prior.args ?? ["-y", "@jaximus/tandem-mcp"],
+    args: prior.args ?? ["-y", "tdmcli"],
     env,
   };
 
@@ -851,17 +851,17 @@ export function fsDeps(): Pick<InitDeps, "readFile" | "writeFile" | "exists" | "
 
 export function initHelp(): string {
   return [
-    "tandem-mcp init — create a canvas, wire it into this project, print the agent snippet.",
+    "tdmcli init — create a canvas, wire it into this project, print the agent snippet.",
     "",
     "Usage:",
-    "  npx @jaximus/tandem-mcp init [options]",
+    "  npx tdmcli init [options]",
     "",
     "Options:",
     "  --name <name>   Name for the new canvas. Default: this folder's name.",
     "  --code <CODE>   Use an EXISTING canvas instead of creating one.",
     "  --write         Append the agent snippet to AGENTS.md / CLAUDE.md.",
     "  --force         Create a new canvas even if this project is already wired.",
-    "  --pane          Also open `tandem-mcp pane` when a Claude Code session starts",
+    "  --pane          Also open `tdmcli pane` when a Claude Code session starts",
     "                  (a hook in .claude/settings.json) and add the /tdm skill that",
     "                  opens it again (.claude/skills/tdm/SKILL.md); prints the Codex",
     "                  hook and a status line to add yourself.",

@@ -1,4 +1,4 @@
-/** `tdm` with no subcommand opens the pane; everything else is tandem-mcp as is. */
+/** `tdm` with no subcommand opens the pane; everything else is tdmcli as is. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -23,14 +23,14 @@ test("a first word that is not a subcommand is the folder: pane --dir; ./name is
   assert.deepEqual(tdmArgs(["~/code/shop", "--once"]), ["pane", "--dir", "~/code/shop", "--once"]);
   assert.deepEqual(tdmArgs(["./rules"]), ["pane", "--dir", "./rules"]);
   assert.deepEqual(tdmArgs(["rules"]), ["rules"]);
-  // Every subcommand tandem-mcp has is known here, so none of them is taken for a folder.
+  // Every subcommand tdmcli has is known here, so none of them is taken for a folder.
   const index = fs.readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
   const words = [...index.matchAll(/cliArgs\[0\] === "([a-z-]+)"/g)].map((m) => m[1]);
   assert.ok(words.length >= 10);
   for (const w of words) assert.ok(SUBCOMMANDS.has(w), `${w} is a subcommand`);
 });
 
-test("tdm names tandem-mcp's file, not its own, as the script to start again", async () => {
+test("tdm names tdmcli's file, not its own, as the script to start again", async () => {
   // selfCommand() reads process.argv[1]. A keeper started as `tdm keep` gave its workers
   // `tdm` as their Tandem MCP server, which is the pane, and none of them could reach the board.
   const src = fs.readFileSync(new URL("../src/tdm.ts", import.meta.url), "utf8");

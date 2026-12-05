@@ -224,7 +224,7 @@ export function writeReason(c: ReadConflict): TapOutReason | undefined {
  * `session` handle, so two calls from one logical session hash to one key).
  *
  * DOCUMENTED LIMITATION: it is per PROCESS. A subagent running its own
- * `tandem-mcp` process has its own ledger, a sidecar restart or a second replica
+ * `tdmcli` process has its own ledger, a sidecar restart or a second replica
  * starts empty, and nothing is persisted to the API. That is deliberate for v1 —
  * the loop this exists to break is one session re-racing one task within one
  * run, which is exactly what process-local state covers. Cross-session memory

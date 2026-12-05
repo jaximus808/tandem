@@ -43,15 +43,15 @@ const INSTALL_METHODS: InstallMethod[] = [
     id: "global",
     label: "Global install",
     blurb:
-      "Install once, get a `tandem-mcp` binary on your PATH. Slightly faster startup than npx because no per-run fetch.",
+      "Install once, get a `tdmcli` binary on your PATH. Slightly faster startup than npx because no per-run fetch.",
     steps: [
       {
         text: "Install:",
         lang: "bash",
-        code: "npm install -g @jaximus/tandem-mcp",
+        code: "npm install -g tdmcli",
       },
       {
-        text: "That puts a `tandem-mcp` binary on your PATH. In the wiring step below, use `\"command\": \"tandem-mcp\"` with no `args` instead of the npx form.",
+        text: "That puts a `tdmcli` binary on your PATH. In the wiring step below, use `\"command\": \"tdmcli\"` with no `args` instead of the npx form.",
       },
     ],
   },
@@ -65,19 +65,19 @@ const INSTALL_METHODS: InstallMethod[] = [
         text: "pnpm:",
         lang: "json",
         code: `"command": "pnpm",
-"args": ["dlx", "@jaximus/tandem-mcp"]`,
+"args": ["dlx", "tdmcli"]`,
       },
       {
         text: "yarn:",
         lang: "json",
         code: `"command": "yarn",
-"args": ["dlx", "@jaximus/tandem-mcp"]`,
+"args": ["dlx", "tdmcli"]`,
       },
       {
         text: "bun:",
         lang: "json",
         code: `"command": "bunx",
-"args": ["@jaximus/tandem-mcp"]`,
+"args": ["tdmcli"]`,
       },
     ],
   },
@@ -139,7 +139,7 @@ pnpm --filter mcp-gateway build`,
     "tandem": {
       "command": "docker",
       "args": ["run", "-i", "--rm",
-        "ghcr.io/jaximus808/tandem-mcp:latest"]
+        "ghcr.io/jaximus808/tdmcli:latest"]
     }
   }
 }`,
@@ -158,7 +158,7 @@ const CLIENT_TABS: ClientTab[] = [
   "mcpServers": {
     "tandem": {
       "command": "npx",
-      "args": ["-y", "@jaximus/tandem-mcp"]
+      "args": ["-y", "tdmcli"]
     }
   }
 }`,
@@ -172,7 +172,7 @@ const CLIENT_TABS: ClientTab[] = [
   "mcpServers": {
     "tandem": {
       "command": "npx",
-      "args": ["-y", "@jaximus/tandem-mcp"]
+      "args": ["-y", "tdmcli"]
     }
   }
 }`,
@@ -184,7 +184,7 @@ const CLIENT_TABS: ClientTab[] = [
       "Codex CLI supports MCP servers via its config file (typically `~/.codex/config.toml`).",
     config: `[mcp_servers.tandem]
 command = "npx"
-args = ["-y", "@jaximus/tandem-mcp"]`,
+args = ["-y", "tdmcli"]`,
   },
   {
     id: "openai-agents",
@@ -198,7 +198,7 @@ from agents.mcp import MCPServerStdio
 tandem = MCPServerStdio(
     params={
         "command": "npx",
-        "args": ["-y", "@jaximus/tandem-mcp"],
+        "args": ["-y", "tdmcli"],
     },
 )
 
@@ -221,7 +221,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 
 const transport = new StdioClientTransport({
   command: "npx",
-  args: ["-y", "@jaximus/tandem-mcp"],
+  args: ["-y", "tdmcli"],
 });
 
 const client = new Client({ name: "my-orchestrator", version: "0.1.0" });
@@ -776,7 +776,7 @@ export default function MCPSupport({
           <div>
             <h4 className="text-lg font-semibold tracking-tight text-ink">Wire it into your client</h4>
             <p className="mt-1 text-sm text-ink/50">
-              These snippets all use the npx form. Swap to <span className="font-code text-xs">tandem-mcp</span>{" "}
+              These snippets all use the npx form. Swap to <span className="font-code text-xs">tdmcli</span>{" "}
               if you installed globally, or to a full path if you built from source.
             </p>
           </div>

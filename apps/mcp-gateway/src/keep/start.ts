@@ -1,6 +1,6 @@
 /**
  * Starting a board's keeper as a process of its own, for agent_launch's `keep`
- * form (launch/tool.ts `agentKeep`). The keeper is the `tandem-mcp keep`
+ * form (launch/tool.ts `agentKeep`). The keeper is the `tdmcli keep`
  * command (run.ts), so what an agent starts and what the owner starts by hand
  * are the same program.
  *
@@ -91,8 +91,8 @@ const HTTP_ENTRY = /^http\.[cm]?[jt]s$/i;
  * It has, unless the script is the HTTP gateway's entry. http.js reads no
  * arguments, so `http.js keep …` would be a second HTTP server and not a
  * keeper. Every other command is the stdio entry or runs it: index.js, the
- * `tandem-mcp` and `tdm` bins (tdm.ts hands its arguments to index.js), and
- * the bare `tandem-mcp` that `selfCommand` answers with when the script is not
+ * `tdmcli` and `tdm` bins (tdm.ts hands its arguments to index.js), and
+ * the bare `tdmcli` that `selfCommand` answers with when the script is not
  * known.
  *
  * This is the only place that reads the script's file name. agent_launch's

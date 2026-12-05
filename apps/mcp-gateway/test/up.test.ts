@@ -1,5 +1,5 @@
 /**
- * `tandem-mcp up` / `open` / `down` and the MCP auto-start path (local-first).
+ * `tdmcli up` / `open` / `down` and the MCP auto-start path (local-first).
  * Everything runs against injected deps: no disk, no network, no spawn. What's
  * pinned is the contract the launcher and the Go binary agree on — binary
  * resolution order, the release asset naming, the SHA256 gate, "reuse a running
@@ -377,7 +377,7 @@ test("runUp: starts, prints the board URL + stop hint, opens the browser at the 
   const text = f.out.join("\n");
   assert.match(text, /Tandem is up \(v0\.1\.0\) — pid 4242/);
   assert.match(text, /Board {3}http:\/\/127\.0\.0\.1:7891\//);
-  assert.match(text, /tandem-mcp down/);
+  assert.match(text, /tdmcli down/);
 
   const g = fake({ onPath: "/usr/local/bin/tandem" });
   g.healthy = true;
@@ -511,7 +511,7 @@ test("Gateway: a refused request triggers autoStart ONCE, then retries; a second
 
     // Later refusal (server died): no second spawn attempt, plain error.
     refuse = true;
-    await assert.rejects(gw.connectWithCode("AB3XK9QZ"), /Nothing is listening at http:\/\/127\.0\.0\.1:7891.*tandem-mcp up/);
+    await assert.rejects(gw.connectWithCode("AB3XK9QZ"), /Nothing is listening at http:\/\/127\.0\.0\.1:7891.*tdmcli up/);
     assert.equal(starts, 1);
   } finally {
     globalThis.fetch = real;
@@ -536,7 +536,7 @@ test("isNotTheServerBinary: npm shims and JS entrypoints are never the Go server
   assert.equal(
     isNotTheServerBinary(
       "/Users/j/.npm/_npx/54491715af38ebe3/node_modules/.bin/tandem",
-      "/Users/j/.npm/_npx/54491715af38ebe3/node_modules/@jaximus/tandem-mcp/dist/index.js"
+      "/Users/j/.npm/_npx/54491715af38ebe3/node_modules/tdmcli/dist/index.js"
     ),
     true
   );

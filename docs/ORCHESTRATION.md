@@ -23,7 +23,7 @@ launches on its own.
   ───────────────────────           ────────────
   you click Approve
         │
-        └─ task.approved ──────────► tandem-mcp listen :8787
+        └─ task.approved ──────────► tdmcli listen :8787
                                               │
                                               └─ exec: claude -p "…orchestrator…"
                                                         │
@@ -101,7 +101,7 @@ call.
 
 **Which path do I want?**
 
-| | Live session (`queue_wait`) | Webhook (`tandem-mcp listen`) |
+| | Live session (`queue_wait`) | Webhook (`tdmcli listen`) |
 |---|---|---|
 | Precondition | An agent is already running | Nothing is running |
 | Latency to start | Instant — it is already there | One process launch |
@@ -152,7 +152,7 @@ primitive; the gate is the browser.**
 
 ### Local install (the default) — nothing to set up
 
-Tandem runs on your machine (`npx @jaximus/tandem-mcp up`, `http://127.0.0.1:7891`),
+Tandem runs on your machine (`npx tdmcli up`, `http://127.0.0.1:7891`),
 and so does the listener. Point the canvas's webhook at
 
 ```
@@ -203,7 +203,7 @@ hostname, use a named tunnel or `tailscale funnel 8787`.
 export TANDEM_WEBHOOK_SECRET=whsec_…      # the value you copied in §1
 export TANDEM_CANVAS_CODE=TEGLQFXR        # the canvas this listener serves
 
-tandem-mcp listen --exec 'claude -p "You are the Tandem orchestrator for canvas $TANDEM_CANVAS_CODE.
+tdmcli listen --exec 'claude -p "You are the Tandem orchestrator for canvas $TANDEM_CANVAS_CODE.
 
 You DISPATCH. You never claim a task, never complete one on a workers behalf, and never pass on
 your session handle — the 8-character canvas code is what travels.
@@ -236,7 +236,7 @@ through a shell with those variables injected, so they expand *then*, per event.
 Keep apostrophes out of the prompt or the quoting breaks.
 
 The orchestrator needs the Tandem MCP server available in whatever directory you
-run the listener from — `claude mcp add tandem -- npx -y @jaximus/tandem-mcp`.
+run the listener from — `claude mcp add tandem -- npx -y tdmcli`.
 
 ### The handoff block
 
@@ -314,7 +314,7 @@ On top of the listener's own environment:
 `TANDEM_CANVAS_CODE` is resolved in this order, first non-empty wins:
 
 1. the payload's `canvas_code`, **if the API ever sends one** — it does not today;
-2. the listener's own `$TANDEM_CANVAS_CODE` (what `tandem-mcp init` writes into
+2. the listener's own `$TANDEM_CANVAS_CODE` (what `tdmcli init` writes into
    `.mcp.json`, and what you exported above);
 3. `""`.
 
@@ -449,7 +449,7 @@ Verify in this order: replay window (±60s), recompute the HMAC over the **raw
 bytes** you received (never a re-serialized parse — key order will differ),
 compare **timing-safe**, then dedupe on the delivery id. The reference
 implementation and pseudocode live in `apps/api/internal/webhooks/sign.go`.
-`tandem-mcp listen` does all of this for you; you only need it if you write your
+`tdmcli listen` does all of this for you; you only need it if you write your
 own receiver.
 
 Delivery budget: 5s per attempt, then retries at 1m / 10m / 1h, then the delivery
@@ -827,7 +827,7 @@ It turns on how **specified** the ask is, not how many parts it has.
 | *"make onboarding not suck"* | `epic_propose` | One area, no surface, no done condition. A goal, not a change. |
 | *"add rate limiting"* | `epic_propose` | Sounds like one thing; it is a limiter, a store, config, and a 429 path. Larger than a sitting. |
 | *"fix the bell overlapping the code chip"* | just do it | Surface named, done condition obvious, one sitting. |
-| *"add a `--quiet` flag to `tandem-mcp listen`, bump the version, update the README"* | just do all three | Three parts, all specified, all one sitting each. Three tasks, not an epic. |
+| *"add a `--quiet` flag to `tdmcli listen`, bump the version, update the README"* | just do all three | Three parts, all specified, all one sitting each. Three tasks, not an epic. |
 | *"plan the dark-mode rollout"* / *"write an epic for X"* | `epic_propose` | Asked for a plan explicitly. |
 
 ### The boundary is as load-bearing as the trigger
@@ -1040,7 +1040,7 @@ one measured Claude Code session a general-purpose worker started at about 42k
 tokens and a read-only one at 23k: the difference is the tool set, which the
 agent's definition decides. A worker on one ticket needs eleven tools.
 
-`tandem-mcp init` writes `.claude/agents/tandem-worker.md` when it sets a
+`tdmcli init` writes `.claude/agents/tandem-worker.md` when it sets a
 project up (`init --worker` adds it to a project set up before; `--no-worker`
 skips it; a file already there is never overwritten):
 

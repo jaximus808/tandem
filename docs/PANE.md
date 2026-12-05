@@ -1,12 +1,12 @@
 # The terminal pane
 
-`tandem-mcp pane` shows the board and your open decision questions in a
+`tdmcli pane` shows the board and your open decision questions in a
 terminal, so you can watch the fleet and answer it beside the agent's session
 without opening the web page. It runs in any terminal and works beside any
 agent, because it reads Tandem, not the agent.
 
 It is a viewer. It never starts the Tandem server: start that with
-`tandem-mcp up`. The only things it writes are your answers to decision
+`tdmcli up`. The only things it writes are your answers to decision
 questions (as rules), the undo of the last one, a rule you retire or bring back
 from Your rules, a rule you make from a rejection or a send-back (`R`,
 below), and, in local mode, an approval, a rejection or a move of a
@@ -119,14 +119,14 @@ the same as before frames: no bars by colour, no activity strip, no marked
 rows.
 
 When the live screen starts on a board it shows a splash until its first read
-is in: the Tandem art, the version (`tandem-mcp 3.2.0`) and one dim line saying
+is in: the Tandem art, the version (`tdmcli 0.3.0`) and one dim line saying
 what it reads (`reading SHOPCODE at 127.0.0.1:7891`). The art is the one home
 shows (Home, below): from 140 by 40 or so the large mark over the six-row
 TANDEM wordmark, at 80 by 24 a small mark beside the wordmark, in the logo's
 green. It is drawn whole on the first frame. The first read ends it at once, so
 it never holds the board back, and it waits for that read with no timer running. Any key skips it and does nothing else;
 Ctrl-C still quits. On a screen smaller than 80 by 24 it is one line,
-`○╱●  Tandem  3.2.0`, over the reading line. It is never shown for `--once`,
+`○╱●  Tandem  0.3.0`, over the reading line. It is never shown for `--once`,
 `--line` or without a terminal, and `--no-splash` or `TANDEM_PANE_SPLASH=0`
 turns it off. With `NO_COLOR` it shows without colour. When the pane starts at
 home instead, home is the intro and there is no splash.
@@ -238,7 +238,7 @@ Which canvas, at start:
 
 1. `--code` if given;
 2. else the nearest `.mcp.json` at or above the folder you run it in that has
-   `mcpServers.tandem.env.TANDEM_CANVAS_CODE` (the entry `tandem-mcp init`
+   `mcpServers.tandem.env.TANDEM_CANVAS_CODE` (the entry `tdmcli init`
    writes);
 3. else this folder's boards (Which boards are this folder's, below). One
    board: it opens, and the header says `this folder`. Several, or none: the
@@ -292,16 +292,16 @@ board on the same server for the rest of the run (Switching boards, below).
 
 | How | What happens |
 |---|---|
-| By hand | Run `tandem-mcp pane` (or `tdm`) in any terminal. Without a terminal it prints one snapshot instead. |
-| For a folder | `tdm PATH`: `tdm .`, `tdm ..`, `tdm ~/code/shop`, `tdm ./apps/web`. The pane runs as if started in that folder: its boards, its `.mcp.json`, its repo for the checks, the folder on home's bottom line. It is `tandem-mcp pane --dir PATH`. A word that is both a subcommand and a folder's name (`tdm rules`) is the subcommand; `tdm ./rules` is the folder. A path that does not exist or is not a folder prints one line saying so and exits 1, before any screen opens. |
+| By hand | Run `tdmcli pane` (or `tdm`) in any terminal. Without a terminal it prints one snapshot instead. |
+| For a folder | `tdm PATH`: `tdm .`, `tdm ..`, `tdm ~/code/shop`, `tdm ./apps/web`. The pane runs as if started in that folder: its boards, its `.mcp.json`, its repo for the checks, the folder on home's bottom line. It is `tdmcli pane --dir PATH`. A word that is both a subcommand and a folder's name (`tdm rules`) is the subcommand; `tdm ./rules` is the folder. A path that does not exist or is not a folder prints one line saying so and exits 1, before any screen opens. |
 | `--open` in tmux | Splits the agent's tmux pane: the pane goes on the right, 38% wide, started in the same folder, and the focus stays on the agent. If this tmux window already has a pane that `--open` started, it does nothing. Needs tmux 3.1 or later. |
 | `--open` in Ghostty | On macOS, outside tmux, with `TERM_PROGRAM=ghostty`: splits the terminal the session runs in to the right through Ghostty's AppleScript, titles the split `tandem pane`, and gives the focus back. The session's terminal is found by its tty (asked of `ps`, for this process and then its parents), never by which tab is in front, so the pane lands beside the session that asked even while you look at another tab. If the session's tab already has a split with that title, it does nothing. If no tty or no terminal on it is found, nothing is split and the line says so. |
 | `/tdm` in Claude Code | The skill `init --pane` writes (below): opens the pane beside that session again, for a pane you closed with `q`. |
 | `--open` in Zellij, WezTerm, kitty or iTerm2 | Splits it to the right and gives the focus back (Opening by itself, below, has each command). |
 | `--open` anywhere else | Prints the command to run, on stderr. |
 | When an agent connects | The agent's MCP server opens it beside the agent's session (Opening by itself, below). |
-| From the agent's session start | `tandem-mcp init --pane` (below) adds a hook that runs `pane --open`. |
-| `tandem-mcp up`, `open`, `setup` | Open it beside the terminal they run in, instead of the browser. `--web` opens the browser. |
+| From the agent's session start | `tdmcli init --pane` (below) adds a hook that runs `pane --open`. |
+| `tdmcli up`, `open`, `setup` | Open it beside the terminal they run in, instead of the browser. `--web` opens the browser. |
 
 A multiplexer wins over the terminal it runs in: tmux first (tmux inside
 Ghostty splits the tmux window), then Zellij, then the terminal. `--open`
@@ -355,7 +355,7 @@ terminal tab or window. It is found two ways:
   live pane runs on (tmux: its pane id; Ghostty: its tty). So a pane you
   started by hand with `tdm` in a split of that tab counts too.
 
-Up to 3.8.1 the rule was "a live pane for this folder, in any terminal". With
+The rule used to be "a live pane for this folder, in any terminal". With
 several sessions in one folder, each in its own tab, only the first got a
 pane, and the others were told a pane was already beside them when it was in
 another tab.
@@ -403,7 +403,7 @@ null), `terminal` (`kind` and the terminal's own id, such as the tmux pane) and
 While a session is opening a pane it holds `panes/<key>-opening.json` for up to
 15 seconds, until the pane's own file replaces it.
 
-`tandem-mcp up`, `open [CODE]` and `setup` open the pane the same way when run
+`tdmcli up`, `open [CODE]` and `setup` open the pane the same way when run
 from a terminal it can split, print `Pane    opened beside this terminal` with
 how to get the web page, and keep the rest of their output. With `--web`, with
 `TANDEM_PANE_AUTO=0`, or where no pane can be opened, they open the browser as
@@ -689,13 +689,13 @@ and Esc (or `H`) goes back to everything as it was. On a terminal of 80 by 24:
                    Repos                                      v
                    Quit                                       q
 
-  tandem-mcp 3.2.0  ·  127.0.0.1:7891  ● live  ·  ~/work/garden
+     tdmcli 0.3.0  ·  127.0.0.1:7891  ● live  ·  ~/work/garden
                    ↑↓ move · enter open · esc close · q quit
 ```
 
 - The art: from about 140 by 40 the large Tandem mark over the six-row TANDEM
   wordmark; at 80 columns a small mark beside it; narrower, the wordmark alone,
-  then a three-row wordmark, then one line, `○╱●  Tandem  3.2.0`. The line
+  then a three-row wordmark, then one line, `○╱●  Tandem  0.3.0`. The line
   saying what Tandem is goes before the menu does; the menu always shows. The
   wordmark is bright, shaded down the grey ramp from 256 colours up, its
   shadow dim grey; the mark is grey with the agent's bead in the accent.
@@ -1235,7 +1235,7 @@ Keys while it is open (no other key acts):
 | Enter | On the machines: to the tickets. On a ticket: open it in full (j/k scroll, Esc comes back to the same ticket). |
 | `f` | On a ticket that built differently: draw what it planned, or again what it built. |
 | `M` (capital) | On a ticket in the legend, or open from it: its moves, as on the Board (Moving a ticket, below), so a ticket that built something else can be sent back with a reason without leaving the chart. |
-| `o` | Write the whole app chart to one HTML file (`tandem-mcp chart --html`'s page) in the system temp dir and open it. The footer names the file. |
+| `o` | Write the whole app chart to one HTML file (`tdmcli chart --html`'s page) in the system temp dir and open it. The footer names the file. |
 | `S` (capital) | On a board with no `App chart` tab: start one from the code that exists (below). |
 | Esc, `c` | Close the chart: everything under it is as it was. |
 | `q` | Quit. |
@@ -1244,7 +1244,7 @@ A board with no `App chart` tab says `No app chart yet. S files tasks that
 chart what is already built.`, and still draws any machine an open ticket
 plans.
 What the tab's own notes get wrong is counted under the heading in yellow, with
-the first two lines; `tandem-mcp chart --check` lists them all. A read that
+the first two lines; `tdmcli chart --check` lists them all. A read that
 fails says why and Esc still closes the view; a later read that fails keeps the
 last good one on screen.
 
@@ -1270,7 +1270,7 @@ Every task's body is the same brief (`APP_CHART_SEED_BRIEF` in appview.ts,
 quoted in STATECHART.md), with the region and folder filled in: read the code,
 write one machine per flow as built charts in the result, named
 `<region> / <flow>`, in the chart format, within the limits, marking what could
-not be determined. Its check is `tandem-mcp chart --check`. When such a task is
+not be determined. Its check is `tdmcli chart --check`. When such a task is
 completed, the completion stores its charts as that region of the app chart,
 with the task as where they came from.
 
@@ -1403,8 +1403,7 @@ service, or secret. Together: agents start at once, and a ticket waits for you
 only when it trips something. The pane calls `auto` that.
 
 What it does not cover: a ticket proposed through a gateway without the
-proposal check (`TANDEM_VCS=0` where the agent runs, or a gateway older than
-3.3.0) is not held back, so
+proposal check (`TANDEM_VCS=0` where the agent runs) is not held back, so
 work can reach an agent without you seeing it first. The landing gate still
 checks its diff when it lands.
 
@@ -1474,7 +1473,7 @@ j/k repo · enter settings · tab next · esc close · q quit
 ```
 
 - Settings: `base`, `worktrees`, `name`, `land`, `check`, `checkTimeout`,
-  `gate` and `adopt`, as `tandem-mcp repos show` lists them (VCS.md). A value at its
+  `gate` and `adopt`, as `tdmcli repos show` lists them (VCS.md). A value at its
   default is dim and says `default`, and says what the default is here (`v1.2,
   the checked-out branch`, `~/northstar/LARP-tandem`); a value that is set is
   plain. With the focus on the settings, the selected row says what its value
@@ -1546,7 +1545,7 @@ Saves to ~/.tandem/repos.json.
 y saves  · any other key cancels
 ```
 
-`y` saves it the way `tandem-mcp repos set` does: refused inside a Claude Code
+`y` saves it the way `tdmcli repos set` does: refused inside a Claude Code
 session and without a terminal; repos.json read again first, and refused if
 the setting is no longer what the question showed; the value validated again
 (the base branch must exist); then the file written whole (a temp file renamed
@@ -2556,7 +2555,7 @@ disk, kept in memory only while the view is open, and never sent anywhere.
 
 ### The keeper
 
-A keeper is the process `tandem-mcp keep` runs for one board: it starts a
+A keeper is the process `tdmcli keep` runs for one board: it starts a
 worker for each ready ticket and starts a dead worker's ticket again (three
 starts per ticket at most, unless it was started with another limit), with no
 agent session alive. When the board has one,
@@ -2634,7 +2633,7 @@ no agent session alive, and a dead worker is started again?
 It is sent SIGTERM, and only it: the workers it started keep
 running. After that no ready ticket is started and no dead
 worker's ticket is started again, until a keeper is started
-with tandem-mcp keep.
+with tdmcli keep.
 y stops it  · any other key cancels
 ```
 
@@ -2655,7 +2654,7 @@ does not offer it.
 ## Recent
 
 One row per landing or check: the fires one ticket's landing (or one
-`tandem-mcp check`) made at one moment are one row. Each row reads as what
+`tdmcli check`) made at one moment are one row. Each row reads as what
 happened, then the ticket, the repo, and the rule's sentence in quotes. A check
 has no ticket: where the ticket would be, the row says what the check refused or
 asked about, and on which branch: `commit on main` (a staged check),
@@ -2704,7 +2703,7 @@ The heading counts them by verdict, each in its colour, and the retired ones:
 `Your rules  2 deny · 2 allow · 1 retired`. One row per rule: the verdict, the
 sentence in quotes (cut to fit), where it applies (`every repo`, or the repo,
 blue) and how many times it has fired. Hits and the last fire are counted from
-every recorded fire, the way `tandem-mcp rules` counts them, not only the 20
+every recorded fire, the way `tdmcli rules` counts them, not only the 20
 that Recent shows.
 
 Without the focus the section is its heading and its first 3 rows, then `and N
@@ -2737,7 +2736,7 @@ list without a key, in labelled blocks:
   │   x retires it, after a y.
   │   What it matches will no longer be refused in any repo,
   │   and may be asked about instead.
-  └   or in a terminal: tandem-mcp rules drop factory-sdk
+  └   or in a terminal: tdmcli rules drop factory-sdk
 ```
 
 | Block | What is in it |
@@ -2793,7 +2792,7 @@ Selected, one shows in full: its sentence, `SUGGESTED ASK`, why (what the repo
 has, and in which manifest), what it would match, its example, and the keys.
 `a` asks `Save "..." as an ask rule?` with where it applies, what a landing
 would have to add, and the example; `y` saves it through the same check as
-`tandem-mcp rule` (the terminal check, then its example must be caught). `x`
+`tdmcli rule` (the terminal check, then its example must be caught). `x`
 asks to dismiss it for good in this repo; `y` records that in
 `suggestions.json` in the data dir, and it is not suggested again. Any other
 key cancels. Once saved, the rule is an active rule like any other, and the
@@ -2813,10 +2812,10 @@ ticket that adds what it matches in notes-31 asks you again?
 y retires it  · any other key cancels
 ```
 
-`y` retires it through `dropRule`, the function `tandem-mcp rules drop` calls;
+`y` retires it through `dropRule`, the function `tdmcli rules drop` calls;
 any other key cancels and writes nothing. `x` on a retired rule asks the same
 way to bring it back, and `y` restores it through `restoreRule`, the function
-`tandem-mcp rules restore` calls. Both run the terminal check first, as
+`tdmcli rules restore` calls. Both run the terminal check first, as
 answering does, and write nothing when it refuses.
 
 After the write the list is read again, the selection stays on the same rule
@@ -2837,7 +2836,7 @@ at the top. No key writes then. The pane never rewrites or repairs the file.
 ## Answering a question
 
 Questions are grouped into cards, one ticket per card, in the order each ticket
-first asked. A question from `tandem-mcp check` has no ticket: those form one
+first asked. A question from `tdmcli check` has no ticket: those form one
 card per repo and branch (see Questions from a check, below). A card is built downward in blocks, each with an upper-case label:
 
 ```text
@@ -2906,7 +2905,7 @@ apart by being upper case.
 
 `y` or `n` answers every line on the card at once. Press a number first to
 answer one line alone. Each answer is written as a rule through the same code
-as `tandem-mcp decisions answer`, so it is asked once. The footer then shows
+as `tdmcli decisions answer`, so it is asked once. The footer then shows
 each rule saved, one line each, with where it applies and its sentence in
 quotes, as the rules file holds it:
 
@@ -2933,14 +2932,14 @@ either list, the pane asks once, `Allow or refuse? y / n`, and keeps your
 sentence. The leading yes or no stays in the sentence.
 
 `u` undoes the last answer written since the pane opened, one level: it retires
-the rules that answer wrote (as `tandem-mcp rules drop` does) and leaves the
+the rules that answer wrote (as `tdmcli rules drop` does) and leaves the
 questions file alone. The ticket asks again the next time it tries to land; for
 a card from a check, the next check in that repo and branch asks again.
 A second `u` says there is nothing to undo.
 
 ### Questions from a check
 
-`tandem-mcp check` runs the same gate over a diff with no ticket (a commit being
+`tdmcli check` runs the same gate over a diff with no ticket (a commit being
 made, uncommitted work, or a range of commits; see DECISIONS.md). The hooks
 `init --gate` installs run it before every commit and at the end of every agent
 turn, so questions about work done with no board appear here as cards, and the
@@ -3172,7 +3171,7 @@ y saves it  · any other key cancels
 More than 3 commits caught gets that warning line; it does not stop the save.
 A pattern that is not a valid regular expression says so and cannot be saved.
 
-`y` saves it through the same path `tandem-mcp rule` takes: the terminal check
+`y` saves it through the same path `tdmcli rule` takes: the terminal check
 first, then `saveRule`, which refuses a rule whose own patterns do not catch its
 example (`Not saved: it does not catch its own example ...`). Nothing is
 derived by a model: every pattern is a pick or what you typed. Esc, or any key
@@ -3416,7 +3415,7 @@ again.
 
 Each new state is compared with the one before. Six things ring:
 
-- a new open question (an agent's landing, or a `tandem-mcp check`, parked
+- a new open question (an agent's landing, or a `tdmcli check`, parked
   with it);
 - a new rule fire with verdict `deny` (one of your rules refused a landing, or
   a check);
@@ -3452,7 +3451,7 @@ In tmux the notification is wrapped for passthrough and only gets through with
 `set -g allow-passthrough on`. The bell works anyway. `--quiet` turns off the
 bell and the notification. `--once` and `--line` never ring.
 
-## Setup: `tandem-mcp init --pane`
+## Setup: `tdmcli init --pane`
 
 Run in the project folder. On top of what `init` always does, it adds a
 `SessionStart` hook to the project's own `.claude/settings.json`, so starting
@@ -3484,7 +3483,7 @@ It also writes a Claude Code skill, `.claude/skills/tdm/SKILL.md`, so typing
 
 The hook runs the same program that ran `init` (the `node` binary and the
 script path, as `pane --open` itself does), because the published
-`tandem-mcp` may not have `pane` yet. It uses the matcher `startup|resume`: a
+`tdmcli` may not have `pane` yet. It uses the matcher `startup|resume`: a
 new or resumed session opens the pane, but `/clear`, compaction and fork do
 not, so a pane you closed does not come back in the middle of a session.
 
@@ -3501,7 +3500,7 @@ does not show; run `pane --open` by hand to see it.
 
 ### With the gate: `init --pane --gate`
 
-`tandem-mcp init --pane --gate` sets up the pane and the decision gate in one
+`tdmcli init --pane --gate` sets up the pane and the decision gate in one
 run, with no canvas and no `.mcp.json`: the pane's `SessionStart` hook and the
 gate's turn-end `Stop` hook go into the same `.claude/settings.json`, merged as
 above, and the git `pre-commit` hook into the repo (DECISIONS.md, "Without a

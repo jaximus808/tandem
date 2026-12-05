@@ -1,17 +1,17 @@
 /**
- * `tandem-mcp keep`: the keeper of one board. A process with no model in it
+ * `tdmcli keep`: the keeper of one board. A process with no model in it
  * that starts a worker for every ready ticket while there is room, and starts
  * one again for a ticket a dead worker left executing, until the board has
  * nothing ready and nothing in flight.
  *
- *   tandem-mcp keep                    keep this folder's board
- *   tandem-mcp keep --code ABCD1234    that board
- *   tandem-mcp keep --epic "Refunds"   only that epic's tickets
- *   tandem-mcp keep --for 8h           stop after 8 hours
- *   tandem-mcp keep --max-starts 2     at most 2 workers per ticket
- *   tandem-mcp keep --interval 1m      a tick every minute (default 30s)
- *   tandem-mcp keep --once             one tick, then exit
- *   tandem-mcp keep --continue         go on from the last run's counts
+ *   tdmcli keep                        keep this folder's board
+ *   tdmcli keep --code ABCD1234        that board
+ *   tdmcli keep --epic "Refunds"       only that epic's tickets
+ *   tdmcli keep --for 8h               stop after 8 hours
+ *   tdmcli keep --max-starts 2         at most 2 workers per ticket
+ *   tdmcli keep --interval 1m          a tick every minute (default 30s)
+ *   tdmcli keep --once                 one tick, then exit
+ *   tdmcli keep --continue             go on from the last run's counts
  *
  * `runKeepCli` reads the flags, finds the board, connects to it as a planner
  * named `keeper-<4 chars>` and calls `runKeep`, which is the loop.
@@ -465,7 +465,7 @@ export async function runKeep(gateway: Gateway, opts: KeepOptions = {}, deps: Ke
 
 export function keepHelp(): string {
   return (
-    `Usage: tandem-mcp keep [--code CODE] [--epic EPIC] [--for DURATION] [--max-starts N] [--interval DURATION] [--once] [--continue]\n` +
+    `Usage: tdmcli keep [--code CODE] [--epic EPIC] [--for DURATION] [--max-starts N] [--interval DURATION] [--once] [--continue]\n` +
     `\n` +
     `Keeps a board's run going with no agent session alive. On every tick it\n` +
     `starts a worker for each ready ticket while there is room, and starts one\n` +

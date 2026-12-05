@@ -1,5 +1,5 @@
 /**
- * `tandem-mcp init --gate`: the pre-commit hook, run by real `git commit` in
+ * `tdmcli init --gate`: the pre-commit hook, run by real `git commit` in
  * throwaway repos. The hook starts this package through tsx, so no build is
  * needed. TANDEM_DECISIONS points at a temp dir on every commit (the hook
  * inherits git's environment), so ~/.tandem is never read or written. No

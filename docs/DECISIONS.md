@@ -1,9 +1,9 @@
 # Decision gate
 
-On by default since `@jaximus/tandem-mcp` 3.3.0. It is part of the ticket
+On by default. It is part of the ticket
 landing in [VCS.md](VCS.md). Set `TANDEM_VCS=0` on the gateway to turn it off.
 With it off, nothing here reads a file or changes an answer, except
-`tandem-mcp check` and the hooks in "Without a board", which need no flag.
+`tdmcli check` and the hooks in "Without a board", which need no flag.
 
 With no rules file, the three built-in detectors still run. In a repo, a
 proposal that names a new dependency, datastore or secret env var is held for
@@ -34,7 +34,7 @@ The owner's rules for this repo. Landing checks your diff against them by script
 A rule limited to some paths adds `Only in <paths>.` to its line. No rules
 file, or no deny or ask rule for this repo: `_decisions` is absent. A malformed
 file is named there instead, and the claim still succeeds. At most 20 rules are
-listed, then a pointer to `tandem-mcp rules`.
+listed, then a pointer to `tdmcli rules`.
 
 ## Rules
 
@@ -63,7 +63,7 @@ does not parse is an error, never an empty rulebook.
 | `scope.paths`, `scope.except` | Path globs the rule is limited to, or never applies to. |
 | `match` | What a script looks for in added lines: `deps` (a manifest entry), `imports`, `hosts`, `env` (a variable name), `lines` (a regex), `paths` (a changed file). `commands` is accepted but not matched yet. |
 | `example` | One line the rule must catch. Checked when the rule is written. |
-| `provenance` | Optional: `by` and `at`, who wrote it and when. An answer to a ticket's question adds `ticket`; an answer to a question from `tandem-mcp check` adds `branch` and `from` (`staged`, `worktree` or `range`) instead. |
+| `provenance` | Optional: `by` and `at`, who wrote it and when. An answer to a ticket's question adds `ticket`; an answer to a question from `tdmcli check` adds `branch` and `from` (`staged`, `worktree` or `range`) instead. |
 
 Every pattern comes from what you typed. Nothing is derived from the sentence.
 
@@ -71,7 +71,7 @@ The pane writes rules too: answering a card, and after a rejection or a
 send-back with a reason, `R` (PANE.md, A rule from a correction), where you pick
 what the rule matches from what the ticket names, the files its landing
 changed, or a line pattern you type. Its provenance names the ticket. It saves
-through the same check as `tandem-mcp rule`: the example must be caught, after
+through the same check as `tdmcli rule`: the example must be caught, after
 a replay you can read, and only from a terminal.
 
 At one place (an added line or a changed file), the most specific scope wins
@@ -89,7 +89,7 @@ this branch's own test fixtures. `--repo` limits a rule to one repo.
 Tandem has no opinion about how an app should be built. It can say what a repo
 already chose and offer to hold that line. For a few kinds of thing where a
 second one is almost always a mistake, a repo (or a package) that has exactly
-one gets an ask rule suggested, in the pane's Your rules and from `tandem-mcp
+one gets an ask rule suggested, in the pane's Your rules and from `tdmcli
 rules suggest`:
 
 ```text
@@ -179,25 +179,25 @@ The gate never reads answers. An answer works because it is written as a rule,
 and the next landing reads the rules.
 
 Each rule a landing hit is logged to `decision-fires.jsonl` beside the rules
-file. It is a record for `tandem-mcp rules` and changes nothing.
+file. It is a record for `tdmcli rules` and changes nothing.
 
 ## Commands
 
-`tandem-mcp` here means the build from this branch:
+`tdmcli` here means the build from this branch:
 `node /absolute/path/to/apps/mcp-gateway/dist/index.js`. Run `--help` on each
 for every flag.
 
 | Command | Does |
 |---|---|
-| `tandem-mcp rule "<sentence>" --deny\|--ask\|--allow <patterns> --example "<line>"` | Writes a rule. Patterns: `--dep`, `--import`, `--host`, `--env`, `--path`, `--line`. Also `--example-file`, `--repo`, `--id`, `--limit`, `-C`, `--dry-run`. |
-| `tandem-mcp rules` | Lists the rules, with hit count and when each last fired, then (only when there are some) the retired ones under a `Retired` line, with the day each was retired. |
-| `tandem-mcp rules drop <id>` | Retires a rule. It moves to a `retired` list in the same file, whole, with the day it was retired. |
-| `tandem-mcp rules suggest [-C dir]` | Prints the rules suggested for the repo from what it already has (Suggested rules, below). Reads only: saves nothing and needs no terminal. |
-| `tandem-mcp rules restore <id>` | Brings a retired rule back. Its newest `retired` entry moves to the end of `rules`, without the day, and the gate reads it again from the next landing. Refuses when an active rule already has that id. |
-| `tandem-mcp decisions` | Lists open questions, one line each, with the repo, what it already has, and what the agent said. A question from `tandem-mcp check` opens with its repo and branch and what was checked where a ticket's names the ticket. |
-| `tandem-mcp decisions answer <id> allow` | Lets that one thing in, in that repo. |
-| `tandem-mcp decisions answer <id> deny` | Refuses it from now on. |
-| `tandem-mcp decisions answer <id> use <text>` | Refuses it, with your text as what to use instead. |
+| `tdmcli rule "<sentence>" --deny\|--ask\|--allow <patterns> --example "<line>"` | Writes a rule. Patterns: `--dep`, `--import`, `--host`, `--env`, `--path`, `--line`. Also `--example-file`, `--repo`, `--id`, `--limit`, `-C`, `--dry-run`. |
+| `tdmcli rules` | Lists the rules, with hit count and when each last fired, then (only when there are some) the retired ones under a `Retired` line, with the day each was retired. |
+| `tdmcli rules drop <id>` | Retires a rule. It moves to a `retired` list in the same file, whole, with the day it was retired. |
+| `tdmcli rules suggest [-C dir]` | Prints the rules suggested for the repo from what it already has (Suggested rules, below). Reads only: saves nothing and needs no terminal. |
+| `tdmcli rules restore <id>` | Brings a retired rule back. Its newest `retired` entry moves to the end of `rules`, without the day, and the gate reads it again from the next landing. Refuses when an active rule already has that id. |
+| `tdmcli decisions` | Lists open questions, one line each, with the repo, what it already has, and what the agent said. A question from `tdmcli check` opens with its repo and branch and what was checked where a ticket's names the ticket. |
+| `tdmcli decisions answer <id> allow` | Lets that one thing in, in that repo. |
+| `tdmcli decisions answer <id> deny` | Refuses it from now on. |
+| `tdmcli decisions answer <id> use <text>` | Refuses it, with your text as what to use instead. |
 
 `rule` saves only if its own patterns catch the example, and only after it
 replays the rule over the repo's last 300 non-merge commits, prints how many it
@@ -214,7 +214,7 @@ running as you can fake a terminal or edit the JSON files directly.
 
 ```bash
 cd ~/hackathon
-tandem-mcp rule "Use the Factory SDK, not the Claude API." --deny --id factory-sdk \
+tdmcli rule "Use the Factory SDK, not the Claude API." --deny --id factory-sdk \
   --dep @anthropic-ai/sdk --import @anthropic-ai/sdk --host api.anthropic.com \
   --example 'import Anthropic from "@anthropic-ai/sdk";' --repo hackathon
 ```
@@ -245,7 +245,7 @@ in the repo, whichever agent wrote it. It needs no canvas, no server, no
 Run once, in the repo:
 
 ```bash
-tandem-mcp init --gate          # or tandem-mcp init --pane --gate, to open the pane too
+tdmcli init --gate                  # or tdmcli init --pane --gate, to open the pane too
 ```
 
 It installs two hooks, each running the same program that ran init:
@@ -378,8 +378,8 @@ exit 0 with no output is success. `--hook codex` answers exactly as
 
 ### Where the questions show up
 
-A question from either hook, or from running `tandem-mcp check` yourself,
-shows in the pane as one card per repo and branch, in `tandem-mcp decisions`,
+A question from either hook, or from running `tdmcli check` yourself,
+shows in the pane as one card per repo and branch, in `tdmcli decisions`,
 and in what the hook prints. It reads with its repo and branch where a ticket
 question names the ticket:
 
@@ -388,7 +388,7 @@ q-4deb39bb  shop on main, uncommitted work: new dependency stripe in package.jso
 ```
 
 `a commit being made` for a staged check, `the commits in main..feature` for a
-range. `tandem-mcp decisions answer <id> ...` answers it exactly as it answers a
+range. `tdmcli decisions answer <id> ...` answers it exactly as it answers a
 ticket's: the rule is scoped to the repo, and its provenance records the branch
 and the kind of check where a ticket's records the ticket. After an allow the
 next check there passes: the commit goes through, or the turn ends quietly.
@@ -396,7 +396,7 @@ After a deny the next check is refused with your sentence. Every other open
 question about the same thing in the same repo that the new rule settles the
 same way is closed with it.
 
-### The command: `tandem-mcp check`
+### The command: `tdmcli check`
 
 Both hooks run this command, and you can run it yourself. `--staged` (the
 default) checks the index against HEAD, `--worktree` the working tree with
@@ -433,7 +433,7 @@ exit 0, and print the hook's JSON or nothing.
 - **The turn-end check does not see committed work**, and the commit hook does
   not see a merge that resolves cleanly or commits a rebase replays as they
   were. For `git commit --amend` it checks what the amend changes. A ticket
-  landing and `tandem-mcp check <base>..<head>` check all of these.
+  landing and `tdmcli check <base>..<head>` check all of these.
 - **Hooks are pinned to a program path.** Both name the `node` binary and the
   script that ran init. A Node upgrade or a cleared npx cache moves them; the
   hooks then print one line and check nothing. Run `init --gate` again.

@@ -1,5 +1,5 @@
 /**
- * The flags of `tandem-mcp keep`, and nothing else: no board, no network, no
+ * The flags of `tdmcli keep`, and nothing else: no board, no network, no
  * file. They are apart from run.ts so launch/tool.ts can check agent_launch's
  * `for` and `maxStarts` with the command's own parser. run.ts imports
  * facade.ts, and facade.ts imports launch/tool.ts, so tool.ts cannot import
@@ -44,7 +44,7 @@ export type KeepArgs = {
   continue: boolean;
 };
 
-/** The flags of `tandem-mcp keep` (argv after the subcommand). Throws KeepUsageError. */
+/** The flags of `tdmcli keep` (argv after the subcommand). Throws KeepUsageError. */
 export function parseKeepArgs(argv: string[]): KeepArgs {
   const args: KeepArgs = { help: false, intervalMs: DEFAULT_KEEP_INTERVAL_MS, maxStarts: DEFAULT_MAX_STARTS, once: false, continue: false };
   const duration = (flag: string, value: string) => {

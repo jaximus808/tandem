@@ -1,7 +1,7 @@
 # TDM-34 — E2.3 Acceptance run: real job in ≤5 tool calls
 
 Acceptance artifact for the intent facade (`src/facade.ts`, TDM-32 / E2.1).
-Run date: 2026-07-29. Gateway `@jaximus/tandem-mcp` 2.3.0, built from this branch
+Run date: 2026-07-29. Gateway 2.3.0, built from this branch
 (`dist/index.js`), driven as a child process over stdio MCP JSON-RPC against a
 live Tandem API at `http://localhost:7891`.
 

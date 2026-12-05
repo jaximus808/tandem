@@ -49,7 +49,7 @@ export interface GatewayConfig {
   projectDir?: string;
   // Where the request log goes: the "[tandem] GET ... -> 200 (12ms)" line per
   // request and the "Connected to canvas" line. Default: stderr, which the MCP
-  // server and every other command rely on. `tandem-mcp pane` passes a no-op,
+  // server and every other command rely on. `tdmcli pane` passes a no-op,
   // because those lines would land on top of its screen and its snapshots.
   log?: (line: string) => void;
   // The pane's automatic open beside the agent's session (pane/auto.ts). Only
@@ -714,7 +714,7 @@ export class Gateway {
       const refused = isConnectionRefused(err);
       const wrapped = new Error(
         refused
-          ? `Nothing is listening at ${this.config.apiUrl}. Start Tandem with \`npx @jaximus/tandem-mcp up\` (or check the API_URL env var). (${reason})`
+          ? `Nothing is listening at ${this.config.apiUrl}. Start Tandem with \`npx tdmcli up\` (or check the API_URL env var). (${reason})`
           : `Could not reach Tandem API at ${this.config.apiUrl} — check the API_URL env var. (${reason})`
       );
       (wrapped as Error & { refused?: boolean }).refused = refused;

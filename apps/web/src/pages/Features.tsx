@@ -531,7 +531,7 @@ const PILLARS: Pillar[] = [
             ),
           },
           {
-            name: "tandem-mcp listen",
+            name: "tdmcli listen",
             line: (
               <>
                 A loopback-only receiver that turns an approval into a process. Trailing-edge
@@ -987,7 +987,7 @@ const PILLARS: Pillar[] = [
     title: "The MCP surface",
     lead: (
       <>
-        Published as <M>@jaximus/tandem-mcp</M>, with a stdio CLI and a hosted Streamable-HTTP
+        Published as <M>tdmcli</M>, with a stdio CLI and a hosted Streamable-HTTP
         endpoint. The default manifest is a 19-tool intent facade, because a CRUD manifest costs
         a large slice of the context window it is supposed to be helping.
       </>
@@ -1031,7 +1031,7 @@ const PILLARS: Pillar[] = [
             name: "A pinned canvas rewrites the tool description",
             line: (
               <>
-                <M>tandem-mcp init</M> writes the code into a project-scoped config, and the
+                <M>tdmcli init</M> writes the code into a project-scoped config, and the
                 manifest then names <em>this project's</em> canvas — the model reads the manifest,
                 not the process environment.
               </>
@@ -1041,7 +1041,7 @@ const PILLARS: Pillar[] = [
             name: "Zero to connected in one command",
             line: (
               <>
-                <M>tandem-mcp init</M> creates the canvas, merges (never clobbers) your MCP
+                <M>tdmcli init</M> creates the canvas, merges (never clobbers) your MCP
                 config, prints the code and board URL, and can append an AGENTS.md snippet
                 teaching the queue-first workflow. Re-running is a no-op.
               </>

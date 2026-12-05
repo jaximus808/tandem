@@ -1,5 +1,5 @@
 /**
- * `tandem-mcp pane --open`: put the pane beside the agent's session.
+ * `tdmcli pane --open`: put the pane beside the agent's session.
  *
  *   inside tmux ($TMUX set)        tmux split-window to the right, focus stays put
  *   inside Zellij ($ZELLIJ set)    zellij run --direction right --no-focus
@@ -35,7 +35,7 @@ export type OpenDeps = {
   cwd: string;
   platform: NodeJS.Platform;
   exec: OpenExec;
-  /** How to start this program again: [process.execPath, process.argv[1]], or ["tandem-mcp"]. */
+  /** How to start this program again: [process.execPath, process.argv[1]], or ["tdmcli"]. */
   self: string[];
   stderr: (line: string) => void;
   /** The terminal `--open` ran in (auto.ts besideKey): the opened pane records it. */
@@ -514,5 +514,5 @@ export const spawnExec: OpenExec = (cmd, args, opts) =>
 
 /** How this process was started, to start the pane the same way. */
 export function selfCommand(execPath: string = process.execPath, script: string | undefined = process.argv[1]): string[] {
-  return script ? [execPath, script] : ["tandem-mcp"];
+  return script ? [execPath, script] : ["tdmcli"];
 }

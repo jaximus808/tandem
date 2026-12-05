@@ -1,23 +1,23 @@
 /**
- * `tandem-mcp decisions`: the owner's side of the decision gate.
+ * `tdmcli decisions`: the owner's side of the decision gate.
  *
- *   tandem-mcp decisions                          list the open questions, one line each
- *   tandem-mcp decisions answer <id> allow        let that one thing in, in that repo
- *   tandem-mcp decisions answer <id> deny         refuse it from now on
- *   tandem-mcp decisions answer <id> use <text>   refuse it, and tell agents what to use instead
+ *   tdmcli decisions                              list the open questions, one line each
+ *   tdmcli decisions answer <id> allow            let that one thing in, in that repo
+ *   tdmcli decisions answer <id> deny             refuse it from now on
+ *   tdmcli decisions answer <id> use <text>       refuse it, and tell agents what to use instead
  *
  * An answer is written as a RULE in the rules file (decisions.ts), because the
  * landing gate never reads answers: it re-evaluates from the rules alone on the
  * next task_complete. So the answer is asked once, and holds for every ticket.
  *
- * `tandem-mcp rule` and `tandem-mcp rules`: the owner writes a rule directly.
+ * `tdmcli rule` and `tdmcli rules`: the owner writes a rule directly.
  *
- *   tandem-mcp rule "<sentence>" --deny|--ask|--allow --dep X --import X --host X
+ *   tdmcli rule "<sentence>" --deny|--ask|--allow --dep X --import X --host X
  *                   --env X --path G --line RE --example "<a line it must catch>"
- *   tandem-mcp rules                 list the rules, with hit count and last fired
- *   tandem-mcp rules drop <id>       retire one
- *   tandem-mcp rules suggest         rules suggested from what the repo has (read only)
- *   tandem-mcp rules restore <id>    bring a retired one back
+ *   tdmcli rules                     list the rules, with hit count and last fired
+ *   tdmcli rules drop <id>           retire one
+ *   tdmcli rules suggest             rules suggested from what the repo has (read only)
+ *   tdmcli rules restore <id>        bring a retired one back
  *
  * The patterns are the flags, as typed; nothing guesses them. A rule is saved
  * only when its own patterns catch its example, after a replay over the repo's
@@ -65,7 +65,7 @@ export class DecisionsUsageError extends Error {
   }
 }
 
-// ── appending a rule (shared with `tandem-mcp rule`) ────────────────────────
+// ── appending a rule (shared with `tdmcli rule`) ────────────────────────
 
 /** A rule as it is written to the file: no empty scope, a plain-string example when it has no file. */
 export function ruleToJson(rule: Rule): Record<string, unknown> {
@@ -144,7 +144,7 @@ const repoName = (q: DecisionQuestion) => path.basename(q.repo || "") || q.repo;
 
 /**
  * One line: id, repo, the question, what the repo already has, and what the
- * agent said. A question from `tandem-mcp check` opens with its repo and branch
+ * agent said. A question from `tdmcli check` opens with its repo and branch
  * ("shop on main, uncommitted work: ..."), where a ticket's names the ticket
  * after the repo, so the repo is not said twice.
  */
@@ -162,7 +162,7 @@ export function listText(env: Env = process.env): string {
   return (
     `${open.length} open question${open.length === 1 ? "" : "s"}:\n\n` +
     open.map(formatQuestion).join("\n") +
-    `\n\nAnswer one from your terminal: tandem-mcp decisions answer <id> allow | deny | use <what to use instead>\n`
+    `\n\nAnswer one from your terminal: tdmcli decisions answer <id> allow | deny | use <what to use instead>\n`
   );
 }
 
@@ -276,7 +276,7 @@ export function ruleForAnswer(
   let id = `${answer.use ? "use" : answer.verdict}-${slug(q.about.name)}`;
   if (taken.has(id)) id = `${id}-${q.id.replace(/^q-/, "")}`;
   const ticket = q.ticket?.ticketId ?? q.ticket?.taskId;
-  // A ticketless question (from `tandem-mcp check`): the branch it was asked on, and what was checked.
+  // A ticketless question (from `tdmcli check`): the branch it was asked on, and what was checked.
   const where = ticket ? { ticket } : q.from ? { branch: q.branch, from: q.from.kind } : {};
 
   const scopes: RuleScope[] = [{ repos: [q.repo] }, { repos: [q.repo], paths: [q.about.file] }];
@@ -368,17 +368,17 @@ export function answerRefusals(): string[] {
 export function decisionsHelp(): string {
   return (
     `Usage:\n` +
-    `  tandem-mcp decisions                          List open questions, one line each.\n` +
-    `  tandem-mcp decisions answer <id> allow        Allow that one thing in that repo.\n` +
-    `  tandem-mcp decisions answer <id> deny         Refuse it from now on.\n` +
-    `  tandem-mcp decisions answer <id> use <text>   Refuse it, and say what to use instead.\n` +
+    `  tdmcli decisions                              List open questions, one line each.\n` +
+    `  tdmcli decisions answer <id> allow            Allow that one thing in that repo.\n` +
+    `  tdmcli decisions answer <id> deny             Refuse it from now on.\n` +
+    `  tdmcli decisions answer <id> use <text>       Refuse it, and say what to use instead.\n` +
     `\n` +
     `An answer is written as a rule to the rules file (${decisionsPath()}),\n` +
     `so it is asked once. Answering only works from your own terminal.\n`
   );
 }
 
-/** `tandem-mcp decisions ...`. Returns the exit code. */
+/** `tdmcli decisions ...`. Returns the exit code. */
 export async function runDecisionsCli(args: string[], env: Env = process.env): Promise<number> {
   const out = (s: string) => process.stdout.write(s);
   const err = (s: string) => process.stderr.write(s);
@@ -406,7 +406,7 @@ export async function runDecisionsCli(args: string[], env: Env = process.env): P
     }
 
     const [id, ...words] = rest;
-    if (!id) throw new DecisionsUsageError(`answer needs a question id (run \`tandem-mcp decisions\` to see them)`);
+    if (!id) throw new DecisionsUsageError(`answer needs a question id (run \`tdmcli decisions\` to see them)`);
     const answer = parseAnswer(words);
     const done = answerQuestion(id, answer, env);
     out(
@@ -428,7 +428,7 @@ export async function runDecisionsCli(args: string[], env: Env = process.env): P
   }
 }
 
-// ── tandem-mcp rule ─────────────────────────────────────────────────────────
+// ── tdmcli rule ─────────────────────────────────────────────────────────
 
 const PATTERN_FLAGS: Record<string, MatchKind> = {
   "--dep": "deps",
@@ -453,7 +453,7 @@ export type RuleDraft = {
   dir: string;
 };
 
-/** `tandem-mcp rule ...` as a rule. Patterns are exactly the flags given. */
+/** `tdmcli rule ...` as a rule. Patterns are exactly the flags given. */
 export async function parseRuleArgs(
   args: string[],
   opts: { cwd?: string; existing?: Rule[]; by?: string; now?: Date } = {}
@@ -486,7 +486,7 @@ export async function parseRuleArgs(
   };
 
   if (words.length !== 1 || !words[0].trim()) {
-    throw new DecisionsUsageError(`give the rule as one quoted sentence, e.g. tandem-mcp rule "Use the Factory SDK, not the Claude API." --deny ...`);
+    throw new DecisionsUsageError(`give the rule as one quoted sentence, e.g. tdmcli rule "Use the Factory SDK, not the Claude API." --deny ...`);
   }
   const say = words[0].trim();
   if (verdicts.length !== 1) throw new DecisionsUsageError(`give exactly one of --deny, --ask, --allow`);
@@ -743,7 +743,7 @@ export function formatRule(rule: Rule): string {
 }
 
 /**
- * `tandem-mcp rules`: each rule with how often landings hit it and when one
+ * `tdmcli rules`: each rule with how often landings hit it and when one
  * last did; then, only when there are some, the retired ones, so `rules
  * restore <id>` has ids to take.
  */
@@ -768,7 +768,7 @@ export function rulesText(env: Env = process.env): string {
     const say = r.rule ? `"${r.rule.say}"` : "(not a valid rule; it cannot be restored as it is)";
     return `${r.id}  ${verdict}  retired ${r.retiredAt ?? "(no date)"}  ${say}`;
   });
-  return `${text}\nRetired, not read by the gate (tandem-mcp rules restore <id> brings one back):\n\n${rows.join("\n")}\n`;
+  return `${text}\nRetired, not read by the gate (tdmcli rules restore <id> brings one back):\n\n${rows.join("\n")}\n`;
 }
 
 /**
@@ -780,7 +780,7 @@ export function dropRule(id: string, env: Env = process.env, now: Date = new Dat
   const before = readRulesText(file);
   if (before === undefined) throw new Error(`no rules file at ${file}`);
   const rule = parseRules(before, file).find((r) => r.id === id);
-  if (!rule) throw new Error(`no rule "${id}" in ${file} (run \`tandem-mcp rules\` to see them)`);
+  if (!rule) throw new Error(`no rule "${id}" in ${file} (run \`tdmcli rules\` to see them)`);
   const doc = JSON.parse(before) as Record<string, unknown> & { rules: Record<string, unknown>[] };
   const i = doc.rules.findIndex((r) => typeof r?.id === "string" && r.id.trim() === id);
   const [entry] = doc.rules.splice(i, 1);
@@ -857,7 +857,7 @@ export function restoreRule(id: string, env: Env = process.env): { path: string;
   const retired = Array.isArray(doc.retired) ? [...doc.retired] : [];
   let i = -1;
   for (let j = retired.length - 1; j >= 0 && i < 0; j--) if (entryId(retired[j]) === id) i = j;
-  if (i < 0) throw new Error(`no retired rule "${id}" in ${file} (run \`tandem-mcp rules\` to see them)`);
+  if (i < 0) throw new Error(`no retired rule "${id}" in ${file} (run \`tdmcli rules\` to see them)`);
   if (active.some((r) => r.id === id)) {
     throw new RulesFileError(`${file}: an active rule already has the id "${id}"; retire that one first, or edit the file by hand`, file, id);
   }
@@ -897,7 +897,7 @@ async function confirm(question: string): Promise<boolean> {
 export function ruleHelp(): string {
   return (
     `Usage:\n` +
-    `  tandem-mcp rule "<your sentence>" --deny|--ask|--allow <patterns> --example "<a line it must catch>"\n` +
+    `  tdmcli rule "<your sentence>" --deny|--ask|--allow <patterns> --example "<a line it must catch>"\n` +
     `\n` +
     `Patterns (each may repeat; * is a wildcard in names):\n` +
     `  --dep <name>      a dependency added to a manifest (package.json, go.mod, ...)\n` +
@@ -915,17 +915,17 @@ export function ruleHelp(): string {
     `  -C <dir>               replay the history of the repo at <dir> (default: here)\n` +
     `  --dry-run              check and replay, write nothing (works without a terminal)\n` +
     `\n` +
-    `  tandem-mcp rules              List the rules with hit count and last fired.\n` +
-    `  tandem-mcp rules drop <id>    Retire a rule.\n` +
-    `  tandem-mcp rules suggest [-C dir]  Rules suggested from what the repo already has. Saves nothing.\n` +
-    `  tandem-mcp rules restore <id> Bring a retired rule back.\n` +
+    `  tdmcli rules                  List the rules with hit count and last fired.\n` +
+    `  tdmcli rules drop <id>        Retire a rule.\n` +
+    `  tdmcli rules suggest [-C dir]      Rules suggested from what the repo already has. Saves nothing.\n` +
+    `  tdmcli rules restore <id> Bring a retired rule back.\n` +
     `\n` +
     `A rule is saved to ${decisionsPath()} only when its patterns catch the example,\n` +
     `and only after you type y. Writing, dropping and restoring only work from your own terminal.\n`
   );
 }
 
-/** `tandem-mcp rule ...`. Returns the exit code. */
+/** `tdmcli rule ...`. Returns the exit code. */
 export async function runRuleCli(args: string[], env: Env = process.env): Promise<number> {
   const out = (s: string) => process.stdout.write(s);
   const err = (s: string) => process.stderr.write(s);
@@ -987,7 +987,7 @@ export async function runRuleCli(args: string[], env: Env = process.env): Promis
   }
 }
 
-/** `tandem-mcp rules [drop <id>]`. Returns the exit code. */
+/** `tdmcli rules [drop <id>]`. Returns the exit code. */
 export async function runRulesCli(args: string[], env: Env = process.env): Promise<number> {
   const [sub, ...rest] = args;
   try {
@@ -1013,10 +1013,10 @@ export async function runRulesCli(args: string[], env: Env = process.env): Promi
     const refused = refuseWrite(`rules ${sub}`, false);
     if (refused !== undefined) return refused;
     const [id, ...extra] = rest;
-    if (!id || extra.length) throw new DecisionsUsageError(`${sub} takes one rule id (run \`tandem-mcp rules\` to see them)`);
+    if (!id || extra.length) throw new DecisionsUsageError(`${sub} takes one rule id (run \`tdmcli rules\` to see them)`);
     if (sub === "restore") {
       const entry = retiredRules(env).filter((r) => r.id === id).at(-1);
-      if (!entry) throw new Error(`no retired rule "${id}" in ${decisionsPath(env)} (run \`tandem-mcp rules\` to see them)`);
+      if (!entry) throw new Error(`no retired rule "${id}" in ${decisionsPath(env)} (run \`tdmcli rules\` to see them)`);
       if (!entry.rule) throw new Error(`retired rule "${id}" is not a valid rule any more; edit ${decisionsPath(env)} by hand`);
       if (loadRules(env).rules.some((r) => r.id === id)) {
         throw new Error(`an active rule already has the id "${id}"; retire that one first, or edit ${decisionsPath(env)} by hand`);
@@ -1031,7 +1031,7 @@ export async function runRulesCli(args: string[], env: Env = process.env): Promi
       return 0;
     }
     const rule = loadRules(env).rules.find((r) => r.id === id);
-    if (!rule) throw new Error(`no rule "${id}" in ${decisionsPath(env)} (run \`tandem-mcp rules\` to see them)`);
+    if (!rule) throw new Error(`no rule "${id}" in ${decisionsPath(env)} (run \`tdmcli rules\` to see them)`);
     process.stdout.write(`Rule: ${formatRule(rule)}\n`);
     if (!(await confirm(`Retire this rule? The gate stops applying it. [y/N] `))) {
       process.stdout.write(`Not changed.\n`);

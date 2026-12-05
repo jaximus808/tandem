@@ -12,12 +12,12 @@
  *     "mcpServers": {
  *       "tandem": {
  *         "command": "npx",
- *         "args": ["-y", "@jaximus/tandem-mcp"]
+ *         "args": ["-y", "tdmcli"]
  *       }
  *     }
  *   }
  *
- * Defaults to the LOCAL Tandem server (http://127.0.0.1:7891). `tandem-mcp up`
+ * Defaults to the LOCAL Tandem server (http://127.0.0.1:7891). `tdmcli up`
  * starts it, and the MCP server starts it itself the first time a tool call
  * finds nothing listening (up.ts). Set the API_URL env var to point at a
  * self-hosted instance instead.
@@ -59,70 +59,70 @@ import {
 
 function printHelp() {
   process.stdout.write(
-    `@jaximus/tandem-mcp ${VERSION} — MCP server for Tandem.\n` +
+    `tdmcli ${VERSION} — Tandem: the MCP server, the gate and the terminal pane.\n` +
       `\n` +
       `Usage:\n` +
-      `  tandem-mcp                 Run as an MCP stdio server (default).\n` +
-      `  tandem-mcp setup           One-line onboarding: register this server with\n` +
+      `  tdmcli                     Run as an MCP stdio server (default).\n` +
+      `  tdmcli setup               One-line onboarding: register this server with\n` +
       `                             Claude Code (user scope, every repo), teach\n` +
       `                             ~/.claude/CLAUDE.md the board vocabulary, then\n` +
       `                             start the server and open the board.\n` +
-      `                             (\`tandem-mcp setup --help\` for its options.)\n` +
-      `  tandem-mcp up              Start the local Tandem server (downloading the\n` +
+      `                             (\`tdmcli setup --help\` for its options.)\n` +
+      `  tdmcli up                  Start the local Tandem server (downloading the\n` +
       `                             binary on first run) and open the board: the\n` +
       `                             pane beside this terminal, else the browser.\n` +
-      `                             (\`tandem-mcp up --help\` for its options.)\n` +
-      `  tandem-mcp open [CODE]     Open the board — or one canvas — in the pane\n` +
+      `                             (\`tdmcli up --help\` for its options.)\n` +
+      `  tdmcli open [CODE]         Open the board — or one canvas — in the pane\n` +
       `                             beside this terminal (--web: the browser),\n` +
       `                             starting the server first if it isn't running.\n` +
-      `  tandem-mcp down            Stop the server \`up\` started.\n` +
-      `  tandem-mcp init            Set up this project: create a canvas, write\n` +
+      `  tdmcli down                Stop the server \`up\` started.\n` +
+      `  tdmcli init                Set up this project: create a canvas, write\n` +
       `                             .mcp.json, print the agent snippet.\n` +
-      `                             (\`tandem-mcp init --help\` for its options.)\n` +
-      `  tandem-mcp listen          Run a command when work is approved: a local\n` +
+      `                             (\`tdmcli init --help\` for its options.)\n` +
+      `  tdmcli listen              Run a command when work is approved: a local\n` +
       `                             webhook listener that launches your\n` +
       `                             orchestrator. Needs --exec.\n` +
-      `                             (\`tandem-mcp listen --help\` for its options.)\n` +
-      `  tandem-mcp decisions       List the decision gate's open questions;\n` +
+      `                             (\`tdmcli listen --help\` for its options.)\n` +
+      `  tdmcli decisions           List the decision gate's open questions;\n` +
       `                             \`decisions answer <id> allow|deny|use <text>\`\n` +
       `                             answers one from your terminal as a rule.\n` +
-      `  tandem-mcp rule "<sentence>" --deny|--ask|--allow <patterns> --example "<line>"\n` +
+      `  tdmcli rule "<sentence>" --deny|--ask|--allow <patterns> --example "<line>"\n` +
       `                             Write a rule: checked against its example and\n` +
       `                             replayed over git history before it is saved.\n` +
-      `                             \`tandem-mcp rules\` lists them, \`rules drop <id>\`\n` +
-      `                             retires one. (\`tandem-mcp rule --help\`)\n` +
-      `  tandem-mcp check           Run the decision gate over a diff with no\n` +
+      `                             \`tdmcli rules\` lists them, \`rules drop <id>\`\n` +
+      `                             retires one. (\`tdmcli rule --help\`)\n` +
+      `  tdmcli check               Run the decision gate over a diff with no\n` +
       `                             ticket: --staged (default), --worktree, or\n` +
       `                             <base>..<head>. Exit 0 clean, 1 refused, 2 asked.\n` +
-      `                             (\`tandem-mcp check --help\` for its options.)\n` +
-      `  tandem-mcp shipped [EPIC]  An epic's shipped map, computed from git history\n` +
+      `                             (\`tdmcli check --help\` for its options.)\n` +
+      `  tdmcli shipped [EPIC]      An epic's shipped map, computed from git history\n` +
       `                             and written to the board's "Shipped" tab.\n` +
-      `  tandem-mcp keep            Keep a board's run going with no agent session\n` +
+      `  tdmcli keep                Keep a board's run going with no agent session\n` +
       `                             alive: starts a worker for each ready ticket,\n` +
       `                             and again for one a dead worker left executing,\n` +
       `                             until the board drains.\n` +
-      `                             (\`tandem-mcp keep --help\` for its options.)\n` +
-      `  tandem-mcp chart           Print the board's app chart: regions, then\n` +
+      `                             (\`tdmcli keep --help\` for its options.)\n` +
+      `  tdmcli chart               Print the board's app chart: regions, then\n` +
       `                             machines. --code CODE picks the board, --check\n` +
       `                             exits 1 on a stored machine with an error.\n` +
       `                             --html [FILE] writes it, with the open tickets\n` +
       `                             drawn on it, as one HTML file (--open opens it).\n` +
-      `  tandem-mcp repos           The repos of the workspace here: the repo\n` +
+      `  tdmcli repos               The repos of the workspace here: the repo\n` +
       `                             this folder is in, else every repo directly\n` +
-      `                             inside it. (\`tandem-mcp repos --help\`)\n` +
-      `  tandem-mcp pane            The board and your open decision questions,\n` +
+      `                             inside it. (\`tdmcli repos --help\`)\n` +
+      `  tdmcli pane                The board and your open decision questions,\n` +
       `                             live in this terminal. --once prints one\n` +
       `                             snapshot, --line one summary line.\n` +
-      `                             (\`tandem-mcp pane --help\` for its options.)\n` +
+      `                             (\`tdmcli pane --help\` for its options.)\n` +
       `  tdm [FOLDER]               The short command. With no subcommand it\n` +
       `                             opens the pane (for FOLDER when given);\n` +
-      `                             \`tdm <subcommand>\` is \`tandem-mcp <subcommand>\`.\n` +
-      `  tandem-mcp --full-tools   Also advertise the full CRUD tool surface\n` +
+      `                             \`tdm <subcommand>\` is \`tdmcli <subcommand>\`.\n` +
+      `  tdmcli --full-tools       Also advertise the full CRUD tool surface\n` +
       `                             (documents, notes, roadmap items, raw\n` +
       `                             actions, …) alongside\n` +
       `                             the default intent facade.\n` +
-      `  tandem-mcp --version, -v   Print version and exit.\n` +
-      `  tandem-mcp --help, -h      Show this help.\n` +
+      `  tdmcli --version, -v       Print version and exit.\n` +
+      `  tdmcli --help, -h          Show this help.\n` +
       `\n` +
       `Environment:\n` +
       `  API_URL                    Tandem API base URL. Default: the local server,\n` +
@@ -184,7 +184,7 @@ const KEEP_MODE = cliArgs[0] === "keep";
 const LAUNCHER_MODE = UP_MODE || OPEN_MODE || DOWN_MODE;
 const SUBCOMMAND = INIT_MODE || LISTEN_MODE || SETUP_MODE || LAUNCHER_MODE || DECISIONS_MODE || RULE_MODE || RULES_MODE || PANE_MODE || CHECK_MODE || CHART_MODE || SHIPPED_MODE || REPOS_MODE || KEEP_MODE;
 if (!SUBCOMMAND && (cliArgs.includes("--version") || cliArgs.includes("-v"))) {
-  process.stdout.write(`@jaximus/tandem-mcp ${VERSION}\n`);
+  process.stdout.write(`tdmcli ${VERSION}\n`);
   process.exit(0);
 }
 if (!SUBCOMMAND && (cliArgs.includes("--help") || cliArgs.includes("-h"))) {
@@ -290,7 +290,7 @@ async function runInitCommand(): Promise<number> {
   const opts = parseInitArgs(cliArgs.slice(1), process.cwd());
   return runInit(opts, {
     ...fsDeps(),
-    // `--pane`'s and `--gate`'s hooks start this same program again: the published tandem-mcp may not have `pane` or `check`.
+    // `--pane`'s and `--gate`'s hooks start this same program again: the published tdmcli may not have `pane` or `check`.
     self: selfCommand(),
     webUrl: WEB_URL,
     // Only pin API_URL into .mcp.json when it isn't the package default —
@@ -359,14 +359,14 @@ main().catch((err) => {
     const word = UP_MODE ? "up" : OPEN_MODE ? "open" : "down";
     process.stderr.write(`\ntandem ${word}: ${err instanceof Error ? err.message : err}\n`);
     if (err instanceof UpUsageError) {
-      process.stderr.write(`Run \`tandem-mcp up --help\` for options.\n`);
+      process.stderr.write(`Run \`tdmcli up --help\` for options.\n`);
     }
     process.exit(1);
   }
   if (SETUP_MODE) {
     process.stderr.write(`\ntandem setup: ${err instanceof Error ? err.message : err}\n`);
     if (err instanceof UpUsageError) {
-      process.stderr.write(`Run \`tandem-mcp setup --help\` for options.\n`);
+      process.stderr.write(`Run \`tdmcli setup --help\` for options.\n`);
     }
     process.exit(1);
   }
@@ -375,14 +375,14 @@ main().catch((err) => {
     // flags were wrong.
     process.stderr.write(`\ntandem init: ${err instanceof Error ? err.message : err}\n`);
     if (err instanceof InitUsageError) {
-      process.stderr.write(`Run \`tandem-mcp init --help\` for options.\n`);
+      process.stderr.write(`Run \`tdmcli init --help\` for options.\n`);
     }
     process.exit(1);
   }
   if (LISTEN_MODE) {
     process.stderr.write(`\ntandem listen: ${err instanceof Error ? err.message : err}\n`);
     if (err instanceof ListenUsageError) {
-      process.stderr.write(`Run \`tandem-mcp listen --help\` for options.\n`);
+      process.stderr.write(`Run \`tdmcli listen --help\` for options.\n`);
     }
     process.exit(1);
   }

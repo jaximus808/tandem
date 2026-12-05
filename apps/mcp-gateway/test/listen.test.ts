@@ -1,5 +1,5 @@
 /**
- * TDM-56 — `tandem-mcp listen`. What's pinned here is the contract that makes
+ * TDM-56 — `tdmcli listen`. What's pinned here is the contract that makes
  * an approval-triggered orchestrator safe to leave running: a forged or stale
  * delivery never execs, a retried delivery never execs twice, an epic's fan-out
  * execs ONCE, and two approvals never produce two concurrent children.

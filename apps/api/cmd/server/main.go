@@ -105,7 +105,7 @@ func main() {
 			wOpts = append(wOpts, webhooks.WithObserver(metricsReg))
 		}
 		if cfg.WebhooksAllowPrivateTargets {
-			// Default in local mode (the receiver is a `tandem-mcp listen` on this
+			// Default in local mode (the receiver is a `tdmcli listen` on this
 			// machine); a strict opt-in under TANDEM_AUTH=google. NewWorker's default
 			// sender has the guard on, so this is the only way it can be off.
 			if cfg.Local() {

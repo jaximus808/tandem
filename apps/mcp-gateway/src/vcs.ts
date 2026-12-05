@@ -513,7 +513,7 @@ async function prepareSettled(
   if (s.base) {
     const tip = await git(repo.cwd, ["rev-parse", "--verify", "--quiet", `refs/heads/${s.base}^{commit}`]);
     if (tip.code !== 0) {
-      refuse(`The base branch ${s.base} set for ${where} (repos.json) does not exist. \`tandem-mcp repos set ${where} base=<branch>\` fixes it.`);
+      refuse(`The base branch ${s.base} set for ${where} (repos.json) does not exist. \`tdmcli repos set ${where} base=<branch>\` fixes it.`);
     }
     start = tip.stdout.trim();
   }
@@ -696,14 +696,14 @@ export type Landing =
 // An `ask` parks the ticket and writes a question here for the owner. The file
 // sits beside the rules file (`TANDEM_DECISIONS`'s directory, else the Tandem
 // data dir), so it is outside every repo and an agent cannot answer its own
-// question by editing it in its diff. `tandem-mcp decisions` lists and answers
+// question by editing it in its diff. `tdmcli decisions` lists and answers
 // them; an answer becomes a rule, and the next landing reads that rule.
 
 export type DecisionQuestion = {
   id: string;
   /** Same ticket, same thing: the same question. Used to ask only once. */
   key: string;
-  /** `answered` is written by `tandem-mcp decisions`. `resolved`: a later landing no longer raised it. */
+  /** `answered` is written by `tdmcli decisions`. `resolved`: a later landing no longer raised it. */
   status: "open" | "answered" | "resolved";
   /** One line for the owner. */
   question: string;
@@ -711,15 +711,15 @@ export type DecisionQuestion = {
   reason?: string;
   /** What the repo already had of this kind (a built-in finding's `has`). */
   has?: string[];
-  /** Set by `tandem-mcp decisions answer`: the rule the owner's answer became. */
+  /** Set by `tdmcli decisions answer`: the rule the owner's answer became. */
   answer?: { verdict: Verdict; ruleId: string; at: string; use?: string };
   /** The repo's main checkout. */
   repo: string;
   /** The integration branch the ticket would land on; for a ticketless check, the branch it ran on. */
   branch: string;
-  /** Absent for a question from `tandem-mcp check`, which has `from` instead. */
+  /** Absent for a question from `tdmcli check`, which has `from` instead. */
   ticket?: { taskId: string; ticketId?: string; title: string };
-  /** Set when the diff came from `tandem-mcp check`, not from a ticket landing. */
+  /** Set when the diff came from `tdmcli check`, not from a ticket landing. */
   from?: GateFrom;
   about: {
     source: "rule" | "detector";
@@ -737,7 +737,7 @@ export type DecisionQuestion = {
   resolvedAt?: string;
 };
 
-/** Where a ticketless diff came from: what `tandem-mcp check` compared, on which branch. */
+/** Where a ticketless diff came from: what `tdmcli check` compared, on which branch. */
 export type GateFrom = {
   kind: "staged" | "worktree" | "range";
   /** The branch checked out where the check ran, or `HEAD` when detached. */
@@ -812,12 +812,12 @@ export function writeQuestions(doc: QuestionsFile, env: Env = process.env): void
 // ── rule fires ──────────────────────────────────────────────────────────────
 //
 // One line per owner rule that a landing attempt hit, beside the rules file, so
-// `tandem-mcp rules` can show how often each rule fires and when it last did.
+// `tdmcli rules` can show how often each rule fires and when it last did.
 // A record only: it never changes a landing, and a failed write is ignored.
 
 /**
  * One rule fire. A landing records the ticket (`taskId`, `ticketId`); a
- * ticketless `tandem-mcp check` records the `branch` it ran on and `from`, the
+ * ticketless `tdmcli check` records the `branch` it ran on and `from`, the
  * kind of diff, instead. Readers handle both shapes.
  */
 export type RuleFire = {
@@ -1112,7 +1112,7 @@ const TEST_FILE =
 // ── the gate ────────────────────────────────────────────────────────────────
 //
 // One code path for every caller: a ticket landing (`landTicket`) and a
-// ticketless `tandem-mcp check` (check-cli.ts) both come here.
+// ticketless `tdmcli check` (check-cli.ts) both come here.
 
 /** What the decision gate made of one diff. `notes` never change the outcome. */
 export type GateOutcome =
@@ -1885,7 +1885,7 @@ export async function claimDecisions(
       return `- ${r.verdict} (${r.id}): "${r.say}"${where.length ? ` ${where.join(" ")}` : ""}`;
     });
     if (mine.length > CLAIM_RULES_MAX) {
-      lines.push(`- and ${mine.length - CLAIM_RULES_MAX} more: run \`tandem-mcp rules\` to see them all.`);
+      lines.push(`- and ${mine.length - CLAIM_RULES_MAX} more: run \`tdmcli rules\` to see them all.`);
     }
     return {
       _decisions:
@@ -2164,7 +2164,7 @@ function refusal(l: Landing): string | undefined {
         `Parked: this ticket adds something the owner has not decided on, so it did not land and ` +
         `stays executing. Question(s) for the owner:\n` +
         l.questions.map((q) => `- [${q.id}] ${q.question}`).join("\n") +
-        `\nTell the human it is waiting on them; they answer with \`tandem-mcp decisions\`. Once ` +
+        `\nTell the human it is waiting on them; they answer with \`tdmcli decisions\`. Once ` +
         `answered, call task_complete again and the answer decides. Do not try to get around the ` +
         `question.`
       );

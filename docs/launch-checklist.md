@@ -21,7 +21,7 @@ claude mcp list   # must be empty
 ## The quickstart, verbatim
 
 - [ ] **Create a canvas at tandemcanvas.com (logged out / fresh browser profile).** Expected: canvas loads, the 8-char code is findable exactly where the README says (on the canvas / in the URL) without hunting.
-- [ ] **`claude mcp add tandem -- npx -y @jaximus/tandem-mcp`** then `claude mcp list`. Expected: `tandem … ✓ Connected`, with **no** env vars set.
+- [ ] **`claude mcp add tandem -- npx -y tdmcli`** then `claude mcp list`. Expected: `tandem … ✓ Connected`, with **no** env vars set.
 - [ ] **Paste the README's CLAUDE.md block into a scratch repo, with a small `SPEC.md` (2–3 sections).** Expected: the block pastes clean (fences don't break), only the canvas code needs editing.
 - [ ] **Session A plans:** `claude "read SPEC.md and propose the work on the Tandem canvas"`. Expected: one epic per spec section appears **proposed** in the web UI, each epic body records spec path + section heading + commit SHA, tasks sit under their epic, also proposed.
 - [ ] **Epic approval fans out:** approve ONE epic in the web UI. Expected: all of that epic's proposed tasks flip to **approved** together — you never approve a task individually.

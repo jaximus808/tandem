@@ -1,5 +1,5 @@
 /**
- * The pane's data layer: one read of everything `tandem-mcp pane` shows.
+ * The pane's data layer: one read of everything `tdmcli pane` shows.
  *
  *   - the board, from the same computation the `board_status` tool makes
  *     (facade.ts), mapped into the few fields a terminal pane draws, plus
@@ -8,7 +8,7 @@
  *   - the owner's open decision questions (decisions-cli.ts `openQuestions`);
  *   - the newest rule fires (vcs.ts `readFires`);
  *   - the owner's rules (decisions.ts `loadRules`), each with its hits and last
- *     fire counted from every fire the way `tandem-mcp rules` counts them, and
+ *     fire counted from every fire the way `tdmcli rules` counts them, and
  *     the rules he retired (the rules file's `retired` array).
  *
  * The board half needs a canvas code and a reachable server. The rest are
@@ -69,7 +69,7 @@ export type PaneRule = {
   example: RuleExample;
   /** Who wrote it, when, for which ticket; absent for a rule written by hand. */
   provenance?: Provenance;
-  /** Every recorded fire of this rule, counted the way `tandem-mcp rules` counts them. */
+  /** Every recorded fire of this rule, counted the way `tdmcli rules` counts them. */
   hits: number;
   /** The newest of those fires: when it last fired, and on which ticket. */
   lastFire?: RuleFire;
@@ -83,7 +83,7 @@ export type PaneRetiredRule = {
   verdict?: Verdict;
   say?: string;
   scope?: string;
-  /** The day it was retired, as `tandem-mcp rules drop` writes it: "2026-11-29". */
+  /** The day it was retired, as `tdmcli rules drop` writes it: "2026-11-29". */
   retiredAt?: string;
   /** The rule in full, when the entry still parses as one (every entry `dropRule` wrote does), with its hits; `index` is its place in `retired`. */
   rule?: PaneRule;
@@ -521,7 +521,7 @@ export type FoundCanvasCode = {
 
 /**
  * The canvas code from the nearest `.mcp.json` at or above `cwd` that has one:
- * `mcpServers.tandem.env.TANDEM_CANVAS_CODE`, the entry `tandem-mcp init`
+ * `mcpServers.tandem.env.TANDEM_CANVAS_CODE`, the entry `tdmcli init`
  * writes. A `.mcp.json` with no tandem code (other servers only) does not stop
  * the walk. One that is not valid JSON is skipped and named in `problems`.
  */

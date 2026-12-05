@@ -1,12 +1,12 @@
 {
-  "name": "@jaximus/tandem-mcp",
-  "version": "3.9.2",
-  "mcpName": "io.github.jaximus808/tandem-mcp",
+  "name": "tdmcli",
+  "version": "0.3.0",
+  "mcpName": "io.github.jaximus808/tdmcli",
   "description": "MCP server, gate and terminal pane for Tandem: every commit a coding agent finishes is checked by script, against your rules and the ticket's own check, before it lands. Works with Claude Code, Codex, Cursor or any MCP client.",
   "type": "module",
   "main": "./dist/index.js",
   "bin": {
-    "tandem-mcp": "dist/index.js",
+    "tdmcli": "dist/index.js",
     "tdm": "dist/tdm.js"
   },
   "files": [

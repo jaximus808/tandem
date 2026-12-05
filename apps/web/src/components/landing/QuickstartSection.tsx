@@ -14,7 +14,7 @@
 
 import { useState, type ReactNode } from "react";
 
-const MCP_ADD_CMD = "claude mcp add tandem -- npx -y @jaximus/tandem-mcp";
+const MCP_ADD_CMD = "claude mcp add tandem -- npx -y tdmcli";
 
 // Compact loop — a distilled version of the README's CLAUDE.md block. Keep the
 // tool names and the claimed:false semantics exactly in sync with the README.
@@ -173,7 +173,7 @@ export default function QuickstartSection() {
                   <span className="text-zinc-300">{MCP_ADD_CMD}</span>
                 </div>
                 <div className="mt-1 whitespace-nowrap text-emerald-400/90">
-                  ✓ tandem: npx -y @jaximus/tandem-mcp — Connected
+                  ✓ tandem: npx -y tdmcli — Connected
                 </div>
               </TerminalBlock>
               <p className="mt-2 text-xs leading-relaxed text-ink/50">

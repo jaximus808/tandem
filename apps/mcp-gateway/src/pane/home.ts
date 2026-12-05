@@ -55,7 +55,7 @@ export type HomeServer = "live" | "offline" | "not local";
 
 /** What the bottom line says. */
 export type HomeInfo = {
-  /** The gateway's version, `3.2.0`. */
+  /** The gateway's version, `0.3.0`. */
   version: string;
   /** The server, `127.0.0.1:7891`. */
   host: string;
@@ -119,7 +119,7 @@ const clean = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\
 function infoLine(info: HomeInfo, width: number, color: Color | undefined): string {
   const paint = painter(color);
   const tone: Tone = info.server === "live" ? "done" : info.server === "offline" ? "failed" : "accent";
-  const head = `${paint("dim", `tandem-mcp ${info.version}`)}${paint("dim", "  ·  ")}${paint("dim", clean(info.host))}  ${dot(tone, paint)} ${paint("dim", info.server)}`;
+  const head = `${paint("dim", `tdmcli ${info.version}`)}${paint("dim", "  ·  ")}${paint("dim", clean(info.host))}  ${dot(tone, paint)} ${paint("dim", info.server)}`;
   const room = width - visibleWidth(head) - 5;
   const folder = room >= 8 ? `${paint("dim", "  ·  ")}${fit(paint("dim", clean(info.folder)), room)}` : "";
   const line = `${head}${folder}`;

@@ -382,7 +382,7 @@ export function suggestionMatches(s: Suggestion, shown = 4): string {
   return list.length > shown ? `${list.slice(0, shown).join(", ")} and ${list.length - shown} more` : list.join(", ");
 }
 
-/** `tandem-mcp rules suggest`: the list, plain, for a repo. Saves nothing and needs no terminal. */
+/** `tdmcli rules suggest`: the list, plain, for a repo. Saves nothing and needs no terminal. */
 export function suggestText(root: string, env: Env = process.env): string {
   const list = suggestRules(root, { env });
   const name = path.basename(root);

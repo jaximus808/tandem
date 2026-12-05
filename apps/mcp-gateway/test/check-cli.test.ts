@@ -1,5 +1,5 @@
 /**
- * `tandem-mcp check`: the decision gate over a diff with no ticket. Real
+ * `tdmcli check`: the decision gate over a diff with no ticket. Real
  * throwaway git repos, no network, no server. Every test points
  * TANDEM_DECISIONS at a temp dir, so ~/.tandem is never read or written.
  */
@@ -109,7 +109,7 @@ test("an unknown staged dependency asks once, resolves when it goes, and an allo
   assert.equal(first.code, 2);
   assert.equal(second.code, 2);
   assert.match(first.stdout, /\] shop on main, a commit being made: new dependency left-pad in package\.json/);
-  assert.match(first.stdout, /The owner has been asked .*tandem-mcp pane.*tandem-mcp decisions.*Run the check again/s);
+  assert.match(first.stdout, /The owner has been asked .*tdmcli pane.*tdmcli decisions.*Run the check again/s);
   const open = readQuestions(env).questions.filter((q) => q.status === "open" && !q.ticket);
   assert.equal(open.length, 1, "asked once, however often it runs");
   assert.deepEqual(open[0].from, { kind: "staged", branch: "main" });
@@ -239,7 +239,7 @@ test("a check's questions: one card headed by repo and branch, listed by `decisi
 
   const listed = listText(env);
   assert.match(listed, new RegExp(`^${open[0].id}  shop on main, uncommitted work: new dependency stripe`, "m"));
-  assert.match(listed, /Answer one from your terminal: tandem-mcp decisions answer <id> allow \| deny \| use <what to use instead>\n$/);
+  assert.match(listed, /Answer one from your terminal: tdmcli decisions answer <id> allow \| deny \| use <what to use instead>\n$/);
 
   const out = applyAnswer(card.questions.map((q) => q.id), { verdict: "allow" }, { check: () => [], env, by: "owner" });
   assert.deepEqual(out.failed, []);
@@ -304,7 +304,7 @@ test("--worktree --hook claude and codex: an unknown dependency never blocks, an
       assert.equal(r.code, 0);
       assert.deepEqual(Object.keys(r.json), ["systemMessage"], `${caller}: no decision, the turn ends`);
       assert.ok(r.json.systemMessage.includes(`[${q.id}] shop on main, uncommitted work: new dependency left-pad in package.json`));
-      assert.match(r.json.systemMessage, /tandem-mcp pane/);
+      assert.match(r.json.systemMessage, /tdmcli pane/);
     }
   }
   assert.equal(readQuestions(env).questions.length, 1, "asked once");

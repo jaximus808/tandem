@@ -1,5 +1,5 @@
 /**
- * `tandem-mcp setup` — everything runs against injected deps: no `claude`
+ * `tdmcli setup` — everything runs against injected deps: no `claude`
  * spawned, no home directory touched, no server started. What's pinned is
  * the contract that makes it safe to run twice and safe on a machine without
  * Claude Code: the registration is reported (never fatal), the CLAUDE.md
@@ -118,7 +118,7 @@ test("parseSetupArgs: own flags peel off, the rest are up's", () => {
   assert.equal(bare.up.port, 7891);
   assert.equal(bare.up.dataDir, "/home/u/.tandem");
 
-  assert.throws(() => parseSetupArgs(["--bogus"], {}, "/home/u"), (e: unknown) => e instanceof UpUsageError && /tandem-mcp setup/.test((e as Error).message));
+  assert.throws(() => parseSetupArgs(["--bogus"], {}, "/home/u"), (e: unknown) => e instanceof UpUsageError && /tdmcli setup/.test((e as Error).message));
   assert.throws(() => parseSetupArgs(["--code", "ABCDEFGH"], {}, "/home/u"), UpUsageError);
 });
 
@@ -129,11 +129,11 @@ test("claudeMdPath: user scope is ~/.claude/CLAUDE.md, --project is ./CLAUDE.md"
 
 // ── Registration ─────────────────────────────────────────────────────────────
 
-test("user scope: runs `claude mcp add --scope user tandem -- npx -y @jaximus/tandem-mcp`", async () => {
+test("user scope: runs `claude mcp add --scope user tandem -- npx -y tdmcli`", async () => {
   const f = fake();
   assert.equal(await runSetup(opts(), f.deps), 0);
   assert.deepEqual(f.runs, [{ cmd: "claude", args: CLAUDE_MCP_ADD_ARGS }]);
-  assert.equal(CLAUDE_MCP_ADD_COMMAND, "claude mcp add --scope user tandem -- npx -y @jaximus/tandem-mcp");
+  assert.equal(CLAUDE_MCP_ADD_COMMAND, "claude mcp add --scope user tandem -- npx -y tdmcli");
   assert.ok(f.out.some((l) => /registered `tandem` with Claude Code at user scope/.test(l)));
   assert.ok(f.out.some((l) => /Restart Claude Code/.test(l)));
 });
@@ -175,7 +175,7 @@ test("--project writes ./.mcp.json without clobbering other servers or an existi
   assert.equal(f.runs.length, 0, "project scope never spawns claude");
   const cfg = JSON.parse(f.files.get("/proj/.mcp.json")!);
   assert.deepEqual(cfg.mcpServers.other, { command: "x" });
-  assert.deepEqual(cfg.mcpServers.tandem, { command: "npx", args: ["-y", "@jaximus/tandem-mcp"] });
+  assert.deepEqual(cfg.mcpServers.tandem, { command: "npx", args: ["-y", "tdmcli"] });
 
   // An existing tandem entry (e.g. init's, with a canvas code) is kept whole.
   const prior = { command: "node", args: ["dist/index.js"], env: { TANDEM_CANVAS_CODE: "ABCDEFGH" } };
@@ -250,5 +250,5 @@ test("--help prints usage and does nothing else", async () => {
   assert.equal(await runSetup(opts({ help: true }), f.deps), 0);
   assert.equal(f.runs.length, 0);
   assert.equal(f.spawned.length, 0);
-  assert.ok(f.out[0].startsWith("tandem-mcp setup"));
+  assert.ok(f.out[0].startsWith("tdmcli setup"));
 });

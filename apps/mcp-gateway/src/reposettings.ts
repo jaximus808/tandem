@@ -3,9 +3,9 @@
  *
  * One file, `repos.json` in the Tandem data dir (`TANDEM_DATA_DIR`, default
  * ~/.tandem), keyed by a repo's main checkout root with symlinks resolved. The
- * gateway reads it; only the owner writes it, with `tandem-mcp repos set` from
- * a terminal. Every setting is optional, and an absent one means what 3.3.0
- * does with no settings at all.
+ * gateway reads it; only the owner writes it, with `tdmcli repos set` from
+ * a terminal. Every setting is optional, and an absent one means the
+ * default, which is what a repo with no settings gets.
  *
  *   {
  *     "repos": {
@@ -357,7 +357,7 @@ function defaultWords(key: SettingKey, repo: { mainRoot: string; branch?: string
   }
 }
 
-/** `tandem-mcp repos show`: one block per repo, each setting with `(default)` when it is not set. */
+/** `tdmcli repos show`: one block per repo, each setting with `(default)` when it is not set. */
 export function settingsText(
   repo: { name: string; mainRoot: string; branch?: string },
   settings: RepoSettings | undefined,

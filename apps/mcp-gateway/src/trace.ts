@@ -124,7 +124,7 @@ export function formatCallLine(rec: CallRecord, mode: TraceMode): string {
     );
   }
   return (
-    `[tandem-mcp] call tool=${rec.tool} ms=${r1(rec.ms).toFixed(1)} ` +
+    `[tdmcli] call tool=${rec.tool} ms=${r1(rec.ms).toFixed(1)} ` +
     `api=${r1(rec.apiMs).toFixed(1)} api_calls=${rec.apiCalls} ` +
     `${rec.ok ? "ok" : "error"}\n`
   );
@@ -136,7 +136,7 @@ function pct(part: number, total: number): number {
 }
 
 /**
- * The session summary block. Every line carries the `[tandem-mcp] summary`
+ * The session summary block. Every line carries the `[tdmcli] summary`
  * prefix so it stays greppable out of an interleaved agent log; json mode
  * collapses the whole thing to one object so it stays one scrape.
  */
@@ -169,7 +169,7 @@ export function formatSummary(data: SummaryData, mode: TraceMode): string {
     );
   }
 
-  const P = "[tandem-mcp] summary";
+  const P = "[tdmcli] summary";
   const lines = [
     `${P} session=${(data.sessionMs / 1000).toFixed(1)}s calls=${data.calls} ` +
       `errors=${data.errors} handler=${r1(data.handlerMs).toFixed(1)}ms ` +

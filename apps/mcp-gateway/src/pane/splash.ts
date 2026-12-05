@@ -101,7 +101,7 @@ export type ArtLine = { text: string; block: number };
  * `lockup` the six-row mark beside the six-row wordmark (6 rows, 74 columns);
  * `wordmark` the six-row wordmark alone (6 rows, 59 columns);
  * `small` the three-row wordmark (3 rows, 40 columns);
- * `line` one line, `○╱●  Tandem  3.2.0`.
+ * `line` one line, `○╱●  Tandem  0.3.0`.
  */
 export type ArtTier = "hero" | "lockup" | "wordmark" | "small" | "line";
 
@@ -270,7 +270,7 @@ export type SplashOptions = {
   width: number;
   height: number;
   color?: Color;
-  /** The gateway's version, `3.2.0`. */
+  /** The gateway's version, `0.3.0`. */
   version: string;
   /** What it is reading, one plain line: `reading SHOPCODE at 127.0.0.1:7891`. */
   connecting: string;
@@ -300,7 +300,7 @@ function splashBody(o: SplashOptions): ArtLine[] {
   const text = (t: string): ArtLine => ({ text: t, block: visibleWidth(t) });
   const tier = splashTier(o.width, o.height);
   if (tier !== "line") {
-    return [...titleArt(tier, o), text(""), text(paint("dim", `tandem-mcp ${o.version}`)), text(paint("dim", o.connecting))];
+    return [...titleArt(tier, o), text(""), text(paint("dim", `tdmcli ${o.version}`)), text(paint("dim", o.connecting))];
   }
   return [...titleArt("line", o), text(paint("dim", o.connecting))];
 }

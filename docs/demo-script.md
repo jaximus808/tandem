@@ -194,7 +194,7 @@ First-person builder framing, video post, link in comments only.
 > setup is one `claude mcp add`. Link in comments — happy to answer anything.
 >
 > **First comment:** tandemcanvas.com — quickstart ~5 min:
-> `claude mcp add tandem -- npx -y @jaximus/tandem-mcp`, paste a block into CLAUDE.md, done.
+> `claude mcp add tandem -- npx -y tdmcli`, paste a block into CLAUDE.md, done.
 
 ### X — same clip, thread
 
@@ -208,7 +208,7 @@ First-person builder framing, video post, link in comments only.
   atomic, the loser gets told who won and takes the next task. No lockfiles, no
   coordination code."
 - **Tweet 4**: "Free, vendor-neutral (anything that speaks MCP).
-  `claude mcp add tandem -- npx -y @jaximus/tandem-mcp` → tandemcanvas.com"
+  `claude mcp add tandem -- npx -y tdmcli` → tandemcanvas.com"
 
 ### Landing page hero
 

@@ -1,12 +1,21 @@
 # Changelog — Tandem server
 
 Releases of the `tandem` binary (version: `apps/api/VERSION`, tag `v<version>`).
-The MCP gateway (`@jaximus/tandem-mcp`) has its own log in
+The MCP gateway (`tdmcli`) has its own log in
 [`apps/mcp-gateway/CHANGELOG.md`](apps/mcp-gateway/CHANGELOG.md).
+
+## v0.2.3 — 2026-12-04
+
+Paired package release: `tdmcli` 0.3.0, the new name of the npm package (see
+its changelog). No schema change and no migration: replacing the binary and
+restarting is enough.
+
+- The web pages show the new install lines (`npx -y tdmcli`). Nothing else in
+  the server changed.
 
 ## v0.2.2 — 2026-12-02
 
-Paired gateway release: `@jaximus/tandem-mcp` 3.6.0. No schema change and no
+Paired gateway release: 3.6.0. No schema change and no
 migration: replacing the binary and restarting is enough.
 
 - **Approving an epic releases its held tickets too.** Tickets proposed with
@@ -24,7 +33,7 @@ migration: replacing the binary and restarting is enough.
 
 ## v0.2.1 — 2026-12-02
 
-Paired gateway release: `@jaximus/tandem-mcp` 3.5.0. No schema change and no
+Paired gateway release: 3.5.0. No schema change and no
 migration: replacing the binary and restarting is enough.
 
 - **`GET` of a task returns the notes linked on its epic.** The task answer
@@ -48,7 +57,7 @@ and `docs/LAUNCH.md`.
 
 ## No server release: gateway 3.4.0 (2026-12-02)
 
-`@jaximus/tandem-mcp` 3.4.0 changes only the gateway. The server stays at
+gateway 3.4.0 changes only the gateway. The server stays at
 0.2.0. The board now opens in a terminal pane beside the agent's session by
 default instead of the web page (`TANDEM_PANE_AUTO=0` turns that off), and the
 git handling works from a folder holding several repos, with settings per repo.
@@ -56,19 +65,19 @@ See `apps/mcp-gateway/CHANGELOG.md` and `docs/WORKSPACES.md`.
 
 ## No server release: gateway 3.3.0 (2026-12-01)
 
-`@jaximus/tandem-mcp` 3.3.0 changes only the gateway. The server stays at
+gateway 3.3.0 changes only the gateway. The server stays at
 v0.2.0 and needs no restart or migration. Nothing in `apps/api`, `apps/web`,
 `internal/shared` or the schema changed.
 
 The gateway release turns on ticket worktrees, landing and the decision gate
 by default (`TANDEM_VCS=0` turns them off), and adds the terminal pane
-(`tandem-mcp pane`, `tdm`), statecharts and the app chart. See
+(`tdmcli pane`, `tdm`), statecharts and the app chart. See
 [`apps/mcp-gateway/CHANGELOG.md`](apps/mcp-gateway/CHANGELOG.md) for what
 changes on upgrade and what has not yet been verified outside the tests.
 
 ## v0.2.0 — 2026-10-28
 
-Paired gateway release: `@jaximus/tandem-mcp` 3.2.0.
+Paired gateway release: 3.2.0.
 
 ### Board redesign: DESIGN.md v3 "Tool"
 

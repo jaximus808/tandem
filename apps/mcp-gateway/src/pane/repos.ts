@@ -25,7 +25,7 @@
  *
  * CHANGING A SETTING is Enter on its row: the choices in the footer, then the
  * change and what it means for tickets claimed from now on, then `y`. The save
- * (`saveRepoSetting`) goes through the same checks as `tandem-mcp repos set`:
+ * (`saveRepoSetting`) goes through the same checks as `tdmcli repos set`:
  * the terminal check, the settings read again from the file, the value
  * validated (`applySettingWords`, `settingsProblems`), then `writeRepoSettings`.
  */
@@ -614,7 +614,7 @@ const shown = (s: RepoSettings | undefined, k: SettingKey) => (s?.[k] === undefi
 
 /**
  * The confirmation for `key` at `raw` (`""`: back to the default), or why not:
- * the value as `tandem-mcp repos set` would read it (applySettingWords), and,
+ * the value as `tdmcli repos set` would read it (applySettingWords), and,
  * for a folder, not inside the repo. A value that changes nothing says so.
  */
 export function askChange(v: ReposView, root: string, key: SettingKey, raw: string): ReposView {
@@ -722,7 +722,7 @@ export const PICKER_ROWS = 8;
 export type RepoSave = { ok: true; path: string; name: string; key: SettingKey; from: string; to: string } | { ok: false; name: string; why: string };
 
 /**
- * Save one setting of one repo, as `tandem-mcp repos set` does: the terminal
+ * Save one setting of one repo, as `tdmcli repos set` does: the terminal
  * check first (`check`, decisions-cli answerRefusals: no write inside a Claude
  * Code session or without a terminal); the settings read again from the file,
  * and refused if the setting is no longer what the confirmation showed; the

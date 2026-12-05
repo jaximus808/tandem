@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Release guard for @jaximus/tandem-mcp.
+// Release guard for tdmcli.
 //
 // Why this exists: 2.2.1 shipped to npm, then 2.3.0's work landed in the repo
 // and was never published — the gateway on npm silently drifted behind the
@@ -18,8 +18,8 @@
 //
 // Usage:
 //   node scripts/check-release-version.mjs
-//   node scripts/check-release-version.mjs --tag mcp-v2.3.1
-//   node scripts/check-release-version.mjs --tag refs/tags/mcp-v2.3.1
+//   node scripts/check-release-version.mjs --tag tdmcli-v0.3.1
+//   node scripts/check-release-version.mjs --tag refs/tags/tdmcli-v0.3.1
 //
 // Exits 0 with an OK line, or 1 with every problem it found.
 
@@ -144,12 +144,12 @@ if (!section) {
 
 if (tagArg) {
   const bare = tagArg.replace(/^refs\/tags\//, "");
-  // Accepted shapes: mcp-v2.3.1 (what the workflow uses), v2.3.1, 2.3.1.
-  const tagToken = bare.replace(/^mcp-/, "");
+  // Accepted shapes: tdmcli-v0.3.1 (what the workflow uses), v2.3.1, 2.3.1.
+  const tagToken = bare.replace(/^tdmcli-/, "");
   const m = SEMVER.exec(tagToken);
   if (!m) {
     problems.push(
-      `tag "${bare}" has no parseable version — expected mcp-v<semver>, e.g. mcp-v${pkgVersion}.`,
+      `tag "${bare}" has no parseable version — expected tdmcli-v<semver>, e.g. tdmcli-v${pkgVersion}.`,
     );
   } else if (m[1] !== pkgVersion) {
     problems.push(

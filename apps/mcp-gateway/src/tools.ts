@@ -479,7 +479,7 @@ async function runTool(
     // ── Connection ─────────────────────────────────────────────────────────────
     case "canvas_connect": {
       // The project's canvas code may be pinned in the MCP config's env by
-      // `tandem-mcp init` (TDM-33). Treat it as the default so a session that
+      // `tdmcli init` (TDM-33). Treat it as the default so a session that
       // forgets to pass one still lands on the right canvas instead of erroring.
       const code =
         typeof args.code === "string" && args.code.trim()
@@ -488,7 +488,7 @@ async function runTool(
       if (!code) {
         throw new Error(
           "`code` (string) is required — ask the human for the canvas code, or run " +
-            "`npx @jaximus/tandem-mcp init` in the project to create one and pin it."
+            "`npx tdmcli init` in the project to create one and pin it."
         );
       }
       const session = await gateway.connectWithCode(code);

@@ -373,7 +373,7 @@ for (const width of [100, 50]) {
     // The selected rule in full under the list, without a key.
     assert.match(text, /┌ "Use the Factory SDK, not the Claude API\."\n {2}│ DENY {2}refuses a landing/);
     // The last block says what x does to this rule, and the command that does the same.
-    assert.match(text, /│ TO RETIRE\n {2}│ {3}x retires it, after a y\.\n {2}│ {3}What it matches will no longer be refused in any repo, and may be asked about instead\.\n {2}└ {3}or in a terminal: tandem-mcp rules drop factory-sdk/);
+    assert.match(text, /│ TO RETIRE\n {2}│ {3}x retires it, after a y\.\n {2}│ {3}What it matches will no longer be refused in any repo, and may be asked about instead\.\n {2}└ {3}or in a terminal: tdmcli rules drop factory-sdk/);
     // The other sections shrink to their headings.
     assert.match(text, /\n {2}Waiting on you\n {2}Working {2}1 working · 1 stalled\n {2}Recent {2}5 landings\n/);
   });
@@ -412,12 +412,12 @@ test("without the focus, Your rules is its heading and the first three rows; i o
   assert.match(frame, /the env var AWS_SESSION_TOKEN in any added line/);
   assert.match(frame, /by owner on 2026-11-28 \(1d ago\), answering TDM-2/);
   assert.match(frame, /1 time, last 40m ago \(2026-11-29\)\n.*last stopped TDM-29 in notes-23/);
-  assert.match(frame, /tandem-mcp rules drop deny-token/);
+  assert.match(frame, /tdmcli rules drop deny-token/);
 });
 
-// ── questions from `tandem-mcp check`: no ticket ──
+// ── questions from `tdmcli check`: no ticket ──
 
-/** Two questions `tandem-mcp check --worktree` parked in shop on main: the package stripe and the secret STRIPE_SECRET_KEY. */
+/** Two questions `tdmcli check --worktree` parked in shop on main: the package stripe and the secret STRIPE_SECRET_KEY. */
 function paneRenderCheckQuestions(repo = "/Users/owner/work/shop", branch = "main"): DecisionQuestion[] {
   const q = (id: string, about: DecisionQuestion["about"]): DecisionQuestion => ({
     id,
@@ -995,7 +995,7 @@ test("splash: the large art fits 80x24 and 140x40, the one-line wordmark fits 40
     }
     const text = at(width, height).join("\n");
     assert.match(text, /████████╗ {2}█████╗ {2}███╗ {3}██╗ ██████╗ {2}███████╗ ███╗ {3}███╗/, "the six-row wordmark");
-    assert.match(text, /tandem-mcp 3\.2\.0\n +reading SHOPCODE at 127\.0\.0\.1:7891/);
+    assert.match(text, /tdmcli 3\.2\.0\n +reading SHOPCODE at 127\.0\.0\.1:7891/);
   }
   assert.equal(splashSize(79, 40), "small");
   assert.equal(splashSize(140, 23), "small");
@@ -1147,7 +1147,7 @@ test("home: the title, what Tandem is, the menu with its keys and the bottom lin
     assert.match(text, /████████╗ {2}█████╗ {2}███╗ {3}██╗ ██████╗ {2}███████╗ ███╗ {3}███╗/, "the six-row wordmark");
     assert.match(text, /Trust the code your agents write\./);
     assert.match(text, /▸ Garden planner {2}GARD1234 +1\n+ +Kitchen remodel {2}KITC3456 +2\n\n +All boards +b\n+ +New board +n\n+ +Your rules +r\n+ +Repos +v\n+ +Quit +q/);
-    assert.match(text, /tandem-mcp 3\.2\.0 {2}· {2}127\.0\.0\.1:7891 {2}● live {2}· {2}~\/work\/shop/);
+    assert.match(text, /tdmcli 3\.2\.0 {2}· {2}127\.0\.0\.1:7891 {2}● live {2}· {2}~\/work\/shop/);
     assert.ok(!text.includes("\x1b"), "no colour: no escapes");
   }
   // 80x24: the small mark beside the wordmark; at 120x40 the large mark over it.

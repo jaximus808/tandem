@@ -1,5 +1,5 @@
 /**
- * `tandem-mcp listen` (TDM-56) — approval-triggered orchestration.
+ * `tdmcli listen` (TDM-56) — approval-triggered orchestration.
  *
  * A local HTTP listener for Tandem outbound webhooks. A human approves tasks on
  * the board, Tandem POSTs a signed `task.approved` here, and this runs the
@@ -7,7 +7,7 @@
  * tickets in its environment. That is the whole bridge between "a human said
  * yes" and "an agent starts working".
  *
- *   tandem-mcp listen --exec 'claude -p "Connect to canvas $TANDEM_CANVAS_CODE, \
+ *   tdmcli listen --exec 'claude -p "Connect to canvas $TANDEM_CANVAS_CODE, \
  *     run queue_next, claim and complete the approved tasks"'
  *
  * Modules: args (flags), verify (HMAC, mirrors apps/api/internal/webhooks/

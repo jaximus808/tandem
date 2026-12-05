@@ -8,7 +8,7 @@ this file is the task queue for the transition. One commit per task, prefixed
 
 Tandem becomes a locally hosted tool: one Go binary with the web bundle embedded
 and a SQLite database in `~/.tandem`, started from the terminal or by an agent
-(`npx @jaximus/tandem-mcp up`), which opens the board in the browser. No
+(`npx tdmcli up`), which opens the board in the browser. No
 Supabase, no GCP, no Google sign-in unless a self-hoster turns it on.
 
 ## Decisions (reversible — each lives in its own commit)
@@ -29,7 +29,7 @@ Supabase, no GCP, no Google sign-in unless a self-hoster turns it on.
   be ~45 store methods of dead weight. Reverting is `git revert` of two commits.
 - **Kept**: canvases, documents, notes, roadmap items, agents, actions
   (tasks/epics, tickets, claims, audit), webhooks + deliveries (needed by
-  `tandem-mcp listen`), users/PATs/OAuth/access/notifications (behind the flag),
+  `tdmcli listen`), users/PATs/OAuth/access/notifications (behind the flag),
   live `/api/metrics`, WebSocket hub, pending_edits.
 - **Distribution**: tag-triggered GitHub Release with darwin/linux/windows ×
   amd64/arm64 binaries + npm publish of the gateway. `deploy.yml`,
@@ -81,7 +81,7 @@ Phase 2 — wire (sequential)
 Phase 3 — product (parallel)
 - [x] T7 Web: read `/api/config`; local mode = dashboard at `/`, no sign-in,
       no landing/marketing routes, no account/notification/share-by-account UI.
-- [x] T8 Gateway: `tandem-mcp up` / `open` (resolve or download the binary,
+- [x] T8 Gateway: `tdmcli up` / `open` (resolve or download the binary,
       spawn detached, wait for `/healthz`, open browser), local `API_URL`
       default, auto-start on `canvas_connect`/`canvas_create` when the local
       server is unreachable, `init` against local.
@@ -99,8 +99,8 @@ Phase 4 — ship
 
 Phase 5 — polish + site (after v0.1.1 / gateway 3.0.1 shipped)
 - [x] T13 README: logo, mermaid architecture/loop/state diagrams, one-line
-      onboarding (`tandem-mcp setup`), commands table.
-- [x] T14 Gateway 3.1.0: `tandem-mcp setup` — user-scope `claude mcp add`,
+      onboarding (`tdmcli setup`), commands table.
+- [x] T14 Gateway 3.1.0: `tdmcli setup` — user-scope `claude mcp add`,
       idempotent `~/.claude/CLAUDE.md` snippet ("sprint board" → Tandem), `up`.
 - [x] T15 `apps/tandem-next`: Next.js marketing site for Vercel (Root Directory
       `apps/tandem-next`), landing/features/why/about/mcp ported, local-first CTAs.
@@ -120,7 +120,7 @@ SQLite with zero environment.
 - `pnpm install` (lockfile changed), then `scripts/build.sh` and run the binary.
 - Run `go run ./cmd/import-supabase` once with the old `SUPABASE_URL`/`SUPABASE_KEY`
   to bring TEGLQFXR and the other boards over.
-- Tag `v0.1.0` to cut the first binary release (until it exists, `tandem-mcp up`
+- Tag `v0.1.0` to cut the first binary release (until it exists, `tdmcli up`
   cannot download anything — point `TANDEM_BIN` at `dist/tandem`).
 - Publish the gateway 3.0.0 (`mcp-v3.0.0` tag → release-mcp-gateway.yml) so
-  `npx @jaximus/tandem-mcp up` exists outside this repo.
+  `npx tdmcli up` exists outside this repo.

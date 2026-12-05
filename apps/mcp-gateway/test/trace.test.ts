@@ -57,7 +57,7 @@ const rec: CallRecord = { tool: "task_claim", ms: 132.44, apiMs: 118.72, apiCall
 test("human call line is one greppable key=value row", () => {
   assert.equal(
     formatCallLine(rec, "human"),
-    "[tandem-mcp] call tool=task_claim ms=132.4 api=118.7 api_calls=2 ok\n"
+    "[tdmcli] call tool=task_claim ms=132.4 api=118.7 api_calls=2 ok\n"
   );
 });
 
@@ -141,7 +141,7 @@ test("TraceStats keeps the top N and reports what it hid", () => {
 
 // -------------------------------------------------------------- summary output
 
-test("human summary is a greppable block prefixed [tandem-mcp] summary", () => {
+test("human summary is a greppable block prefixed [tdmcli] summary", () => {
   const stats = statsWith([
     { tool: "task_get", ms: 100, apiMs: 90, apiCalls: 1 },
     { tool: "task_get", ms: 300, apiMs: 250, apiCalls: 2 },
@@ -151,15 +151,15 @@ test("human summary is a greppable block prefixed [tandem-mcp] summary", () => {
   const lines = block.trimEnd().split("\n");
 
   assert.equal(lines.length, 3);
-  for (const line of lines) assert.equal(line.startsWith("[tandem-mcp] summary"), true);
+  for (const line of lines) assert.equal(line.startsWith("[tdmcli] summary"), true);
   assert.equal(
     lines[0],
-    "[tandem-mcp] summary session=94.2s calls=3 errors=1 handler=450.0ms " +
+    "[tdmcli] summary session=94.2s calls=3 errors=1 handler=450.0ms " +
       "api=380.0ms(84%) overhead=70.0ms http=4"
   );
   assert.equal(
     lines[1],
-    "[tandem-mcp] summary tool=task_get calls=2 total=400.0ms avg=200.0ms " +
+    "[tdmcli] summary tool=task_get calls=2 total=400.0ms avg=200.0ms " +
       "max=300.0ms api=340.0ms errors=0"
   );
 });
@@ -212,7 +212,7 @@ test("tracer attributes API time to the enclosing call and nothing else", async 
   });
 
   assert.equal(lines.length, 1);
-  assert.equal(lines[0], "[tandem-mcp] call tool=task_get ms=100.0 api=90.0 api_calls=2 ok\n");
+  assert.equal(lines[0], "[tdmcli] call tool=task_get ms=100.0 api=90.0 api_calls=2 ok\n");
 });
 
 test("API calls made outside any tool call are ignored", async () => {
@@ -222,7 +222,7 @@ test("API calls made outside any tool call are ignored", async () => {
     advance(10);
     return {};
   });
-  assert.equal(lines[0], "[tandem-mcp] call tool=queue_next ms=10.0 api=0.0 api_calls=0 ok\n");
+  assert.equal(lines[0], "[tdmcli] call tool=queue_next ms=10.0 api=0.0 api_calls=0 ok\n");
 });
 
 test("concurrent calls do not pool each other's API time", async () => {

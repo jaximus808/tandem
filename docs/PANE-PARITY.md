@@ -1,6 +1,6 @@
 # The pane against the web board
 
-What the web board does on a canvas, and whether `tandem-mcp pane` does it
+What the web board does on a canvas, and whether `tdmcli pane` does it
 today. Checked against the code on 2026-11-30: the web components in
 `apps/web/src/components` and `apps/web/src/pages`, the pane in
 `apps/mcp-gateway/src/pane`. "Being built" means a ticket for it is approved
@@ -84,7 +84,7 @@ The owner decides. My recommendation for each:
   in the owner's words. Editing it himself skips that record.
 - **Delete a ticket.** Rejecting covers it and keeps the audit trail.
 - **Webhook management.** Set up once, a form with a URL, three events and a
-  secret shown once. A `tandem-mcp webhooks` command would fit better than the
+  secret shown once. A `tdmcli webhooks` command would fit better than the
   pane. TDM-59 shows the count and the failed deliveries.
 - **Document create, rename, reorder, folders, delete.** Rare. Agents create
   docs with `doc_write`.

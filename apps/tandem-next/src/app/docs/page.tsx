@@ -61,7 +61,7 @@ const MCP_JSON = `{
   "mcpServers": {
     "tandem": {
       "command": "npx",
-      "args": ["-y", "@jaximus/tandem-mcp"]
+      "args": ["-y", "tdmcli"]
     }
   }
 }`;
@@ -207,7 +207,7 @@ export default function DocsPage() {
                 then check it is connected:
               </p>
               <CodeBlock
-                code={`$ claude mcp list\ntandem: npx -y @jaximus/tandem-mcp - ✓ Connected`}
+                code={`$ claude mcp list\ntandem: npx -y tdmcli - ✓ Connected`}
                 copy="claude mcp list"
               />
 
@@ -218,7 +218,7 @@ export default function DocsPage() {
                   every project can reach it:{" "}
                   <Ref>
                     claude mcp add --scope user tandem -- npx -y
-                    @jaximus/tandem-mcp
+                    tdmcli
                   </Ref>
                   . If <Ref>claude</Ref> is not on your <Ref>PATH</Ref> it
                   prints that command for you to run later.
@@ -284,7 +284,7 @@ export default function DocsPage() {
               <h3 id="other-clients">Cursor, Codex, other clients</h3>
               <p>
                 Any stdio MCP client spawns the same command,{" "}
-                <Ref>npx -y @jaximus/tandem-mcp</Ref>. The usual JSON form:
+                <Ref>npx -y tdmcli</Ref>. The usual JSON form:
               </p>
               <CodeBlock code={MCP_JSON} />
               <p>
@@ -292,7 +292,7 @@ export default function DocsPage() {
                 <Ref>127.0.0.1:7891</Ref>, and starts it itself the first time a
                 tool call finds nothing listening, so a client that never ran{" "}
                 <Ref>setup</Ref> still works. Start it by hand with{" "}
-                <Ref>npx -y @jaximus/tandem-mcp up</Ref>.
+                <Ref>npx -y tdmcli up</Ref>.
               </p>
             </section>
 
@@ -328,7 +328,7 @@ export default function DocsPage() {
 
               <h3 id="pin-a-repo">Pin a repo to a canvas</h3>
               <p>For a repo that should always use the same board:</p>
-              <CodeBlock code={`$ npx -y @jaximus/tandem-mcp init --write`} />
+              <CodeBlock code={`$ npx -y tdmcli init --write`} />
               <p>
                 That creates a canvas named after the folder, writes its code
                 into the repo&rsquo;s <Ref>.mcp.json</Ref> as{" "}
@@ -346,7 +346,7 @@ export default function DocsPage() {
             <section className="docs-section" id="how-it-works">
               <h2>How it works</h2>
               <p>
-                Your MCP client starts <Ref>tandem-mcp</Ref>, a small stdio
+                Your MCP client starts <Ref>tdmcli</Ref>, a small stdio
                 proxy that forwards tool calls over HTTP to the{" "}
                 <Ref>tandem</Ref> binary on <Ref>127.0.0.1:7891</Ref>. The
                 binary stores everything in one SQLite file,{" "}
@@ -580,7 +580,7 @@ export default function DocsPage() {
               </p>
               <p>
                 When nothing is running, approval can launch the orchestrator
-                instead: <Ref>tandem-mcp listen --exec &apos;…&apos;</Ref>{" "}
+                instead: <Ref>tdmcli listen --exec &apos;…&apos;</Ref>{" "}
                 receives a signed <Ref>task.approved</Ref> webhook on{" "}
                 <Ref>127.0.0.1:8787</Ref> and runs the command. The full recipe
                 is{" "}
@@ -708,7 +708,7 @@ export default function DocsPage() {
                 The raw CRUD surface (documents, notes, roadmap items, raw
                 actions, about 80 tools) is still callable but only advertised
                 with <Ref>TANDEM_FULL_TOOLS=1</Ref> or{" "}
-                <Ref>tandem-mcp --full-tools</Ref>. Per-tool arguments:{" "}
+                <Ref>tdmcli --full-tools</Ref>. Per-tool arguments:{" "}
                 <a href={doc("docs/TOOLS.md")} {...ext}>
                   docs/TOOLS.md
                 </a>
@@ -720,9 +720,9 @@ export default function DocsPage() {
             <section className="docs-section" id="cli">
               <h2>CLI</h2>
               <p>
-                All from <Ref>npx -y @jaximus/tandem-mcp &lt;command&gt;</Ref>,
-                or <Ref>tandem-mcp &lt;command&gt;</Ref> after{" "}
-                <Ref>npm i -g @jaximus/tandem-mcp</Ref>. With no command it runs
+                All from <Ref>npx -y tdmcli &lt;command&gt;</Ref>,
+                or <Ref>tdmcli &lt;command&gt;</Ref> after{" "}
+                <Ref>npm i -g tdmcli</Ref>. With no command it runs
                 as the stdio MCP server, which is what your client spawns.
               </p>
               <table className="docs-cli">
@@ -1019,7 +1019,7 @@ export default function DocsPage() {
                   It printed the registration command instead of running it. Run{" "}
                   <Ref>
                     claude mcp add --scope user tandem -- npx -y
-                    @jaximus/tandem-mcp
+                    tdmcli
                   </Ref>{" "}
                   once Claude Code is installed, or configure your client by
                   hand as in <a href="#other-clients">other clients</a>.
@@ -1030,7 +1030,7 @@ export default function DocsPage() {
                   The MCP server starts it on the first tool call that gets a
                   connection refused on the loopback address (unless{" "}
                   <Ref>TANDEM_AUTOSTART=0</Ref>). To start it yourself,{" "}
-                  <Ref>npx -y @jaximus/tandem-mcp up</Ref>; it reuses a server
+                  <Ref>npx -y tdmcli up</Ref>; it reuses a server
                   already on the port rather than starting a second one.{" "}
                   <Ref>down</Ref> stops the one <Ref>up</Ref> started, and says
                   so if none is running. <Ref>curl 127.0.0.1:7891/healthz</Ref>{" "}

@@ -1,5 +1,5 @@
 /**
- * `tandem-mcp pane`: answering from a question card. `y` and `n` answer every
+ * `tdmcli pane`: answering from a question card. `y` and `n` answer every
  * line on the card (a number key first: one line), applyAnswer writes through
  * answerQuestion when the terminal check passes, `u` retires those rules
  * through dropRule, and nothing is written or retired when the check fails.

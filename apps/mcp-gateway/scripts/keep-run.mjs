@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// One repeatable run of the keeper (`tandem-mcp keep`, src/keep/) in which a
+// One repeatable run of the keeper (`tdmcli keep`, src/keep/) in which a
 // worker is killed mid-ticket and the keeper starts that ticket again.
 // docs/LAUNCH.md, "Keeping a run going", describes what it shows.
 //
@@ -478,7 +478,7 @@ async function main() {
     const doomed = tickets[1];
     fs.writeFileSync(path.join(runDir, "kill.json"), JSON.stringify({ taskId: doomed.id }));
 
-    step(`Step 3: the keeper starts (tandem-mcp keep --code ${CODE} --interval ${KEEP_INTERVAL} --for ${KEEP_FOR})`);
+    step(`Step 3: the keeper starts (tdmcli keep --code ${CODE} --interval ${KEEP_INTERVAL} --for ${KEEP_FOR})`);
     keeper = spawn(process.execPath, [GATEWAY, "keep", "--code", CODE, "--interval", KEEP_INTERVAL, "--for", KEEP_FOR], {
       env: { ...runEnv, TANDEM_CLAIM_LEASE_MINUTES: String(GATEWAY_LEASE_MINUTES) },
       cwd: work,

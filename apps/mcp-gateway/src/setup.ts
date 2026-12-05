@@ -1,19 +1,19 @@
 /**
- * `tandem-mcp setup` — one line from a fresh machine to a Claude Code that
+ * `tdmcli setup` — one line from a fresh machine to a Claude Code that
  * knows Tandem in EVERY repo:
  *
- *   npx -y @jaximus/tandem-mcp setup
+ *   npx -y tdmcli setup
  *
  * It (1) registers this package as the `tandem` MCP server with Claude Code at
  * USER scope (`claude mcp add --scope user …`), so the tools exist in every
  * project without per-repo config; (2) appends a short, idempotent snippet to
  * `~/.claude/CLAUDE.md` teaching sessions that "sprint board" / "task board" /
  * "canvas" mean a Tandem canvas and how the queue loop goes; (3) starts the
- * local server and opens the board, via the same `up` logic as `tandem-mcp up`.
+ * local server and opens the board, via the same `up` logic as `tdmcli up`.
  *
  * `--project` does the same for ONE repo instead: `.mcp.json` (merged, never
  * clobbered — reusing init.ts's writer) and `./CLAUDE.md`. It does NOT create
- * a canvas or pin a code; that is `tandem-mcp init`.
+ * a canvas or pin a code; that is `tdmcli init`.
  *
  * Re-running is safe: an already-registered server is reported as such, the
  * snippet is written once (marker match), `up` reuses a running server.
@@ -44,7 +44,7 @@ import { UpUsageError, parseUpArgs, runUp, type UpDeps, type UpOptions } from ".
 export const SETUP_MARKER = "<!-- tandem:setup -->";
 
 /** The user-scope registration command, verbatim — printed when `claude` is missing. */
-export const CLAUDE_MCP_ADD_ARGS = ["mcp", "add", "--scope", "user", MCP_SERVER_KEY, "--", "npx", "-y", "@jaximus/tandem-mcp"];
+export const CLAUDE_MCP_ADD_ARGS = ["mcp", "add", "--scope", "user", MCP_SERVER_KEY, "--", "npx", "-y", "tdmcli"];
 export const CLAUDE_MCP_ADD_COMMAND = `claude ${CLAUDE_MCP_ADD_ARGS.join(" ")}`;
 
 /**
@@ -64,7 +64,7 @@ Never plan work in a markdown file instead.
   \`queue_wait\` for my approval on the board — do not start before it.
 - Working the queue: \`canvas_connect\` → \`queue_next\` → \`task_claim\` →
   \`task_progress\` → \`task_complete\`. Only work a task you claimed.
-- \`tandem-mcp init --write\` in a repo pins it to its own canvas.
+- \`tdmcli init --write\` in a repo pins it to its own canvas.
 `;
 
 // ── Args ─────────────────────────────────────────────────────────────────────
@@ -82,7 +82,7 @@ export interface SetupOptions {
 /**
  * Parse `setup` flags (argv AFTER the word `setup`). Its own flags are peeled
  * off first; the rest are `up`'s (--port, --data-dir, --no-open, …) so the
- * server half accepts exactly what `tandem-mcp up` does.
+ * server half accepts exactly what `tdmcli up` does.
  */
 export function parseSetupArgs(argv: string[], env: NodeJS.ProcessEnv, home: string = homedir()): SetupOptions {
   const own = { project: false, claudeMd: true, help: false };
@@ -108,20 +108,20 @@ export function parseSetupArgs(argv: string[], env: NodeJS.ProcessEnv, home: str
     up = parseUpArgs(rest, env, "up", home);
   } catch (err) {
     if (err instanceof UpUsageError) {
-      throw new UpUsageError(err.message.replace("`tandem-mcp up`", "`tandem-mcp setup`"));
+      throw new UpUsageError(err.message.replace("`tdmcli up`", "`tdmcli setup`"));
     }
     throw err;
   }
-  if (up.code) throw new UpUsageError('Unknown option "--code" for `tandem-mcp setup`');
+  if (up.code) throw new UpUsageError('Unknown option "--code" for `tdmcli setup`');
   return { ...own, up };
 }
 
 export function setupHelp(): string {
   return (
-    `tandem-mcp setup — set up Claude Code for Tandem, everywhere, in one go.\n` +
+    `tdmcli setup — set up Claude Code for Tandem, everywhere, in one go.\n` +
     `\n` +
     `Usage:\n` +
-    `  tandem-mcp setup [--project] [--no-claude-md] [--web | --no-open] [--port N] [--data-dir P]\n` +
+    `  tdmcli setup [--project] [--no-claude-md] [--web | --no-open] [--port N] [--data-dir P]\n` +
     `\n` +
     `What it does:\n` +
     `  1. Registers the \`tandem\` MCP server with Claude Code at USER scope\n` +
@@ -130,14 +130,14 @@ export function setupHelp(): string {
     `  2. Appends a short snippet to ~/.claude/CLAUDE.md teaching sessions that\n` +
     `     "sprint board" / "task board" / "canvas" mean a Tandem canvas, and the\n` +
     `     queue loop. Idempotent (marker ${SETUP_MARKER}).\n` +
-    `  3. Starts the local server and opens the board (same as \`tandem-mcp up\`):\n` +
+    `  3. Starts the local server and opens the board (same as \`tdmcli up\`):\n` +
     `     the pane beside this terminal when a split can be opened here, else\n` +
     `     the browser.\n` +
     `\n` +
     `Options:\n` +
     `  --project        Do this for the current repo only: ./.mcp.json (merged,\n` +
     `                   never clobbered) and ./CLAUDE.md. Creates no canvas —\n` +
-    `                   \`tandem-mcp init\` does that.\n` +
+    `                   \`tdmcli init\` does that.\n` +
     `  --no-claude-md   Skip the CLAUDE.md snippet.\n` +
     `  --web            Open the board in the browser, not the pane.\n` +
     `  --no-open        Open neither.\n` +
@@ -158,7 +158,7 @@ export interface RunResult {
 }
 
 export interface SetupDeps {
-  /** The `up` half — the same deps `tandem-mcp up` runs on. */
+  /** The `up` half — the same deps `tdmcli up` runs on. */
   up: UpDeps;
   home: string;
   cwd: string;
@@ -230,7 +230,7 @@ export function mergeProjectMcpConfig(existing: McpConfig | null | undefined): M
   servers[MCP_SERVER_KEY] = {
     ...prior,
     command: prior.command ?? "npx",
-    args: prior.args ?? ["-y", "@jaximus/tandem-mcp"],
+    args: prior.args ?? ["-y", "tdmcli"],
   };
   base.mcpServers = servers;
   return base;
@@ -305,7 +305,7 @@ export function writeClaudeMdSnippet(opts: SetupOptions, deps: SetupDeps): Setup
   return "written";
 }
 
-/** `tandem-mcp setup`. Exit code: 0 unless the server could not start. */
+/** `tdmcli setup`. Exit code: 0 unless the server could not start. */
 export async function runSetup(opts: SetupOptions, deps: SetupDeps): Promise<number> {
   if (opts.help) {
     deps.out(setupHelp());
@@ -323,7 +323,7 @@ export async function runSetup(opts: SetupOptions, deps: SetupDeps): Promise<num
 
   deps.out(`  Restart Claude Code so it picks up the \`${MCP_SERVER_KEY}\` server.`);
   deps.out(`  Then in any session: "make me a tandem canvas" — or pin a repo to its own`);
-  deps.out(`  canvas with \`tandem-mcp init --write\` inside it.`);
+  deps.out(`  canvas with \`tdmcli init --write\` inside it.`);
   deps.out("");
   return 0;
 }

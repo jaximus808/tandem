@@ -1,12 +1,12 @@
-# @jaximus/tandem-mcp
+# tdmcli
 
 MCP server, gate and terminal pane for [Tandem](https://github.com/jaximus808/tandem). Agents write code faster than you can read it. Tandem checks every commit an agent finishes by script before it lands: against rules you wrote once, and by the ticket's own check. It keeps the result as proof. Underneath is one queue any session can claim from without colliding, and a board you watch in your terminal or browser.
 
 This is a standard [Model Context Protocol](https://modelcontextprotocol.io) stdio server. It is **not Claude-specific**. Any MCP-aware client — Claude Code, Cursor, Windsurf, Codex CLI, the OpenAI Agents SDK, or a custom orchestrator — can spawn this gateway, connect to a canvas by code, and read or write the same canvas a human is looking at in their browser.
 
-## Upgrading to 3.3.0: ticket worktrees are on by default
+## Ticket worktrees are on by default
 
-From 3.3.0, when the gateway runs in a git repo with at least one commit:
+When the gateway runs in a git repo with at least one commit:
 
 - `task_claim` makes a git worktree for the ticket in `<repo>-tandem/`, beside the repo, and returns its path as `workspace`. The agent works there.
 - `task_complete` squashes that worktree into one commit on a `tandem/<epic>` branch (or `tandem/loose`). Your checked-out branch is not touched. You merge or push `tandem/<epic>` yourself.
@@ -16,7 +16,7 @@ Outside a git repo, in a bare repo, or in a repo with no commits, claim and comp
 
 ```bash
 claude mcp remove --scope user tandem
-claude mcp add --scope user tandem -e TANDEM_VCS=0 -- npx -y @jaximus/tandem-mcp
+claude mcp add --scope user tandem -e TANDEM_VCS=0 -- npx -y tdmcli
 ```
 
 Details: [`docs/VCS.md`](https://github.com/jaximus808/tandem/blob/main/docs/VCS.md) and [`docs/DECISIONS.md`](https://github.com/jaximus808/tandem/blob/main/docs/DECISIONS.md).
@@ -32,7 +32,7 @@ The core loop is the **task queue**: one session proposes work as tasks (grouped
 Tandem is a locally run tool: one binary with the web UI embedded and a SQLite database in `~/.tandem`. This package is both the MCP server your agent talks to **and** the launcher for that binary.
 
 ```bash
-npx -y @jaximus/tandem-mcp setup       # registers the MCP server with Claude Code (every repo),
+npx -y tdmcli setup                    # registers the MCP server with Claude Code (every repo),
                                        # teaches ~/.claude/CLAUDE.md the board vocabulary,
                                        # downloads the binary, starts it, opens the board
 ```
@@ -40,29 +40,29 @@ npx -y @jaximus/tandem-mcp setup       # registers the MCP server with Claude Co
 That's the whole install — restart Claude Code once so it picks up the new server. `setup` is safe to re-run, `--project` scopes it to one repo (`./.mcp.json` + `./CLAUDE.md`), `--no-claude-md` skips the snippet. The pieces are also available separately:
 
 ```bash
-npx -y @jaximus/tandem-mcp up          # just the server: downloads the binary on first run, starts it, opens the board
-claude mcp add --scope user tandem -- npx -y @jaximus/tandem-mcp   # just the registration
+npx -y tdmcli up                       # just the server: downloads the binary on first run, starts it, opens the board
+claude mcp add --scope user tandem -- npx -y tdmcli                # just the registration
 ```
 
 `up` `up` finds the server via `TANDEM_BIN`, then `tandem` on your `PATH`, then its own cached download in `~/.tandem/bin` — otherwise it fetches this platform's binary from the latest [GitHub release](https://github.com/jaximus808/tandem/releases) (pin one with `TANDEM_VERSION=0.1.0`) and verifies it against the release's `SHA256SUMS`. A server already running on the port is reused, never duplicated.
 
 | Command                      | Effect                                                                                  |
 | ---------------------------- | --------------------------------------------------------------------------------------- |
-| `tandem-mcp setup`           | Register with Claude Code (user scope) + CLAUDE.md snippet + `up`. `--project` for one repo. |
-| `tandem-mcp up`              | Start the server (detached; logs in `~/.tandem/logs/tandem.log`) and open the board: the pane beside this terminal, else the browser. |
-| `tandem-mcp up --code AB3XK9QZ` | Same, opening on that canvas. `--web` opens the browser instead of the pane, `--no-open` opens neither, `-f` runs attached. |
-| `tandem-mcp open [CODE]`     | Open the board (or one canvas) in the pane beside this terminal, or with `--web` in the browser, starting the server first if needed. |
-| `tandem-mcp down`            | Stop the server `up` started.                                                           |
-| `tandem-mcp pane`            | The board, the fleet and your open decision questions, live in this terminal. `--once` prints one snapshot, `--line` one summary line. |
-| `tdm [FOLDER]`               | The short command. With no subcommand it opens the pane (for `FOLDER` when given). `tdm <subcommand>` is `tandem-mcp <subcommand>`. |
-| `tandem-mcp shipped [EPIC]`  | Compute a finished epic's shipped map from git history (ship state, each ticket's commits, what changed by area, behaviour, tests, docs, checks) and write it to the board's `Shipped` tab. `--print` writes nothing, `--list` lists the finished epics. |
-| `tandem-mcp chart`           | Print the board's app chart. `--check` exits 1 on a stored machine with an error, `--html [FILE]` writes it as one HTML file. |
-| `tandem-mcp decisions`       | List the decision gate's open questions. `decisions answer <id> allow\|deny\|use <text>` answers one as a rule. |
-| `tandem-mcp rule "<sentence>" --deny\|--ask\|--allow ...` | Write a rule, checked against its example and replayed over git history before it is saved. |
-| `tandem-mcp rules`           | List your rules. `rules drop <id>` retires one, `rules restore <id>` brings it back.     |
-| `tandem-mcp check`           | Run the decision gate over a diff with no ticket: `--staged` (default), `--worktree`, or `<base>..<head>`. Exit 0 clean, 1 refused, 2 asked. |
+| `tdmcli setup`               | Register with Claude Code (user scope) + CLAUDE.md snippet + `up`. `--project` for one repo. |
+| `tdmcli up`                  | Start the server (detached; logs in `~/.tandem/logs/tandem.log`) and open the board: the pane beside this terminal, else the browser. |
+| `tdmcli up --code AB3XK9QZ` | Same, opening on that canvas. `--web` opens the browser instead of the pane, `--no-open` opens neither, `-f` runs attached. |
+| `tdmcli open [CODE]`         | Open the board (or one canvas) in the pane beside this terminal, or with `--web` in the browser, starting the server first if needed. |
+| `tdmcli down`                | Stop the server `up` started.                                                           |
+| `tdmcli pane`                | The board, the fleet and your open decision questions, live in this terminal. `--once` prints one snapshot, `--line` one summary line. |
+| `tdm [FOLDER]`               | The short command. With no subcommand it opens the pane (for `FOLDER` when given). `tdm <subcommand>` is `tdmcli <subcommand>`. |
+| `tdmcli shipped [EPIC]`      | Compute a finished epic's shipped map from git history (ship state, each ticket's commits, what changed by area, behaviour, tests, docs, checks) and write it to the board's `Shipped` tab. `--print` writes nothing, `--list` lists the finished epics. |
+| `tdmcli chart`               | Print the board's app chart. `--check` exits 1 on a stored machine with an error, `--html [FILE]` writes it as one HTML file. |
+| `tdmcli decisions`           | List the decision gate's open questions. `decisions answer <id> allow\|deny\|use <text>` answers one as a rule. |
+| `tdmcli rule "<sentence>" --deny\|--ask\|--allow ...` | Write a rule, checked against its example and replayed over git history before it is saved. |
+| `tdmcli rules`               | List your rules. `rules drop <id>` retires one, `rules restore <id>` brings it back.     |
+| `tdmcli check`               | Run the decision gate over a diff with no ticket: `--staged` (default), `--worktree`, or `<base>..<head>`. Exit 0 clean, 1 refused, 2 asked. |
 
-**The pane opens beside the agent by itself.** When an agent session started in a terminal connects to a board, the MCP server opens `tandem-mcp pane` on that board in a split beside the session: tmux, Zellij, WezTerm, kitty (remote control on), iTerm2, or Ghostty on macOS. Once per session, never a second pane for the same folder, never for a subagent, never in CI or over SSH without tmux or Zellij. The agent is told to point you at it, with the web URL as the alternative. `TANDEM_PANE_AUTO=0` turns it off. Details: `docs/PANE.md`, "Opening by itself beside the agent".
+**The pane opens beside the agent by itself.** When an agent session started in a terminal connects to a board, the MCP server opens `tdmcli pane` on that board in a split beside the session: tmux, Zellij, WezTerm, kitty (remote control on), iTerm2, or Ghostty on macOS. Once per session, never a second pane for the same folder, never for a subagent, never in CI or over SSH without tmux or Zellij. The agent is told to point you at it, with the web URL as the alternative. `TANDEM_PANE_AUTO=0` turns it off. Details: `docs/PANE.md`, "Opening by itself beside the agent".
 
 You don't even have to run `up` yourself: the MCP server **auto-starts the backend** the first time a tool call finds nothing listening on the local port, then retries the call — so an agent's first `canvas_connect` on a cold machine brings the board up. Set `TANDEM_AUTOSTART=0` to turn that off, `TANDEM_AUTOSTART_OPEN=1` to have it open the browser too.
 
@@ -71,7 +71,7 @@ You don't even have to run `up` yourself: the MCP server **auto-starts the backe
 From inside your project directory:
 
 ```bash
-npx @jaximus/tandem-mcp init
+npx tdmcli init
 ```
 
 One command takes you from nothing to a wired-up project. It:
@@ -107,7 +107,7 @@ No install. Drop this into your MCP client config:
   "mcpServers": {
     "tandem": {
       "command": "npx",
-      "args": ["-y", "@jaximus/tandem-mcp"]
+      "args": ["-y", "tdmcli"]
     }
   }
 }
@@ -118,14 +118,14 @@ This talks to the local server at `http://127.0.0.1:7891` out of the box — no 
 ### Global install
 
 ```bash
-npm install -g @jaximus/tandem-mcp
+npm install -g tdmcli
 # then in MCP config:
-#   "command": "tandem-mcp"
+#   "command": "tdmcli"
 # and on the CLI:
-#   tandem-mcp setup / up / open / down / init
+#   tdmcli setup / up / open / down / init
 ```
 
-The command is deliberately `tandem-mcp`, not `tandem`: the Go server binary is called `tandem`, and a same-named npm shim on your PATH is what `up` must not mistake for it. (`npx tandem …` will **not** work either — `tandem` is an unrelated package on npm.)
+The command is deliberately `tdmcli`, not `tandem`: the Go server binary is called `tandem`, and a same-named npm shim on your PATH is what `up` must not mistake for it. (`npx tandem …` will **not** work either — `tandem` is an unrelated package on npm.)
 
 ### From source
 
@@ -133,7 +133,7 @@ The command is deliberately `tandem-mcp`, not `tandem`: the Go server binary is 
 git clone https://github.com/jaximus808/tandem.git
 cd tandem
 pnpm install
-pnpm --filter @jaximus/tandem-mcp build
+pnpm --filter tdmcli build
 # point your client at apps/mcp-gateway/dist/index.js
 ```
 
@@ -164,7 +164,7 @@ On a self-hosted instance with sign-in, mint a token under **Access tokens** at 
   "mcpServers": {
     "tandem": {
       "command": "npx",
-      "args": ["-y", "@jaximus/tandem-mcp"],
+      "args": ["-y", "tdmcli"],
       "env": { "TANDEM_TOKEN": "tdm_pat_…" }
     }
   }
@@ -180,7 +180,7 @@ When a session feels slow, `MCP_TRACE` answers *which tool, and was it us or the
   "mcpServers": {
     "tandem": {
       "command": "npx",
-      "args": ["-y", "@jaximus/tandem-mcp"],
+      "args": ["-y", "tdmcli"],
       "env": { "MCP_TRACE": "1" }
     }
   }
@@ -192,13 +192,13 @@ When a session feels slow, `MCP_TRACE` answers *which tool, and was it us or the
 One line per tool call, then a summary block when the session ends:
 
 ```text
-[tandem-mcp] call tool=canvas_connect ms=312.4 api=298.1 api_calls=1 ok
-[tandem-mcp] call tool=queue_next ms=141.7 api=132.9 api_calls=1 ok
-[tandem-mcp] call tool=task_claim ms=96.2 api=88.0 api_calls=1 error
-[tandem-mcp] summary session=94.2s calls=3 errors=1 handler=550.3ms api=519.0ms(94%) overhead=31.3ms http=3
-[tandem-mcp] summary tool=canvas_connect calls=1 total=312.4ms avg=312.4ms max=312.4ms api=298.1ms errors=0
-[tandem-mcp] summary tool=queue_next calls=1 total=141.7ms avg=141.7ms max=141.7ms api=132.9ms errors=0
-[tandem-mcp] summary tool=task_claim calls=1 total=96.2ms avg=96.2ms max=96.2ms api=88.0ms errors=1
+[tdmcli] call tool=canvas_connect ms=312.4 api=298.1 api_calls=1 ok
+[tdmcli] call tool=queue_next ms=141.7 api=132.9 api_calls=1 ok
+[tdmcli] call tool=task_claim ms=96.2 api=88.0 api_calls=1 error
+[tdmcli] summary session=94.2s calls=3 errors=1 handler=550.3ms api=519.0ms(94%) overhead=31.3ms http=3
+[tdmcli] summary tool=canvas_connect calls=1 total=312.4ms avg=312.4ms max=312.4ms api=298.1ms errors=0
+[tdmcli] summary tool=queue_next calls=1 total=141.7ms avg=141.7ms max=141.7ms api=132.9ms errors=0
+[tdmcli] summary tool=task_claim calls=1 total=96.2ms avg=96.2ms max=96.2ms api=88.0ms errors=1
 ```
 
 | Field       | Meaning                                                                                  |
@@ -210,7 +210,7 @@ One line per tool call, then a summary block when the session ends:
 | `overhead`  | (summary) `handler − api`: everything that wasn't waiting on the API.                      |
 | `session`   | (summary) Wall-clock length of the whole session.                                          |
 
-The summary shows the **top 5 tools by total time**; anything past that collapses into a `+N more tools` line. Every line is prefixed `[tandem-mcp] summary`, so `grep 'tandem-mcp. summary'` pulls the whole block out of an interleaved log.
+The summary shows the **top 5 tools by total time**; anything past that collapses into a `+N more tools` line. Every line is prefixed `[tdmcli] summary`, so `grep 'tdmcli. summary'` pulls the whole block out of an interleaved log.
 
 ### `MCP_TRACE=json` — machine-readable
 
@@ -265,7 +265,7 @@ Reading a tab is `doc_read`, not a hand-built HTTP call: `context_get` lists the
 
 ### The full CRUD surface
 
-Behind `TANDEM_FULL_TOOLS=1` (or `tandem-mcp --full-tools`) the gateway **also** advertises the ~40-tool CRUD surface — documents, notes, roadmap items, agent registration, epics — each with `add` / `update` / `delete` and `_batch` variants, plus `canvas_state_read`. It is additive: you get the facade *and* CRUD. Full schemas come back from the MCP `tools/list` request, or see [`src/tools.ts`](https://github.com/jaximus808/tandem/blob/main/apps/mcp-gateway/src/tools.ts).
+Behind `TANDEM_FULL_TOOLS=1` (or `tdmcli --full-tools`) the gateway **also** advertises the ~40-tool CRUD surface — documents, notes, roadmap items, agent registration, epics — each with `add` / `update` / `delete` and `_batch` variants, plus `canvas_state_read`. It is additive: you get the facade *and* CRUD. Full schemas come back from the MCP `tools/list` request, or see [`src/tools.ts`](https://github.com/jaximus808/tandem/blob/main/apps/mcp-gateway/src/tools.ts).
 
 Those tools stay **callable** either way — the flag decides what's *advertised*, so existing prompts that name `canvas_task_list` keep working against the default manifest.
 
@@ -301,17 +301,17 @@ The canvas is the shared blackboard. Hand-offs happen through canvas state, not 
 
 ## `listen` — approval-triggered orchestration
 
-The other direction: instead of an agent polling the queue, the **board launches the agent**. `tandem-mcp listen` is a local HTTP listener for Tandem's outbound webhooks. You approve tasks in the browser, Tandem POSTs a signed `task.approved`, and the listener runs the command you gave it — with the approved tickets in its environment.
+The other direction: instead of an agent polling the queue, the **board launches the agent**. `tdmcli listen` is a local HTTP listener for Tandem's outbound webhooks. You approve tasks in the browser, Tandem POSTs a signed `task.approved`, and the listener runs the command you gave it — with the approved tickets in its environment.
 
 ```bash
-tandem-mcp listen --exec 'claude -p "Connect to canvas $TANDEM_CANVAS_CODE, run queue_next, claim and complete the approved tasks"'
+tdmcli listen --exec 'claude -p "Connect to canvas $TANDEM_CANVAS_CODE, run queue_next, claim and complete the approved tasks"'
 ```
 
 The listener binds `127.0.0.1:8787` and never anything else. Against the local server that is all you need: add the webhook on your canvas (**Settings → Webhooks**) pointing at `http://127.0.0.1:8787/webhook` — in local mode the server's SSRF guard allows loopback targets. A self-hosted instance keeps the guard on, so put a **tunnel** in front of the listener there (e.g. `cloudflared tunnel --url http://127.0.0.1:8787`, then `https://<tunnel-host>/webhook`) or set `TANDEM_WEBHOOKS_ALLOW_PRIVATE=1` on that server. Copy the `whsec_…` secret when it's shown — it is shown once.
 
 ```bash
 export TANDEM_WEBHOOK_SECRET=whsec_…
-tandem-mcp listen --exec ./on-approval.sh --port 8787 --debounce 5000
+tdmcli listen --exec ./on-approval.sh --port 8787 --debounce 5000
 ```
 
 ### Flags
@@ -334,7 +334,7 @@ On top of your own environment:
 | Var | |
 | --- | --- |
 | `TANDEM_EVENT` | The distinct event types in this run, comma-joined — usually just `task.approved`. |
-| `TANDEM_CANVAS_CODE` | Canvas code for `canvas_connect`: the payload's `canvas_code` if it ever has one, else the listener's own `$TANDEM_CANVAS_CODE` (the one `tandem-mcp init` writes into `.mcp.json`), else empty. In practice the second — the payload carries the canvas **id**, not the code. |
+| `TANDEM_CANVAS_CODE` | Canvas code for `canvas_connect`: the payload's `canvas_code` if it ever has one, else the listener's own `$TANDEM_CANVAS_CODE` (the one `tdmcli init` writes into `.mcp.json`), else empty. In practice the second — the payload carries the canvas **id**, not the code. |
 | `TANDEM_CANVAS_ID` | Canvas UUID straight from the event payload. Empty if absent. |
 | `TANDEM_TICKETS` | Every ticket coalesced into this run, comma-separated — `TDM-56,TDM-57`. Empty string when none of the events carried one. |
 
@@ -346,7 +346,7 @@ On top of your own environment:
 - **Never two at once.** Single-flight: approvals arriving while a command is running merge into exactly one follow-up run that starts when it exits. Nothing is dropped, nothing stacks up.
 - Webhooks are acked immediately — the orchestrator runs detached — and logs (`received` / `ignored` / `deduped` / `triggered` / `exec exited`) go to stderr. `Ctrl-C` shuts down cleanly.
 
-`tandem-mcp listen --help` prints the same contract. End-to-end wiring — creating the webhook on your canvas, tunnelling, local dev against `tandem-local`, and the orchestrator prompt — is in `docs/ORCHESTRATION.md` in the repo.
+`tdmcli listen --help` prints the same contract. End-to-end wiring — creating the webhook on your canvas, tunnelling, local dev against `tandem-local`, and the orchestrator prompt — is in `docs/ORCHESTRATION.md` in the repo.
 
 ## License
 

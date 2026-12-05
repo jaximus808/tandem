@@ -317,7 +317,7 @@ const short = (hash: string) => hash.slice(0, 7);
 export function renderShipped(map: ShippedMap): string {
   const o: string[] = [];
   o.push(`## Shipped: ${map.epic.title}${map.finished ? ` (finished ${map.finished})` : ""}`, "");
-  o.push("Computed from git history and the board, not written by an agent. `tandem-mcp shipped` computes it again.", "");
+  o.push("Computed from git history and the board, not written by an agent. `tdmcli shipped` computes it again.", "");
   o.push(`**Ship state:** ${shipStateLine(map.state)}`, "");
   const t = map.totals;
   o.push(`${t.commits} commit${t.commits === 1 ? "" : "s"}, ${t.files} file${t.files === 1 ? "" : "s"}, +${t.added} −${t.removed} lines, ${t.testCases} test case${t.testCases === 1 ? "" : "s"} added.`, "");

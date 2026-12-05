@@ -157,7 +157,7 @@ export default function Page() {
             <p className="note">
               Adds the MCP server to Claude Code, downloads the binary into <code>~/.tandem</code>, starts it on{" "}
               <code>127.0.0.1:7891</code> and opens the board; restart Claude Code to pick it up. Other MCP clients run{" "}
-              <code>npx -y @jaximus/tandem-mcp</code> directly.
+              <code>npx -y tdmcli</code> directly.
             </p>
             <div className="cmd">
               <code>

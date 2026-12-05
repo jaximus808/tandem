@@ -3,11 +3,11 @@
 # On a clean macOS, Linux and Windows runner — Node only, NO Go toolchain, no
 # checkout of this repo — run exactly what a new user runs:
 #
-#   npx -y @jaximus/tandem-mcp up --no-open
+#   npx -y tdmcli up --no-open
 #
 # then prove the server it downloaded is real: poll GET /api/config until it
 # says {local:true}, create a canvas through the API and read it back, and stop
-# it again with `tandem-mcp down`. A failure here means a stranger following the
+# it again with `tdmcli down`. A failure here means a stranger following the
 # README gets a broken first run on that OS.
 #
 # What it exercises end to end (apps/mcp-gateway/src/up.ts): the npm package,
@@ -33,7 +33,7 @@ on:
         required: false
         default: latest
       gateway_version:
-        description: 'npm version of @jaximus/tandem-mcp to run, e.g. 3.1.0 — or "latest"'
+        description: 'npm version of tdmcli to run, e.g. 0.3.0 — or "latest"'
         required: false
         default: latest
   workflow_run:
@@ -102,15 +102,15 @@ jobs:
           {
             echo "TANDEM_DATA_DIR=${RUNNER_TEMP}/tandem-smoke"
             echo "TANDEM_VERSION=${tandem}"
-            echo "GATEWAY_SPEC=@jaximus/tandem-mcp@${gateway}"
+            echo "GATEWAY_SPEC=tdmcli@${gateway}"
           } >> "$GITHUB_ENV"
-          echo "server release: ${tandem}  gateway: @jaximus/tandem-mcp@${gateway}"
+          echo "server release: ${tandem}  gateway: tdmcli@${gateway}"
           node --version
           if command -v go >/dev/null 2>&1; then
             echo "note: a Go toolchain is on this runner's PATH ($(go version)); up.ts never uses it."
           fi
 
-      - name: tandem-mcp up
+      - name: tdmcli up
         run: |
           set -euo pipefail
           npx -y "$GATEWAY_SPEC" up --no-open --port "$SMOKE_PORT"
@@ -167,7 +167,7 @@ jobs:
           '
           echo "canvas $code created and read back"
 
-      - name: tandem-mcp down
+      - name: tdmcli down
         run: |
           set -euo pipefail
           npx -y "$GATEWAY_SPEC" down --port "$SMOKE_PORT"

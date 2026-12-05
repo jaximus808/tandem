@@ -108,7 +108,7 @@ func NewRouter(s store.Store, hub *ws.Hub, authSvc *auth.Service, googleVerifier
 	}
 
 	// ── Process + deployment facts ───────────────────────────────────────────────
-	// /healthz is what `tandem-mcp up` polls to know the server is ready.
+	// /healthz is what `tdmcli up` polls to know the server is ready.
 	// /api/config is the web's first request: it decides whether sign-in, the
 	// landing page and the account surfaces exist at all (local mode has none).
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -585,7 +585,7 @@ func buildRouteVariants(base []byte) map[string][]byte {
 	return map[string][]byte{
 		"/mcp": rewrite("/mcp",
 			"Connect any MCP client to a shared canvas — Tandem MCP server",
-			"Point Claude, Claude Code, Cursor, or any MCP-aware agent at a Tandem canvas. Setup for the hosted connector and the @jaximus/tandem-mcp stdio server, plus the full canvas tool surface."),
+			"Point Claude, Claude Code, Cursor, or any MCP-aware agent at a Tandem canvas. Setup for the hosted connector and the tdmcli stdio server, plus the full canvas tool surface."),
 		"/why-tandem": rewrite("/why-tandem",
 			"Why agent fleets need a coordination plane — Tandem",
 			"The fleet outgrew the machine: what breaks when one person runs many AI agents across machines and models, and what a shared task queue has to do about it."),

@@ -1,5 +1,5 @@
 /**
- * `tandem-mcp pane`: the live feed (pane/live.ts). Every watcher, socket and
+ * `tdmcli pane`: the live feed (pane/live.ts). Every watcher, socket and
  * timer is a fake driven by hand: no real sleeps, no server, nothing on
  * :7891. The tests that write files point TANDEM_DECISIONS or TANDEM_DATA_DIR
  * at a temp dir.

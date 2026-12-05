@@ -1,5 +1,5 @@
 /**
- * TDM-33 — `tandem-mcp init`. Everything here is pure or runs against injected
+ * TDM-33 — `tdmcli init`. Everything here is pure or runs against injected
  * fs/network deps: no disk, no HTTP. What's pinned is the contract that makes
  * the command safe to run twice — the .mcp.json merge never eats another
  * server, and a second run is a no-op.
@@ -104,7 +104,7 @@ test("mergeMcpConfig writes the npx stdio entry with the canvas code", () => {
   const merged = mergeMcpConfig(null, { code: "K3P9TQXR" });
   const entry = merged.mcpServers![MCP_SERVER_KEY];
   assert.equal(entry.command, "npx");
-  assert.deepEqual(entry.args, ["-y", "@jaximus/tandem-mcp"]);
+  assert.deepEqual(entry.args, ["-y", "tdmcli"]);
   assert.equal(entry.env![CANVAS_CODE_ENV], "K3P9TQXR");
   assert.equal(entry.env!.API_URL, undefined, "hosted default is never pinned");
   assert.equal(mergeMcpConfig(null, { code: "X", apiUrl: "http://localhost:7891" })

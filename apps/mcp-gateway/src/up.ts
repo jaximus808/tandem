@@ -1,11 +1,11 @@
 /**
- * `tandem-mcp up` / `open` / `down` — the launcher for the LOCAL Tandem binary.
+ * `tdmcli up` / `open` / `down` — the launcher for the LOCAL Tandem binary.
  *
  * Tandem is a locally run tool: one Go binary (`tandem`) with the web bundle
  * embedded and a SQLite database in the data dir. This module is how the binary
  * gets onto the machine and into a running state, for two callers:
  *
- *   - a human:  `npx @jaximus/tandem-mcp up`   → server running, board in browser
+ *   - a human:  `npx tdmcli up`                → server running, board in browser
  *   - an agent: the stdio MCP server hits ECONNREFUSED on the local API and runs
  *                the same `ensureServer` once before retrying (see gateway.ts
  *                `autoStart`), so "connect to the canvas" works on a cold machine.
@@ -151,7 +151,7 @@ export function parseUpArgs(
           opts.code = arg.trim().toUpperCase();
           break;
         }
-        throw new UpUsageError(`Unknown option "${arg}" for \`tandem-mcp ${command}\``);
+        throw new UpUsageError(`Unknown option "${arg}" for \`tdmcli ${command}\``);
     }
   }
   if (opts.code === "") delete opts.code;
@@ -392,7 +392,7 @@ export function cachedBinaryPath(dataDir: string, platform: string): string {
 /**
  * A PATH hit named `tandem` that cannot be the Go server: anything npm put on
  * the PATH (a `node_modules/.bin` shim — which is how `npx` runs THIS package)
- * or any JavaScript entrypoint. Versions ≤3.0.0 of this package shipped a
+ * or any JavaScript entrypoint. Early versions of this package shipped a
  * `tandem` bin alias for the MCP server itself, so `up` under npx found its own
  * shim first, spawned the stdio MCP server as "the server", and waited 10s for a
  * /healthz that never came. Pure so the rule is unit-testable.
@@ -541,12 +541,12 @@ export function recordedPid(deps: UpDeps, dataDir: string): number | null {
 
 export function upHelp(): string {
   return [
-    "tandem-mcp up — start the local Tandem server and open the board.",
+    "tdmcli up — start the local Tandem server and open the board.",
     "",
     "Usage:",
-    "  npx @jaximus/tandem-mcp up [options]",
-    "  npx @jaximus/tandem-mcp open [CODE]     open the board (starting the server if needed)",
-    "  npx @jaximus/tandem-mcp down            stop the server `up` started",
+    "  npx tdmcli up [options]",
+    "  npx tdmcli open [CODE]                  open the board (starting the server if needed)",
+    "  npx tdmcli down                         stop the server `up` started",
     "",
     "Options:",
     `  --port <n>         Port to serve on. Default: $PORT or ${DEFAULT_PORT}.`,
@@ -572,12 +572,12 @@ export function upHelp(): string {
     "                          opening beside an agent's session when it connects).",
     "",
     "Run from a terminal a split can be opened in (tmux, Zellij, WezTerm, kitty, iTerm2, or Ghostty",
-    "on macOS), the board opens as the pane (`tandem-mcp pane`) beside it. Anywhere else, or with",
+    "on macOS), the board opens as the pane (`tdmcli pane`) beside it. Anywhere else, or with",
     "--web, it opens in the browser.",
   ].join("\n");
 }
 
-/** `tandem-mcp up`. Returns the exit code. */
+/** `tdmcli up`. Returns the exit code. */
 export async function runUp(opts: UpOptions, deps: UpDeps): Promise<number> {
   if (opts.help) {
     deps.out(upHelp());
@@ -620,7 +620,7 @@ export async function runUp(opts: UpOptions, deps: UpDeps): Promise<number> {
   );
   deps.out(`  Board   ${target}`);
   if (result.started) deps.out(`  Logs    ${join(opts.dataDir, LOG_FILE)}`);
-  deps.out(`  Stop    npx @jaximus/tandem-mcp down`);
+  deps.out(`  Stop    npx tdmcli down`);
   if (opts.open) await showBoard(opts, deps, target, deps.out);
   deps.out("");
   return 0;
@@ -635,14 +635,14 @@ export async function showBoard(opts: UpOptions, deps: UpDeps, url: string, say:
   if (!opts.web && deps.openPane) {
     const pane = await deps.openPane(opts.code);
     if (pane.opened || "already" in pane) {
-      say(`  Pane    ${pane.opened ? "opened beside this terminal" : "already open beside this terminal"}; \`tandem-mcp open --web${opts.code ? ` ${opts.code}` : ""}\` opens the web page`);
+      say(`  Pane    ${pane.opened ? "opened beside this terminal" : "already open beside this terminal"}; \`tdmcli open --web${opts.code ? ` ${opts.code}` : ""}\` opens the web page`);
       return;
     }
   }
   deps.openBrowser(url);
 }
 
-/** `tandem-mcp open [CODE]` — `up` with the board always opened (the pane, else the browser). */
+/** `tdmcli open [CODE]` — `up` with the board always opened (the pane, else the browser). */
 export async function runOpen(opts: UpOptions, deps: UpDeps): Promise<number> {
   if (opts.help) {
     deps.out(upHelp());
@@ -651,7 +651,7 @@ export async function runOpen(opts: UpOptions, deps: UpDeps): Promise<number> {
   return runUp({ ...opts, open: true, foreground: false }, deps);
 }
 
-/** `tandem-mcp down` — stop the server `up` recorded in the pid file. */
+/** `tdmcli down` — stop the server `up` recorded in the pid file. */
 export async function runDown(opts: UpOptions, deps: UpDeps): Promise<number> {
   if (opts.help) {
     deps.out(upHelp());
@@ -663,7 +663,7 @@ export async function runDown(opts: UpOptions, deps: UpDeps): Promise<number> {
     deps.removeFile(pidPath);
     const url = localUrl(opts.port);
     if ((await deps.health(url)).ok) {
-      deps.out(`Something answers on ${url}, but it was not started by \`tandem-mcp up\` (no live pid in ${pidPath}) — stop it yourself.`);
+      deps.out(`Something answers on ${url}, but it was not started by \`tdmcli up\` (no live pid in ${pidPath}) — stop it yourself.`);
       return 1;
     }
     deps.out("Tandem is not running.");

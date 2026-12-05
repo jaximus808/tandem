@@ -1,5 +1,5 @@
 /**
- * `tandem-mcp pane --open`: every command goes through a recording `exec`, so
+ * `tdmcli pane --open`: every command goes through a recording `exec`, so
  * no tmux pane or Ghostty split is ever opened by these tests.
  */
 import "./vcs-off.js"; // TANDEM_VCS=0: this file tests the flag-off path (the gate is on by default)

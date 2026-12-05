@@ -444,10 +444,10 @@ test("up and open: the pane instead of the browser, one line saying so; --web an
   await runUp(parseUpArgs(["--code", "ab12cd34"], {}, "open", "/h"), ok.deps);
   assert.deepEqual(ok.opened, []);
   assert.deepEqual(ok.panes, ["AB12CD34"]);
-  assert.ok(ok.out.includes("  Pane    opened beside this terminal; `tandem-mcp open --web AB12CD34` opens the web page"), ok.out.join("\n"));
+  assert.ok(ok.out.includes("  Pane    opened beside this terminal; `tdmcli open --web AB12CD34` opens the web page"), ok.out.join("\n"));
   const there = upDeps({ opened: false, already: true });
   await runUp(parseUpArgs(["--code", "ab12cd34"], {}, "open", "/h"), there.deps);
-  assert.ok(there.out.includes("  Pane    already open beside this terminal; `tandem-mcp open --web AB12CD34` opens the web page"), there.out.join("\n"));
+  assert.ok(there.out.includes("  Pane    already open beside this terminal; `tdmcli open --web AB12CD34` opens the web page"), there.out.join("\n"));
   assert.ok(ok.out.some((l) => /Board {3}http:\/\/127\.0\.0\.1:7891\/c\/AB12CD34/.test(l)), "the board URL is still printed");
 
   const web = upDeps({ opened: true });

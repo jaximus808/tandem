@@ -242,7 +242,7 @@ test("the brief's example parses as a built chart, and the brief itself carries 
   assert.deepEqual([charts[0].name, charts[0].problems, charts[0].transitions.length, machineAddress(charts[0].name).region], ["web / sign in", [], 4, "web"]);
   assert.equal(parseStatecharts(seedDraft({ name: "api", path: "apps/api" }).body).length, 0, "the ticket plans no chart of its own");
   assert.ok(APP_CHART_SEED_BRIEF.split("\n").length <= 60);
-  assert.match(APP_CHART_SEED_BRIEF, /^Check: `tandem-mcp chart --check`$/m);
+  assert.match(APP_CHART_SEED_BRIEF, /^Check: `tdmcli chart --check`$/m);
 });
 
 test("S on an empty app chart proposes the repo's top-level units; editing the list changes the tasks shown; y adds them, any other key adds nothing", () => {
@@ -318,7 +318,7 @@ test("y sends one add-a-task request per region, with the brief and the check, a
     assert.equal(payload.title, "Chart what is built: api");
     assert.equal(payload.assignee, "agent");
     assert.equal(payload.body, seedDraft(regions[0]).body, "the brief, its lines kept");
-    assert.match(payload.body, /^Check: `tandem-mcp chart --check`$/m);
+    assert.match(payload.body, /^Check: `tdmcli chart --check`$/m);
     assert.equal(posts[0].cookie, "tandem_session=s1");
     // The terminal check refuses: nothing is sent.
     posts.length = 0;

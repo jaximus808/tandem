@@ -6,8 +6,7 @@ field of the answers are in [VCS.md](VCS.md); the rules and the landing gate
 are in [DECISIONS.md](DECISIONS.md).
 
 Everything here was run end to end by `apps/mcp-gateway/scripts/workspace-run.mjs`
-(see "What the run showed"). It is newer than `@jaximus/tandem-mcp` 3.3.0 on
-npm and not in a release yet: see "Turning it on".
+(see "What the run showed").
 
 ## What a workspace is
 
@@ -16,12 +15,12 @@ The workspace is the folder an agent's gateway was started in
 
 | Started in | The workspace's repos |
 |---|---|
-| a git repo, or a worktree of one | that one repo, exactly as in 3.3.0 |
+| a git repo, or a worktree of one | that one repo |
 | a plain folder | every folder directly inside it that is a git main checkout with a commit |
 | anywhere, with `TANDEM_VCS_REPO` set | that one repo |
 
 Only one level down is looked at. Linked worktrees, bare repos, repos with no
-commit, dot-folders and `node_modules` are skipped. `tandem-mcp repos` lists
+commit, dot-folders and `node_modules` are skipped. `tdmcli repos` lists
 what Tandem found, one line each:
 
 ```text
@@ -33,7 +32,7 @@ teleop  /…/ws/teleop  main
 
 Each repo can have its own settings. They live in `repos.json` in the Tandem
 data dir (`~/.tandem`), outside every repo, keyed by the repo's main checkout.
-A repo with no settings behaves exactly as in 3.3.0.
+A repo with no settings behaves as one repo always has.
 
 | Setting | Values | Default | What it does |
 |---|---|---|---|
@@ -119,7 +118,7 @@ In teleop: The check `grep -q ready ui/calibration.txt` failed (exit 1) on the t
 
 The worktrees are kept, each now holding the ticket's work as one commit, so
 the worker fixes the one repo and completes again. A rule's "ask" parks the
-whole ticket until you answer with `tandem-mcp decisions`.
+whole ticket until you answer with `tdmcli decisions`.
 
 ## A worktree the worker is already in
 
@@ -151,9 +150,9 @@ the boards used from `~/northstar`. There is nothing to link.
 
 | Where | What |
 |---|---|
-| `tandem-mcp repos` | The workspace's repos: name, path, checked-out branch. |
-| `tandem-mcp repos show [REPO]` | Each setting, with `(default)` on those not set. |
-| `tandem-mcp repos set REPO key=value ...` | Change settings. `key=` puts one back to its default. Shows the change and asks before saving. |
+| `tdmcli repos` | The workspace's repos: name, path, checked-out branch. |
+| `tdmcli repos show [REPO]` | Each setting, with `(default)` on those not set. |
+| `tdmcli repos set REPO key=value ...` | Change settings. `key=` puts one back to its default. Shows the change and asks before saving. |
 | `v` in the pane | The Repos view: each repo's settings, what Tandem has in it now (ticket worktrees, branches not yet merged, the push command), and Enter on a setting to change it. |
 
 `repos set` and changing a setting in the pane only work when you type them
@@ -169,19 +168,13 @@ local-scope entry over a user-scope one:
 
 ```bash
 cd ~/northstar
-claude mcp add --scope local tandem -e TANDEM_VCS=1 -- npx -y @jaximus/tandem-mcp
+claude mcp add --scope local tandem -e TANDEM_VCS=1 -- npx -y tdmcli
 claude mcp get tandem        # run from ~/northstar: should show the local entry
 ```
 
 Then start a new Claude Code session from `~/northstar`. Sessions started
 anywhere else, including `~/northstar/VRTeleop`, still use the user-wide entry
 and stay off.
-
-Until a release carries this work, `npx -y @jaximus/tandem-mcp` is 3.3.0,
-which does not have it. Use a build of this branch instead: run
-`pnpm build` in `apps/mcp-gateway`, then use
-`node <tandem checkout>/apps/mcp-gateway/dist/index.js` wherever this page
-says `npx -y @jaximus/tandem-mcp` or `tandem-mcp`.
 
 ## Setting up a workspace like this one
 
@@ -194,10 +187,10 @@ In a terminal, outside Claude Code:
 
 ```bash
 cd ~/WS
-tandem-mcp repos                       # both repos are listed
-tandem-mcp repos set REL base=RELBRANCH worktrees=~/WS/worktrees name=title land=ticket check=none
-tandem-mcp repos set APP worktrees=~/WS/worktrees name=title land=ticket
-tandem-mcp repos show                  # check what was saved
+tdmcli repos                           # both repos are listed
+tdmcli repos set REL base=RELBRANCH worktrees=~/WS/worktrees name=title land=ticket check=none
+tdmcli repos set APP worktrees=~/WS/worktrees name=title land=ticket
+tdmcli repos show                      # check what was saved
 ```
 
 Leave out `land=ticket` for a repo whose tickets should collect on one branch
@@ -212,11 +205,11 @@ Tickets that touch both say `Repo: REL, APP`.
 
 ```bash
 cd ~/northstar
-tandem-mcp repos
-tandem-mcp repos set LARP base=release-0.3.x worktrees=~/northstar/worktrees name=title land=ticket check=none
-tandem-mcp repos set VRTeleop worktrees=~/northstar/worktrees name=title land=ticket
-tandem-mcp repos show LARP
-claude mcp add --scope local tandem -e TANDEM_VCS=1 -- npx -y @jaximus/tandem-mcp
+tdmcli repos
+tdmcli repos set LARP base=release-0.3.x worktrees=~/northstar/worktrees name=title land=ticket check=none
+tdmcli repos set VRTeleop worktrees=~/northstar/worktrees name=title land=ticket
+tdmcli repos show LARP
+claude mcp add --scope local tandem -e TANDEM_VCS=1 -- npx -y tdmcli
 ```
 
 A ticket with `Repo: VRTeleop, LARP` and the title "Stream the wrist camera"
@@ -232,7 +225,7 @@ when you want the PR.
 A rule for one repo is written with `--repo`, for example:
 
 ```bash
-tandem-mcp rule "Robot talks to the broker through our own client, not paho-mqtt." \
+tdmcli rule "Robot talks to the broker through our own client, not paho-mqtt." \
   --deny --dep paho-mqtt --repo LARP --example "paho-mqtt==1.6.1" --example-file requirements.txt
 ```
 
@@ -263,7 +256,7 @@ At the end: teleop's epic branch holds three commits, robot has three ticket
 branches of one commit each on `release-2`, Tandem's worktrees and
 `tandem-wip/` branches are gone, the owner's two worktrees have the same
 HEAD, status and files as before, both main checkouts are clean and on the
-branch they started on, and `tandem-mcp pane --once` finds the board from the
+branch they started on, and `tdmcli pane --once` finds the board from the
 workspace folder and from inside `teleop`.
 
 The run found one bug, fixed before it passed: in a workspace folder the

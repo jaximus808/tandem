@@ -174,7 +174,7 @@ const FAQS: { q: string; a: React.ReactNode }[] = [
     a: (
       <>
         Any MCP-aware client. Claude Code, Claude Desktop, and claude.ai connect through the hosted
-        connector or the npm package <span className="font-code text-[13px]">@jaximus/tandem-mcp</span>;
+        connector or the npm package <span className="font-code text-[13px]">tdmcli</span>;
         Codex, Cursor, agent frameworks, CI jobs, and custom orchestrators spawn the same stdio
         server. Sessions on different machines, from different vendors, can work the same queue at
         the same time.

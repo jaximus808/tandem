@@ -20,13 +20,13 @@ Monorepo:
 - `apps/web` — React + Vite + Tailwind frontend. Boots from `GET /api/config`
   (`{auth, local, version}`): local mode is the dashboard at `/`, no sign-in,
   no landing page.
-- `apps/mcp-gateway` — `@jaximus/tandem-mcp`: the stdio MCP server that proxies
+- `apps/mcp-gateway` — `tdmcli`: the stdio MCP server that proxies
   tool calls to the API, and the launcher (`up` / `open` / `down` / `init` /
   `listen`). Defaults to `http://127.0.0.1:7891` and auto-starts the server.
 - `internal/shared` — TypeScript types shared by web + gateway.
 - `scripts/build.sh` — web bundle → embed → `dist/tandem` (`--all` cross-compiles).
 
-Users run it with `npx -y @jaximus/tandem-mcp up`. A release is a git tag
+Users run it with `npx -y tdmcli up`. A release is a git tag
 `v<apps/api/VERSION>`: `.github/workflows/release.yml` builds the binaries and
 attaches them to the GitHub Release the gateway downloads from. Nothing deploys
 on push to `main` any more.

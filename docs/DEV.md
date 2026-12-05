@@ -44,7 +44,7 @@ Want a throwaway database instead of your real boards? `TANDEM_DATA_DIR=/tmp/tan
 (or `TANDEM_DB=:memory:` for one that vanishes on exit).
 
 To test the MCP side against this server, the gateway already defaults to
-`http://127.0.0.1:7891`, so `claude mcp add tandem -- npx -y @jaximus/tandem-mcp`
+`http://127.0.0.1:7891`, so `claude mcp add tandem -- npx -y tdmcli`
 (or `pnpm dev:gateway` for the source checkout) just works. Set
 `TANDEM_AUTOSTART=0` while iterating if you don't want the gateway to spawn a
 second server when yours is down.
@@ -58,7 +58,7 @@ to reuse the last web build).
 
 ```bash
 scripts/build.sh
-./dist/tandem            # http://localhost:7891 — exactly what `tandem-mcp up` runs
+./dist/tandem            # http://localhost:7891 — exactly what `tdmcli up` runs
 ```
 
 Or point a plain `go run` at a fresh web build without embedding it:
@@ -79,8 +79,8 @@ cd apps/api && WEB_DIST_PATH=../../apps/web/dist go run ./cmd/server
 | UI work, no backend | `pnpm dev:mock` | http://localhost:5173 |
 | UI work, real DB | `cd apps/api && go run ./cmd/server` then `pnpm dev:web` | http://localhost:5173 |
 | End-to-end binary | `scripts/build.sh && ./dist/tandem` | http://localhost:7891 |
-| Server logs (when started by `tandem-mcp up`) | `tail -f ~/.tandem/logs/tandem.log` | — |
-| Stop a server `up` started | `npx @jaximus/tandem-mcp down` | — |
+| Server logs (when started by `tdmcli up`) | `tail -f ~/.tandem/logs/tandem.log` | — |
+| Stop a server `up` started | `npx tdmcli down` | — |
 | Verify before commit | `cd apps/api && go build ./... && go test ./...`; `cd apps/web && pnpm build`; `cd apps/mcp-gateway && pnpm build && pnpm test` | — |
 
 ## Configuration
@@ -89,7 +89,7 @@ Nothing is required. Every knob — `TANDEM_AUTH`, `TANDEM_DATA_DIR`, `TANDEM_DB
 `PORT`, `WEB_DIST_PATH`, `JWT_SECRET`, `CLAIM_TTL_MINUTES`, the webhook and
 metrics switches, and the `TANDEM_AUTH=google` self-hosting set — is documented
 in `apps/api/.env.example`. `GET /api/config` reports what the running server
-decided; `GET /healthz` is the readiness probe `tandem-mcp up` polls.
+decided; `GET /healthz` is the readiness probe `tdmcli up` polls.
 
 ## Schema changes
 

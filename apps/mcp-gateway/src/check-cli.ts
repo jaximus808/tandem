@@ -1,9 +1,9 @@
 /**
- * `tandem-mcp check`: the decision gate over any diff, with no ticket.
+ * `tdmcli check`: the decision gate over any diff, with no ticket.
  *
- *   tandem-mcp check [--staged]      what is staged, against HEAD (the default)
- *   tandem-mcp check --worktree      the working tree, tracked and untracked, against HEAD
- *   tandem-mcp check <base>..<head>  a range of commits
+ *   tdmcli check [--staged]          what is staged, against HEAD (the default)
+ *   tdmcli check --worktree          the working tree, tracked and untracked, against HEAD
+ *   tdmcli check <base>..<head>      a range of commits
  *
  * The same gate a ticket landing runs (`runDecisionGate` in vcs.ts): the
  * owner's rules and the three built-in detectors. It needs no server, no
@@ -165,8 +165,8 @@ export function checkHelp(): string {
       return `  ${usage.padEnd(16)}${usage.length >= 16 ? `\n${" ".repeat(18)}` : ""}${f.help}`;
     });
   return (
-    `Usage: tandem-mcp check [--staged | --worktree | <base>..<head>] [--json] [-C <dir>]\n` +
-    `       tandem-mcp check --hook [git | claude | codex]   (inside the hooks init --gate writes)\n` +
+    `Usage: tdmcli check [--staged | --worktree | <base>..<head>] [--json] [-C <dir>]\n` +
+    `       tdmcli check --hook [git | claude | codex]       (inside the hooks init --gate writes)\n` +
     `\n` +
     `Runs the owner's decision rules and the built-in detectors (a new dependency,\n` +
     `datastore or service, or secret-shaped env var) over a diff, with no ticket,\n` +
@@ -347,7 +347,7 @@ export function formatCheck(r: CheckResult): { stdout: string; stderr: string } 
     return {
       stdout: "",
       stderr:
-        `tandem-mcp check: ${r.error?.message ?? "the gate cannot run"}\n` +
+        `tdmcli check: ${r.error?.message ?? "the gate cannot run"}\n` +
         (r.error?.file ? `Every check is refused until this file is fixed. Do not edit it yourself; tell the owner.\n` : ""),
     };
   }
@@ -378,8 +378,8 @@ export function formatCheck(r: CheckResult): { stdout: string; stderr: string } 
       stdout:
         `The owner has not decided on ${r.questions.length === 1 ? "this" : "these"} yet:\n` +
         r.questions.map((q) => `- [${q.id}] ${q.question}\n`).join("") +
-        `The owner has been asked and will answer in their terminal (\`tandem-mcp pane\` or ` +
-        `\`tandem-mcp decisions\`). Run the check again after that.\n`,
+        `The owner has been asked and will answer in their terminal (\`tdmcli pane\` or ` +
+        `\`tdmcli decisions\`). Run the check again after that.\n`,
       stderr: notes,
     };
   }
@@ -537,7 +537,7 @@ export function agentHookOutcome(r: CheckResult, input: Pick<HookInput, "stopHoo
         systemMessage:
           `tandem gate: you have been asked about this turn's uncommitted work: ` +
           r.questions.map((q) => `[${q.id}] ${oneLine(q.question)}`).join(" ") +
-          ` Answer in tandem-mcp pane or with tandem-mcp decisions answer <id>. The agent's turn ended; it was not held.`,
+          ` Answer in tdmcli pane or with tdmcli decisions answer <id>. The agent's turn ended; it was not held.`,
       });
     case "error": {
       const why = oneLine(r.error?.message ?? "the gate cannot run");
@@ -550,7 +550,7 @@ export function agentHookOutcome(r: CheckResult, input: Pick<HookInput, "stopHoo
   }
 }
 
-/** `tandem-mcp check ...`. Returns the exit code. */
+/** `tdmcli check ...`. Returns the exit code. */
 export async function runCheckCli(
   args: string[],
   env: Env = process.env,
@@ -564,7 +564,7 @@ export async function runCheckCli(
     opts = parseCheckArgs(args);
   } catch (e) {
     if (!(e instanceof CheckUsageError)) throw e;
-    io.err(`tandem-mcp check: ${e.message}\n\n${checkHelp()}`);
+    io.err(`tdmcli check: ${e.message}\n\n${checkHelp()}`);
     return CHECK_EXIT.usage;
   }
   if (opts.help) {

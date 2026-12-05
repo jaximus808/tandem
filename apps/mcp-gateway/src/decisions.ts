@@ -67,7 +67,7 @@ export type RuleExample = { file?: string; text: string };
 
 /**
  * Who wrote a rule and when. An answer to a ticket's question names the
- * `ticket`; an answer to a question from `tandem-mcp check` names the `branch`
+ * `ticket`; an answer to a question from `tdmcli check` names the `branch`
  * it was asked on and `from`, what that check compared, instead.
  */
 export type Provenance = { by: string; at: string; ticket?: string; branch?: string; from?: "staged" | "worktree" | "range" };

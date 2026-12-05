@@ -120,7 +120,7 @@ winner's claim is over, so the loss is forgotten and the handoff comes back.
   exclusive identity: it blocks nobody, and the store refuses to extend its lease,
   so such a worker can be filing progress reports and be reclaimable at the same
   time (the board says so — `unextendable`).
-- **The loss ledger is per process.** A subagent with its own `tandem-mcp` process
+- **The loss ledger is per process.** A subagent with its own `tdmcli` process
   has its own ledger; a sidecar restart or second replica starts empty. Nothing is
   persisted to the API. It breaks one session re-racing one task within one run —
   that is all it claims to do.

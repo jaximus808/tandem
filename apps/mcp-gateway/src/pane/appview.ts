@@ -568,7 +568,7 @@ export function renderAppChart(state: PaneState | null, view: AppChartView, opts
 /** The tab's own problems: a count and the first two, never hidden. */
 function problemLines(model: AppModel, width: number, paint: Paint): string[] {
   if (!model.problems.length) return [];
-  const more = model.problems.length > 2 ? paint("dim", `  (${model.problems.length - 2} more: tandem-mcp chart --check)`) : "";
+  const more = model.problems.length > 2 ? paint("dim", `  (${model.problems.length - 2} more: tdmcli chart --check)`) : "";
   return [
     fit(`  ${paint("yellow", `${plural(model.problems.length, "problem")} in the App chart tab`)}${more}`, width),
     ...model.problems.slice(0, 2).map((p) => fit(`    ${paint("dim", docLine(p))}`, width)),
@@ -957,7 +957,7 @@ An example, for a region "web":
 Write yours like that, without the "> " at the start of each line.
 
 Done when the result states one built chart per flow this region drives, each named "{region} / <flow>", and none of them has a problem.
-Check: \`tandem-mcp chart --check\``;
+Check: \`tdmcli chart --check\``;
 
 /** One region to chart: its name in the app chart (no slash), and the folder it covers. */
 export type SeedRegion = { name: string; path: string };

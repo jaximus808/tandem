@@ -3,7 +3,7 @@
  *
  * Both entrypoints build their server from here so the tool surface stays
  * single-sourced:
- *   - index.ts  → stdio transport (the published `tandem-mcp` CLI)
+ *   - index.ts  → stdio transport (the published `tdmcli` CLI)
  *   - http.ts   → Streamable HTTP transport (the hosted sidecar)
  *
  * The only per-transport difference is how the Server is connected, so this
@@ -61,9 +61,9 @@ export const SERVER_INSTRUCTIONS =
 
 // Keep in sync with package.json `version`. Surfaced via `--version` and the
 // MCP server's self-identification over both transports.
-export const VERSION = "3.9.2";
+export const VERSION = "0.3.0";
 
-// The LOCAL Tandem server — Tandem is a locally run tool (`tandem-mcp up`
+// The LOCAL Tandem server — Tandem is a locally run tool (`tdmcli up`
 // starts it; the stdio server auto-starts it on first use, see up.ts). Override
 // with the API_URL env var to point at a self-hosted instance instead.
 export const DEFAULT_API_URL = "http://127.0.0.1:7891";
@@ -82,7 +82,7 @@ export const FACADE_TOOLS = decorateTools(FACADE_RAW_TOOLS);
  * facade is the product's agent UX, and the CRUD manifest costs a large slice
  * of the context window before a session does anything.
  *
- * Opt in with TANDEM_FULL_TOOLS=1 (also accepts true/yes), or `tandem-mcp
+ * Opt in with TANDEM_FULL_TOOLS=1 (also accepts true/yes), or `tdmcli
  * --full-tools`, which index.ts passes through as an explicit override.
  */
 export function fullToolsEnabled(override?: boolean): boolean {
@@ -107,7 +107,7 @@ export function manifestFor(fullTools: boolean) {
 
 /**
  * When the MCP config pins a canvas code (env TANDEM_CANVAS_CODE, written by
- * `tandem-mcp init`), say so IN the canvas_connect description: the model reads
+ * `tdmcli init`), say so IN the canvas_connect description: the model reads
  * the manifest, not the process env, so this is the only way it learns which
  * canvas this project belongs to without the human repeating the code. Pure and
  * non-mutating — returns a new array; every other tool passes through.

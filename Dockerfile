@@ -3,7 +3,7 @@
 # Tandem — OPTIONAL container image for people who want to self-host.
 #
 # Tandem is a locally run tool first: the normal path is the release binary
-# (`npx @jaximus/tandem-mcp up`, or download it from GitHub Releases), which
+# (`npx tdmcli up`, or download it from GitHub Releases), which
 # needs no container. This image exists so a team can put one Tandem on a box:
 # the same single binary, SQLite in a /data volume, and — if they want accounts
 # — Google sign-in turned on with TANDEM_AUTH=google.

@@ -405,7 +405,7 @@ test("with no code the pane starts on this folder's one board, a list of its sev
   const bare = renderPane(state, { width: 80, color: false });
   assert.match(bare[0], /no canvas for this folder/);
   assert.match(bare.join("\n"), /b lists the boards, or start with --code CODE/);
-  assert.doesNotMatch(bare.join("\n"), /tandem-mcp init/);
+  assert.doesNotMatch(bare.join("\n"), /tdmcli init/);
 
   // One that the server no longer has: the list of every board, with why.
   const gone = await start(["DEAD0000"], SERVER_BOARDS, async () => {

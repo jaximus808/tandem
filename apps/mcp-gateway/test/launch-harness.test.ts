@@ -240,7 +240,7 @@ test("the child's MCP entry runs this gateway and carries the launcher's setting
 });
 
 test("a gateway started by name alone, and an empty self", () => {
-  assert.deepEqual(childMcpEntry(["tandem-mcp"], {}), { command: "tandem-mcp", args: [], env: {} });
+  assert.deepEqual(childMcpEntry(["tdmcli"], {}), { command: "tdmcli", args: [], env: {} });
   assert.throws(() => childMcpEntry([], {}), /self/);
 });
 

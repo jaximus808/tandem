@@ -54,7 +54,7 @@
  * SAFETY. The harness CREATES its own scratch canvas and works only in there. It
  * never touches a canvas you name, and in particular never the planning canvas.
  *
- * RUN IT:  pnpm --filter @jaximus/tandem-mcp qa:contention
+ * RUN IT:  pnpm --filter tdmcli qa:contention
  *          (or: cd apps/mcp-gateway && pnpm qa:contention)
  * FLAGS:   --api=<url>        API base (default $API_URL or http://localhost:7891)
  *          --require-fence    treat a server without claim fencing as a FAILURE

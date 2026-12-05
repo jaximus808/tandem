@@ -19,7 +19,7 @@
  * NOTE: the payload carries `canvas_id` (a UUID), NOT the human canvas CODE that
  * `canvas_connect` takes. `canvas_code` is read opportunistically in case the API
  * grows it; otherwise the listener falls back to the ambient TANDEM_CANVAS_CODE
- * (the var `tandem-mcp init` writes into `.mcp.json`). See `canvasCodeOf`.
+ * (the var `tdmcli init` writes into `.mcp.json`). See `canvasCodeOf`.
  */
 
 export interface TandemWebhookTask {
@@ -71,7 +71,7 @@ export function ticketOf(body: TandemWebhookBody | null): string | undefined {
 /**
  * Canvas CODE for the exec'd command. The payload has no code today, so this is
  * `canvas_code` if present, else the listener's own TANDEM_CANVAS_CODE (which
- * `tandem-mcp init` puts in `.mcp.json` and which the operator running `listen`
+ * `tdmcli init` puts in `.mcp.json` and which the operator running `listen`
  * for one project will have set anyway), else "".
  */
 export function canvasCodeOf(

@@ -1,5 +1,5 @@
 /**
- * `tandem-mcp init --gate`: a git pre-commit hook that runs
+ * `tdmcli init --gate`: a git pre-commit hook that runs
  * `check --staged --hook` with the program that ran init, so the decision gate
  * stands before every commit in the repo, whichever agent (or person) makes it.
  *
@@ -37,10 +37,10 @@ export const LOCAL_HOOK = "pre-commit.local";
 
 const SHEBANG = "#!/bin/sh\n";
 /** A pre-commit that init --gate created from nothing: `--remove` deletes it. */
-export const FRESH_HEAD = `${SHEBANG}# Written by tandem-mcp init --gate. init --gate --remove deletes it.\n`;
+export const FRESH_HEAD = `${SHEBANG}# Written by tdmcli init --gate. init --gate --remove deletes it.\n`;
 /** The pre-commit that runs the gate, then the hook that was there before. */
 export const WRAPPER_HEAD =
-  `${SHEBANG}# Written by tandem-mcp init --gate: the gate, then your hook, moved to ${LOCAL_HOOK}.\n` +
+  `${SHEBANG}# Written by tdmcli init --gate: the gate, then your hook, moved to ${LOCAL_HOOK}.\n` +
   `# init --gate --remove puts it back.\n`;
 export const WRAPPER_TAIL = `exec "$(dirname -- "$0")/${LOCAL_HOOK}" "$@"\n`;
 
@@ -163,7 +163,7 @@ function writeKeepingMode(file: string, text: string, mode: number): void {
   fs.renameSync(tmp, file);
 }
 
-/** `tandem-mcp init --gate [--remove]`. Touches nothing but the pre-commit hook (and `pre-commit.local`). */
+/** `tdmcli init --gate [--remove]`. Touches nothing but the pre-commit hook (and `pre-commit.local`). */
 export function runGate(opts: GateOptions): number {
   const place = hooksPlace(opts.dir, opts.self);
   const file = path.join(place.dir, "pre-commit");

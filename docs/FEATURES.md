@@ -360,7 +360,7 @@ own expired claim (`apps/api/internal/api/task_events.go`).
 - **`WEBHOOKS_ENABLED=false`** nils the emitter and makes every emit a no-op
   (`apps/api/internal/api/routes.go`, `apps/api/cmd/server/main.go`).
 
-### `tandem-mcp listen`
+### `tdmcli listen`
 
 A local HTTP receiver that turns an approval into a process
 (`apps/mcp-gateway/src/listen/`):
@@ -736,7 +736,7 @@ files).
 
 ## 9. The MCP surface
 
-Published as `@jaximus/tandem-mcp` with two transports: a stdio CLI
+Published as `tdmcli` with two transports: a stdio CLI
 (`apps/mcp-gateway/src/index.ts`) and a hosted Streamable-HTTP sidecar at
 `https://tandemcanvas.com/api/mcp` (`apps/mcp-gateway/src/http.ts`), which gives
 each MCP session its own Gateway and canvas binding.
@@ -781,16 +781,16 @@ each MCP session its own Gateway and canvas binding.
   `SERVER_INSTRUCTIONS` (`apps/mcp-gateway/src/server.ts`), so a client reads them
   before its first call.
 - **A pinned canvas code rewrites the `canvas_connect` description.**
-  `tandem-mcp init` writes `TANDEM_CANVAS_CODE` into a project-scoped `.mcp.json`,
+  `tdmcli init` writes `TANDEM_CANVAS_CODE` into a project-scoped `.mcp.json`,
   and the manifest then says *this project's canvas is `XXXXXXXX`* — the model reads
   the manifest, not the process env (`apps/mcp-gateway/src/server.ts`,
   `apps/mcp-gateway/src/init.ts`).
-- **`tandem-mcp init`** goes from nothing to a connected canvas in one command:
+- **`tdmcli init`** goes from nothing to a connected canvas in one command:
   creates the canvas, merges (never clobbers) `.mcp.json`, prints the code and board
   URL, and prints — or with `--write` appends — an AGENTS.md/CLAUDE.md snippet
   teaching the queue-first workflow. Re-running is a no-op; `--force` makes a fresh
   canvas (`apps/mcp-gateway/src/init.ts`).
-- **`tandem-mcp listen`** is the webhook receiver described in §4
+- **`tdmcli listen`** is the webhook receiver described in §4
   (`apps/mcp-gateway/src/listen/`).
 - **Per-call tracing** via `MCP_TRACE` — duration, the API time inside it, ok/error
   (`apps/mcp-gateway/src/trace.ts`).

@@ -2,8 +2,8 @@
  * Answering decision questions from the pane, and undoing an answer.
  *
  * The write is `answerQuestion` in decisions-cli.ts, the same function
- * `tandem-mcp decisions answer` calls; the undo is `dropRule`, the same
- * function `tandem-mcp rules drop` calls. Nothing here writes or retires a rule
+ * `tdmcli decisions answer` calls; the undo is `dropRule`, the same
+ * function `tdmcli rules drop` calls. Nothing here writes or retires a rule
  * any other way. Before either, the function runs the terminal check it is
  * handed (the pane hands it `answerRefusals`, the check `decisions answer`
  * makes) and writes nothing when that check says no. The check is a required
@@ -98,7 +98,7 @@ export type AnswerWritten = {
   repo: string;
   /** The ticket's title (else its ref), which asks again if the answer is undone; for a ticketless question, its repo and branch. */
   ticket: string;
-  /** Set for a question from `tandem-mcp check`: no ticket asks again, the next check does. */
+  /** Set for a question from `tdmcli check`: no ticket asks again, the next check does. */
   fromCheck?: true;
   /** The rule's verdict and sentence, as the rules file now holds them. */
   verdict: Rule["verdict"];

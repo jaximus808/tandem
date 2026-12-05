@@ -1,5 +1,5 @@
 /**
- * `tandem-mcp pane`: the key reducer, the flags, and the paths that need no
+ * `tdmcli pane`: the key reducer, the flags, and the paths that need no
  * terminal (--once, --line, and the live screen asked for without one). The CLI
  * runs against a port nothing listens on, never :7891, and TANDEM_DECISIONS
  * points at a temp dir, so ~/.tandem is never read.

@@ -7,7 +7,7 @@ in `apps/mcp-gateway/src/facade.ts` (`FACADE_RAW_TOOLS`, gated by
 CRUD surface in `apps/mcp-gateway/src/tools.ts`, so the two can never drift.
 
 The CRUD surface is still callable but only *advertised* behind
-`TANDEM_FULL_TOOLS=1` (or `tandem-mcp --full-tools`). Write against the 19 names
+`TANDEM_FULL_TOOLS=1` (or `tdmcli --full-tools`). Write against the 19 names
 below.
 
 The happy path:
@@ -76,7 +76,7 @@ one:
 Switch to the newest handle you were given. `session` is omitted from the
 per-tool parameter lists below; assume it on all of them.
 
-**Two forms.** The stdio server (`npx @jaximus/tandem-mcp`, one process per
+**Two forms.** The stdio server (`npx tdmcli`, one process per
 client) answers with a short handle: `s_` and 12 random characters, 14 in all.
 The binding itself stays in that process, so the model carries 14 characters on
 each call where the long form is about 850. The hosted HTTP sidecar answers
@@ -318,7 +318,7 @@ register as an `executor` under you, claim ITS task, `task_get` for the brief,
 `task_progress`, `task_complete`. On a parallel batch (2+ dispatchable rows) the
 steps also carry the shared-checkout conventions.
 
-`handoff.spawnAs` is there when the project has the worker agent `tandem-mcp
+`handoff.spawnAs` is there when the project has the worker agent `tdmcli
 init` writes (`.claude/agents/tandem-worker.md`): spawn that ticket's worker as
 that agent type, and `_dispatch` says so. It is for the orchestrator; the
 worker's steps are the same either way. The stdio server reads the file from
@@ -683,14 +683,14 @@ The note is found again by a marker on its last line, so a second run rewrites
 it in place and never adds a copy. It is also linked on the epic
 (`linkedIds`).
 
-**Computing it again: `tandem-mcp shipped`**
+**Computing it again: `tdmcli shipped`**
 
 ```
-tandem-mcp shipped                  the epic that finished last, on this folder's board
-tandem-mcp shipped "Refunds"        the epic with that id or title
-tandem-mcp shipped --list           the finished epics, newest first
-tandem-mcp shipped --print          print the map and write nothing
-tandem-mcp shipped --code ABCD1234  that board
+tdmcli shipped                      the epic that finished last, on this folder's board
+tdmcli shipped "Refunds"            the epic with that id or title
+tdmcli shipped --list               the finished epics, newest first
+tdmcli shipped --print              print the map and write nothing
+tdmcli shipped --code ABCD1234      that board
 ```
 
 Run it after a push or a release and the note's ship state is current. It

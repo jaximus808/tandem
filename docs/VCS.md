@@ -1,6 +1,6 @@
 # Ticket worktrees and landing
 
-On by default since `@jaximus/tandem-mcp` 3.3.0. Set `TANDEM_VCS=0` on the
+On by default. Set `TANDEM_VCS=0` on the
 gateway to turn it off. Each claimed ticket gets its own git worktree, and
 completing a ticket lands it as one commit on a branch for its epic. An epic
 then reads as one commit per ticket, with no merge commits, ready to open as a
@@ -79,7 +79,7 @@ in the same repo in the same second. Three things keep that safe:
 - Every write to the repo's git config is tried again while another process
   holds git's config lock (git does not wait for it), for a few seconds at
   most. A write that still fails makes the claim answer say so in
-  `workspace.error`. Up to 3.9.0 a lost write was passed over, the ticket had a
+  `workspace.error`. Before this fix a lost write was passed over, the ticket had a
   worktree and no record, and completing it marked it done without landing.
 - The first claim of an epic chooses its branch name under a lock folder in the
   repo's git dir (`tandem-first-use.lock`, held for a few git calls, taken over
@@ -182,8 +182,8 @@ afterwards: under `auto` the tickets are born approved, and an agent's edit to
 an approved ticket's text sends it back to `proposed`. Propose the earlier
 tickets first and name them by ref.
 
-This is the gateway's view. A session on a gateway with `TANDEM_VCS=0` or older
-than 3.3.0, or the web board, sees every approved ticket as ready.
+This is the gateway's view. A session on a gateway with `TANDEM_VCS=0`,
+or the web board, sees every approved ticket as ready.
 
 ## Workspaces
 
@@ -198,7 +198,7 @@ the gateway's working directory). It holds one repo or many:
   dot-folders and `node_modules` are skipped. Only one level down is looked at.
 - `TANDEM_VCS_REPO`, when set, is the whole workspace: that one repo.
 
-`tandem-mcp repos` (or `repos -C <dir>`) prints the workspace's repos, one line
+`tdmcli repos` (or `repos -C <dir>`) prints the workspace's repos, one line
 each: name, path, checked-out branch.
 
 ```text
@@ -378,14 +378,14 @@ Validation is strict. An unknown key or value is an error that names the repo
 and the key. A missing file is no settings.
 
 ```bash
-tandem-mcp repos show [REPO]               # effective settings, defaults marked
-tandem-mcp repos set larp base=release-0.3.x land=ticket
-tandem-mcp repos set larp land=            # back to the default
+tdmcli repos show [REPO]                   # effective settings, defaults marked
+tdmcli repos set larp base=release-0.3.x land=ticket
+tdmcli repos set larp land=                # back to the default
 ```
 
 `REPO` is a repo's folder name (any case) or a path. `set` shows the change and
 asks before it saves. It refuses unless stdin is a terminal, and inside a Claude
-Code session, like `tandem-mcp rule`. It checks that the base branch exists
+Code session, like `tdmcli rule`. It checks that the base branch exists
 (and lists the ones that do) and that the worktrees folder is not inside the
 repo. The write re-validates the whole file and replaces it atomically. A
 malformed file is never rewritten.
@@ -448,7 +448,7 @@ record, and the name checks).
 
 ## Try it
 
-With 3.3.0 or later it is already on. Run an epic as usual from a repo. When it drains:
+It is already on. Run an epic as usual from a repo. When it drains:
 
 ```bash
 git log --oneline main..tandem/<epic-slug>   # one commit per ticket

@@ -165,7 +165,7 @@ export default function ConnectModal({ code, version, agents, onClose, onSwitchC
   "mcpServers": {
     "tandem": {
       "command": "npx",
-      "args": ["-y", "@jaximus/tandem-mcp"],
+      "args": ["-y", "tdmcli"],
       "env": { "API_URL": "${origin}" }
     }
   }
@@ -174,7 +174,7 @@ export default function ConnectModal({ code, version, agents, onClose, onSwitchC
   "mcpServers": {
     "tandem": {
       "command": "npx",
-      "args": ["-y", "@jaximus/tandem-mcp"]
+      "args": ["-y", "tdmcli"]
     }
   }
 }`;

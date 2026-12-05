@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Rebuild and publish @jaximus/tandem-mcp to npm.
+# Rebuild and publish tdmcli to npm.
 #
 # Usage:
 #   ./publish.sh           # bump patch version, build, publish
@@ -19,15 +19,15 @@ if [ "$BUMP" != "--no-bump" ]; then
 fi
 
 VERSION="$(node -p "require('./package.json').version")"
-echo "-> building @jaximus/tandem-mcp@${VERSION} ..."
+echo "-> building tdmcli@${VERSION} ..."
 # Invoke tsup directly (not `pnpm run build`) so pnpm's verify-deps-before-run
 # preflight doesn't try to `pnpm install` and choke on ignored build scripts.
 pnpm exec tsup
 
-echo "-> publishing @jaximus/tandem-mcp@${VERSION} to npm ..."
+echo "-> publishing tdmcli@${VERSION} to npm ..."
 # --ignore-scripts skips prepublishOnly (which would re-run `pnpm run build`
 # and hit the same verify-deps preflight); we already built above.
 npm publish --ignore-scripts
 
-echo "OK: published @jaximus/tandem-mcp@${VERSION}"
+echo "OK: published tdmcli@${VERSION}"
 echo "Restart Claude Code (and any MCP client) to pick up the new tool metadata."

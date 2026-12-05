@@ -505,7 +505,7 @@ not a launched process: it has no row in `state.json` and takes no place under
 `maxProcesses`. A board has one live keeper at most (`already_kept`).
 `agent_launch` with `keep` is refused at depth 1 and 2 (`too_deep`): a keeper
 runs at depth 0, so a launched process that started one would get around its
-own depth. The command `tandem-mcp keep` exits 3 at depth 2, where it could
+own depth. The command `tdmcli keep` exits 3 at depth 2, where it could
 start no worker. At depth 1 the command is not refused.
 
 These limits stop runaway launching by mistake. They are not a security
@@ -517,7 +517,7 @@ boundary: an agent with a shell can already start any program.
 launching off. For Claude Code:
 
 ```bash
-claude mcp add --scope user tandem -e TANDEM_LAUNCH=0 -- npx -y @jaximus/tandem-mcp
+claude mcp add --scope user tandem -e TANDEM_LAUNCH=0 -- npx -y tdmcli
 ```
 
 With it off:
@@ -528,7 +528,7 @@ With it off:
   carries `launched` while a process for its ticket is alive.
 - `board_status` still shows the `launched` block, and the `kept` block.
   Turning launching off does not end a process that is already running.
-- `tandem-mcp keep` started with it off starts nothing and exits 3.
+- `tdmcli keep` started with it off starts nothing and exits 3.
 - A keeper that is already running is not ended either, and it goes on
   starting workers. It reads `TANDEM_LAUNCH` from its own environment, which
   is the one it was started with.
@@ -582,7 +582,7 @@ call `agent_launch` for each ticket that becomes ready, and again for a ticket
 a dead worker left `executing`. A keeper makes both calls for one board, with
 no agent session alive.
 
-A keeper is the process `tandem-mcp keep` (`tdm keep` is the same command). It
+A keeper is the process `tdmcli keep` (`tdm keep` is the same command). It
 has no model in it. It connects to the board, registers as a planner named
 `keeper-<4 characters>`, and on each tick calls the code an `agent_launch`
 call with `task` runs (`agentLaunch` in `apps/mcp-gateway/src/launch/tool.ts`).
@@ -803,7 +803,7 @@ a `continuing the run that ended …` line.
 
 ### Flags and exit codes
 
-`tandem-mcp keep --help` prints the usage.
+`tdmcli keep --help` prints the usage.
 
 | Flag | Meaning |
 |---|---|
@@ -959,7 +959,7 @@ node apps/mcp-gateway/scripts/keep-run.mjs
 
 It builds a server from this checkout into a temp folder and starts it on a
 free port with its own data dir. It makes a board with one epic of three
-approved tickets and starts `tandem-mcp keep` on it. The fake harness is
+approved tickets and starts `tdmcli keep` on it. The fake harness is
 defined in `harnesses.json` in that data dir. Its worker is a node script that
 starts the Tandem MCP server it is given, as an agent CLI would, and calls
 `canvas_connect`, `task_claim`, `task_progress` and `task_complete`. The first

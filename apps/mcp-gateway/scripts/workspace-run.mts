@@ -147,7 +147,7 @@ async function approveAsOwner(code: string, token: string, id: string): Promise<
   return { status: res.status, state: body?.action?.state ?? body?.state };
 }
 
-/** `tandem-mcp <args>` from the gateway's sources, run from `cwd` against this run's server and data dir. */
+/** `tdmcli <args>` from the gateway's sources, run from `cwd` against this run's server and data dir. */
 function cli(cwd: string, args: string[]) {
   const r = spawnSync(TSX, [path.join(PKG, "src", "index.ts"), ...args], {
     cwd,
@@ -211,10 +211,10 @@ forgetWorkspaceCache();
 
 // ── 2. settings and a rule ─────────────────────────────────────────────────
 
-step("Step 2: robot's settings, written the way `tandem-mcp repos set` writes them");
+step("Step 2: robot's settings, written the way `tdmcli repos set` writes them");
 {
   const refused = cli(WS, ["repos", "set", "robot", "base=release-2"]);
-  show("`tandem-mcp repos set robot base=release-2` from this script (no terminal)", refused.stderr.split("\n")[0]);
+  show("`tdmcli repos set robot base=release-2` from this script (no terminal)", refused.stderr.split("\n")[0]);
   expect(refused.status === 1 && /refusing to write/.test(refused.stderr), "repos set refuses without a terminal, so the settings below are written through the same functions it calls after its terminal check");
   const words = ["base=release-2", `worktrees=${SHARED}`, "name=title", "land=ticket", "check=none"];
   const next = applySettingWords(ROBOT, settingsFor(ROBOT), words, WS, repoSettingsPath());
@@ -225,7 +225,7 @@ step("Step 2: robot's settings, written the way `tandem-mcp repos set` writes th
   expect(settingsFor(TELEOP) === undefined, "teleop has no settings at all");
 }
 
-step("Step 3: an owner rule denying one dependency in robot (saveRule, as `tandem-mcp rule` after its terminal check)");
+step("Step 3: an owner rule denying one dependency in robot (saveRule, as `tdmcli rule` after its terminal check)");
 const RULE_SAY = "Robot talks to the broker through our own client, not paho-mqtt.";
 const draft = await parseRuleArgs([RULE_SAY, "--deny", "--dep", "paho-mqtt", "--repo", "robot", "--example", "paho-mqtt==1.6.1", "--example-file", "requirements.txt"], { cwd: WS });
 const rule = saveRule(draft.rule).rule;
@@ -468,14 +468,14 @@ expect(git(TELEOP, "status", "--porcelain") === "" && git(TELEOP, "symbolic-ref"
 expect(git(ROBOT, "status", "--porcelain") === "" && git(ROBOT, "symbolic-ref", "--short", "HEAD") === "v1", "robot's main checkout: clean, on v1");
 expect(tip(TELEOP, "main") === start.teleopMain && tip(ROBOT, "v1") === start.robotV1 && tip(ROBOT, "release-2") === start.robotRelease, "main, v1 and release-2 never moved");
 
-step("Step 13: `tandem-mcp repos` and `tandem-mcp repos show`, run in the workspace folder");
+step("Step 13: `tdmcli repos` and `tdmcli repos show`, run in the workspace folder");
 const list = cli(WS, ["repos"]);
-show("tandem-mcp repos", rel(list.stdout));
+show("tdmcli repos", rel(list.stdout));
 const shown = cli(WS, ["repos", "show"]);
-show("tandem-mcp repos show", rel(shown.stdout));
+show("tdmcli repos show", rel(shown.stdout));
 expect(shown.status === 0 && /base\s+release-2\n/.test(shown.stdout) && /land\s+ticket\n/.test(shown.stdout) && /teleop[\s\S]*land\s+epic\s+\(default\)/.test(shown.stdout), "robot's settings shown as set, teleop's as defaults");
 
-step("Step 14: the pane's plain snapshot (`tandem-mcp pane --once`), from the workspace folder and from inside teleop");
+step("Step 14: the pane's plain snapshot (`tdmcli pane --once`), from the workspace folder and from inside teleop");
 await settleBoardNotes();
 const fromWs = cli(WS, ["pane", "--once"]);
 const fromTeleop = cli(TELEOP, ["pane", "--once"]);

@@ -39,7 +39,7 @@
  * extra steps. Webhooks are configured by a human in the web UI only.
  *
  * The full CRUD surface stays one env var away: TANDEM_FULL_TOOLS=1 (or
- * `tandem-mcp --full-tools`) advertises it ALONGSIDE this facade.
+ * `tdmcli --full-tools`) advertises it ALONGSIDE this facade.
  */
 
 import { existsSync } from "node:fs";
@@ -121,7 +121,7 @@ import { keptForBoard } from "./keep/status.js";
  *
  * A note on the dependency: `@agentcanvas/shared` is a workspace package and is
  * declared as a devDependency on purpose. tsup externalizes `dependencies` and
- * BUNDLES everything else, so the published `@jaximus/tandem-mcp` ships the
+ * BUNDLES everything else, so the published `tdmcli` ships the
  * rules inside dist/ rather than declaring a dependency npm could never resolve.
  */
 import {
@@ -1595,7 +1595,7 @@ type Handoff = {
   parentAgentId: string | null;
   /** The literal instruction sequence, in order. */
   steps: string[];
-  /** The project has a worker agent (`tandem-mcp init` wrote it): the agent type to spawn this ticket's worker as. */
+  /** The project has a worker agent (`tdmcli init` wrote it): the agent type to spawn this ticket's worker as. */
   spawnAs?: string;
 };
 
@@ -2995,7 +2995,7 @@ async function linkShippedNote(gateway: Gateway, epicId: string, noteId: string)
  */
 async function shippedOnDrain(gateway: Gateway, epic: { id: string; title: string; summary?: string }): Promise<Record<string, unknown>> {
   const dir = gateway.projectDir;
-  if (!dir) return { made: false, reason: "This gateway runs in no project folder, so there is no git history to read. `tandem-mcp shipped` in the repo makes the map." };
+  if (!dir) return { made: false, reason: "This gateway runs in no project folder, so there is no git history to read. `tdmcli shipped` in the repo makes the map." };
   try {
     const { map, noteId, wrote, linked } = await makeShippedMap(gateway, epic, dir);
     return {
@@ -3008,7 +3008,7 @@ async function shippedOnDrain(gateway: Gateway, epic: { id: string; title: strin
       tickets: map.tickets.length,
       commits: map.totals.commits,
       files: map.totals.files,
-      _shipped: `The epic's shipped map is in the \`${SHIPPED_TAB}\` tab, computed from git: tell the human its ship state. After a push or a release, \`tandem-mcp shipped\` computes it again.`,
+      _shipped: `The epic's shipped map is in the \`${SHIPPED_TAB}\` tab, computed from git: tell the human its ship state. After a push or a release, \`tdmcli shipped\` computes it again.`,
     };
   } catch (err) {
     return { made: false, reason: err instanceof Error ? err.message : String(err) };

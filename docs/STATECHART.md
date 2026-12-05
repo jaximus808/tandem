@@ -282,7 +282,7 @@ paid [final]
 What is written parses back to the same machines and writes back to the same
 text. Removed transitions and the line numbers of each mark are not stored.
 The owner can edit the tab by hand; a line that no longer reads is an error
-that `tandem-mcp chart --check` reports.
+that `tdmcli chart --check` reports.
 
 ### A finished ticket updates it
 
@@ -325,7 +325,7 @@ re-apply it, so re-state the chart in a `doc_write` or a follow-up ticket.
 
 ### From a terminal
 
-`tandem-mcp chart [--code CODE] [--check]` prints the board's app chart:
+`tdmcli chart [--code CODE] [--check]` prints the board's app chart:
 `App chart of CODE`, then each region and its machines' blocks with their
 provenance, then the notes' own problems by note line. The board is `--code`,
 else this folder's. `--check` exits 1 when a stored machine has an error-level
@@ -436,7 +436,7 @@ whether or not `TANDEM_VCS` was on when the ticket landed:
 | A done ticket's row on the Board | `chart as planned` in dim, `chart differs` or `chart not stated` in yellow. Nothing for a ticket that planned no chart. |
 | A done ticket in full | After its `STATECHART` block, a `PLAN AGAINST BUILT  as the agent states it` block: the diff above for each planned chart, or `The result states no chart for "share".`, then any chart the result states that the plan does not. |
 
-The snapshots (`--once`, `--line`) and `tandem-mcp check` are unchanged.
+The snapshots (`--once`, `--line`) and `tdmcli check` are unchanged.
 
 ### Judging the experiment
 
@@ -649,17 +649,17 @@ ends it in an ellipsis. `CHART_DRAW_LIMITS` holds the limits above.
 
 ## The app chart as one HTML file
 
-A terminal shows one machine at a time. `tandem-mcp chart --html` writes the
+A terminal shows one machine at a time. `tdmcli chart --html` writes the
 whole app chart as one HTML file: every region a titled frame, every machine
 in it drawn as boxes and arrows, each open or recent ticket numbered on what it
 adds, changes or removes, and the tickets listed under the drawing. The code
 is `apps/mcp-gateway/src/charthtml.ts`.
 
 ```text
-tandem-mcp chart --html                 a new file in the system temp dir; prints its path
-tandem-mcp chart --html chart.html      that file
-tandem-mcp chart --html --open          and opens it (`open` on macOS, `xdg-open` elsewhere)
-tandem-mcp chart --code ABCD1234 --html another board
+tdmcli chart --html                     a new file in the system temp dir; prints its path
+tdmcli chart --html chart.html          that file
+tdmcli chart --html --open              and opens it (`open` on macOS, `xdg-open` elsewhere)
+tdmcli chart --code ABCD1234 --html another board
 ```
 
 On success it prints the path and nothing else. A failed open is one line on
@@ -816,5 +816,5 @@ An example, for a region "web":
 Write yours like that, without the "> " at the start of each line.
 
 Done when the result states one built chart per flow this region drives, each named "{region} / <flow>", and none of them has a problem.
-Check: `tandem-mcp chart --check`
+Check: `tdmcli chart --check`
 ````

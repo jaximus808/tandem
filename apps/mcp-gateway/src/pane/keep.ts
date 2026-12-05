@@ -2,7 +2,7 @@
  * The keeper in the live screen's Fleet: one line at the top of the section,
  * and one red row under it for each ticket the keeper gave up on.
  *
- * The keeper is the process `tandem-mcp keep` runs (keep/run.ts): it starts a
+ * The keeper is the process `tdmcli keep` runs (keep/run.ts): it starts a
  * worker for each ready ticket and starts a dead worker's ticket again. All
  * the pane knows of it is the board's keep.json (keep/state.ts) and whether a
  * process with its pid exists. Nothing here starts a keeper.

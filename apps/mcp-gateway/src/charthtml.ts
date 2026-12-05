@@ -1065,7 +1065,7 @@ export function renderChartHtml(view: AppView, meta: ChartHtmlMeta): string {
   } else {
     out.push(`<p class="note">No ticket on the board changes the app chart.</p>`);
   }
-  out.push(`<footer>Written by tandem-mcp chart --html from board ${t(meta.code)}. Nothing on this page is live.</footer>`);
+  out.push(`<footer>Written by tdmcli chart --html from board ${t(meta.code)}. Nothing on this page is live.</footer>`);
   out.push(`</body></html>`);
   return `${out.join("\n")}\n`;
 }

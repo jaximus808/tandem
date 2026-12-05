@@ -336,7 +336,7 @@ test("no map while the epic has open work; with no project folder or no repo the
   }
 });
 
-test("tandem-mcp shipped: prints without writing, writes the note, rewrites it after a push, lists, and refuses a name that fits nothing", async (t) => {
+test("tdmcli shipped: prints without writing, writes the note, rewrites it after a push, lists, and refuses a name that fits nothing", async (t) => {
   const f = fixtureRepo(t);
   const board = fakeBoard(f, { drained: true });
   const run = async (argv: string[]) => {

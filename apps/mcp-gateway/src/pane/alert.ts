@@ -3,7 +3,7 @@
  * hear about, and the bytes that tell him while he is looking at another pane.
  *
  * Six things are an alert: an open question that was not there before (an
- * agent's landing or a `tandem-mcp check` parked with it), a rule fire with
+ * agent's landing or a `tdmcli check` parked with it), a rule fire with
  * verdict `deny` that was not there before (one of his rules refused a landing,
  * or a check: a commit, uncommitted work, a range), a claim that has just
  * gone stalled, a plan (an epic) that has just been proposed, a ticket outside

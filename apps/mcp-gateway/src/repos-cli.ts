@@ -1,5 +1,5 @@
 /**
- * `tandem-mcp repos`: the repos of the workspace this terminal is in, and
+ * `tdmcli repos`: the repos of the workspace this terminal is in, and
  * their settings. Reads the file system and git only; talks to no server.
  * `repos set` is the one write, and only the owner at a terminal may make it.
  */
@@ -28,9 +28,9 @@ class ReposUsageError extends Error {}
 export function reposHelp(): string {
   return (
     `Usage:\n` +
-    `  tandem-mcp repos [-C <dir>]              The workspace's repos, one line each: name, path, checked-out branch.\n` +
-    `  tandem-mcp repos show [REPO]             The settings of REPO (default: every repo here), defaults marked.\n` +
-    `  tandem-mcp repos set REPO key=value ...  Change REPO's settings. key= puts one back to its default.\n` +
+    `  tdmcli repos [-C <dir>]                  The workspace's repos, one line each: name, path, checked-out branch.\n` +
+    `  tdmcli repos show [REPO]                 The settings of REPO (default: every repo here), defaults marked.\n` +
+    `  tdmcli repos set REPO key=value ...      Change REPO's settings. key= puts one back to its default.\n` +
     `\n` +
     `The workspace is the folder agents are launched from (here, or -C <dir>): the repo it is in,\n` +
     `or else every repo directly inside it. TANDEM_VCS_REPO, when set, names the one repo instead.\n` +
@@ -72,7 +72,7 @@ async function confirm(question: string): Promise<boolean> {
 
 const shown = (s: RepoSettings | undefined, k: keyof RepoSettings) => (s?.[k] === undefined ? "(default)" : String(s[k]));
 
-/** `tandem-mcp repos ...`. Returns the exit code. */
+/** `tdmcli repos ...`. Returns the exit code. */
 export async function runReposCli(args: string[], env: Env = process.env): Promise<number> {
   const out = (s: string) => process.stdout.write(s);
   const err = (s: string) => process.stderr.write(s);

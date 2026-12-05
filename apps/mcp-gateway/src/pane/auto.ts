@@ -2,7 +2,7 @@
  * The pane opens by itself beside the agent's session.
  *
  * When an agent session connects to a board (canvas_connect or canvas_create
- * through the stdio gateway its CLI started), the gateway opens `tandem-mcp
+ * through the stdio gateway its CLI started), the gateway opens `tdmcli
  * pane --code CODE` beside the terminal that session runs in, the same as
  * `tdm --code CODE --open` typed there. Rules, checked in this order:
  *

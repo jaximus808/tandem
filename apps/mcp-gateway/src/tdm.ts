@@ -1,5 +1,5 @@
 /**
- * The `tdm` command: `tandem-mcp`, except that with no subcommand it opens the
+ * The `tdm` command: `tdmcli`, except that with no subcommand it opens the
  * pane. It rewrites the arguments and then runs the same program, loaded from
  * the file beside it so the build does not carry two copies.
  *

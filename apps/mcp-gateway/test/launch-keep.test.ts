@@ -495,17 +495,17 @@ test("TDM-56: canRunKeep is false for the HTTP gateway's entry only, so the stdi
     "/srv/app/dist/tdm.js",
     "/srv/app/src/index.ts",
     "/srv/app/src/tdm.ts",
-    "/opt/homebrew/bin/tandem-mcp",
+    "/opt/homebrew/bin/tdmcli",
     "/opt/homebrew/bin/tdm",
-    "/home/u/.npm/_npx/0a1b/node_modules/.bin/tandem-mcp",
-    "C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\@jaximus\\tandem-mcp\\dist\\index.js",
+    "/home/u/.npm/_npx/0a1b/node_modules/.bin/tdmcli",
+    "C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\tdmcli\\dist\\index.js",
     "/srv/http/dist/index.js", // a folder's name is not the script's
     "/srv/app/dist/http-surface.js",
   ]) {
     assert.equal(canRunKeep(selfCommand(node, script)), true, script);
   }
-  // No script known: `selfCommand` answers the bare `tandem-mcp`, which has the subcommand.
-  assert.equal(canRunKeep(["tandem-mcp"]), true);
+  // No script known: `selfCommand` answers the bare `tdmcli`, which has the subcommand.
+  assert.equal(canRunKeep(["tdmcli"]), true);
   assert.equal(canRunKeep([]), true);
 
   // http.js takes no subcommand: `http.js keep` would be a second HTTP server.

@@ -54,7 +54,7 @@
  * like in every other tool.
  *
  * The `keep` form (`agentKeep`) starts no agent. It starts the board's keeper,
- * the `tandem-mcp keep` process (keep/run.ts), detached (keep/start.ts), so the
+ * the `tdmcli keep` process (keep/run.ts), detached (keep/start.ts), so the
  * run goes on after the session that asked has ended. With `epic` the keeper
  * keeps that epic's tickets only, and no child orchestrator is started. The
  * answer is `{ kept: true, pid, log, scope, _next }`. Its refusals have the
