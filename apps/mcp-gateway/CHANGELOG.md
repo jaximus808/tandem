@@ -1,5 +1,33 @@
 # Changelog — @jaximus/tandem-mcp
 
+## 3.9.1 (2026-12-04)
+
+No server release: it runs against v0.2.2. Gateway only: no schema change.
+
+- Fixed: a ticket could be marked done without landing. When two agents
+  claimed in the same repo in the same second, one claim's write of the
+  ticket's landing branch to the repo's git config could fail (git does not
+  wait for its config lock) and the failure was ignored. The ticket then had
+  a worktree and no record, and `task_complete` completed it without landing
+  and without saying so. The write is now tried again while the lock is held,
+  and a write that still fails is an error in the claim answer.
+- `task_complete` no longer passes over a ticket's worktree. A ticket with
+  its Tandem worktree and no record lands on its epic's branch, and the
+  result says the record was missing. If no branch is recorded for the epic,
+  or the repo has settings in `repos.json`, the completion is refused as
+  `blocked` and the ticket stays executing. A ticket with a record and no
+  worktree completes with `Nothing landed: ...` in its result.
+- Fixed: an epic's first claims, made in the same second, could put one epic
+  on two branches (`tandem/<epic>` and `tandem/<epic>-<id>`). The first claim
+  now chooses the name under a lock folder in the repo's git dir
+  (`tandem-first-use.lock`).
+- Fixed: a claim ran `git worktree prune`, which could remove the entry
+  another claim was in the middle of making, so that claim made no worktree.
+  A claim now clears only its own ticket's stale entry, and only when git
+  reports one.
+- [docs/VCS.md](../../docs/VCS.md) has two new sections: "A ticket is never
+  completed past its worktree" and "Claims at the same moment".
+
 ## 3.9.0 (2026-12-03)
 
 No server release: it runs against v0.2.2. Gateway only: no schema change.
