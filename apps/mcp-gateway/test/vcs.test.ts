@@ -505,3 +505,125 @@ test("adopt: never makes a fresh worktree even when passed a path, and says why"
   assert.match(String(started._workspace), /add-b was not adopted: adopt is never for repo/);
   assert.equal(sh(own, "symbolic-ref", "--short", "HEAD"), "add-b", "the worker's worktree is untouched");
 });
+
+// ── a record that is not lost ───────────────────────────────────────────────
+
+const recordOf = (cwd: string, key: string) => {
+  try {
+    return sh(cwd, "config", "--local", "--get", `tandem.${key}.integration`);
+  } catch {
+    return "";
+  }
+};
+
+test("claims made at the same moment each keep their record, so each one lands", async () => {
+  const cwd = makeRepo();
+  // The epic's branch exists already, as it does for every claim after an epic's first.
+  await claim(cwd, 1);
+  const tickets = Array.from({ length: 12 }, (_, i) => i + 2);
+  await Promise.all(tickets.map((n) => claim(cwd, n)));
+  const lost = tickets.filter((n) => recordOf(cwd, `tdm-${n}`) !== "tandem/clean-history");
+  assert.deepEqual(lost, [], "every ticket's landing branch is recorded");
+});
+
+test("an epic's first claims, made at the same moment, all land on one branch", async () => {
+  const cwd = makeRepo();
+  const tickets = Array.from({ length: 12 }, (_, i) => i + 1);
+  const made = await Promise.all(tickets.map((n) => claim(cwd, n)));
+  assert.deepEqual([...new Set(made.map((ws) => ws.integrationBranch))], ["tandem/clean-history"]);
+  assert.deepEqual([...new Set(tickets.map((n) => recordOf(cwd, `tdm-${n}`)))], ["tandem/clean-history"]);
+  assert.equal(sh(cwd, "config", "--local", "--get", "tandem.epic-1234.branch"), "tandem/clean-history");
+  assert.equal(sh(cwd, "branch", "--list", "tandem/*").split("\n").length, 1, "one epic branch, no second one beside it");
+});
+
+/** Complete TDM-`n` through the seam from `cwd`, as the gateway would; returns the answer and what reached the board. */
+async function completeFrom(cwd: string, n: number, epic: { id: string; title: string } | undefined = { id: EPIC.epicId, title: EPIC.epicTitle }) {
+  const gw = {
+    get: async () => ({
+      action: { id: `task-${n}`, ticketId: `TDM-${n}`, state: "executing", claimedBy: "me", payload: { title: `Ticket ${n}`, body: "" } },
+      ...(epic ? { epic } : {}),
+    }),
+    claimant: () => "me",
+  } as unknown as Gateway;
+  const saved = { ...process.env };
+  Object.assign(process.env, { ...gateEnv(cwd), TANDEM_VCS_REPO: cwd, TANDEM_DATA_DIR: path.join(path.dirname(cwd), "tandem") });
+  delete process.env.TANDEM_VCS_WORKTREES;
+  delete process.env.TANDEM_VCS_CHECK;
+  delete process.env.TANDEM_VCS_KEEP;
+  const sent: Array<Record<string, unknown>> = [];
+  try {
+    const out = (await vcsComplete(gw, { id: `task-${n}`, result: "Did it." }, async (a) => {
+      sent.push(a);
+      return { completed: true, action: { id: `task-${n}` } };
+    })) as Record<string, unknown> & { landing?: { status: string }; _landing?: string };
+    return { out, sent };
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+}
+
+test("a ticket whose record is gone still lands on its epic's branch, and the board is told", async () => {
+  const cwd = makeRepo();
+  const ws = await claim(cwd, 1);
+  fs.writeFileSync(path.join(ws.path, "b.txt"), "b\n");
+  // What a claim that lost the config lock left behind: the worktree, and no record of its branch.
+  sh(cwd, "config", "--local", "--unset", "tandem.tdm-1.integration");
+
+  const { out, sent } = await completeFrom(cwd, 1);
+  assert.equal(out.completed, true);
+  assert.equal(out.landing?.status, "landed");
+  assert.equal(sh(cwd, "show", "tandem/clean-history:b.txt"), "b");
+  assert.match(String(sent[0].result), /^Did it\.\n\nLanded [0-9a-f]{10} on tandem\/clean-history /);
+  assert.match(String(sent[0].result), /- record: this ticket's record of its landing branch was missing; it landed on its epic's branch tandem\/clean-history/);
+  assert.equal(fs.existsSync(ws.path), false, "the worktree is removed, as after any landing");
+  assert.equal(sh(cwd, "branch", "--list", "tandem-wip/*"), "");
+});
+
+test("with the record gone and no branch known for its epic, the ticket is not completed and its work is left alone", async () => {
+  const cwd = makeRepo();
+  const ws = await claim(cwd, 1);
+  fs.writeFileSync(path.join(ws.path, "b.txt"), "b\n");
+  sh(cwd, "config", "--local", "--unset", "tandem.tdm-1.integration");
+  sh(cwd, "config", "--local", "--unset", "tandem.epic-1234.branch");
+  const tip = sh(cwd, "rev-parse", "tandem/clean-history");
+
+  const { out, sent } = await completeFrom(cwd, 1);
+  assert.equal(out.completed, false);
+  assert.equal(out.landing?.status, "blocked");
+  assert.match(String(out._landing), /has no record of the branch it lands on, so nothing landed and the ticket is still executing\. Do not move the work yourself: tell the human it is on tandem-wip\/tdm-1\./);
+  assert.deepEqual(sent, [], "nothing reached the board");
+  assert.equal(sh(cwd, "rev-parse", "tandem/clean-history"), tip);
+  assert.equal(fs.readFileSync(path.join(ws.path, "b.txt"), "utf8"), "b\n", "the worktree is as the worker left it");
+  assert.equal(sh(ws.path, "status", "--porcelain"), "?? b.txt", "nothing was committed for it");
+});
+
+test("a folder at the ticket's path that is not its Tandem worktree, with no record, completes as without git", async () => {
+  const cwd = makeRepo();
+  const other = path.join(path.dirname(cwd), "repo-tandem", "TDM-1");
+  sh(cwd, "worktree", "add", "-q", "-b", "mine", other);
+  const { out, sent } = await completeFrom(cwd, 1);
+  assert.deepEqual(out, { completed: true, action: { id: "task-1" } });
+  assert.deepEqual(sent, [{ id: "task-1", result: "Did it." }]);
+  assert.equal(sh(other, "symbolic-ref", "--short", "HEAD"), "mine");
+});
+
+test("a recorded worktree that is not there completes with that said in the result", async () => {
+  const cwd = makeRepo();
+  const ws = await claim(cwd, 1);
+  sh(cwd, "worktree", "remove", "--force", ws.path);
+  const { out, sent } = await completeFrom(cwd, 1);
+  assert.equal(out.completed, true);
+  assert.equal(sent[0].result, `Did it.\n\nNothing landed: Tandem has no worktree for this ticket (${ws.path} is not there). Its work is wherever the worker left it.`);
+});
+
+test("a ticket's worktree folder deleted by hand is made again at the next claim, and other worktrees are left alone", async () => {
+  const cwd = makeRepo();
+  const one = await claim(cwd, 1);
+  const two = await claim(cwd, 2);
+  fs.rmSync(one.path, { recursive: true, force: true });
+  const again = await claim(cwd, 1);
+  assert.deepEqual([again.path, again.branch, again.reused], [one.path, "tandem-wip/tdm-1", false]);
+  assert.equal(sh(again.path, "symbolic-ref", "--short", "HEAD"), "tandem-wip/tdm-1");
+  assert.equal(sh(two.path, "symbolic-ref", "--short", "HEAD"), "tandem-wip/tdm-2");
+});

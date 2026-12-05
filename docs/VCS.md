@@ -55,9 +55,37 @@ stays `executing`, and `_landing` says what to do.
 | `conflict` | The ticket conflicts with what already landed. Lists the files. | `git merge <integration branch>` in the worktree, resolve, commit, complete again. |
 | `check_failed` | The check failed on the tree that would land. | Fix in the worktree, commit, complete again. |
 | `blocked` | The integration branch is checked out somewhere with local changes, or kept moving. | Complete again, or clean that checkout. |
+| `blocked` | Tandem's worktree for the ticket is there, but its record of the landing branch is gone and no branch is recorded for its epic. | Tell the human. The work stays on `tandem-wip/<ticket>`. |
 
 A merge commit the agent makes to resolve a conflict never reaches the
 integration branch. The squash removes it.
+
+### A ticket is never completed past its worktree
+
+`task_complete` marks a ticket done without landing only when there is nothing
+of the ticket's to land from. Three cases come close to that and are handled:
+
+| Found at completion | What happens |
+|---|---|
+| Tandem's worktree for the ticket (on `tandem-wip/<ticket>`), and no record of its landing branch | It lands on the branch recorded for its epic (`tandem/loose` without one). The result carries the note `record: this ticket's record of its landing branch was missing`. In a repo with settings, or when no branch is recorded for the epic, it is refused as `blocked` instead. |
+| A record of the landing branch, and no worktree at its path | The ticket completes, and its result ends with `Nothing landed: Tandem has no worktree for this ticket (<path> is not there).` |
+| No record, and no Tandem worktree | The ticket completes as without git. This is a ticket claimed where no worktree could be made, or with `TANDEM_VCS=0`. |
+
+### Claims at the same moment
+
+An orchestrator dispatches a wave at once, so several gateway processes claim
+in the same repo in the same second. Three things keep that safe:
+
+- Every write to the repo's git config is tried again while another process
+  holds git's config lock (git does not wait for it), for a few seconds at
+  most. A write that still fails makes the claim answer say so in
+  `workspace.error`. Up to 3.9.0 a lost write was passed over, the ticket had a
+  worktree and no record, and completing it marked it done without landing.
+- The first claim of an epic chooses its branch name under a lock folder in the
+  repo's git dir (`tandem-first-use.lock`, held for a few git calls, taken over
+  after 30 seconds if its process died). Later claims read the recorded name.
+- A claim never runs `git worktree prune`. It clears one stale entry, its own
+  ticket's, and only when git reports it.
 
 ## A worktree the worker is already in
 
