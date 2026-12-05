@@ -1,6 +1,6 @@
 # @jaximus/tandem-mcp
 
-MCP server for [Tandem](https://github.com/jaximus808/tandem) — the shared state layer for teams running parallel agent sessions: a durable task queue any session can claim from without colliding, with a live board humans watch in the browser.
+MCP server, gate and terminal pane for [Tandem](https://github.com/jaximus808/tandem). Agents write code faster than you can read it. Tandem checks every commit an agent finishes by script before it lands: against rules you wrote once, and by the ticket's own check. It keeps the result as proof. Underneath is one queue any session can claim from without colliding, and a board you watch in your terminal or browser.
 
 This is a standard [Model Context Protocol](https://modelcontextprotocol.io) stdio server. It is **not Claude-specific**. Any MCP-aware client — Claude Code, Cursor, Windsurf, Codex CLI, the OpenAI Agents SDK, or a custom orchestrator — can spawn this gateway, connect to a canvas by code, and read or write the same canvas a human is looking at in their browser.
 

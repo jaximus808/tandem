@@ -55,8 +55,9 @@ export const SETUP_SNIPPET = `${SETUP_MARKER}
 ## Tandem
 
 "sprint board", "agent board", "task board", "canvas" and "tandem" all mean a
-Tandem canvas — the shared task board on the \`tandem\` MCP server. Never plan
-work in a markdown file instead.
+Tandem board on the \`tandem\` MCP server: it holds the agents' tickets, and a
+script checks each commit a ticket finishes against my rules before it lands.
+Never plan work in a markdown file instead.
 
 - Create one with \`canvas_create\` and give me the board URL it returns.
 - Plan work on it with \`epic_propose\` (one task per unit of work), then

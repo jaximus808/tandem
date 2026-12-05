@@ -37,7 +37,7 @@ export const SERVER_NAME = "tandem";
  *      session handle. Nothing else binds those three into a sequence.
  */
 export const SERVER_INSTRUCTIONS =
-  "Tandem is a shared task board humans and agents co-edit. " +
+  "Tandem checks agent commits by script before they land. " +
   "START by calling canvas_connect with the canvas code; it returns a `session` handle — pass it " +
   "back as `session` on EVERY later call (the hosted connection resets between calls; the handle " +
   "re-binds you). " +

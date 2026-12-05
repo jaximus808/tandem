@@ -91,8 +91,8 @@ export type HomeOptions = {
   bottom?: boolean;
 };
 
-/** One plain sentence: what Tandem is (the repo's own words). */
-export const HOME_TAGLINE = "A shared task board that humans and AI agents co-edit in real time.";
+/** One plain sentence: what Tandem is for (the landing page's headline). */
+export const HOME_TAGLINE = "Trust the code your agents write.";
 
 /** The keys bar at the very bottom. */
 const HOME_HINT = "↑↓ move · enter open · esc close · q quit";

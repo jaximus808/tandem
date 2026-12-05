@@ -1,6 +1,11 @@
 # Tandem — project guide for Claude
 
-Tandem is a shared task board that humans and AI agents co-edit in real time. It
+Tandem makes the code a fleet of coding agents writes trustworthy. The owner
+writes rules once; a script checks every commit an agent finishes against them,
+then runs the ticket's own check, before it lands; the result is kept as proof.
+It is **not a task board**: it has a board, where the fleet's tickets, claims and
+results are held, and the rules and checks decide what lands. `README.md` and
+`MANIFESTO.md` say this in full. It
 is a **locally run tool**: one Go binary with the web bundle embedded and a
 SQLite database in `~/.tandem` (`TANDEM_DATA_DIR`). No hosted service, no
 Supabase, no accounts in local mode — the browser is the single local owner.

@@ -2,7 +2,7 @@
   "name": "@jaximus/tandem-mcp",
   "version": "3.9.1",
   "mcpName": "io.github.jaximus808/tandem-mcp",
-  "description": "MCP server for Tandem — the shared state layer for parallel agent sessions: a durable task queue Claude Code, Cursor, Codex, or any MCP-aware session can claim from without colliding.",
+  "description": "MCP server, gate and terminal pane for Tandem: every commit a coding agent finishes is checked by script, against your rules and the ticket's own check, before it lands. Works with Claude Code, Codex, Cursor or any MCP client.",
   "type": "module",
   "main": "./dist/index.js",
   "bin": {

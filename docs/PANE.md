@@ -678,7 +678,7 @@ and Esc (or `H`) goes back to everything as it was. On a terminal of 80 by 24:
    █▛▀▀█▙▄▄▄█▛▘       ██║    ██║  ██║ ██║ ╚████║ ██████╔╝ ███████╗ ██║ ╚═╝ ██║
    ▀█▙█▛▀▀▀▘          ╚═╝    ╚═╝  ╚═╝ ╚═╝  ╚═══╝ ╚═════╝  ╚══════╝ ╚═╝     ╚═╝
 
-      A shared task board that humans and AI agents co-edit in real time.
+                       Trust the code your agents write.
 
                  ▸ Garden planner  GARD1234                   1
                    Kitchen remodel  KITC3456                  2

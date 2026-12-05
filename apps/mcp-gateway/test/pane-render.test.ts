@@ -1145,7 +1145,7 @@ test("home: the title, what Tandem is, the menu with its keys and the bottom lin
     }
     const text = at(width, height).join("\n");
     assert.match(text, /████████╗ {2}█████╗ {2}███╗ {3}██╗ ██████╗ {2}███████╗ ███╗ {3}███╗/, "the six-row wordmark");
-    assert.match(text, /A shared task board that humans and AI agents co-edit in real time\./);
+    assert.match(text, /Trust the code your agents write\./);
     assert.match(text, /▸ Garden planner {2}GARD1234 +1\n+ +Kitchen remodel {2}KITC3456 +2\n\n +All boards +b\n+ +New board +n\n+ +Your rules +r\n+ +Repos +v\n+ +Quit +q/);
     assert.match(text, /tandem-mcp 3\.2\.0 {2}· {2}127\.0\.0\.1:7891 {2}● live {2}· {2}~\/work\/shop/);
     assert.ok(!text.includes("\x1b"), "no colour: no escapes");

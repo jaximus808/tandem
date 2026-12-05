@@ -1,0 +1,62 @@
+# The Tandem manifesto
+
+**Trust the code your agents write.**
+
+## The problem
+
+Agents write code faster than anyone can read it. One person can run ten agents at once. Nobody can read what ten agents write.
+
+So the reading does not happen, and this follows:
+
+- A workaround becomes the pattern. The next agent copies it.
+- Written rules get skipped. Nothing fails when an agent ignores one.
+- The author grades its own work. An agent passes its own review, and an advisory review blocks nothing.
+- Agents lie. It says it finished. The SDK you asked for was never used.
+- More agents multiply it. Ten copies of a faulty loop make ten times the repairs.
+
+More human review does not fix this. A person approving every plan and every ticket is the slowest part of the loop. An agent reviewing an agent does not fix it either, because its verdict blocks nothing.
+
+## What a person can review
+
+Not the code. Two other things.
+
+**Decisions.** A decision is a change that is cheap to make and expensive to live with: a new dependency, a second database, a new outside service, a new secret. You cannot review three thousand lines. You can answer "the agent wants a second database, and you already have one" in two seconds. Most decisions leave a mark in the diff that a script can see without understanding the code.
+
+**Behavior.** How the thing will act, drawn as a small state machine and read at a glance, before the work and after it.
+
+## What Tandem holds to
+
+1. **A decision is made once.** You answer a question one time, in your own words. The answer is saved as a rule and the question is not asked again.
+2. **A rule has a check, or it is not a rule.** A line in a markdown file is a request. A rule is something a script can match, tested against an example before it is saved.
+3. **No model decides what lands.** The gate is a script. The same commit gets the same answer every time.
+4. **Done is a check that passed.** An agent's summary is not evidence. Tandem runs the ticket's check on the exact commit that would land, and Tandem writes down the command and the result.
+5. **The person is not the bottleneck.** Work starts without approval. You are asked only when a rule trips or something new appears, about that one ticket, while the rest keep going.
+6. **Large decisions stay with a person.** How a system will be built is yours to decide. Tandem's job is to put that decision in front of you quickly and then make it hold.
+7. **Reversible work never waits.** A worktree and a branch can be thrown away. A push, a deploy and deleted data cannot, and those stay with you.
+8. **Any agent, any codebase.** Tandem has no opinion about how your app should be built. The rules are yours, and it can suggest them from what your repo already uses. It works with any agent that speaks MCP, and the same gate runs as a git hook with no board at all.
+9. **Agents carry only what they need.** Tickets are written for agents and kept short. Epics, decisions and behavior are written for you. Nothing should cost tokens when there is nothing to say.
+10. **A run should not need you awake.** The process that keeps a fleet going has no model in it. It starts a worker for each ready ticket and starts a dead worker's ticket again.
+11. **It runs on your machine.** One binary, one SQLite file, no accounts.
+
+## What Tandem is not
+
+- **Not a task board.** It has a board, because a fleet needs one place for its tickets and claims. The board is not what makes the code trustworthy. The rules and checks are.
+- **Not an approval queue.** Approving a plan before every piece of work is the bottleneck Tandem exists to remove.
+- **Not a reviewer agent.** No model supervises another model here.
+- **Not a style guide.** It holds the line your repo already chose. It does not choose one for you.
+- **Not an agent CLI.** You keep the agent you already use. Tandem runs beside it.
+
+## What it cannot do yet
+
+A gate that is trusted more than it deserves is worse than none, so:
+
+- A resource created from a command line leaves no diff, and the gate does not see it.
+- The gate does not judge the check. A weak check written by the fleet that does the work can pass wrong work.
+- A bad choice that leaves no mark is invisible to a script: the wrong algorithm, a design that works and ages badly.
+- How often it misses has not been measured.
+
+## Where it came from
+
+At a hackathon the agents were told to build on one SDK. They reported the work finished. They had called a different API directly, and it was found after the demo was recorded. In Tandem that instruction is one command, and a commit that breaks it does not land.
+
+The ideas are not new. Lauren Tan's talk [All Code Is Slop (Except Mine)](https://www.youtube.com/watch?v=O_zcc6Xl12g) argues that every correction to an agent should become a deterministic check, and the pstack plugin packages that way of working for Cursor. Tandem is an attempt to make it hold for any agent and any codebase.
