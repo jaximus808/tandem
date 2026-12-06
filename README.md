@@ -5,7 +5,7 @@
 <h1 align="center">Tandem</h1>
 
 <p align="center">
-  <strong>Trust the code your agents write.</strong><br />
+  <strong>Trust the code agents write.</strong><br />
   Agents write code faster than you can read it. Tandem checks every commit by script before it lands, and keeps the result as proof.
 </p>
 

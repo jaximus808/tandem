@@ -16,7 +16,7 @@ const mono = JetBrains_Mono({
   display: "swap",
 });
 
-const TITLE = "Tandem · trust the code your agents write";
+const TITLE = "Tandem · trust the code agents write";
 const DESCRIPTION =
   "Agents write code faster than you can read it. Tandem checks every commit by script before it lands: your rules and the ticket's own check, with no model deciding. Runs locally: one Go binary and one SQLite file in ~/.tandem, no accounts.";
 

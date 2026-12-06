@@ -13,13 +13,15 @@
  * Text that comes from the board is not what is read here: the rule sentences,
  * ticket titles and bodies, reasons and notes are the fixtures' own and hold
  * none of the words. A rule's sentence is the owner's text, shown as written.
+ * A line the owner allowed although it holds one of the words is on
+ * PANE_WORDS_ALLOWED, by name, and passes; every other line still fails.
  */
 import "./vcs-off.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { describeHeld, describeOutcome, describeUndo, type AnswerOutcome } from "../src/pane/answer.js";
-import { renderHome, type HomeOptions } from "../src/pane/home.js";
+import { HOME_TAGLINE, renderHome, type HomeOptions } from "../src/pane/home.js";
 import { frameFooter, paneHelp, renderFrame } from "../src/pane/index.js";
 import { initialUi, withState, type PaneUi } from "../src/pane/keys.js";
 import {
@@ -84,12 +86,61 @@ const PANE_WORDS_NOW = Date.parse(NOW);
 /** Why the answer keys are off, as the terminal check says it. */
 const PANE_WORDS_BLOCKED = "stdin is not a terminal";
 
-/** Fails with every line of `lines` that has one of the words, under `name`. */
-function paneWordsCheck(name: string, lines: string[]): void {
+/**
+ * Lines the pane may draw although they hold one of the words: the owner's own
+ * quoted words, or a name the pane shows as written (a ticket title, an agent's
+ * name). Each entry is one exact line, as drawn with the box's edges and the
+ * space around it taken off, and a comment above it saying who allowed it and
+ * on what date.
+ *
+ * Adding an entry is the owner's call. The ask rule `pane-words` asks him when
+ * a line under apps/mcp-gateway/src/pane adds one of the words; an entry goes
+ * here only after he said yes to it.
+ */
+const PANE_WORDS_ALLOWED: readonly string[] = [
+  // Empty on 2026-12-05 (TDM-75): no line has been allowed yet.
+];
+
+/** A drawn line with the box's edges, the row cursor and the space around it taken off. */
+const paneWordsBare = (line: string): string => line.replace(/^[\s│┌└›╭╰─]+/, "").replace(/[\s│╮╯─]+$/, "");
+
+/** The lines of `lines` that hold one of the words and are not on `allowed`, trimmed. */
+function paneWordsBad(lines: string[], allowed: readonly string[] = PANE_WORDS_ALLOWED): string[] {
+  return lines.filter((l) => PANE_WORDS_BANNED.test(l) && !allowed.includes(paneWordsBare(l))).map((l) => l.trim());
+}
+
+/** Fails with every line of `lines` that has one of the words and is not on the allowed list, under `name`. */
+function paneWordsCheck(name: string, lines: string[], allowed: readonly string[] = PANE_WORDS_ALLOWED): void {
   assert.ok(!lines.join("\n").includes("\x1b"), `${name}: plain text`);
-  const bad = lines.filter((l) => PANE_WORDS_BANNED.test(l)).map((l) => l.trim());
+  const bad = paneWordsBad(lines, allowed);
   assert.deepEqual(bad, [], `${name}: ${bad.length} line(s) with you, your, yours, what, where or why`);
 }
+
+test("a line on the allowed list passes, the same line off it fails, and the list holds only exact lines", () => {
+  const line = "TDM-9  Ship what the owner asked for";
+  const drawn = ["│ TDM-9  Ship what the owner asked for                │", "│ TDM-10  Ship the fix │"];
+  // On the list: the line passes, as drawn inside the box.
+  paneWordsCheck("an allowed line", drawn, [line]);
+  assert.deepEqual(paneWordsBad(drawn, [line]), []);
+  // Off the list: the same line fails.
+  assert.throws(() => paneWordsCheck("the same line, not allowed", drawn, []), /1 line\(s\) with you, your/);
+  assert.deepEqual(paneWordsBad(drawn, []), ["│ TDM-9  Ship what the owner asked for                │"]);
+  // An entry allows that one line only: a longer or shorter line with the same words still fails.
+  assert.throws(() => paneWordsCheck("a longer line", ["│ TDM-9  Ship what the owner asked for, and more │"], [line]));
+  assert.throws(() => paneWordsCheck("a shorter line", ["│ TDM-9  Ship what the owner asked │"], [line]));
+  // The list itself: each entry one line, holding one of the words (else it allows nothing), and none twice.
+  for (const entry of PANE_WORDS_ALLOWED) {
+    assert.ok(!entry.includes("\n") && entry === paneWordsBare(entry), `one bare line: ${entry}`);
+    assert.match(entry, PANE_WORDS_BANNED, `holds one of the words: ${entry}`);
+  }
+  assert.equal(new Set(PANE_WORDS_ALLOWED).size, PANE_WORDS_ALLOWED.length, "no entry twice");
+});
+
+test("the home screen's headline is checked like any other line: no special case for it", () => {
+  assert.equal(HOME_TAGLINE, "Trust the code agents write.");
+  assert.ok(!PANE_WORDS_ALLOWED.includes(HOME_TAGLINE));
+  paneWordsCheck("the headline", [HOME_TAGLINE]);
+});
 
 /**
  * Checks every screen it is handed and keeps the lines, so a test can also say
@@ -105,7 +156,7 @@ function paneWordsDrawn() {
       all.push(...lines);
     },
     has(part: string): void {
-      const text = all.map((l) => l.replace(/^[\s│┌└›╭╰─]+/, "").replace(/[\s│╮╯─]+$/, "")).join(" ").replace(/\s+/g, " ");
+      const text = all.map(paneWordsBare).join(" ").replace(/\s+/g, " ");
       assert.ok(text.includes(part), `drawn somewhere: ${part}`);
     },
   };

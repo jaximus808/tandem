@@ -53,7 +53,7 @@ export default function Page() {
         <section className="hero">
           <div className="container hero-grid">
             <div className="hero-copy">
-              <h1>Trust the code your agents write.</h1>
+              <h1>Trust the code agents write.</h1>
               <p className="sub">
                 Agents write code faster than you can read it. Tandem checks every commit by script before it lands, and
                 keeps the result as proof.

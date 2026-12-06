@@ -1,6 +1,6 @@
 # The Tandem manifesto
 
-**Trust the code your agents write.**
+**Trust the code agents write.**
 
 ## The problem
 

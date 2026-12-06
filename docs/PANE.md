@@ -839,14 +839,14 @@ boards for this folder (Which boards are this folder's, above). `H` brings it up
 and Esc (or `H`) goes back to everything as it was. On a terminal of 80 by 24:
 
 ```text
-     ▗▄▄▄▄▟██▄     ████████╗  █████╗  ███╗   ██╗ ██████╗  ███████╗ ███╗   ███╗
-   ▟█▀▀  ▜████▖    ╚══██╔══╝ ██╔══██╗ ████╗  ██║ ██╔══██╗ ██╔════╝ ████╗ ████║
-  ▟█    ▄█▘  ▐█▖      ██║    ███████║ ██╔██╗ ██║ ██║  ██║ █████╗   ██╔████╔██║
-  ▜█▄▄▄▟▀    ▟█▘      ██║    ██╔══██║ ██║╚██╗██║ ██║  ██║ ██╔══╝   ██║╚██╔╝██║
-   █▛▀▀█▙▄▄▄█▛▘       ██║    ██║  ██║ ██║ ╚████║ ██████╔╝ ███████╗ ██║ ╚═╝ ██║
-   ▀█▙█▛▀▀▀▘          ╚═╝    ╚═╝  ╚═╝ ╚═╝  ╚═══╝ ╚═════╝  ╚══════╝ ╚═╝     ╚═╝
+    ▄▄▀▀▀ ▄██▄    ████████╗  █████╗  ███╗   ██╗ ██████╗  ███████╗ ███╗   ███╗
+  ▄▀      ▀██▀    ╚══██╔══╝ ██╔══██╗ ████╗  ██║ ██╔══██╗ ██╔════╝ ████╗ ████║
+  █      ▄█▀ ▄       ██║    ███████║ ██╔██╗ ██║ ██║  ██║ █████╗   ██╔████╔██║
+   ▀ ▄▄█▀▀    █      ██║    ██╔══██║ ██║╚██╗██║ ██║  ██║ ██╔══╝   ██║╚██╔╝██║
+   ▄▀▀▄      ▄▀      ██║    ██║  ██║ ██║ ╚████║ ██████╔╝ ███████╗ ██║ ╚═╝ ██║
+   ▀▄▄▀ ▄▄▄▀▀        ╚═╝    ╚═╝  ╚═╝ ╚═╝  ╚═══╝ ╚═════╝  ╚══════╝ ╚═╝     ╚═╝
 
-                       Trust the code your agents write.
+                          Trust the code agents write.
 
                  ▸ Garden planner  GARD1234                   1
                    Kitchen remodel  KITC3456                  2
@@ -857,7 +857,9 @@ and Esc (or `H`) goes back to everything as it was. On a terminal of 80 by 24:
                    Repos                                      v
                    Quit                                       q
 
-     tdmcli 0.3.0  ·  127.0.0.1:7891  ● live  ·  ~/work/garden
+
+
+           tdmcli 0.3.0  ·  127.0.0.1:7891  ● live  ·  ~/work/garden
                    ↑↓ move · enter open · esc close · q quit
 ```
 
@@ -1981,13 +1983,15 @@ open in full from it), the Fleet shrunk to its heading line.
   │ 12 tickets · 1 needs its own approval
   │ 1 names no surface
   │
+  │ No state machine in this plan.
+  │ TDM-81  done
+  │ TDM-82  done
+  │ TDM-83  executing  billing-worker
+  │ ...
+  │
   │ DESCRIPTION
   │   Charge for the Pro plan: invoices, checkout, refunds and receipts,
   │   inside the existing app and its SQLite database.
-  │
-  │ HOW IT WILL BEHAVE
-  │   No state machine in this plan: neither the epic nor a ticket of it
-  │   carries a Statechart block.
   │
   │ 1 DECISIONS  1 waiting · 1 deny · 1 ask
   │   ◆ TDM-83  allowed  ASK names a new dependency: stripe
@@ -2022,6 +2026,43 @@ open in full from it), the Fleet shrunk to its heading line.
   └   10  TDM-90  Dunning  ◆ DENY · needs its own approval
 ```
 
+The plan opens on its NOW block, right under the PLAN lines and before any of
+the plan's text: one line per ticket (its ref, its state word, and the holder of
+a ticket in flight), never wrapped, beside the plan's machine in short (its name,
+how much is built, one line per state: `●` built, `◐` being built, `○` planned).
+A plan with several machines shows the one being built most and counts the
+rest. From 80 columns the two sit side by side; under 80 the machine comes
+first and the ticket rows go under it. A plan with no machine says
+`No state machine in this plan.` in one dim line, over the ticket rows at full
+width. At 84 by 24, an approved epic in motion opened from the Board:
+
+```text
+ Tandem  Shop · SHOPCODE                                     1 failed · 1 of 6 done
+── Waiting ─────────────────────────────────────────────────────────────────────────
+╭─ Board  plan in full ────────────────────────────────────────────────────────────╮
+│   ┌ PLAN  Billing · in motion                                                    │
+│   │ proposed by agent:planner · 2h ago                                           │
+│   │ 6 tickets · 3 carry a chart                                                  │
+│   │                                                                              │
+│   │ TDM-71  done                      app / the plan view  5/6 built             │
+│   │ TDM-72  executing  tdm72-worker   ● idle                                     │
+│   │ TDM-73  waits on TDM-72           ● loading                                  │
+│   │ TDM-74  failed                    ● shown                                    │
+│   │ TDM-75  ready                     ● failed                                   │
+│   │ TDM-76  ready                     ● pinned                                   │
+│   │                                   ◐ scrolled                                 │
+│   │                                   1 more machine in this plan                │
+│   │                                                                              │
+│   │ DESCRIPTION                                                                  │
+│   │   Charge for the Pro plan.                                                   │
+│   └ ↓ 76 more lines · j moves                                                    │
+╰──────────────────────────────────────────────────────────────────────────────────╯
+── Rules ───────────────────────────────────────────────────────────────────────────
+  Behaviour  app / the plan view  ● idle  ● loading  ● shown  ◐ scrolled  +2
+  Recent     No rule has fired.
+j/k move · 1-4 block · i open · esc back · q quit
+```
+
 The plan is a document of blocks, top to bottom:
 
 Each block a number key reaches shows its number before its heading:
@@ -2033,8 +2074,9 @@ from the plan the numbers do nothing.
 | Block | Holds |
 |---|---|
 | Plan | The epic's title (and its state when it is not proposed), who proposed it and how long ago, how many tickets, how many of them carry a statechart and how many chart problems the plan has (in yellow), and how many need their own approval. A part with nothing to count is left out. Once the bodies are read: how many tickets carry each ticket-quality warning, in yellow (`1 names no surface · 1 bigger than one sitting`), or `Every ticket names a surface and states a done condition.` |
+| Now | Under the PLAN lines, before the plan's text: each ticket's row beside the plan's machine in short, as drawn above. |
 | Description | The epic's description, under the heading `DESCRIPTION`: every paragraph of its body, without its statechart blocks (the next block draws those) and without fenced code. At most 12 lines; a longer one ends with `… N more lines of the epic's text`. Until the epic is read it is the body's first paragraph, which the board read holds. An epic with no body says `The epic has no description.` |
-| How it will behave | With no statechart on the epic or on any of its tickets, one line saying so: `No state machine in this plan: neither the epic nor a ticket of it carries a Statechart block.` Else, first the machines the plan's tickets change, each drawn as the app chart draws it (below): what is built (the `App chart` tab, read when the plan opens), with the plan's tickets composed on top in plan order and marked by their plan numbers, then one line per ticket saying what it does there, collisions in red, and a ticket whose chart has an error named in yellow. `c` opens the app chart on the first of them. Then the epic's own chart of the whole flow, drawn, with its problems under it. |
+| How it will behave | With no statechart on the epic or on any of its tickets, the block is left out: the NOW block already says so. Else, first the machines the plan's tickets change, each drawn as the app chart draws it (below): what is built (the `App chart` tab, read when the plan opens), with the plan's tickets composed on top in plan order and marked by their plan numbers, then one line per ticket saying what it does there, collisions in red, and a ticket whose chart has an error named in yellow. `c` opens the app chart on the first of them. Then the epic's own chart of the whole flow, drawn, with its problems under it. |
 | Decisions | Each ticket that tripped something, one entry each: `◆`, the ticket, what its state means for the decision now (`waiting` while proposed, `allowed` once approved, `refused` when rejected), then the thing that tripped: `DENY` or `ASK` and `rule` with the rule's sentence, or the built-in detector's finding (`names a new dependency: stripe`, a new datastore or service, a new secret). These are the reasons the proposal check holds a ticket back (DECISIONS.md), worked out from the plan's text by the same function. A ticket that waits on its own approval with nothing found says it asked for it. The epic's own text comes first when it trips something. With none: `No decision found in this plan.` and one dim line saying this reads only the words, and the gate checks the real change when it lands or is committed. A rules file that cannot be read is said here. |
 | Touches | A short tree of what the tickets name. First, every file two or more tickets name, in the accent with `◆` and the tickets: they may collide. Then each package with how many files and tickets name it, the most tickets first; each package a group head (bold, no arrow); the files only under the package the selected ticket touches, each with the tickets that name it, `◆` again on a collision; last, the tickets that name no file. Packages are `apps/x`, `internal/x`, `packages/x`, `services/x`, `libs/x` at the start of a path; a `src/` or `test/` path in a ticket that names one package is under that package; any other path is under its first folder. Endpoints and identifiers are not files. |
 | Flow | The order the tickets' `After:` lines declare, as waves (Flow, below). With no `After:` line in the plan, one dim line: no order declared, everything can run at once. |
