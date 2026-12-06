@@ -481,9 +481,25 @@ export function strongestVerdict(hits: { verdict: Verdict }[]): Verdict | undefi
 //   lines          the regex, over each line of the text
 //
 // `paths` and `commands` are not read: a path a ticket mentions is not a file
-// the change touches. A ticket has no file either, so a deny or ask rule scoped
-// to paths applies to every ticket in its repo, and an allow scoped to paths
-// silences nothing here. Precedence per line is the same as in a diff.
+// the change touches.
+//
+// Where a rule is in force. A ticket has no diff, so the paths its text names
+// (`pathsNamedIn`) stand in for the files it will change. Each line of the text
+// is settled once per named path, as if it were a line added to that file: the
+// rule's `scope.paths` and `scope.except` are read against the path, and
+// precedence is the same as in a diff. A ticket that names no path is settled
+// once with no file, where a rule that has `scope.paths` is not in force. So:
+//
+//   - a deny or ask rule limited to a folder is read only in a ticket that
+//     names a path in that folder (and outside its `except`);
+//   - a rule with `scope.except` and no `scope.paths` is read unless every
+//     path the ticket names is inside `except`;
+//   - an allow limited to a folder wins over a broader deny or ask only at the
+//     named paths inside it, so it silences the broader rule only when every
+//     path the ticket names is inside it, and never in a ticket that names none;
+//   - a rule with neither is read in every ticket.
+//
+// The landing gate reads the diff and is not affected by any of this.
 
 /** A rule hit in ticket text. `text` is the line of the ticket it was found in. */
 export type TextHit = Omit<Hit, "file" | "line"> & { text: string };
@@ -551,32 +567,104 @@ function excerpt(line: string, found: string, max = 200): string {
   return `${start > 0 ? "..." : ""}${line.slice(start, start + max).trim()}${start + max < line.length ? "..." : ""}`;
 }
 
+const PATH_TOKEN = /[A-Za-z0-9_.@~$*/-]+/g;
+
+/**
+ * The repo-relative paths a text names, in text order, each once. Pure: the
+ * same text gives the same answer. A path is
+ *
+ *   - a run of letters, digits and `_ . - / @` with a `/` in it
+ *     (`apps/api/internal/api/task_status_handler.go`, `apps/web/src/`), or
+ *   - a file name with no directory that ends in a known extension or is a
+ *     manifest (`decisions.ts`, `schema.sql`, `go.mod`).
+ *
+ * Backticks, quotes, brackets and a `:line` suffix end the run, so they are
+ * never part of the path. A leading `./` and trailing full stops are dropped.
+ * A glob keeps the directory before its first `*` (`test/pane*.test.ts` is
+ * `test/`). Not a path: a run that starts with `/`, `~`, `$` or `@` (a URL's
+ * rest, a route, a file outside the repo, a scoped package), and a run with
+ * no letter (`1/8`). With `repo`, a path written from the folder that holds the
+ * repo (`<repo's folder name>/src/x.ts`) or as an absolute path inside it is
+ * also read from the repo root.
+ *
+ * Nothing checks that the path exists: `deny/ask` is a path here, and sits in
+ * no folder a rule names.
+ */
+export function pathsNamedIn(text: string, repo?: string): string[] {
+  const out: string[] = [];
+  const add = (p: string) => {
+    if (p && /[A-Za-z]/.test(p) && !out.includes(p)) out.push(p);
+  };
+  const root = repo && path.isAbsolute(repo) ? repo.replace(/\/+$/, "") : undefined;
+  const folder = repo ? path.basename(repo) : undefined;
+  for (const m of text.matchAll(PATH_TOKEN)) {
+    let t = m[0];
+    if (root && t.startsWith(`${root}/`)) t = t.slice(root.length + 1);
+    if (/^[/~$@]/.test(t)) continue;
+    t = t.replace(/^(?:\.\/)+/, "").replace(/\.+$/, "");
+    const star = t.indexOf("*");
+    if (star >= 0) t = t.slice(0, t.lastIndexOf("/", star) + 1);
+    if (!t.includes("/") && !FILE_EXT.test(t) && !MANIFEST_NAME.test(t)) continue;
+    add(t);
+    if (folder && t.toLowerCase().startsWith(`${folder.toLowerCase()}/`)) add(t.slice(folder.length + 1));
+  }
+  return out;
+}
+
+/** A named path may be a file or a folder: `apps/web` is inside `apps/web/**`. */
+function namedInside(glob: string, named: string): boolean {
+  const p = named.replace(/\/+$/, "");
+  return pathMatches(glob, p) || pathMatches(glob, `${p}/`);
+}
+
+/** Where ticket text is settled: each path it names, or once with no file when it names none. */
+function placesOf(text: string, repo: string | undefined): Array<string | undefined> {
+  const named = pathsNamedIn(text, repo);
+  return named.length ? named : [undefined];
+}
+
+/** Is the rule in force at one place of a ticket? With no file, a rule that has `scope.paths` is not. */
+function inScopeAt(rule: Rule, place: string | undefined, repo: string | undefined): boolean {
+  if (!repoInScope(rule, repo)) return false;
+  const { paths, except } = rule.scope;
+  if (place === undefined) return !paths;
+  if (paths && !paths.some((g) => namedInside(g, place))) return false;
+  if (except && except.some((g) => namedInside(g, place))) return false;
+  return true;
+}
+
 /**
  * Match rules against prose (a ticket's title and body). Pure: no IO, no model.
+ * Each line is settled once per path the text names (see the note above), so a
+ * rule limited to a folder is read only in text that names a path in it.
  * Returns the deny and ask hits only, at most one per rule, in text order.
  */
 export function matchText(rules: Rule[], input: { repo?: string; text: string }): TextHit[] {
-  const usable = rules.filter((r) => repoInScope(r, input.repo) && !(r.verdict === "allow" && r.scope.paths));
+  const usable = rules.filter((r) => repoInScope(r, input.repo));
+  const inForce = placesOf(input.text, input.repo).map((place) => new Set(usable.filter((r) => inScopeAt(r, place, input.repo))));
   const hits: TextHit[] = [];
   const seen = new Set<string>();
   for (const raw of input.text.split(/\r?\n/)) {
     const line = raw.trim();
     if (!line) continue;
     const names = namesIn(line);
-    const candidates: { rule: Rule; hit: TextHit }[] = [];
+    const matched: { rule: Rule; hit: TextHit }[] = [];
     for (const rule of usable) {
       const m = matchProse(rule, line, names);
       if (m) {
-        candidates.push({
+        matched.push({
           rule,
           hit: { ruleId: rule.id, verdict: rule.verdict, say: rule.say, ...m, text: excerpt(line, m.found) },
         });
       }
     }
-    for (const c of winners(candidates)) {
-      if (c.rule.verdict === "allow" || seen.has(c.rule.id)) continue;
-      seen.add(c.rule.id);
-      hits.push(c.hit);
+    if (!matched.length) continue;
+    for (const rulesHere of inForce) {
+      for (const c of winners(matched.filter((x) => rulesHere.has(x.rule)))) {
+        if (c.rule.verdict === "allow" || seen.has(c.rule.id)) continue;
+        seen.add(c.rule.id);
+        hits.push(c.hit);
+      }
     }
   }
   return hits;
@@ -1535,7 +1623,8 @@ export function proseNames(text: string): { deps: string[]; env: string[] } {
  * Why this ticket text would be held back for the owner, if at all: the
  * owner's deny and ask rules over the text (`matchText`), and the three
  * built-in detectors read from prose against the repo at `repoRoot`'s HEAD.
- * An allow rule that names a detector's thing silences it, as at landing.
+ * An allow rule that names a detector's thing silences it, as at landing; one
+ * limited to a folder does so only when every path the text names is in it.
  *
  * Synchronous and cheap: the repo is read once per root (manifests, tracked
  * paths, secret-shaped names) and cached for 30 seconds; a weak dependency
@@ -1567,7 +1656,8 @@ export function proposalReasons(
   if (!inv) return reasons;
 
   const repoName = path.basename(inv.root);
-  const usable = rules.filter((r) => repoInScope(r, inv.root) && !(r.verdict === "allow" && r.scope.paths));
+  const usable = rules.filter((r) => repoInScope(r, inv.root));
+  const places = placesOf(text, inv.root);
   const seen = new Set<string>();
   const found: { detector: Detector; name: string; line: string }[] = [];
   const weak: { name: string; line: string }[] = [];
@@ -1618,17 +1708,21 @@ export function proposalReasons(
   };
   const ruled = new Set(reasons.map((r) => r.ruleId));
   for (const f of found) {
-    const [win] = winners(usable.filter((r) => namesProseThing(r, f.detector, f.name)).map((rule) => ({ rule })));
-    if (win?.rule.verdict === "allow") continue; // the owner let this one in
-    if (win && ruled.has(win.rule.id)) continue; // the rule's own hit already says it
+    // The rule that wins at each path the ticket names (or with no file): as in `matchText`.
+    const naming = usable.filter((r) => namesProseThing(r, f.detector, f.name));
+    const wins = places.map((place) => winners(naming.filter((r) => inScopeAt(r, place, inv.root)).map((rule) => ({ rule })))[0]?.rule);
+    if (wins.every((w) => w?.verdict === "allow")) continue; // the owner let this one in, everywhere the ticket names
+    const holding = wins.filter((w): w is Rule => !!w && w.verdict !== "allow");
+    const win = holding.find((w) => w.verdict === "deny") ?? holding[0];
+    if (win && ruled.has(win.id)) continue; // the rule's own hit already says it
     reasons.push({
       source: "detector",
       kind: f.detector,
       name: f.name,
       text: excerpt(f.line, f.name),
-      verdict: win ? (win.rule.verdict as "deny" | "ask") : "ask",
-      reason: win ? `${what[f.detector](f.name)} Your rule ${win.rule.id} says: "${win.rule.say}"` : what[f.detector](f.name),
-      ...(win ? { ruleId: win.rule.id, say: win.rule.say } : {}),
+      verdict: win ? (win.verdict as "deny" | "ask") : "ask",
+      reason: win ? `${what[f.detector](f.name)} Your rule ${win.id} says: "${win.say}"` : what[f.detector](f.name),
+      ...(win ? { ruleId: win.id, say: win.say } : {}),
       has: has[f.detector](),
     });
   }

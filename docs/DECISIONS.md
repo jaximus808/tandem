@@ -60,7 +60,7 @@ does not parse is an error, never an empty rulebook.
 | `say` | Your sentence. It is what agents see when the rule refuses them. |
 | `verdict` | `deny` refuses the landing, `ask` parks it with a question, `allow` lets one thing in. |
 | `scope.repos` | Repo names (the main checkout's folder name, `*` allowed) or full paths. Absent: every repo. |
-| `scope.paths`, `scope.except` | Path globs the rule is limited to, or never applies to. |
+| `scope.paths`, `scope.except` | Path globs the rule is limited to, or never applies to. At landing they are read against each changed file. At proposal they are read against the paths the ticket names (Proposal-time matching, below). |
 | `match` | What a script looks for in added lines: `deps` (a manifest entry), `imports`, `hosts`, `env` (a variable name), `lines` (a regex), `paths` (a changed file). `commands` is accepted but not matched yet. |
 | `example` | One line the rule must catch. Checked when the rule is written. |
 | `provenance` | Optional: `by` and `at`, who wrote it and when. An answer to a ticket's question adds `ticket`; an answer to a question from `tdmcli check` adds `branch` and `from` (`staged`, `worktree` or `range`) instead. |
@@ -468,13 +468,70 @@ holds; everything else gets no flag.
 
 | Reason | Held back when |
 |---|---|
-| Rule | A deny or ask rule matches the text. `deps` and `imports` match whole names, `hosts` and `env` anywhere, `lines` per line. `paths` and `commands` are not read. |
+| Rule | A deny or ask rule matches the text. `deps` and `imports` match whole names, `hosts` and `env` anywhere, `lines` per line. `paths` and `commands` are not read. A rule limited to a folder is read only in a ticket that names a path in it (A rule limited to a folder, below). |
 | Dependency | The text adds a package that no manifest at HEAD lists, read with the landing detector's manifest readers. |
 | Datastore or service | The text names a datastore or service the repo has no file or dependency for: the landing detector's infra kinds (docker, vercel, supabase, fly, terraform) found by the same file patterns, plus postgres, mysql, sqlite, mongodb, redis, dynamodb, firebase, elasticsearch, kafka, rabbitmq, s3, cloudflare, netlify, heroku, kubernetes, clickhouse, pinecone, qdrant, weaviate and planetscale, found by a dependency or a tracked path naming them. |
 | Secret-shaped env var | The text names a variable matching the landing detector's pattern that appears nowhere in the repo. |
 
 An allow rule that names the thing silences it, as at landing. A deny or ask
 rule that names it gives its own verdict and sentence.
+
+### A rule limited to a folder
+
+A ticket has no diff, so the paths its text names stand in for the files it
+will change. Each line of the text is settled once for each path the ticket
+names, as if it were a line added to that file: `scope.paths` and
+`scope.except` are read against the path, and the most specific scope wins,
+then deny over ask over allow, as at landing. A ticket that names no path is
+settled once with no file, and a rule that has `scope.paths` is not in force
+there.
+
+| Rule | Read at proposal in |
+|---|---|
+| `scope.paths` (with or without `scope.except`) | A ticket that names a path inside `paths` and outside `except`. Not a ticket that names only other paths, and not a ticket that names no path. |
+| `scope.except` only | Every ticket, except one where every named path is inside `except`. |
+| Neither | Every ticket. |
+
+An allow rule limited to a folder wins over a broader deny or ask only at the
+named paths inside the folder. So it silences the broader rule, or a detector,
+only when every path the ticket names is inside it, and never in a ticket that
+names no path. A ticket that names one file in the folder and one outside is
+still held by the broader rule.
+
+What counts as a path a ticket names, anywhere in its title and body (the
+`Surface:` line, prose, backticks, a `Check:` line), read by `pathsNamedIn` in
+`decisions.ts`:
+
+- a run of letters, digits and `_ . - / @` with a `/` in it: `apps/api/internal/api/task_status_handler.go`, `apps/web/src/`;
+- a file name with no folder that ends in a known extension (`.ts`, `.go`, `.md`, `.json`, `.sql`, `.py` and the like) or is a manifest: `decisions.ts`, `schema.sql`, `go.mod`.
+
+Backticks, quotes, brackets and a `:41` line number end the run. A leading `./`
+and a trailing full stop are dropped. A glob keeps the folder before its first
+`*`: `test/pane*.test.ts` is `test/`. A folder named without a file is inside
+the globs under it: `apps/mcp-gateway/src/pane` is inside
+`apps/mcp-gateway/src/pane/**`. A folder above the scope is not inside it:
+`cd apps/mcp-gateway` does not bring a rule about `apps/mcp-gateway/src/pane/**`
+into force.
+
+Not a path: a run that starts with `/`, `~`, `$` or `@` (the rest of a URL, a
+route such as `/api/config`, a file outside the repo, a scoped package), and a
+run with no letter (`1/8`).
+
+Paths are read as written, from the repo root. In a plain folder holding repos,
+a path that starts with the repo's folder name, or an absolute path inside the
+repo, is also read from that repo's root. No model reads the text and nothing
+checks that a path exists: the same text gives the same answer.
+
+Limits:
+
+- A path written from a package folder (`src/pane/view.ts` for `apps/mcp-gateway/src/pane/view.ts`) is not inside a scope written from the repo root, so the rule is not read in that ticket.
+- A path in an example counts like any other. A ticket about the API that writes `apps/mcp-gateway/src/pane` in a sentence is read by a rule limited to that folder.
+- Two words joined by a slash (`deny/ask`) are a path that sits in no folder. A file name with no folder (`view.ts`) is inside a scope only when the glob matches the bare name (`*.ts`, `**/*.ts`).
+- A ticket that names no path is not held by a rule limited to a folder, whatever it goes on to change.
+
+The landing check reads the diff and not the ticket, so none of this changes
+it: a commit that adds a matching line in the folder is caught there, whatever
+the ticket named.
 
 What counts as adding a dependency:
 
