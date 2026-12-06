@@ -103,7 +103,10 @@ test("a ticket naming both repos gets a worktree in each, and completing lands o
     assert.equal(out.completed, true);
     assert.equal(out.landing?.status, "landed");
     const result = String(sent[0].result);
-    assert.match(result, /^Did it\.\n\nVRTeleop: Landed [0-9a-f]{10} on tandem\/teleop \(1 file\(s\), \+1 -0\)\.\nLARP: Landed [0-9a-f]{10} on tandem\/teleop \(1 file\(s\), \+1 -0\)\.$/);
+    assert.match(
+      result,
+      /^Did it\.\n\nVRTeleop: Landed [0-9a-f]{10} on tandem\/teleop \(1 file\(s\), \+1 -0\)\.\nVRTeleop: Worked in \S+ on branch tandem-wip\/tdm-1\.\nVRTeleop: Rules read: none in scope\.\nLARP: Landed [0-9a-f]{10} on tandem\/teleop \(1 file\(s\), \+1 -0\)\.\nLARP: Worked in \S+ on branch tandem-wip\/tdm-1\.\nLARP: Rules read: none in scope\.$/
+    );
     assert.equal(sh(w.vr, "log", "--format=%s", "main..tandem/teleop"), "Ticket 1");
     assert.equal(sh(w.larp, "log", "--format=%s", "v1.2..tandem/teleop"), "Ticket 1");
     assert.equal(sh(w.larp, "show", "tandem/teleop:policy.txt"), "larp");

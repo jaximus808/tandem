@@ -65,7 +65,10 @@ function makeShop(rules: unknown[] = [FACTORY]) {
 test("a denied dependency is refused with the rule's sentence, an unknown one asks, an allow lets it through; a second init changes nothing", () => {
   const s = makeShop();
   s.gate();
-  assert.match(s.out.join("\n"), /Wrote \.git\/hooks\/pre-commit: .* before every commit in this repo\.\n.*--remove.*--no-verify/);
+  assert.match(
+    s.out.join("\n"),
+    /Wrote \.git\/hooks\/pre-commit: .* before every commit in this repo\.\n  Wrote \.git\/hooks\/pre-merge-commit: .* over every commit a merge brings, before the merge commit\.\n.*--remove.*--no-verify/
+  );
   assert.equal(fs.statSync(s.hook).mode & 0o111, 0o111, "executable");
   const once = fs.readFileSync(s.hook);
 
@@ -231,4 +234,98 @@ test("core.hooksPath: a folder in the repo is written to and named; one outside 
   assert.throws(() => s.gate(), /core\.hooksPath is .*shared-hooks, outside this repo, so init --gate does not write there: add .*check --staged --hook/);
   assert.throws(() => s.gate({ remove: true }), /outside this repo/);
   assert.deepEqual(fs.readdirSync(shared), []);
+});
+
+// ── TDM-85: the pre-merge-commit hook ───────────────────────────────────────
+
+/** `shop` as above, with the rules in a temp TANDEM_DATA_DIR (never ~/.tandem), and a real `git merge`. */
+function tdm85MergeShop() {
+  const s = makeShop([
+    { ...FACTORY, match: { deps: ["@anthropic-ai/sdk"], imports: ["@anthropic-ai/sdk"] }, provenance: { by: "owner", at: "2026-01-01" } },
+  ]);
+  const env: NodeJS.ProcessEnv = { ...s.env, TANDEM_DATA_DIR: path.dirname(s.env.TANDEM_DECISIONS!) };
+  delete env.TANDEM_DECISIONS;
+  const mergeHook = path.join(path.dirname(s.hook), "pre-merge-commit");
+  const merge = (branch: string) => {
+    const head = git(s.cwd, "rev-parse", "HEAD");
+    const r = spawnSync("git", ["merge", "--no-ff", "--no-edit", branch], { cwd: s.cwd, env, encoding: "utf8" });
+    const merged = git(s.cwd, "rev-parse", "HEAD") !== head;
+    if (!merged) spawnSync("git", ["merge", "--abort"], { cwd: s.cwd });
+    return { code: r.status, out: r.stdout + r.stderr, merged };
+  };
+  /** A commit on `branch`, past every hook, as a hand commit or a landing would make it. */
+  const commitOn = (branch: string, file: string, text: string, ...msg: string[]) => {
+    git(s.cwd, "checkout", "-q", branch);
+    s.write(file, text);
+    git(s.cwd, "add", "-A");
+    git(s.cwd, "commit", "-q", "--no-verify", ...msg.flatMap((m) => ["-m", m]));
+    const sha = git(s.cwd, "rev-parse", "HEAD");
+    git(s.cwd, "checkout", "-q", "main");
+    return sha;
+  };
+  return { ...s, env, mergeHook, merge, commitOn };
+}
+
+test("TDM-85: merging a branch reads every commit it brings: a hand commit with a denied import stops the merge and is named; landed commits merge", () => {
+  const s = tdm85MergeShop();
+  s.gate();
+  assert.equal(fs.statSync(s.mergeHook).mode & 0o111, 0o111, "executable");
+  git(s.cwd, "branch", "epic");
+  const landed = s.commitOn("epic", "client.ts", 'import Anthropic from "@anthropic-ai/sdk";\n', "Client", "Tandem-Ticket: TDM-2");
+  git(s.cwd, "branch", "landed-only", "epic");
+  const hand = s.commitOn("epic", "agent.ts", 'import Anthropic from "@anthropic-ai/sdk";\n', "Agent made by hand");
+
+  const stopped = s.merge("epic");
+  assert.equal(stopped.merged, false, stopped.out);
+  assert.match(stopped.out, new RegExp(`  ${landed.slice(0, 10)}  landed   Client  \\(TDM-2, read at landing\\)`));
+  assert.match(stopped.out, new RegExp(`  ${hand.slice(0, 10)}  refused  Agent made by hand  \\(rule factory-sdk\\)`));
+  assert.match(stopped.out, /agent\.ts:1  imports @anthropic-ai\/sdk/);
+  assert.match(stopped.out, /tandem gate: a commit in this range is refused\./);
+
+  const ok = s.merge("landed-only");
+  assert.equal(ok.merged, true, ok.out);
+  assert.match(ok.out, /landed   Client/);
+});
+
+test("TDM-85: init --gate --remove gives a shell or other pre-merge-commit back byte for byte, and deletes one it wrote", () => {
+  const s = tdm85MergeShop();
+  const theirs = '#!/bin/bash\necho "their merge hook ran" >&2\nexit 0\n';
+  fs.writeFileSync(s.mergeHook, theirs, { mode: 0o750 });
+  s.gate();
+  const text = fs.readFileSync(s.mergeHook, "utf8");
+  assert.ok(text.startsWith(`#!/bin/bash\n${GATE_BEGIN}`), "the gate goes in after the first line");
+  assert.match(text, /check --range "HEAD\.\.\$head"/);
+  assert.ok(text.endsWith(theirs.slice(theirs.indexOf("\n") + 1)));
+  const once = fs.readFileSync(s.mergeHook);
+  s.out.length = 0;
+  s.gate();
+  assert.deepEqual(fs.readFileSync(s.mergeHook), once, "a second run changes nothing");
+  assert.match(s.out[1], /pre-merge-commit already runs the decision gate .*Nothing changed/);
+
+  s.commitOn("main", "b.txt", "b\n", "b");
+  git(s.cwd, "checkout", "-q", "-b", "side", "HEAD~1");
+  s.commitOn("side", "c.txt", "c\n", "c");
+  const merged = s.merge("side");
+  assert.equal(merged.merged, true, merged.out);
+  assert.match(merged.out, /their merge hook ran/);
+
+  s.out.length = 0;
+  s.gate({ remove: true });
+  assert.equal(fs.readFileSync(s.mergeHook, "utf8"), theirs);
+  assert.equal(fs.statSync(s.mergeHook).mode & 0o777, 0o750);
+  assert.match(s.out[1], /Took the decision gate out of \.git\/hooks\/pre-merge-commit; the rest of the hook is as it was\./);
+
+  const node = `#!${process.execPath}\nprocess.stderr.write("node merge hook ran\\n");\n`;
+  fs.writeFileSync(s.mergeHook, node, { mode: 0o755 });
+  s.gate();
+  assert.equal(fs.readFileSync(path.join(path.dirname(s.mergeHook), "pre-merge-commit.local"), "utf8"), node);
+  s.gate({ remove: true });
+  assert.equal(fs.readFileSync(s.mergeHook, "utf8"), node);
+  assert.equal(fs.existsSync(path.join(path.dirname(s.mergeHook), "pre-merge-commit.local")), false);
+
+  fs.rmSync(s.mergeHook);
+  s.gate();
+  s.gate({ remove: true });
+  assert.equal(fs.existsSync(s.mergeHook), false);
+  assert.equal(fs.existsSync(s.hook), false);
 });

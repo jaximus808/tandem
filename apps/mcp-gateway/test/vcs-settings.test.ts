@@ -254,7 +254,15 @@ test("no settings: a repo with no entry, or no file, gives today's results exact
     const rel = (p: string) => path.relative(root, p);
     runs.push({
       ws: { ...ws, path: rel(ws!.path) },
-      landing: { ...l, sha: "", previousTip: "", patchId: "" },
+      landing: {
+        ...l,
+        sha: "",
+        previousTip: "",
+        patchId: "",
+        // The check's time and the worktree's folder differ run to run (TDM-88).
+        ...(l.check ? { check: { ...l.check, durationMs: 0 } } : {}),
+        ...(l.worktree ? { worktree: { ...l.worktree, path: rel(l.worktree.path) } } : {}),
+      },
       config,
       after: { config: tandemConfig(cwd), branches: sh(cwd, "branch", "--format=%(refname:short)"), dirs: fs.readdirSync(root).filter((d) => d !== "data").sort() },
       message: sh(cwd, "log", "-1", "--format=%B", "tandem/teleop"),

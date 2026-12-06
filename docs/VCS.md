@@ -38,12 +38,86 @@ why it has this shape.
 | `task_complete` | Commits anything left in the worktree, squashes the ticket into one commit on top of the integration branch, runs the check, moves the branch, then completes the ticket on the board. |
 
 The commit subject is the ticket title. The commit body is the `result` the
-agent passed. No ticket id is written into the commit. The board's `result`
-gets a line such as:
+agent passed. The board's `result` gets a line such as:
 
 ```text
 Landed 2ef29c3be7 on tandem/loose (1 file(s), +2 -0; check `test -f b.txt` passed).
 ```
+
+### Who wrote it: the trailer block
+
+The commit message ends with a block of git trailers, its own paragraph after
+the result (so a result that ends in a `Key: value` line still gets a blank
+line before it):
+
+```text
+Tandem-Ticket: TDM-81
+Tandem-Agent: tdm-81-worker
+Tandem-Model: claude-opus-5-5
+Tandem-Planner: readme-manifesto
+Tandem-Launch: tdm-81-claude-3f2a (claude)
+```
+
+| Trailer | Value | Left out when |
+|---|---|---|
+| `Tandem-Ticket` | The ticket ref. | The ticket has none. |
+| `Tandem-Agent` | The name of the agent that holds the claim. | Never. |
+| `Tandem-Model` | The `model` that agent stated on `canvas_connect`, from the board's roster. `unknown` when it stated none or the roster cannot be read. | Never. |
+| `Tandem-Planner` | The name of the agent its `parentAgentId` names (the id itself when that agent is not on the roster). | It registered with no parent. |
+| `Tandem-Launch` | The launch's name and, in parentheses, its harness. | The worker was not started by `agent_launch`. |
+
+`agent_launch` gives a worker `TANDEM_LAUNCH_ID` (the launch's name, as
+`board_status` lists it under `launched`) and `TANDEM_LAUNCH_HARNESS` in its
+Tandem MCP entry and its environment; the worker's gateway reads them at
+`task_complete`. A child orchestrator gets neither, so a Claude Code subagent
+it spawns, which shares its gateway, carries no `Tandem-Launch`. A ticket
+across several repos writes the same block in every repo.
+
+The model is the one the agent stated, not a check of the model that ran. `git log` and
+`git interpret-trailers --parse` read the block with no Tandem installed; in
+the gateway, `readTrailers` in `src/vcs.ts` reads it back from a message.
+
+### `tdmcli trace`: the chain for a ticket or a commit
+
+`tdmcli trace TDM-81` and `tdmcli trace <sha>` print one fact per line, at
+most 80 columns. `--code CODE` picks the board; the default is this folder's.
+
+```text
+ticket        TDM-81
+title         Pane cursor mark
+state         done
+epic          Who wrote it
+epic approval a person
+proposed by   fable-planner, an agent
+approved by   the epic policy, with its epic
+planner       fable-planner
+worker        tdm-81-worker
+stated model  claude-opus-5-5
+harness       claude
+launch        tdm-81-claude-3f2a, pid 4242, exited 0
+claim 1       tdm-81-worker, since 2026-12-05 04:00 UTC
+landed        a823e14b95 on tandem/who-wrote-it
+rule          keep-one-datastore: allow
+check         pnpm exec tsx --test test/x.test.ts
+check exit    0
+trailers      Tandem-* block on a823e14b95
+```
+
+| Line | Read from |
+|---|---|
+| `ticket`, `title`, `state`, `epic` | The board's task and its epic. |
+| `proposed by`, `approved by`, `epic approval` | The task's `authoredBy` (else `proposedBy`) and `approvedBy`: a person, a reviewer agent, or a policy. `epic approval` is printed when the epic policy approved the ticket. |
+| `planner`, `worker`, `stated model` | The commit's trailers. With none (a ticket not landed yet, or a commit from before the trailers), the claim holder and its row in the board's roster. |
+| `harness`, `launch` | The `Tandem-Launch` trailer, and the board's launch row (`launches/<CODE>/state.json`) for the pid and how it ended. |
+| `worktree`, `branch` | The ticket's worktree in this repo, while it exists. A landing removes it. |
+| `claim N` | The task's claim record (the current lease and its generation), contention events, and progress reports by earlier holders. A report is accepted only from the holder, so its author held a claim then. When the earlier holders found account for every earlier generation they are numbered; otherwise they print as `earlier claim`. |
+| `landed` | The landing note Tandem adds to the board's result. For a commit with no trailer, that note is also how its ticket is found. |
+| `rule` | The rules that fired on the ticket's landing (`decision-fires.jsonl`). A rule read that did not fire has no record. |
+| `check`, `check exit` | The body's `Check:` line; `check exit 0` when the landing note says the check passed. |
+| `trailers` | Whether the commit carries the block. A commit with none prints the board's facts and `none: commit <sha> carries no Tandem trailers`. |
+
+A fact with no record prints no line. Exit codes: 0 printed, 1 nothing found
+for the ref, 3 the board could not be read for a ticket, 64 usage.
 
 ### When landing refuses
 

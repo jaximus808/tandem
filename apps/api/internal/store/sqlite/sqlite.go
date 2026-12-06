@@ -381,6 +381,7 @@ func carryContentAudit(incoming, stored json.RawMessage, entry *store.ContentAud
 	} else {
 		delete(p, store.ClaimRecordKey)
 	}
+	store.CarryClaims(p, stored)
 	if trail := store.ReadContention(stored); len(trail) > 0 {
 		p[store.ContentionKey] = trail
 	} else {

@@ -48,8 +48,10 @@ export const VERDICTS: readonly Verdict[] = ["deny", "ask", "allow"];
 /**
  * `commands` is part of the rule shape but is never matched against a diff:
  * a command leaves no line in one. It is read by the tool-call hook (slice 2).
+ * `models` is not matched against a diff either: it globs the model an agent
+ * states (`matchModel`), read at agent_launch, at task_claim and at landing.
  */
-export const MATCH_KINDS = ["deps", "imports", "hosts", "env", "commands", "paths", "lines"] as const;
+export const MATCH_KINDS = ["deps", "imports", "hosts", "env", "commands", "paths", "lines", "models"] as const;
 export type MatchKind = (typeof MATCH_KINDS)[number];
 export type RuleMatch = Partial<Record<MatchKind, string[]>>;
 
@@ -215,6 +217,11 @@ export function parseRules(text: string, file = "decisions.json"): Rule[] {
       if (list.length) match[key as MatchKind] = list;
     }
     if (Object.keys(match).length === 0) bad(`"match" names nothing to match`);
+    // A model rule is about who writes, not about a line or a file: it names models only, in every path.
+    if (match.models) {
+      if (Object.keys(match).length > 1) bad(`a "models" rule names models only; put the other patterns in a rule of their own`);
+      if (scope.paths || scope.except) bad(`a "models" rule has no paths: it is read for an agent, not for a file`);
+    }
 
     let example: RuleExample;
     if (nonEmpty(entry.example)) example = { text: entry.example };
@@ -401,6 +408,15 @@ function inScope(rule: Rule, file: string, repo: string | undefined): boolean {
   return true;
 }
 
+/**
+ * The rules a landing reads for this change: in scope for at least one file it
+ * touches (repo, paths, except). A model rule is read for the agent, not the
+ * diff, so it is not one of them.
+ */
+export function rulesInScope(rules: Rule[], change: Change): Rule[] {
+  return rules.filter((r) => !isModelRule(r) && change.files.some((f) => inScope(r, f, change.repo)));
+}
+
 /** Higher is more specific: scoped to paths beats scoped to repos beats unscoped. */
 const specificity = (rule: Rule) => (rule.scope.paths ? 2 : 0) + (rule.scope.repos ? 1 : 0);
 
@@ -467,6 +483,66 @@ export function strongestVerdict(hits: { verdict: Verdict }[]): Verdict | undefi
   let best: Verdict | undefined;
   for (const h of hits) if (!best || STRENGTH[h.verdict] > STRENGTH[best]) best = h.verdict;
   return best;
+}
+
+// ── models ──────────────────────────────────────────────────────────────────
+//
+// A rule with `match.models` globs the model string an agent states (`*` is
+// any run of characters, case ignored): the `model` of an agent_launch, the
+// model the claiming agent gave canvas_connect, and at landing the same read
+// for the claim holder. One function decides all three, so they never differ.
+//
+// Among the model rules that apply in the repo and match the model: a deny
+// holds; else an allow lets it in (it answers an ask, and silences nothing
+// else); else an ask. An agent that stated no model is `unknown`: any deny
+// model rule in scope holds it (`model_unknown`), and no glob is matched
+// against the word "unknown".
+
+/** What the model rules make of one stated model. Undefined: no model rule applies. */
+export type ModelCatch = {
+  verdict: Verdict;
+  /** Only on a deny: the model matched a deny rule, or no model was stated and a deny rule exists. */
+  refusal?: "model_denied" | "model_unknown";
+  rule: Rule;
+  /** The rule's glob that matched; absent for `model_unknown`. */
+  pattern?: string;
+  /** The model as stated, or `unknown`. */
+  model: string;
+};
+
+/** Is this a model rule? */
+export const isModelRule = (rule: Rule) => !!rule.match.models?.length;
+
+/** A model as stated, or undefined for none (empty, or the word `unknown` the trailers write). */
+export function statedModelName(model: string | undefined | null): string | undefined {
+  const m = (model ?? "").trim();
+  return m && m.toLowerCase() !== "unknown" ? m : undefined;
+}
+
+/** The model rules' verdict for `model` in `repo` (its main checkout, for rules scoped to repos). Pure. */
+export function matchModel(rules: Rule[], model: string | undefined | null, repo?: string): ModelCatch | undefined {
+  const live = rules.filter((r) => isModelRule(r) && repoInScope(r, repo));
+  if (!live.length) return undefined;
+  const stated = statedModelName(model);
+  if (!stated) {
+    const deny = live.find((r) => r.verdict === "deny");
+    return deny ? { verdict: "deny", refusal: "model_unknown", rule: deny, model: "unknown" } : undefined;
+  }
+  const hits = live
+    .map((rule) => ({ rule, pattern: rule.match.models!.find((p) => nameRe(p, "i").test(stated)) }))
+    .filter((h): h is { rule: Rule; pattern: string } => !!h.pattern);
+  for (const verdict of ["deny", "allow", "ask"] as const) {
+    const h = hits.find((x) => x.rule.verdict === verdict);
+    if (h) return { verdict, ...(verdict === "deny" ? { refusal: "model_denied" as const } : {}), rule: h.rule, pattern: h.pattern, model: stated };
+  }
+  return undefined;
+}
+
+/** One plain line for a deny, the one an agent reads: the owner's sentence and what it caught. */
+export function modelRefusalReason(c: ModelCatch, what: string): string {
+  return c.refusal === "model_unknown"
+    ? `The owner's rule ${c.rule.id} holds ${what}: "${c.rule.say}" No model was stated, so it cannot be shown to pass.`
+    : `The owner's rule ${c.rule.id} refuses ${what} by model ${c.model}: "${c.rule.say}"`;
 }
 
 // ── ticket text ─────────────────────────────────────────────────────────────

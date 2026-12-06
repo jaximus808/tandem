@@ -63,6 +63,7 @@ import {
   VCS_COMPLETE_STEP,
   VCS_HANDOFF_STEP,
   VCS_WORKSPACE_PROP,
+  claimModelRefusal,
   findRepo,
   gitReader,
   vcsAfterClaim,
@@ -3591,6 +3592,9 @@ async function dispatchFacadeTool(
 
     case "task_claim": {
       const id = requireTaskId(args);
+      // The owner's model rules, before the board is asked: a refused claim makes no claim and no worktree (vcs.ts).
+      const byModel = await claimModelRefusal(gateway, args);
+      if (byModel) return byModel;
       const raw = (await handleTool(gateway, "canvas_task_start", args)) as
         | Record<string, unknown>
         | undefined;

@@ -32,15 +32,21 @@ import path from "node:path";
 import {
   decisionsPath,
   detectDecisions,
+  isModelRule,
   loadRules,
+  matchModel,
+  modelRefusalReason,
   proposalReasons,
   rulesForRepo,
+  rulesInScope,
   RulesFileError,
   type Change,
   type Detection,
   type Finding,
   type Hit,
+  type ModelCatch,
   type ProposalReason,
+  type Rule,
   type Verdict,
 } from "./decisions.js";
 import type { Gateway } from "./gateway.js";
@@ -640,7 +646,13 @@ export type DiffStat = {
   newTestFiles: number;
 };
 
-export type CheckRun = { command: string; exitCode: number; output: string };
+export type CheckRun = { command: string; exitCode: number; output: string; durationMs?: number };
+
+/** A rule a landing read: in scope for its diff (decisions.ts `rulesInScope`), and whether it fired. */
+export type RuleRead = { id: string; verdict: Verdict; fired: boolean };
+
+/** The worktree a ticket was worked in, and its branch then. */
+export type WorkedIn = { path: string; branch?: string };
 
 /** Something worth the owner's eye on a landing. Never blocks it. */
 export type LandingNote = {
@@ -673,6 +685,9 @@ export type Landing =
       patchId: string;
       stat: DiffStat;
       check?: CheckRun;
+      /** The rules read for the diff. Absent with the gate off. */
+      rules?: RuleRead[];
+      worktree?: WorkedIn;
       /** Present only when there is at least one. */
       notes?: (LandingNote | ChartNote | SettingsNote | RecordNote)[];
       /** `land: ticket`: the ticket's own branch, and the command to push it (shown, never run). */
@@ -683,14 +698,16 @@ export type Landing =
   /** Nothing of this ticket's to land from. `missing`: a worktree was recorded for it at that path and is not there. */
   | { status: "no_workspace"; missing?: string }
   | { status: "conflict"; branch: string; path: string; files: string[] }
-  | { status: "check_failed"; branch: string; path: string; check: CheckRun }
+  | { status: "check_failed"; branch: string; path: string; check: CheckRun; rules?: RuleRead[]; worktree?: WorkedIn }
   | { status: "blocked"; branch: string; reason: string }
   /** An owner rule says no. `hits` and `findings` are the deny ones only. */
   | { status: "decision_denied"; branch: string; path: string; hits: Hit[]; findings: Finding[] }
   /** Parked: the owner has questions to answer before this can land. */
   | { status: "decision"; branch: string; path: string; questions: DecisionQuestion[] }
   /** The rules file (or the questions file) cannot be used, so nothing lands. */
-  | { status: "decision_error"; branch: string; path: string; file: string; ruleId?: string; error: string };
+  | { status: "decision_error"; branch: string; path: string; file: string; ruleId?: string; error: string }
+  /** An owner model rule refuses the claim holder's stated model (`model_denied`), or it stated none (`model_unknown`). */
+  | { status: "model_denied"; branch: string; path: string; refusal: "model_denied" | "model_unknown"; model: string; ruleId: string; say: string; reason: string };
 
 // ── parked questions ────────────────────────────────────────────────────────
 //
@@ -1061,6 +1078,42 @@ function parkQuestions(
   return { open, refused };
 }
 
+/**
+ * Park the question an `ask` model rule raises (TDM-83), at agent_launch or at
+ * landing. One per ticket, model and rule: a launch and the landing that
+ * follows it ask the same question once. Other open questions of the ticket
+ * are left as they are. The owner's answer is a rule like any other
+ * (`tdmcli decisions answer`): allow lets that model in, in that repo.
+ * Throws when the questions file cannot be read.
+ */
+export function parkModelQuestion(
+  env: Env,
+  where: { repo: string; branch: string; ticket: TicketRef },
+  c: ModelCatch,
+  at: "launch" | "landing"
+): DecisionQuestion {
+  const { ticket } = where;
+  const key = `${ticket.taskId}|rule:models:${c.model}:${c.rule.id}`;
+  const doc = readQuestions(env);
+  const open = doc.questions.find((q) => q.status === "open" && q.key === key);
+  if (open) return open;
+  const who = `${ticket.ticketId ?? ticket.taskId.slice(0, 8)} "${ticket.title}"`;
+  const q: DecisionQuestion = {
+    id: `q-${randomUUID().slice(0, 8)}`,
+    key,
+    status: "open",
+    question: `${who}: ${at === "launch" ? "a worker launched on" : "a landing by"} model ${c.model}. Rule ${c.rule.id} says: "${c.rule.say}" Allow it?`,
+    about: { source: "rule", kind: "models", name: c.model, file: "", text: c.model, ruleId: c.rule.id, say: c.rule.say },
+    repo: where.repo,
+    branch: where.branch,
+    ticket,
+    askedAt: new Date().toISOString(),
+  };
+  doc.questions.push(q);
+  writeQuestions(doc, env);
+  return q;
+}
+
 // ── notes ───────────────────────────────────────────────────────────────────
 //
 // Seen on a landing and reported, never a block: a new outside host, weakened
@@ -1173,10 +1226,10 @@ const TEST_FILE =
 /** What the decision gate made of one diff. `notes` never change the outcome. */
 export type GateOutcome =
   /** An owner rule says no. `hits` and `findings` are the deny ones only. */
-  | { status: "denied"; hits: Hit[]; findings: Finding[]; notes: LandingNote[]; detection: Detection }
+  | { status: "denied"; hits: Hit[]; findings: Finding[]; notes: LandingNote[]; detection: Detection; rules: RuleRead[] }
   /** Something new no rule decides: these questions are open for the owner. */
-  | { status: "asked"; questions: DecisionQuestion[]; notes: LandingNote[]; detection: Detection }
-  | { status: "clean"; notes: LandingNote[]; detection: Detection }
+  | { status: "asked"; questions: DecisionQuestion[]; notes: LandingNote[]; detection: Detection; rules: RuleRead[] }
+  | { status: "clean"; notes: LandingNote[]; detection: Detection; rules: RuleRead[] }
   /** The rules file (or the questions file) cannot be used. */
   | { status: "error"; file: string; ruleId?: string; error: string };
 
@@ -1202,8 +1255,10 @@ export async function runDecisionGate(input: {
   const { repo, base, head, branch, source } = input;
   const env = input.env ?? process.env;
   let detection: Detection;
+  let rules: Rule[];
   try {
-    detection = await detectDecisions({ cwd: repo.mainRoot, base, head, env });
+    rules = loadRules(env).rules;
+    detection = await detectDecisions({ cwd: repo.mainRoot, base, head, rules, env });
   } catch (err) {
     if (!(err instanceof RulesFileError)) throw err;
     return { status: "error", file: err.file, ...(err.ruleId ? { ruleId: err.ruleId } : {}), error: err.message };
@@ -1216,6 +1271,7 @@ export async function runDecisionGate(input: {
       : { repo: repo.mainRoot, from: source.from }
   );
   const notes = async () => landingNotes(repo.cwd, base, head, detection);
+  const read = rulesRead(rules, detection);
   const deniedHits = detection.hits.filter((h) => h.verdict === "deny");
   const deniedFindings = detection.findings.filter(
     (f) =>
@@ -1223,7 +1279,7 @@ export async function runDecisionGate(input: {
       !deniedHits.some((h) => h.ruleId === f.ruleId && h.file === f.file && h.line === f.line)
   );
   if (deniedHits.length || deniedFindings.length) {
-    return { status: "denied", hits: deniedHits, findings: deniedFindings, notes: await notes(), detection };
+    return { status: "denied", hits: deniedHits, findings: deniedFindings, notes: await notes(), detection, rules: read };
   }
   const where: ParkWhere =
     "ticket" in source
@@ -1253,10 +1309,83 @@ export async function runDecisionGate(input: {
       if (from?.hit) hits.push({ ...from.hit, verdict: "deny", say: said(q, from.hit.say) });
       if (from?.finding) findings.push({ ...from.finding, verdict: "deny", say: said(q, from.finding.say ?? from.finding.reason) });
     }
-    return { status: "denied", hits, findings, notes: await notes(), detection };
+    return { status: "denied", hits, findings, notes: await notes(), detection, rules: read };
   }
-  if (questions.length) return { status: "asked", questions, notes: await notes(), detection };
-  return { status: "clean", notes: await notes(), detection };
+  if (questions.length) return { status: "asked", questions, notes: await notes(), detection, rules: read };
+  return { status: "clean", notes: await notes(), detection, rules: read };
+}
+
+/** Every rule in scope for the diff, in the rules file's order, and whether it fired: a hit, or a finding it settled. */
+function rulesRead(rules: Rule[], d: Detection): RuleRead[] {
+  const fired = new Set<string>([...d.hits.map((h) => h.ruleId), ...d.findings.flatMap((f) => (f.ruleId ? [f.ruleId] : []))]);
+  return rulesInScope(rules, d.change).map((r) => ({ id: r.id, verdict: r.verdict, fired: fired.has(r.id) }));
+}
+
+// ── the landing record (TDM-88) ─────────────────────────────────────────────
+//
+// What `tdmcli trace` reads back from the board: the worktree the ticket was
+// worked in, the check's exit code and time, and the rules read for the diff.
+// Lines of the landing note on the result; for a failed check, the same lines
+// in a progress report on the task, the last landing attempt.
+
+/** The record's lines. `repo` prefixes each line in a landing across several repos. */
+export function landingRecord(l: { check?: CheckRun; rules?: RuleRead[]; worktree?: WorkedIn }, repo?: string): string[] {
+  const at = repo ? `${repo}: ` : "";
+  const lines: string[] = [];
+  if (l.worktree) lines.push(`${at}Worked in ${l.worktree.path}${l.worktree.branch ? ` on branch ${l.worktree.branch}` : ""}.`);
+  if (l.check) {
+    const took = typeof l.check.durationMs === "number" ? ` after ${(l.check.durationMs / 1000).toFixed(1)}s` : "";
+    lines.push(`${at}Check \`${oneLine(l.check.command)}\` exited ${l.check.exitCode}${took}.`);
+  }
+  if (l.rules) {
+    const each = l.rules.map((r) => `${r.id} (${r.verdict}, ${r.fired ? "fired" : "not fired"})`);
+    lines.push(`${at}Rules read: ${each.length ? each.join(", ") : "none in scope"}.`);
+  }
+  return lines;
+}
+
+/** The first line of a progress report that records a landing attempt. */
+export const LANDING_ATTEMPT = "Landing attempt: nothing landed.";
+
+/** What a landing record says, per repo ("" for a landing in one repo). */
+export type LandingRecordRead = {
+  repo?: string;
+  worktree?: WorkedIn;
+  check?: { command: string; exitCode: number; durationMs?: number };
+  rules?: RuleRead[];
+};
+
+/** Read the record's lines back out of a result or a progress report. Lines it does not know are skipped. */
+export function readLandingRecord(text: string | undefined): LandingRecordRead[] {
+  const byRepo = new Map<string, LandingRecordRead>();
+  const of = (repo: string | undefined) => {
+    const key = repo ?? "";
+    let r = byRepo.get(key);
+    if (!r) byRepo.set(key, (r = repo ? { repo } : {}));
+    return r;
+  };
+  for (const raw of (text ?? "").split("\n")) {
+    const line = raw.trim();
+    let m = /^(?:([\w.-]+): )?Worked in (.+?)(?: on branch (\S+))?\.$/.exec(line);
+    if (m) {
+      of(m[1]).worktree = { path: m[2], ...(m[3] ? { branch: m[3] } : {}) };
+      continue;
+    }
+    m = /^(?:([\w.-]+): )?Check `(.*)` exited (-?\d+)(?: after (\d+(?:\.\d+)?)s)?\.$/.exec(line);
+    if (m) {
+      of(m[1]).check = { command: m[2], exitCode: Number(m[3]), ...(m[4] ? { durationMs: Math.round(Number(m[4]) * 1000) } : {}) };
+      continue;
+    }
+    m = /^(?:([\w.-]+): )?Rules read: (.*)\.$/.exec(line);
+    if (m) {
+      const rules: RuleRead[] = [];
+      for (const r of m[2].matchAll(/([^\s,()]+) \((deny|ask|allow), (fired|not fired)\)/g)) {
+        rules.push({ id: r[1], verdict: r[2] as Verdict, fired: r[3] === "fired" });
+      }
+      of(m[1]).rules = rules;
+    }
+  }
+  return [...byRepo.values()];
 }
 
 async function diffStat(cwd: string, from: string, to: string): Promise<DiffStat> {
@@ -1284,15 +1413,235 @@ async function diffStat(cwd: string, from: string, to: string): Promise<DiffStat
   return stat;
 }
 
-/** The subject is the ticket title on one line; the body is the agent's result. */
-export function commitMessage(title: string, result?: string): string {
+// ── who wrote it: the trailer block (TDM-82) ────────────────────────────────
+//
+// Every landed commit ends with git trailers naming the ticket, the agent that
+// held the claim, the model it stated on canvas_connect, its planner and, for a
+// worker agent_launch started, the launch. Trailers because `git log` and
+// `git interpret-trailers` read them with no Tandem installed.
+
+/** Who wrote a landed commit, as its trailer block says. */
+export type Provenance = {
+  /** The ticket ref, e.g. TDM-81. Left out when the ticket has none. */
+  ticket?: string;
+  /** The claim holder's name. */
+  agent: string;
+  /** The model the agent stated on canvas_connect; `unknown` when it stated none. */
+  model: string;
+  /** The name of the agent its parentAgentId names. Left out when there is none. */
+  planner?: string;
+  /** The launch, only for a worker agent_launch started. */
+  launch?: { id: string; harness: string };
+};
+
+/** The trailer keys, in the order they are written. */
+export const TRAILER_KEYS = {
+  ticket: "Tandem-Ticket",
+  agent: "Tandem-Agent",
+  model: "Tandem-Model",
+  planner: "Tandem-Planner",
+  launch: "Tandem-Launch",
+} as const;
+
+/** A trailer value is one line. */
+const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
+
+/** The trailer block's lines, `Key: value` each. */
+export function trailerLines(p: Provenance): string[] {
+  const lines: string[] = [];
+  if (p.ticket && oneLine(p.ticket)) lines.push(`${TRAILER_KEYS.ticket}: ${oneLine(p.ticket)}`);
+  lines.push(`${TRAILER_KEYS.agent}: ${oneLine(p.agent) || "unknown"}`);
+  lines.push(`${TRAILER_KEYS.model}: ${oneLine(p.model) || "unknown"}`);
+  if (p.planner && oneLine(p.planner)) lines.push(`${TRAILER_KEYS.planner}: ${oneLine(p.planner)}`);
+  if (p.launch && oneLine(p.launch.id)) {
+    const harness = oneLine(p.launch.harness);
+    lines.push(`${TRAILER_KEYS.launch}: ${oneLine(p.launch.id)}${harness ? ` (${harness})` : ""}`);
+  }
+  return lines;
+}
+
+/**
+ * Read the Tandem trailer block back from a commit message: the keys in its
+ * last paragraph, as `git interpret-trailers --parse` finds trailers. undefined
+ * when that paragraph holds no `Tandem-Agent`. For TDM-83 (a model rule read at
+ * landing) and TDM-84 (`tdmcli trace`).
+ */
+export function readTrailers(message: string): Provenance | undefined {
+  const paragraphs = message.replace(/\r\n/g, "\n").trim().split(/\n\s*\n/);
+  const last = paragraphs[paragraphs.length - 1] ?? "";
+  const found = new Map<string, string>();
+  for (const line of last.split("\n")) {
+    const m = /^([A-Za-z0-9-]+)\s*:\s*(.*)$/.exec(line.trim());
+    if (m) found.set(m[1].toLowerCase(), m[2].trim());
+  }
+  const get = (key: string) => found.get(key.toLowerCase()) || undefined;
+  const agent = get(TRAILER_KEYS.agent);
+  if (agent === undefined) return undefined;
+  const p: Provenance = { agent, model: get(TRAILER_KEYS.model) ?? "unknown" };
+  const ticket = get(TRAILER_KEYS.ticket);
+  if (ticket) p.ticket = ticket;
+  const planner = get(TRAILER_KEYS.planner);
+  if (planner) p.planner = planner;
+  const launch = get(TRAILER_KEYS.launch);
+  if (launch) {
+    const m = /^(.*?)\s*\(([^()]*)\)$/.exec(launch);
+    p.launch = m ? { id: m[1], harness: m[2] } : { id: launch, harness: "" };
+  }
+  return p;
+}
+
+/**
+ * The subject is the ticket title on one line; the body is the agent's result;
+ * the trailer block, when given, is its own last paragraph, so a result that
+ * ends in a trailer-shaped line still gets a blank line before it.
+ */
+export function commitMessage(title: string, result?: string, trailers?: Provenance): string {
   let subject = title.replace(/\s+/g, " ").trim() || "Tandem ticket";
   if (subject.length > 72) {
     const cut = subject.slice(0, 72);
     subject = cut.slice(0, cut.lastIndexOf(" ") > 40 ? cut.lastIndexOf(" ") : 72);
   }
   const body = (result ?? "").trim();
-  return body ? `${subject}\n\n${body}\n` : `${subject}\n`;
+  const block = trailers ? trailerLines(trailers).join("\n") : "";
+  return [subject, body, block].filter(Boolean).join("\n\n") + "\n";
+}
+
+/** One agent of the roster (GET /api/canvas/agents), as far as provenance reads it. */
+type RosterAgent = { id?: string; name?: string; model?: string; parentAgentId?: string; registered?: boolean };
+
+/**
+ * The roster and `agent`'s row in it: this session's own row when `agent` is
+ * this session's claimant, else the registered row of that name, else the row
+ * with that id. The one lookup the trailers (landing) and the model rules
+ * (claim and landing) read the stated model with. A roster that cannot be read
+ * is empty.
+ */
+async function rosterRow(gateway: Gateway, agent: string): Promise<{ me?: RosterAgent; roster: RosterAgent[] }> {
+  let selfId: string | undefined;
+  try {
+    selfId = gateway.getSession().agentId;
+  } catch {
+    selfId = undefined;
+  }
+  let roster: RosterAgent[] = [];
+  try {
+    const answer = (await gateway.get<{ agents?: RosterAgent[] }>("/api/canvas/agents")) ?? {};
+    roster = Array.isArray(answer.agents) ? answer.agents : [];
+  } catch {
+    roster = [];
+  }
+  const me =
+    (selfId && agent === gateway.claimant() ? roster.find((r) => r.id === selfId) : undefined) ??
+    roster.find((r) => r.name === agent && r.registered !== false) ??
+    roster.find((r) => r.id === agent);
+  return { me, roster };
+}
+
+/**
+ * Who wrote this ticket's landing, from what the gateway knows at task_complete:
+ * the claim holder, its roster row (the model it stated, its parentAgentId and
+ * that agent's name) and, for a worker agent_launch started, the launch it was
+ * given in `TANDEM_LAUNCH_ID` and `TANDEM_LAUNCH_HARNESS` (launch/spawn.ts).
+ * A roster that cannot be read gives `unknown` and no planner; nothing is invented.
+ */
+export async function landingProvenance(
+  gateway: Gateway,
+  ticket: { ticketId?: string; claimedBy?: string },
+  env: Env = process.env
+): Promise<Provenance> {
+  const agent = ticket.claimedBy || gateway.claimant();
+  const { me, roster } = await rosterRow(gateway, agent);
+  const parentId = me?.parentAgentId?.trim();
+  const planner = parentId ? (roster.find((r) => r.id === parentId)?.name ?? parentId) : undefined;
+  const launchId = env.TANDEM_LAUNCH_ID?.trim();
+  return {
+    ...(ticket.ticketId ? { ticket: ticket.ticketId } : {}),
+    agent,
+    model: me?.model?.trim() || "unknown",
+    ...(planner ? { planner } : {}),
+    ...(launchId ? { launch: { id: launchId, harness: env.TANDEM_LAUNCH_HARNESS?.trim() ?? "" } } : {}),
+  };
+}
+
+// ── model rules at the claim (TDM-83) ───────────────────────────────────────
+
+/** The owner's model rules, or none when there are none or the file cannot be used (landing reports that one). */
+function modelRules(env: Env): Rule[] {
+  try {
+    return loadRules(env).rules.filter(isModelRule);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The model rules over a claim, before the board is asked for it: a deny rule
+ * that catches the claiming agent's stated model (read from the roster, the
+ * same lookup as the trailers) refuses it with `model_denied`; an agent that
+ * stated no model is refused with `model_unknown` when any deny model rule
+ * applies. Undefined: the claim goes ahead. An `ask` does not stop a claim:
+ * the landing parks it. Reads nothing from the board when no model rule exists.
+ */
+export async function claimModelRefusal(
+  gateway: Gateway,
+  args: Record<string, unknown>,
+  env: Env = process.env
+): Promise<Record<string, unknown> | undefined> {
+  const rules = modelRules(env);
+  if (!rules.length) return undefined;
+  // The claimant tools.ts `canvas_task_start` claims as: a registered session always claims under its own name.
+  let named: string | undefined;
+  try {
+    named = gateway.getSession().agentName;
+  } catch {
+    named = undefined;
+  }
+  const agent = named ? gateway.claimant() : typeof args.agentName === "string" && args.agentName.trim() ? args.agentName.trim() : gateway.claimant();
+  const { me } = await rosterRow(gateway, agent);
+  const repo = rules.some((r) => r.scope.repos) ? (await findRepo(repoDir(env)))?.mainRoot : undefined;
+  const c = matchModel(rules, me?.model, repo);
+  if (c?.verdict !== "deny") return undefined;
+  return {
+    claimed: false,
+    refusal: c.refusal,
+    reason: modelRefusalReason(c, "this claim"),
+    rule: c.rule.id,
+    model: c.model,
+    _next:
+      c.refusal === "model_unknown"
+        ? "Nothing was claimed. Call canvas_connect again with `model` set to the model this session runs, then claim again. Never state a model this session does not run."
+        : "Nothing was claimed. Do not work this ticket and do not claim it under another name or model. Report the refusal to the planner: a worker on a model the rule allows takes it.",
+  };
+}
+
+/**
+ * The model rules over a landing in the repo at `mainRoot`: the claim holder's
+ * stated model, as the trailer block names it. A deny refuses; an ask parks a
+ * question (`parkModelQuestion`). Undefined: go on to the diff gate.
+ */
+function landingModelStop(ctx: LandingContext, input: LandInput, wt: string): Landing | undefined {
+  const { repo, integration, env } = ctx;
+  const c = matchModel(modelRules(env), input.trailers?.model, repo.mainRoot);
+  if (!c || c.verdict === "allow") return undefined;
+  if (c.verdict === "deny") {
+    return {
+      status: "model_denied",
+      branch: integration,
+      path: wt,
+      refusal: c.refusal ?? "model_denied",
+      model: c.model,
+      ruleId: c.rule.id,
+      say: c.rule.say,
+      reason: modelRefusalReason(c, "this landing"),
+    };
+  }
+  const ticket = { taskId: input.taskId, ...(input.ticketId ? { ticketId: input.ticketId } : {}), title: input.title };
+  try {
+    const q = parkModelQuestion(env, { repo: repo.mainRoot, branch: integration, ticket }, c, "landing");
+    return { status: "decision", branch: integration, path: wt, questions: [q] };
+  } catch (err) {
+    return { status: "decision_error", branch: integration, path: wt, file: questionsPath(env), error: err instanceof Error ? err.message : String(err) };
+  }
 }
 
 /** A `Check: \`command\`` line in the ticket body is that ticket's done check. */
@@ -1345,6 +1694,8 @@ type LandInput = {
   checkCommand?: string;
   checkTimeoutMs?: number;
   env?: Env;
+  /** Who wrote it: the trailer block the landed commit ends with (`landingProvenance`). Left out: no block. */
+  trailers?: Provenance;
 };
 
 /** One repo's landing as far as it goes before anything is built: where, onto what, under which settings. */
@@ -1359,10 +1710,12 @@ type LandingContext = {
   settingsNotes: (SettingsNote | RecordNote)[];
   command?: string;
   checkTimeoutMs?: number;
+  /** The worktree and its branch, for the landing record. */
+  worked: WorkedIn;
 };
 
 /** The squashed commit built and gated, not yet checked or moved onto the branch. */
-type Staged = { tip: string; sha: string; notes: (LandingNote | ChartNote)[]; check?: CheckRun };
+type Staged = { tip: string; sha: string; notes: (LandingNote | ChartNote)[]; check?: CheckRun; rules?: RuleRead[] };
 
 /**
  * Read the ticket's record and commit what is left in a Tandem worktree.
@@ -1441,7 +1794,9 @@ async function openLanding(input: LandInput): Promise<{ ctx: LandingContext } | 
   if (settings?.gate === "off") {
     settingsNotes.push({ kind: "settings", text: "the decision gate is off for this repo (repos.json): no rule or detector was run" });
   }
-  return { ctx: { repo, env, wt, adopted, integration, settings, settingsNotes, command, checkTimeoutMs } };
+  const on = (await git(wt, ["symbolic-ref", "-q", "--short", "HEAD"])).stdout.trim();
+  const worked: WorkedIn = { path: wt, ...(on ? { branch: on } : {}) };
+  return { ctx: { repo, env, wt, adopted, integration, settings, settingsNotes, command, checkTimeoutMs, worked } };
 }
 
 /**
@@ -1451,6 +1806,10 @@ async function openLanding(input: LandInput): Promise<{ ctx: LandingContext } | 
  */
 async function stageLanding(ctx: LandingContext, input: LandInput, repoName?: string): Promise<{ staged: Staged } | { landing: Landing }> {
   const { repo, wt, adopted, integration, settings, env } = ctx;
+  // Who wrote it, before what it is: a model rule reads the claim holder's stated model, also
+  // for a claim made before the rule was saved. `gate: off` is about the diff and does not skip it.
+  const byModel = landingModelStop(ctx, input, wt);
+  if (byModel) return { landing: byModel };
   const head = await gitOut(wt, ["rev-parse", "HEAD"]);
   const tip = await gitOut(repo.cwd, ["rev-parse", `refs/heads/${integration}`]);
 
@@ -1471,7 +1830,7 @@ async function stageLanding(ctx: LandingContext, input: LandInput, repoName?: st
     return { landing: { status: "no_changes", branch: integration, path: wt } };
   }
 
-  const sha = await gitOut(repo.cwd, ["commit-tree", tree, "-p", tip, "-F", "-"], commitMessage(input.title, input.result));
+  const sha = await gitOut(repo.cwd, ["commit-tree", tree, "-p", tip, "-F", "-"], commitMessage(input.title, input.result, input.trailers));
   // A Tandem worktree now holds exactly the tree that would land. An adopted
   // one keeps its branch; it is shown that tree only while the check runs.
   if (!adopted) await gitOut(wt, ["reset", "--hard", "-q", sha]);
@@ -1510,7 +1869,14 @@ async function stageLanding(ctx: LandingContext, input: LandInput, repoName?: st
     return { landing: { status: "decision_denied", branch: integration, path: wt, hits: gate.hits, findings: gate.findings } };
   }
   if (gate.status === "asked") return { landing: { status: "decision", branch: integration, path: wt, questions: gate.questions } };
-  return { staged: { tip, sha, notes: [...gate.notes, ...chartNotes(input.body, input.result)] } };
+  return {
+    staged: {
+      tip,
+      sha,
+      notes: [...gate.notes, ...chartNotes(input.body, input.result)],
+      ...(gate.status === "clean" ? { rules: gate.rules } : {}),
+    },
+  };
 }
 
 /** Run the check on the staged tree. A failure is the landing; undefined when it passed or there is none. */
@@ -1519,6 +1885,7 @@ async function checkStaged(ctx: LandingContext, s: Staged): Promise<Landing | un
   if (!command) return undefined;
   const putBack = adopted ? await showLandingTree(wt, s.sha) : undefined;
   let ran: Ran;
+  const started = Date.now();
   try {
     ran = await run(command, [], {
       cwd: wt,
@@ -1528,8 +1895,10 @@ async function checkStaged(ctx: LandingContext, s: Staged): Promise<Landing | un
   } finally {
     await putBack?.();
   }
-  s.check = { command, exitCode: ran.code, output: tail(`${ran.stdout}${ran.stderr}`.trim()) };
-  if (ran.code !== 0) return { status: "check_failed", branch: integration, path: wt, check: s.check };
+  s.check = { command, exitCode: ran.code, output: tail(`${ran.stdout}${ran.stderr}`.trim()), durationMs: Date.now() - started };
+  if (ran.code !== 0) {
+    return { status: "check_failed", branch: integration, path: wt, check: s.check, ...(s.rules ? { rules: s.rules } : {}), worktree: ctx.worked };
+  }
   return undefined;
 }
 
@@ -1566,7 +1935,7 @@ async function moveStaged(ctx: LandingContext, s: Staged): Promise<{ moved: true
 /** The landed answer, once the branch is on the staged commit. */
 async function landedOf(ctx: LandingContext, s: Staged): Promise<Extract<Landing, { status: "landed" }>> {
   const { repo, integration, settings, settingsNotes } = ctx;
-  const { tip, sha, notes, check } = s;
+  const { tip, sha, notes, check, rules } = s;
   const patch = await gitOut(repo.cwd, ["diff-tree", "-p", tip, sha]);
   const patchId = (await gitOut(repo.cwd, ["patch-id", "--stable"], patch)).split(" ")[0] ?? "";
   if (settings?.base) {
@@ -1587,6 +1956,8 @@ async function landedOf(ctx: LandingContext, s: Staged): Promise<Extract<Landing
     patchId,
     stat: await diffStat(repo.cwd, tip, sha),
     ...(check ? { check } : {}),
+    ...(rules ? { rules } : {}),
+    worktree: ctx.worked,
     ...(all.length ? { notes: all } : {}),
     ...(own ? { land: "ticket" as const, push: `git -C ${shellWord(repo.mainRoot)} push -u origin ${integration}` } : {}),
   };
@@ -1639,8 +2010,8 @@ export type RepoLanding = Landing & {
 };
 
 /** What stops a landing. Every other status lets it go ahead. */
-type Refusal = "decision_error" | "decision_denied" | "conflict" | "blocked" | "check_failed" | "decision";
-const REFUSALS: readonly Refusal[] = ["decision_error", "decision_denied", "conflict", "blocked", "check_failed", "decision"];
+type Refusal = "decision_error" | "model_denied" | "decision_denied" | "conflict" | "blocked" | "check_failed" | "decision";
+const REFUSALS: readonly Refusal[] = ["decision_error", "model_denied", "decision_denied", "conflict", "blocked", "check_failed", "decision"];
 const isRefusal = (s: string): s is Refusal => (REFUSALS as readonly string[]).includes(s);
 
 /**
@@ -2198,14 +2569,17 @@ function settingsLine(ws: Workspace): string {
   return parts.length ? ` ${parts.join(" ")}` : "";
 }
 
-function describe(l: Extract<Landing, { status: "landed" }>): string {
+function describe(l: Extract<Landing, { status: "landed" }>, repo?: string): string {
   const s = l.stat;
   const tests = s.testFiles
     ? `; tests +${s.testLinesAdded} lines in ${s.testFiles} file(s), ${s.newTestFiles} new`
     : "";
   const check = l.check ? `; check \`${l.check.command}\` passed` : "";
   const own = l.push ? ` It is this ticket's own branch. Tandem does not push; to open it as a PR: \`${l.push}\`` : "";
-  const landed = `Landed ${l.sha.slice(0, 10)} on ${l.branch} (${s.files} file(s), +${s.added} -${s.deleted}${tests}${check}).${own}`;
+  const landed = [
+    `Landed ${l.sha.slice(0, 10)} on ${l.branch} (${s.files} file(s), +${s.added} -${s.deleted}${tests}${check}).${own}`,
+    ...landingRecord(l, repo),
+  ].join("\n");
   if (!l.notes?.length) return landed;
   const notes = l.notes.map((n) => (n.kind === "chart" || n.kind === "settings" || n.kind === "record" ? `- ${n.kind}: ${n.text}` : `- ${n.kind}: ${n.text} (${place(n)})`));
   return `${landed}\nNotes for the owner (these did not block):\n${notes.join("\n")}`;
@@ -2235,6 +2609,13 @@ function refusal(l: Landing): string | undefined {
   switch (l.status) {
     case "decision_denied":
       return denial(l);
+    case "model_denied":
+      return l.refusal === "model_unknown"
+        ? `Nothing landed. ${l.reason} Call canvas_connect again with the same name and \`model\` set to the ` +
+            `model this session runs, then call task_complete again. Never state a model this session does not run.`
+        : `Nothing landed. ${l.reason} The rule reads the model the claim holder stated on canvas_connect, ` +
+            `not the diff, so no change to the work lets it land. Do not reconnect under another model or ` +
+            `name to get past it. Leave the ticket executing and report the refusal to the planner or the human.`;
     case "decision":
       return (
         `Parked: this ticket adds something the owner has not decided on, so it did not land and ` +
@@ -2303,6 +2684,7 @@ export async function vcsComplete(
       ...ticket,
       title: a.payload?.title ?? "",
       result: typeof args.result === "string" ? args.result : undefined,
+      trailers: await landingProvenance(gateway, a),
       body: a.payload?.body,
       epicId: got.epic?.id ?? a.payload?.epicId,
       // A `Check <repo>:` line for this repo, else the plain `Check:` (ticket-repos.ts).
@@ -2327,6 +2709,7 @@ export async function vcsComplete(
     return complete({ ...args, result: [typeof args.result === "string" ? args.result.trim() : "", said].filter(Boolean).join("\n\n") });
   }
   if (landing.status !== "landed" && landing.status !== "no_changes") {
+    if (landing.status === "check_failed") await recordAttempt(gateway, ticket.taskId, landingRecord(landing));
     return { completed: false, landing, _landing: refusal(landing) };
   }
 
@@ -2350,11 +2733,32 @@ export async function vcsComplete(
   return { ...done, landing, _landing: note };
 }
 
+/**
+ * A landing that did not happen, kept on the task as a progress report: the
+ * last landing attempt, for `tdmcli trace`. Best effort: a report the board
+ * refuses changes nothing about the answer.
+ */
+async function recordAttempt(gateway: Gateway, taskId: string, lines: string[]): Promise<void> {
+  if (!lines.length) return;
+  try {
+    const code = gateway.getSession().canvasCode;
+    const gen = gateway.claimGeneration?.();
+    await gateway.postWithConflict(`/api/canvas/${encodeURIComponent(code)}/tasks/${encodeURIComponent(taskId)}/status`, {
+      state: "progress",
+      agent: gateway.claimant(),
+      summary: [LANDING_ATTEMPT, ...lines].join("\n"),
+      ...(gen ? { claimGeneration: gen } : {}),
+    });
+  } catch {
+    // The board could not take the report; the refusal still goes back to the worker.
+  }
+}
+
 /** One line per repo for the board's result: what landed where, or why nothing did. */
 function describeRepos(m: MultiLanding): string {
   return m.repos
     .map((l) => {
-      if (l.status === "landed") return `${l.repo}: ${describe(l)}`;
+      if (l.status === "landed") return `${l.repo}: ${describe(l, l.repo)}`;
       if (l.status === "no_changes") return `${l.repo}: no code change landed: the worktree (${l.path}) matches ${l.branch}.`;
       return `${l.repo}: no Tandem worktree for this ticket here, so nothing landed.`;
     })
@@ -2401,6 +2805,8 @@ async function completeAcrossRepos(
       ...ticket,
       title: a.payload?.title ?? "",
       result: typeof args.result === "string" ? args.result : undefined,
+      // One block, built once: every repo's commit carries the same trailers.
+      trailers: await landingProvenance(gateway, a),
       body: a.payload?.body,
       epicId: got.epic?.id ?? a.payload?.epicId,
       ...(Number.isFinite(timeout) && timeout > 0 ? { checkTimeoutMs: timeout } : {}),
@@ -2416,7 +2822,13 @@ async function completeAcrossRepos(
     };
   }
 
-  if (landing.status !== "landed") return { completed: false, landing, _landing: refusalAcrossRepos(landing) };
+  if (landing.status !== "landed") {
+    if (landing.status === "check_failed") {
+      const lines = landing.repos.flatMap((l) => (l.status === "check_failed" ? landingRecord(l, l.repo) : []));
+      await recordAttempt(gateway, ticket.taskId, lines);
+    }
+    return { completed: false, landing, _landing: refusalAcrossRepos(landing) };
+  }
   // Nothing of this ticket's in any repo (all `land: off`, or claimed before it was managed).
   if (landing.repos.every((l) => l.status === "no_workspace")) return complete(args);
 

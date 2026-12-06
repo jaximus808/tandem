@@ -1067,6 +1067,9 @@ its own order and five codes of its own, in "The `keep` form" below.
 | `epic_not_approved` | The epic is proposed, rejected, or in any state but approved. | Proposed: tell the user it is waiting on them, `queue_wait` with that `epicId` returns when its tickets are ready. Otherwise: only an approved epic is launched, and do not launch its tickets either. |
 | `nothing_ready` | The epic has no tickets, or none that `queue_next` would hand to an agent now. The `reason` counts its tickets by what they wait on. | Per case: `queue_wait` with that `epicId` and launch the epic then, a proposed ticket waits for a human, leave a human's ticket to the human, report a blocked ticket, or there is nothing to launch because every ticket is finished. |
 | `unknown_harness` | No harness has that name, whether the call or the ticket's `Agent:` line gave it. The `reason` lists the harnesses that exist. | Call again with one of those names as `harness`, or with none for `claude`. A new harness is the owner's to define in `harnesses.json`. |
+| `model_denied` | `task` form: a deny model rule ([DECISIONS.md](DECISIONS.md), "Model rules") catches the launch's `model`. The `reason` carries the rule's sentence. | Call again with a `model` the rule allows, or leave the ticket for the owner. Do not dispatch it another way on the refused model. |
+| `model_unknown` | `task` form: the launch passes no `model` and a deny model rule exists. The harness's default model is not known to the gateway, so it cannot be shown to pass. | Call again with `model` set to a model the rule allows. |
+| `model_parked` | `task` form: an ask model rule catches the launch's `model`. A question for the owner is written beside the rules file; the `reason` names its id. | Tell the human the question waits on them (`tdmcli decisions`, or the pane). Once it is answered, call again and the answer decides. |
 | `bad_board_code` | The session's board code is not a board code. | `canvas_connect` with the board's code again, then retry with the new `session`. |
 | `already_launched` | A launched process for this ticket is still alive. | Do not launch it again while that process is alive. `board_status` shows where the ticket stands. The path of the live process's log follows. |
 | `epic_already_launched` | `epic` form: a launched orchestrator for this epic is still alive. `task` form: the ticket's epic has a live orchestrator that is not the caller. | That orchestrator dispatches this epic's tickets. While it is alive, do not launch the epic again and do not launch, claim or work its tickets. The path of its log follows. |
@@ -1086,6 +1089,9 @@ Notes on the order:
   was already started once.
 - `After:` lines hold a ticket back only with `TANDEM_VCS` on, as in
   `queue_next` ([VCS.md](VCS.md), "Order").
+- The model rules are read after the harness is found and before the start,
+  for the `task` form only: a child orchestrator writes no code. The keeper
+  starts workers through the same call, so its starts are read the same way.
 - At the start itself the order is `bad_board_code`, `bad_model`, `too_deep`,
   `outside_epic`, `already_launched`, `epic_already_launched`, `at_limit`,
   `state_unavailable`, `spawn_failed`. The limit check and the write of the new row are one write
