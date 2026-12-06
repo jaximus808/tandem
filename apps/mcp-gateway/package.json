@@ -23,6 +23,7 @@
     "start:http": "node dist/http.js",
     "test": "tsx --test test/*.test.ts",
     "qa:contention": "tsx scripts/contention-harness.ts",
+    "token-round": "tsx scripts/token-round.ts",
     "prepublishOnly": "pnpm run build"
   },
   "keywords": [
