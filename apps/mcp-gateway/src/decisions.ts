@@ -408,6 +408,15 @@ function inScope(rule: Rule, file: string, repo: string | undefined): boolean {
   return true;
 }
 
+/**
+ * The rules a landing reads for this change: in scope for at least one file it
+ * touches (repo, paths, except). A model rule is read for the agent, not the
+ * diff, so it is not one of them.
+ */
+export function rulesInScope(rules: Rule[], change: Change): Rule[] {
+  return rules.filter((r) => !isModelRule(r) && change.files.some((f) => inScope(r, f, change.repo)));
+}
+
 /** Higher is more specific: scoped to paths beats scoped to repos beats unscoped. */
 const specificity = (rule: Rule) => (rule.scope.paths ? 2 : 0) + (rule.scope.repos ? 1 : 0);
 

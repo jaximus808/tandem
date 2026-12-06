@@ -680,3 +680,107 @@ test("TDM-84 trace: claims stay unnumbered when the earlier holders do not accou
     ]
   );
 });
+
+// ════════════════════════════════════════════════════════════════════════════
+// TDM-88 — the landing record and the claims on record: trace prints the rules
+// read, the check's exit code, the worktree and every claim from them.
+// ════════════════════════════════════════════════════════════════════════════
+
+test("TDM-88 trace: prints the worktree, each claim, the rules read and the check exit from the records", async () => {
+  const w = world84();
+  const sha = commit84(
+    w.cwd,
+    "tandem/who-wrote-it",
+    "f.txt",
+    "Landing record\n\nDid it.\n\nTandem-Ticket: TDM-88\nTandem-Agent: opus-b\nTandem-Model: claude-opus-5-5\nTandem-Planner: fable-planner\n"
+  );
+  const task: TraceTask = {
+    id: "task-88",
+    type: "task",
+    ticketId: "TDM-88",
+    state: "done",
+    authoredBy: "agent:fable-planner",
+    approvedBy: "policy:epic",
+    claimedBy: "opus-b",
+    result: [
+      "Did it.",
+      "",
+      `Landed ${sha.slice(0, 10)} on tandem/who-wrote-it (2 file(s), +10 -1; check \`pnpm test\` passed).`,
+      "Worked in /work/tandem/TDM-88 on branch tandem-wip/tdm-88.",
+      "Check `pnpm test` exited 0 after 12.3s.",
+      "Rules read: keep-one-datastore (ask, not fired), pane-words (ask, fired).",
+    ].join("\n"),
+    payload: {
+      title: "Landing record",
+      body: "Check: `pnpm exec tsc --noEmit`",
+      epicId: EPIC84.id,
+      claim: { generation: 2, holder: "opus-b", at: "2026-12-05T07:00:00Z" },
+      claims: [
+        { agent: "opus-a", generation: 1, at: "2026-12-05T06:00:00Z" },
+        { agent: "opus-b", generation: 2, at: "2026-12-05T07:00:00Z" },
+      ],
+    },
+  };
+  // A fire log that disagrees: the record wins over it.
+  fs84.writeFileSync(
+    path84.join(w.data, "decision-fires.jsonl"),
+    `${JSON.stringify({ at: "2026-12-05T07:30:00Z", ruleId: "old-rule", verdict: "deny", repo: w.cwd, taskId: "task-88", ticketId: "TDM-88" })}\n`
+  );
+  const r = await trace84(["TDM-88"], w, board84([task]));
+  assert.equal(r.code, TRACE_EXIT.ok, r.err);
+  assertCopy84(r.lines);
+  assert.deepEqual(r.lines.slice(r.lines.indexOf("worker        opus-b")), [
+    "worker        opus-b",
+    "stated model  claude-opus-5-5",
+    "launch        none: no Tandem-Launch trailer",
+    "worktree      /work/tandem/TDM-88",
+    "branch        tandem-wip/tdm-88",
+    "claim 1       opus-a, claimed 2026-12-05 06:00 UTC",
+    "claim 2       opus-b, claimed 2026-12-05 07:00 UTC",
+    `landed        ${sha.slice(0, 10)} on tandem/who-wrote-it`,
+    "rule          keep-one-datastore: ask, not fired",
+    "rule          pane-words: ask, fired",
+    "check         pnpm test",
+    "check exit    0, 12.3s",
+    `trailers      Tandem-* block on ${sha.slice(0, 10)}`,
+  ]);
+});
+
+test("TDM-88 trace: a failed check prints from the last landing attempt; no records falls back", async () => {
+  const w = world84();
+  const task: TraceTask = {
+    id: "task-89",
+    type: "task",
+    ticketId: "TDM-89",
+    state: "executing",
+    claimedBy: "opus-c",
+    claimedAt: "2026-12-05T09:00:00Z",
+    payload: {
+      title: "Not landed yet",
+      body: "Check: `pnpm test`",
+      claim: { generation: 1, holder: "opus-c", at: "2026-12-05T09:00:00Z" },
+      claims: [{ agent: "opus-c", generation: 1, at: "2026-12-05T09:00:00Z" }],
+      progress: [
+        { at: "2026-12-05T09:10:00Z", agent: "opus-c", note: "Landing attempt: nothing landed.\nCheck `pnpm test` exited 2 after 4.0s." },
+        { at: "2026-12-05T09:20:00Z", agent: "opus-c", note: "Landing attempt: nothing landed.\nWorked in /work/TDM-89 on branch tandem-wip/tdm-89.\nCheck `pnpm test` exited 1 after 3.5s.\nRules read: none in scope." },
+        { at: "2026-12-05T09:25:00Z", agent: "opus-c", note: "fixing the test" },
+      ],
+    },
+  };
+  const r = await trace84(["TDM-89"], w, board84([task]));
+  assert.equal(r.code, TRACE_EXIT.ok, r.err);
+  assertCopy84(r.lines);
+  assert.equal(line84(r.lines, "worktree"), "worktree      /work/TDM-89");
+  assert.equal(line84(r.lines, "claim 1"), "claim 1       opus-c, claimed 2026-12-05 09:00 UTC");
+  assert.equal(line84(r.lines, "rule"), "rule          none in scope");
+  assert.equal(line84(r.lines, "check exit"), "check exit    1, 3.5s, last landing attempt");
+  assert.equal(line84(r.lines, "landed"), undefined);
+
+  // No claims list, no record: what trace read before (the claim record, the body's Check line).
+  const old: TraceTask = { ...task, payload: { ...task.payload, claims: undefined, progress: [] } };
+  const r2 = await trace84(["TDM-89"], w, board84([old]));
+  assert.equal(line84(r2.lines, "claim 1"), "claim 1       opus-c, since 2026-12-05 09:00 UTC");
+  assert.equal(line84(r2.lines, "check"), "check         pnpm test");
+  assert.equal(line84(r2.lines, "check exit"), undefined);
+  assert.equal(line84(r2.lines, "rule"), undefined);
+});

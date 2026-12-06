@@ -38,6 +38,7 @@ import {
   modelRefusalReason,
   proposalReasons,
   rulesForRepo,
+  rulesInScope,
   RulesFileError,
   type Detection,
   type Finding,
@@ -644,7 +645,13 @@ export type DiffStat = {
   newTestFiles: number;
 };
 
-export type CheckRun = { command: string; exitCode: number; output: string };
+export type CheckRun = { command: string; exitCode: number; output: string; durationMs?: number };
+
+/** A rule a landing read: in scope for its diff (decisions.ts `rulesInScope`), and whether it fired. */
+export type RuleRead = { id: string; verdict: Verdict; fired: boolean };
+
+/** The worktree a ticket was worked in, and its branch then. */
+export type WorkedIn = { path: string; branch?: string };
 
 /** Something worth the owner's eye on a landing. Never blocks it. */
 export type LandingNote = {
@@ -677,6 +684,9 @@ export type Landing =
       patchId: string;
       stat: DiffStat;
       check?: CheckRun;
+      /** The rules read for the diff. Absent with the gate off. */
+      rules?: RuleRead[];
+      worktree?: WorkedIn;
       /** Present only when there is at least one. */
       notes?: (LandingNote | ChartNote | SettingsNote | RecordNote)[];
       /** `land: ticket`: the ticket's own branch, and the command to push it (shown, never run). */
@@ -687,7 +697,7 @@ export type Landing =
   /** Nothing of this ticket's to land from. `missing`: a worktree was recorded for it at that path and is not there. */
   | { status: "no_workspace"; missing?: string }
   | { status: "conflict"; branch: string; path: string; files: string[] }
-  | { status: "check_failed"; branch: string; path: string; check: CheckRun }
+  | { status: "check_failed"; branch: string; path: string; check: CheckRun; rules?: RuleRead[]; worktree?: WorkedIn }
   | { status: "blocked"; branch: string; reason: string }
   /** An owner rule says no. `hits` and `findings` are the deny ones only. */
   | { status: "decision_denied"; branch: string; path: string; hits: Hit[]; findings: Finding[] }
@@ -1160,10 +1170,10 @@ const TEST_FILE =
 /** What the decision gate made of one diff. `notes` never change the outcome. */
 export type GateOutcome =
   /** An owner rule says no. `hits` and `findings` are the deny ones only. */
-  | { status: "denied"; hits: Hit[]; findings: Finding[]; notes: LandingNote[]; detection: Detection }
+  | { status: "denied"; hits: Hit[]; findings: Finding[]; notes: LandingNote[]; detection: Detection; rules: RuleRead[] }
   /** Something new no rule decides: these questions are open for the owner. */
-  | { status: "asked"; questions: DecisionQuestion[]; notes: LandingNote[]; detection: Detection }
-  | { status: "clean"; notes: LandingNote[]; detection: Detection }
+  | { status: "asked"; questions: DecisionQuestion[]; notes: LandingNote[]; detection: Detection; rules: RuleRead[] }
+  | { status: "clean"; notes: LandingNote[]; detection: Detection; rules: RuleRead[] }
   /** The rules file (or the questions file) cannot be used. */
   | { status: "error"; file: string; ruleId?: string; error: string };
 
@@ -1189,8 +1199,10 @@ export async function runDecisionGate(input: {
   const { repo, base, head, branch, source } = input;
   const env = input.env ?? process.env;
   let detection: Detection;
+  let rules: Rule[];
   try {
-    detection = await detectDecisions({ cwd: repo.mainRoot, base, head, env });
+    rules = loadRules(env).rules;
+    detection = await detectDecisions({ cwd: repo.mainRoot, base, head, rules, env });
   } catch (err) {
     if (!(err instanceof RulesFileError)) throw err;
     return { status: "error", file: err.file, ...(err.ruleId ? { ruleId: err.ruleId } : {}), error: err.message };
@@ -1203,6 +1215,7 @@ export async function runDecisionGate(input: {
       : { repo: repo.mainRoot, from: source.from }
   );
   const notes = async () => landingNotes(repo.cwd, base, head, detection);
+  const read = rulesRead(rules, detection);
   const deniedHits = detection.hits.filter((h) => h.verdict === "deny");
   const deniedFindings = detection.findings.filter(
     (f) =>
@@ -1210,7 +1223,7 @@ export async function runDecisionGate(input: {
       !deniedHits.some((h) => h.ruleId === f.ruleId && h.file === f.file && h.line === f.line)
   );
   if (deniedHits.length || deniedFindings.length) {
-    return { status: "denied", hits: deniedHits, findings: deniedFindings, notes: await notes(), detection };
+    return { status: "denied", hits: deniedHits, findings: deniedFindings, notes: await notes(), detection, rules: read };
   }
   const where: ParkWhere =
     "ticket" in source
@@ -1222,8 +1235,81 @@ export async function runDecisionGate(input: {
   } catch (err) {
     return { status: "error", file: questionsPath(env), error: err instanceof Error ? err.message : String(err) };
   }
-  if (questions.length) return { status: "asked", questions, notes: await notes(), detection };
-  return { status: "clean", notes: await notes(), detection };
+  if (questions.length) return { status: "asked", questions, notes: await notes(), detection, rules: read };
+  return { status: "clean", notes: await notes(), detection, rules: read };
+}
+
+/** Every rule in scope for the diff, in the rules file's order, and whether it fired: a hit, or a finding it settled. */
+function rulesRead(rules: Rule[], d: Detection): RuleRead[] {
+  const fired = new Set<string>([...d.hits.map((h) => h.ruleId), ...d.findings.flatMap((f) => (f.ruleId ? [f.ruleId] : []))]);
+  return rulesInScope(rules, d.change).map((r) => ({ id: r.id, verdict: r.verdict, fired: fired.has(r.id) }));
+}
+
+// ── the landing record (TDM-88) ─────────────────────────────────────────────
+//
+// What `tdmcli trace` reads back from the board: the worktree the ticket was
+// worked in, the check's exit code and time, and the rules read for the diff.
+// Lines of the landing note on the result; for a failed check, the same lines
+// in a progress report on the task, the last landing attempt.
+
+/** The record's lines. `repo` prefixes each line in a landing across several repos. */
+export function landingRecord(l: { check?: CheckRun; rules?: RuleRead[]; worktree?: WorkedIn }, repo?: string): string[] {
+  const at = repo ? `${repo}: ` : "";
+  const lines: string[] = [];
+  if (l.worktree) lines.push(`${at}Worked in ${l.worktree.path}${l.worktree.branch ? ` on branch ${l.worktree.branch}` : ""}.`);
+  if (l.check) {
+    const took = typeof l.check.durationMs === "number" ? ` after ${(l.check.durationMs / 1000).toFixed(1)}s` : "";
+    lines.push(`${at}Check \`${oneLine(l.check.command)}\` exited ${l.check.exitCode}${took}.`);
+  }
+  if (l.rules) {
+    const each = l.rules.map((r) => `${r.id} (${r.verdict}, ${r.fired ? "fired" : "not fired"})`);
+    lines.push(`${at}Rules read: ${each.length ? each.join(", ") : "none in scope"}.`);
+  }
+  return lines;
+}
+
+/** The first line of a progress report that records a landing attempt. */
+export const LANDING_ATTEMPT = "Landing attempt: nothing landed.";
+
+/** What a landing record says, per repo ("" for a landing in one repo). */
+export type LandingRecordRead = {
+  repo?: string;
+  worktree?: WorkedIn;
+  check?: { command: string; exitCode: number; durationMs?: number };
+  rules?: RuleRead[];
+};
+
+/** Read the record's lines back out of a result or a progress report. Lines it does not know are skipped. */
+export function readLandingRecord(text: string | undefined): LandingRecordRead[] {
+  const byRepo = new Map<string, LandingRecordRead>();
+  const of = (repo: string | undefined) => {
+    const key = repo ?? "";
+    let r = byRepo.get(key);
+    if (!r) byRepo.set(key, (r = repo ? { repo } : {}));
+    return r;
+  };
+  for (const raw of (text ?? "").split("\n")) {
+    const line = raw.trim();
+    let m = /^(?:([\w.-]+): )?Worked in (.+?)(?: on branch (\S+))?\.$/.exec(line);
+    if (m) {
+      of(m[1]).worktree = { path: m[2], ...(m[3] ? { branch: m[3] } : {}) };
+      continue;
+    }
+    m = /^(?:([\w.-]+): )?Check `(.*)` exited (-?\d+)(?: after (\d+(?:\.\d+)?)s)?\.$/.exec(line);
+    if (m) {
+      of(m[1]).check = { command: m[2], exitCode: Number(m[3]), ...(m[4] ? { durationMs: Math.round(Number(m[4]) * 1000) } : {}) };
+      continue;
+    }
+    m = /^(?:([\w.-]+): )?Rules read: (.*)\.$/.exec(line);
+    if (m) {
+      const rules: RuleRead[] = [];
+      for (const r of m[2].matchAll(/([^\s,()]+) \((deny|ask|allow), (fired|not fired)\)/g)) {
+        rules.push({ id: r[1], verdict: r[2] as Verdict, fired: r[3] === "fired" });
+      }
+      of(m[1]).rules = rules;
+    }
+  }
+  return [...byRepo.values()];
 }
 
 async function diffStat(cwd: string, from: string, to: string): Promise<DiffStat> {
@@ -1548,10 +1634,12 @@ type LandingContext = {
   settingsNotes: (SettingsNote | RecordNote)[];
   command?: string;
   checkTimeoutMs?: number;
+  /** The worktree and its branch, for the landing record. */
+  worked: WorkedIn;
 };
 
 /** The squashed commit built and gated, not yet checked or moved onto the branch. */
-type Staged = { tip: string; sha: string; notes: (LandingNote | ChartNote)[]; check?: CheckRun };
+type Staged = { tip: string; sha: string; notes: (LandingNote | ChartNote)[]; check?: CheckRun; rules?: RuleRead[] };
 
 /**
  * Read the ticket's record and commit what is left in a Tandem worktree.
@@ -1630,7 +1718,9 @@ async function openLanding(input: LandInput): Promise<{ ctx: LandingContext } | 
   if (settings?.gate === "off") {
     settingsNotes.push({ kind: "settings", text: "the decision gate is off for this repo (repos.json): no rule or detector was run" });
   }
-  return { ctx: { repo, env, wt, adopted, integration, settings, settingsNotes, command, checkTimeoutMs } };
+  const on = (await git(wt, ["symbolic-ref", "-q", "--short", "HEAD"])).stdout.trim();
+  const worked: WorkedIn = { path: wt, ...(on ? { branch: on } : {}) };
+  return { ctx: { repo, env, wt, adopted, integration, settings, settingsNotes, command, checkTimeoutMs, worked } };
 }
 
 /**
@@ -1703,7 +1793,14 @@ async function stageLanding(ctx: LandingContext, input: LandInput, repoName?: st
     return { landing: { status: "decision_denied", branch: integration, path: wt, hits: gate.hits, findings: gate.findings } };
   }
   if (gate.status === "asked") return { landing: { status: "decision", branch: integration, path: wt, questions: gate.questions } };
-  return { staged: { tip, sha, notes: [...gate.notes, ...chartNotes(input.body, input.result)] } };
+  return {
+    staged: {
+      tip,
+      sha,
+      notes: [...gate.notes, ...chartNotes(input.body, input.result)],
+      ...(gate.status === "clean" ? { rules: gate.rules } : {}),
+    },
+  };
 }
 
 /** Run the check on the staged tree. A failure is the landing; undefined when it passed or there is none. */
@@ -1712,6 +1809,7 @@ async function checkStaged(ctx: LandingContext, s: Staged): Promise<Landing | un
   if (!command) return undefined;
   const putBack = adopted ? await showLandingTree(wt, s.sha) : undefined;
   let ran: Ran;
+  const started = Date.now();
   try {
     ran = await run(command, [], {
       cwd: wt,
@@ -1721,8 +1819,10 @@ async function checkStaged(ctx: LandingContext, s: Staged): Promise<Landing | un
   } finally {
     await putBack?.();
   }
-  s.check = { command, exitCode: ran.code, output: tail(`${ran.stdout}${ran.stderr}`.trim()) };
-  if (ran.code !== 0) return { status: "check_failed", branch: integration, path: wt, check: s.check };
+  s.check = { command, exitCode: ran.code, output: tail(`${ran.stdout}${ran.stderr}`.trim()), durationMs: Date.now() - started };
+  if (ran.code !== 0) {
+    return { status: "check_failed", branch: integration, path: wt, check: s.check, ...(s.rules ? { rules: s.rules } : {}), worktree: ctx.worked };
+  }
   return undefined;
 }
 
@@ -1759,7 +1859,7 @@ async function moveStaged(ctx: LandingContext, s: Staged): Promise<{ moved: true
 /** The landed answer, once the branch is on the staged commit. */
 async function landedOf(ctx: LandingContext, s: Staged): Promise<Extract<Landing, { status: "landed" }>> {
   const { repo, integration, settings, settingsNotes } = ctx;
-  const { tip, sha, notes, check } = s;
+  const { tip, sha, notes, check, rules } = s;
   const patch = await gitOut(repo.cwd, ["diff-tree", "-p", tip, sha]);
   const patchId = (await gitOut(repo.cwd, ["patch-id", "--stable"], patch)).split(" ")[0] ?? "";
   if (settings?.base) {
@@ -1780,6 +1880,8 @@ async function landedOf(ctx: LandingContext, s: Staged): Promise<Extract<Landing
     patchId,
     stat: await diffStat(repo.cwd, tip, sha),
     ...(check ? { check } : {}),
+    ...(rules ? { rules } : {}),
+    worktree: ctx.worked,
     ...(all.length ? { notes: all } : {}),
     ...(own ? { land: "ticket" as const, push: `git -C ${shellWord(repo.mainRoot)} push -u origin ${integration}` } : {}),
   };
@@ -2391,14 +2493,17 @@ function settingsLine(ws: Workspace): string {
   return parts.length ? ` ${parts.join(" ")}` : "";
 }
 
-function describe(l: Extract<Landing, { status: "landed" }>): string {
+function describe(l: Extract<Landing, { status: "landed" }>, repo?: string): string {
   const s = l.stat;
   const tests = s.testFiles
     ? `; tests +${s.testLinesAdded} lines in ${s.testFiles} file(s), ${s.newTestFiles} new`
     : "";
   const check = l.check ? `; check \`${l.check.command}\` passed` : "";
   const own = l.push ? ` It is this ticket's own branch. Tandem does not push; to open it as a PR: \`${l.push}\`` : "";
-  const landed = `Landed ${l.sha.slice(0, 10)} on ${l.branch} (${s.files} file(s), +${s.added} -${s.deleted}${tests}${check}).${own}`;
+  const landed = [
+    `Landed ${l.sha.slice(0, 10)} on ${l.branch} (${s.files} file(s), +${s.added} -${s.deleted}${tests}${check}).${own}`,
+    ...landingRecord(l, repo),
+  ].join("\n");
   if (!l.notes?.length) return landed;
   const notes = l.notes.map((n) => (n.kind === "chart" || n.kind === "settings" || n.kind === "record" ? `- ${n.kind}: ${n.text}` : `- ${n.kind}: ${n.text} (${place(n)})`));
   return `${landed}\nNotes for the owner (these did not block):\n${notes.join("\n")}`;
@@ -2528,6 +2633,7 @@ export async function vcsComplete(
     return complete({ ...args, result: [typeof args.result === "string" ? args.result.trim() : "", said].filter(Boolean).join("\n\n") });
   }
   if (landing.status !== "landed" && landing.status !== "no_changes") {
+    if (landing.status === "check_failed") await recordAttempt(gateway, ticket.taskId, landingRecord(landing));
     return { completed: false, landing, _landing: refusal(landing) };
   }
 
@@ -2551,11 +2657,32 @@ export async function vcsComplete(
   return { ...done, landing, _landing: note };
 }
 
+/**
+ * A landing that did not happen, kept on the task as a progress report: the
+ * last landing attempt, for `tdmcli trace`. Best effort: a report the board
+ * refuses changes nothing about the answer.
+ */
+async function recordAttempt(gateway: Gateway, taskId: string, lines: string[]): Promise<void> {
+  if (!lines.length) return;
+  try {
+    const code = gateway.getSession().canvasCode;
+    const gen = gateway.claimGeneration?.();
+    await gateway.postWithConflict(`/api/canvas/${encodeURIComponent(code)}/tasks/${encodeURIComponent(taskId)}/status`, {
+      state: "progress",
+      agent: gateway.claimant(),
+      summary: [LANDING_ATTEMPT, ...lines].join("\n"),
+      ...(gen ? { claimGeneration: gen } : {}),
+    });
+  } catch {
+    // The board could not take the report; the refusal still goes back to the worker.
+  }
+}
+
 /** One line per repo for the board's result: what landed where, or why nothing did. */
 function describeRepos(m: MultiLanding): string {
   return m.repos
     .map((l) => {
-      if (l.status === "landed") return `${l.repo}: ${describe(l)}`;
+      if (l.status === "landed") return `${l.repo}: ${describe(l, l.repo)}`;
       if (l.status === "no_changes") return `${l.repo}: no code change landed: the worktree (${l.path}) matches ${l.branch}.`;
       return `${l.repo}: no Tandem worktree for this ticket here, so nothing landed.`;
     })
@@ -2619,7 +2746,13 @@ async function completeAcrossRepos(
     };
   }
 
-  if (landing.status !== "landed") return { completed: false, landing, _landing: refusalAcrossRepos(landing) };
+  if (landing.status !== "landed") {
+    if (landing.status === "check_failed") {
+      const lines = landing.repos.flatMap((l) => (l.status === "check_failed" ? landingRecord(l, l.repo) : []));
+      await recordAttempt(gateway, ticket.taskId, lines);
+    }
+    return { completed: false, landing, _landing: refusalAcrossRepos(landing) };
+  }
   // Nothing of this ticket's in any repo (all `land: off`, or claimed before it was managed).
   if (landing.repos.every((l) => l.status === "no_workspace")) return complete(args);
 

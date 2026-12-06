@@ -194,6 +194,7 @@ func ContentDiff(stored, incoming json.RawMessage) []string {
 // task's title or body.
 var serverOwnedPayloadKeys = map[string]bool{
 	ClaimRecordKey: true, // "claim" — the fencing record (claim_fence.go)
+	ClaimsKey:      true, // "claims" — every claim on record (claim_fence.go)
 	ContentionKey:  true, // "contention" — the lost-claim trail (contention.go)
 	"audit":        true, // the content/state audit log
 }
@@ -316,6 +317,8 @@ func carryContentAudit(incoming, stored json.RawMessage, entry *ContentAudit) (j
 	} else {
 		delete(p, ClaimRecordKey)
 	}
+	// The claim history (TDM-88) rides with the record.
+	carryClaims(p, stored)
 	// The contention trail (TDM-100) is the THIRD server-owned key, carried the
 	// same way and for the same reason: it records what agents did to each other,
 	// so no agent's payload write may author or erase it. A task nobody has raced

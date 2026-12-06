@@ -89,9 +89,62 @@ func ReadClaimRecord(raw json.RawMessage) ClaimRecord {
 	return p.Claim
 }
 
-// WithClaimRecord returns `raw` with rec written under ClaimRecordKey, every
-// other key untouched. A payload that isn't a JSON object is replaced by one
-// holding just the record — task payloads are objects by validation
+// ── The claim history (TDM-88) ───────────────────────────────────────────────
+//
+// The claim record above holds the CURRENT lease only: the next claim overwrites
+// it, so an earlier holder (a worker whose lease lapsed, a claim released and
+// taken again after a requeue) leaves no trace on the task. `tdmcli trace` reads
+// the chain of who held a ticket, so every claim that mints a generation also
+// appends one entry to ClaimsKey. Server-owned like the record: a payload write
+// can neither add to it nor drop it (serverOwnedPayloadKeys, CarryClaimRecord).
+const (
+	// ClaimsKey is the payload key the claim history lives under.
+	ClaimsKey = "claims"
+	// MaxClaims caps the history; the oldest entries fall off first.
+	MaxClaims = 50
+)
+
+// ClaimEntry is one claim on record: who took the task, under which generation,
+// at what lease time (RFC3339).
+type ClaimEntry struct {
+	Agent      string `json:"agent"`
+	Generation int    `json:"generation"`
+	At         string `json:"at"`
+}
+
+// ReadClaims pulls the claim history off a task payload. Missing or malformed
+// reads as none.
+func ReadClaims(raw json.RawMessage) []ClaimEntry {
+	var p struct {
+		Claims []ClaimEntry `json:"claims"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &p) != nil {
+		return nil
+	}
+	return p.Claims
+}
+
+// carryClaims forces p's claim history to the one on `stored`, dropping the key
+// when the stored row has none. Reports whether p changed.
+func carryClaims(p map[string]any, stored json.RawMessage) bool {
+	if claims := ReadClaims(stored); len(claims) > 0 {
+		p[ClaimsKey] = claims
+		return true
+	}
+	if _, had := p[ClaimsKey]; had {
+		delete(p, ClaimsKey)
+		return true
+	}
+	return false
+}
+
+// CarryClaims is carryClaims for the payload doors outside this package.
+func CarryClaims(p map[string]any, stored json.RawMessage) { carryClaims(p, stored) }
+
+// WithClaimRecord returns `raw` with rec written under ClaimRecordKey and one
+// entry for it appended to the claim history (ClaimsKey), every other key
+// untouched. A payload that isn't a JSON object is replaced by one holding just
+// the record — task payloads are objects by validation
 // (canonicalizeTaskPayload), so that branch is a safety net, not a path.
 func WithClaimRecord(raw json.RawMessage, rec ClaimRecord) (json.RawMessage, error) {
 	p := map[string]any{}
@@ -101,6 +154,11 @@ func WithClaimRecord(raw json.RawMessage, rec ClaimRecord) (json.RawMessage, err
 		}
 	}
 	p[ClaimRecordKey] = rec
+	claims := append(ReadClaims(raw), ClaimEntry{Agent: rec.Holder, Generation: rec.Generation, At: rec.At})
+	if len(claims) > MaxClaims {
+		claims = claims[len(claims)-MaxClaims:]
+	}
+	p[ClaimsKey] = claims
 	return json.Marshal(p)
 }
 
@@ -124,11 +182,12 @@ func CarryClaimRecord(incoming, stored json.RawMessage) json.RawMessage {
 	if json.Unmarshal(incoming, &p) != nil {
 		return incoming
 	}
+	changed := carryClaims(p, stored)
 	if rec := ReadClaimRecord(stored); rec.Generation > 0 {
 		p[ClaimRecordKey] = rec
 	} else if _, had := p[ClaimRecordKey]; had {
 		delete(p, ClaimRecordKey)
-	} else {
+	} else if !changed {
 		return incoming
 	}
 	out, err := json.Marshal(p)

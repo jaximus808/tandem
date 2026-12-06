@@ -16,17 +16,24 @@
  *                             (GET /api/canvas/agents)
  *   harness, launch           the trailers' Tandem-Launch and this board's launch
  *                             rows (launch/spawn.ts `readLaunches`), for the pid
- *   worktree                  the ticket's worktree in this repo, while it exists
- *                             (git config `tandem.<key>.*` and `git worktree list`)
- *   claim N                   the task's claim record (the current lease), its
- *                             contention events, and the progress reports of
- *                             earlier holders: a report is fenced to the holder,
- *                             so its author held a claim at that time
+ *   worktree, branch          the landing record (vcs.ts `readLandingRecord`);
+ *                             without one, the ticket's worktree in this repo
+ *                             while it exists (git config `tandem.<key>.*` and
+ *                             `git worktree list`)
+ *   claim N                   the task's `payload.claims`, one entry per claim
+ *                             (TDM-88); without it, the claim record (the
+ *                             current lease), its contention events, and the
+ *                             progress reports of earlier holders: a report is
+ *                             fenced to the holder, so its author held a claim
  *   landed                    the landing note Tandem adds to the board's result
- *   rule                      the rules that fired on the ticket's landing
- *                             (decision-fires.jsonl, vcs.ts `readFires`)
- *   check, check exit         the ticket body's `Check:` line; exit 0 when the
- *                             landing note says the check passed
+ *   rule                      the landing record's rules read, fired or not;
+ *                             without it, the rules that fired on the ticket's
+ *                             landing (decision-fires.jsonl, vcs.ts `readFires`)
+ *   check, check exit         the landing record's check, exit code and time,
+ *                             or the last landing attempt's (a progress report)
+ *                             when the check failed; without one, the ticket
+ *                             body's `Check:` line, and exit 0 when the landing
+ *                             note says the check passed
  *   trailers                  whether the commit carries the Tandem-* block
  *
  * Exit codes: 0 printed, 1 nothing found for the ref, 3 the board could not be
@@ -38,7 +45,16 @@ import { promisify } from "node:util";
 import { readLaunches, type Launch } from "./launch/spawn.js";
 import { paneGateway } from "./pane/index.js";
 import { resolvePaneCodeSync } from "./pane/state.js";
-import { checkFromBody, readFires, readTrailers, slugify, type Provenance } from "./vcs.js";
+import {
+  checkFromBody,
+  LANDING_ATTEMPT,
+  readFires,
+  readLandingRecord,
+  readTrailers,
+  slugify,
+  type LandingRecordRead,
+  type Provenance,
+} from "./vcs.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -55,10 +71,10 @@ export function traceHelp(): string {
     `Prints who made a ticket's commit and how it got there, one fact per\n` +
     `line: the ticket and its epic, who proposed and approved it, the planner,\n` +
     `the worker, its stated model, the harness and launch, the worktree, each\n` +
-    `claim and its generation, the landed commit and branch, the rules that\n` +
-    `fired at landing, and the check. Reads the board for the ticket and the\n` +
-    `commit's Tandem-* trailers for the rest. A fact with no record prints no\n` +
-    `line.\n` +
+    `claim and its generation, the landed commit and branch, the rules read\n` +
+    `at landing and which fired, and the check with its exit code. Reads the\n` +
+    `board for the ticket and the commit's Tandem-* trailers for the rest. A\n` +
+    `fact with no record prints no line.\n` +
     `\n` +
     `  TICKET       A ticket ref: TDM-81, #81 or 81.\n` +
     `  SHA          A commit: a sha or any git revision in this repo.\n` +
@@ -74,6 +90,7 @@ type Audit = { actor?: string; fromState?: string; toState?: string; at?: string
 type Progress = { at?: string; agent?: string; note?: string };
 type Contention = { at?: string; holder?: string; generation?: number };
 type ClaimRecord = { generation?: number; holder?: string; at?: string };
+type ClaimEntry = { agent?: string; generation?: number; at?: string };
 
 /** A task as GET /api/canvas/actions/{id} answers it, as far as trace reads it. */
 export type TraceTask = {
@@ -93,6 +110,8 @@ export type TraceTask = {
     body?: string;
     epicId?: string;
     claim?: ClaimRecord;
+    /** Every claim on record, oldest first (TDM-88). */
+    claims?: ClaimEntry[];
     progress?: Progress[];
     contention?: Contention[];
     audit?: Audit[];
@@ -326,6 +345,17 @@ export async function traceFacts(input: TraceInput): Promise<{ found: boolean; f
   }
   if (task && task.type && task.type !== "task") task = undefined;
   const landings = landedFrom(task?.result);
+  // The landing record: on the result when it landed, else on the last landing attempt.
+  let records: LandingRecordRead[] = landings.length ? readLandingRecord(task?.result) : [];
+  let attempt = false;
+  if (!landings.length && task) {
+    const last = [...(task.payload?.progress ?? [])].reverse().find((p) => p.note?.startsWith(LANDING_ATTEMPT));
+    if (last) {
+      records = readLandingRecord(last.note);
+      attempt = records.length > 0;
+    }
+  }
+  const pre = (r: LandingRecordRead) => (r.repo ? `${r.repo}: ` : "");
   const ticketId = task?.ticketId ?? ticketRef ?? commit?.trailers?.ticket;
   if (!commit && ticketRef) {
     for (const l of landings) {
@@ -398,8 +428,14 @@ export async function traceFacts(input: TraceInput): Promise<{ found: boolean; f
     add("launch", "none: no Tandem-Launch trailer");
   }
 
-  // The worktree, while it exists.
-  if (task) {
+  // The worktree: the landing record's, else the one that exists now.
+  const worked = records.filter((r) => r.worktree);
+  if (worked.length) {
+    for (const r of worked) {
+      add("worktree", `${pre(r)}${r.worktree!.path}`);
+      if (r.worktree!.branch) add("branch", `${pre(r)}${r.worktree!.branch}`);
+    }
+  } else if (task) {
     const wt = await worktreeFor(input.cwd, task);
     if (wt) {
       add("worktree", wt.path);
@@ -407,8 +443,14 @@ export async function traceFacts(input: TraceInput): Promise<{ found: boolean; f
     }
   }
 
-  // Each claim and its generation.
-  if (task) {
+  // Each claim and its generation: the claims on record, else what the other records show.
+  const claims = (task?.payload?.claims ?? []).filter((c) => c.agent?.trim());
+  if (claims.length) {
+    for (const c of claims) {
+      const label = typeof c.generation === "number" && c.generation > 0 ? `claim ${c.generation}` : "earlier claim";
+      add(label, [c.agent!.trim(), when(c.at) && `claimed ${when(c.at)}`].filter(Boolean).join(", "));
+    }
+  } else if (task) {
     for (const c of claimFacts(task)) {
       const label = c.generation ? `claim ${c.generation}` : "earlier claim";
       const time = c.current ? when(c.since) && `since ${when(c.since)}` : when(c.lastReport) && `last report ${when(c.lastReport)}`;
@@ -423,8 +465,14 @@ export async function traceFacts(input: TraceInput): Promise<{ found: boolean; f
     add("commit", commit.sha.slice(0, 10));
   }
 
-  // The rules that fired at landing.
-  if (task) {
+  // The rules read at landing, fired or not; else the rules that fired.
+  const read = records.filter((r) => r.rules);
+  if (read.length) {
+    for (const r of read) {
+      if (!r.rules!.length) add("rule", `${pre(r)}none in scope`);
+      for (const rule of r.rules!) add("rule", `${pre(r)}${rule.id}: ${rule.verdict}, ${rule.fired ? "fired" : "not fired"}`);
+    }
+  } else if (task) {
     const fired = new Map<string, string>();
     for (const f of readFires(env)) {
       if ((ticketId && f.ticketId === ticketId) || (task.id && f.taskId === task.id)) fired.set(f.ruleId, f.verdict);
@@ -432,10 +480,20 @@ export async function traceFacts(input: TraceInput): Promise<{ found: boolean; f
     for (const [rule, verdict] of fired) add("rule", `${rule}: ${verdict}`);
   }
 
-  // The check.
-  const check = checkFromBody(task?.payload?.body);
-  add("check", check);
-  if (check && landings.length && landings.every((l) => l.checkPassed)) add("check exit", "0");
+  // The check: the record's run, else the body's line.
+  const checked = records.filter((r) => r.check);
+  if (checked.length) {
+    for (const r of checked) {
+      const c = r.check!;
+      add("check", `${pre(r)}${c.command}`);
+      const took = typeof c.durationMs === "number" ? `, ${(c.durationMs / 1000).toFixed(1)}s` : "";
+      add("check exit", `${pre(r)}${c.exitCode}${took}${attempt ? ", last landing attempt" : ""}`);
+    }
+  } else {
+    const check = checkFromBody(task?.payload?.body);
+    add("check", check);
+    if (check && landings.length && landings.every((l) => l.checkPassed)) add("check exit", "0");
+  }
 
   // The trailer block itself.
   if (commit) {
