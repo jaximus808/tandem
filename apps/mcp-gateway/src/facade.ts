@@ -2857,7 +2857,7 @@ function launchDeps(gateway: Gateway): LaunchDeps {
 /**
  * What the keeper borrows from this file, so its tick reads the board by the
  * rules queue_next, board_status and agent_launch already have and copies none
- * of them.
+ * of them. `requeue` is the one write among them.
  */
 export type KeepReads = {
   /** What agent_launch borrows (`launchDeps`). The keeper hands it to `agentLaunch` for every start, and reads a claim's lease from its `claimLease`. */
@@ -2871,6 +2871,22 @@ export type KeepReads = {
   ready(epicId?: string): Promise<LaunchTicket[]>;
   /** The executing tickets for an agent, from the read board_status makes its in-flight rows of. With `epicId`, that epic's only. */
   executing(epicId?: string): Promise<LaunchTicket[]>;
+  /** The failed tickets for an agent, each with the `error` it failed with. With `epicId`, that epic's only. */
+  failed(epicId?: string): Promise<LaunchTicket[]>;
+  /**
+   * The keeper's one write to a ticket (TDM-67): send a failed ticket back to
+   * the ready queue through the server's requeue call, `POST
+   * /api/canvas/actions/{id}/requeue`, which clears its claim and its error.
+   * `note` goes on the ticket's audit trail, under the keeper's own name.
+   *
+   * A failed ticket keeps the name of the agent that held it, and the server's
+   * claim fence (apps/api/internal/api/claim_fence.go) refuses a requeue from
+   * a named agent other than that holder with 409 `claimed_by_other`. The
+   * fence reads the request body's `agent` before the caller's own name, so
+   * the holder's name is sent there. Without it the server refuses every
+   * requeue of a ticket a named agent held. Throws when the server refuses.
+   */
+  requeue(ticket: LaunchTicket, note: string): Promise<void>;
 };
 
 /** The keeper's reads of one board. The gateway must be connected, and registered for `launch` to start anything. */
@@ -2882,6 +2898,14 @@ export function keepReads(gateway: Gateway): KeepReads {
     executing: async (epicId) => {
       const tasks = (await listAgentTasks(gateway)) as Array<TaskRow & LaunchTicket>;
       return tasks.filter((t) => t.state === "executing").filter(inEpic(epicId));
+    },
+    failed: async (epicId) => {
+      const res = (await gateway.get("/api/canvas/actions?type=task&assignee=agent&state=failed")) as { actions?: LaunchTicket[] };
+      return (res.actions ?? []).filter((t) => t.state === "failed").filter(inEpic(epicId));
+    },
+    requeue: async (ticket, note) => {
+      const holder = typeof ticket.claimedBy === "string" ? ticket.claimedBy.trim() : "";
+      await gateway.post(`/api/canvas/actions/${encodeURIComponent(ticket.id)}/requeue`, { note, ...(holder ? { agent: holder } : {}) });
     },
   };
 }

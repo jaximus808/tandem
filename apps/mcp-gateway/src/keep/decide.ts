@@ -30,9 +30,13 @@
  * a longer lease than this gateway assumes, and a worker started on every tick
  * would be refused on every tick.
  *
+ * A second rule of the keeper's own is which failed tickets it starts again
+ * (`failedAsQuiet`): only one the server failed because its agent stopped
+ * reporting, which is known by the error line the server wrote on it.
+ *
  * Every ticket of the snapshot ends in exactly one of the four lists. A ticket
- * listed twice (the two reads were made at different moments) is decided once,
- * as in flight when one of them says so.
+ * listed twice (the reads were made at different moments) is decided once: as
+ * in flight when one of them says so, else as failed when one of them says so.
  *
  * A ready ticket, in this order:
  *   human_ticket       assigned to a human, or its `Agent:` line says `human`: never started
@@ -62,25 +66,45 @@
  *   no_starts_left, time_up, no_room                as above
  *   exited_claim_stale its launched process exited and the wait is over  -> startAgain
  *
- * Tickets in flight are decided first, so a ticket left executing by a dead
- * worker gets room before a ticket nobody has begun: its work is half done and
- * its `After:` successors wait on it.
+ * A failed ticket, in this order:
+ *   human_ticket       as above
+ *   failed             its error is not the server's line for a quiet agent: its own
+ *                      worker failed it, or a person did. It is never touched.
+ *   live_process, epic_orchestrator, gave_up        as above
+ *   failed_not_launched  the server failed it as quiet and no launch row is for it:
+ *                      an agent nobody launched held it, so it is reported and left failed
+ *   no_starts_left, time_up, no_room                as above
+ *   failed_quiet       the server failed it as quiet and its launched process
+ *                      exited                                            -> startAgain
+ *
+ * A ticket the server failed as quiet is a dead worker's ticket the server got
+ * to before the keeper did, so it is treated as one. The server waits longer
+ * than the keeper does (the lease and its grace on top), so no wait is counted
+ * here. Before its worker is started the caller sends the ticket back to the
+ * ready queue through the server's requeue call (run.ts): that is what
+ * `failed_quiet` in `startAgain` says to do.
+ *
+ * Tickets in flight are decided first, then failed tickets, then ready ones,
+ * so a ticket a dead worker left gets room before a ticket nobody has begun:
+ * its work is half done and its `After:` successors wait on it.
  *
  * Starts are counted by the caller, in `snapshot.starts`: one per worker
  * started for a ready ticket, whether or not that worker ever claimed. A
  * worker that exited before claiming therefore counts, and so does a start
  * whose command could not be started (run.ts). A worker started for a ticket
  * left executing counts too, unless it ended with the claim as it was before
- * the start: run.ts then takes that start off the count again. `decide`
- * compares the count with `maxStarts` and never changes it.
+ * the start: run.ts then takes that start off the count again. A worker
+ * started for a ticket the server failed as quiet counts as one for a ready
+ * ticket does. `decide` compares the count with `maxStarts` and never changes it.
  *
  * `stop`:
  *   drained   nothing was started on this tick, no ticket holds the run open and
  *             no launched process is alive on the board. A ticket holds the run
- *             open unless it is a human's or the keeper gave up on it ("needs
- *             owner" is final for the run). So a ready ticket, a ticket
- *             executing under anybody's claim and a stale claim nobody launched
- *             all hold it open.
+ *             open unless it is a human's, the keeper gave up on it ("needs
+ *             owner" is final for the run), or it is failed and the keeper does
+ *             not start it (`failed`, `failed_not_launched`): only its owner
+ *             moves it. So a ready ticket, a ticket executing under anybody's
+ *             claim and a stale claim nobody launched all hold it open.
  *   time_up   `now` is at or past `until`. Nothing is started on that tick: what
  *             would have been is in `leftAlone` as `time_up`. Tickets are still
  *             given up on, because that is a report and starts nothing. When the
@@ -124,12 +148,33 @@ export function waitLeft(flight: KeepInFlight): number | undefined {
   return Math.max(stale ? 0 : 1, from - ageMinutes);
 }
 
+/**
+ * The fixed parts of the error the server writes on a ticket it failed because
+ * its agent stopped reporting (apps/api/internal/store/quiet.go `QuietError`):
+ * "no report from <holder> for <n> min: stopped by Tandem".
+ */
+export const QUIET_ERROR_START = "no report from ";
+export const QUIET_ERROR_END = ": stopped by Tandem";
+
+/**
+ * Whether `error` is that line. Only its fixed parts are compared: the holder
+ * and the minutes are whatever they were. The error is all that is read, so a
+ * ticket some other writer failed with the same words is taken as quiet too.
+ */
+export function failedAsQuiet(error: unknown): boolean {
+  if (typeof error !== "string") return false;
+  const line = error.trim();
+  return line.length > QUIET_ERROR_START.length + QUIET_ERROR_END.length && line.startsWith(QUIET_ERROR_START) && line.endsWith(QUIET_ERROR_END);
+}
+
 /** Everything one tick is decided from. */
 export type KeepSnapshot = {
   /** The ready tickets, in the order queue_next lists them. */
   ready: readonly LaunchTicket[];
   /** The executing tickets. */
   inFlight: readonly KeepInFlight[];
+  /** The failed tickets, each with the `error` it failed with. Left out: none. */
+  failed?: readonly LaunchTicket[];
   /** Every launch row of the board (spawn.ts `readLaunches`), not only this run's: the limit counts them all. */
   launches: readonly Launch[];
   /** Starts counted per task id so far (keep.json `starts`): workers started, and starts whose command failed. A task with no entry has had none. */
@@ -151,6 +196,9 @@ export type KeepWhy =
   | "ready"
   | "ready_again"
   | "exited_claim_stale"
+  | "failed_quiet"
+  | "failed"
+  | "failed_not_launched"
   | "no_starts_left"
   | "human_ticket"
   | "held"
@@ -184,7 +232,11 @@ export type KeepStop = "drained" | "time_up";
 export type KeepDecision = {
   /** Ready tickets to start a worker on now (`ready`, `ready_again`). */
   start: KeepEntry[];
-  /** Executing tickets to start a worker on again (`exited_claim_stale`). */
+  /**
+   * Tickets to start a worker on again: one left executing (`exited_claim_stale`),
+   * and one the server failed as quiet (`failed_quiet`), which the caller
+   * sends back to the ready queue before it starts the worker.
+   */
   startAgain: KeepEntry[];
   /** Tickets with no starts left, each listed on one tick only when the caller passes `gaveUp` (`no_starts_left`). */
   giveUp: KeepEntry[];
@@ -195,7 +247,7 @@ export type KeepDecision = {
 };
 
 /** A ticket left alone for one of these does not hold the run open. */
-const FINAL: ReadonlySet<KeepWhy> = new Set<KeepWhy>(["human_ticket", "gave_up"]);
+const FINAL: ReadonlySet<KeepWhy> = new Set<KeepWhy>(["human_ticket", "gave_up", "failed", "failed_not_launched"]);
 
 const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 
@@ -215,7 +267,7 @@ export function decide(snapshot: KeepSnapshot): KeepDecision {
   /** Starts planned on this tick. Each takes one place under `maxProcesses`. */
   let planned = 0;
 
-  const consider = (ticket: LaunchTicket, flight?: KeepInFlight) => {
+  const consider = (ticket: LaunchTicket, flight?: KeepInFlight, failed = false) => {
     if (decided.has(ticket.id)) return;
     decided.add(ticket.id);
 
@@ -238,7 +290,10 @@ export function decide(snapshot: KeepSnapshot): KeepDecision {
     const leave = (why: KeepWhy, reason: string, launch?: Launch) => void out.leftAlone.push(entry(why, reason, launch));
 
     if (isHumanTicket(ticket)) return leave("human_ticket", `${label} is a human's ticket, and a human's ticket is never started.`);
-    if (!flight && holder) return leave("held", `${label} is approved but already held${by}.`);
+    if (failed && !failedAsQuiet(ticket.error)) {
+      return leave("failed", `${label} is failed, and not by the server's rule for an agent that stopped reporting. It is left failed: its owner sends it back to the queue.`);
+    }
+    if (!flight && !failed && holder) return leave("held", `${label} is approved but already held${by}.`);
 
     // The launch rules, asked of the one function that has them. Depth 0 and no epic of its own: what is asked here is
     // what the rows say, and `agentLaunch` applies this process's own depth when the start is made. The limit is lowered
@@ -247,7 +302,11 @@ export function decide(snapshot: KeepSnapshot): KeepDecision {
     const target: LaunchFor = { kind: "task", taskId: ticket.id, ...(ticket.ticketId ? { ticketId: ticket.ticketId } : {}), ...(epicId ? { epicId } : {}) };
     const check = canStart(launches, target, { maxProcesses: maxProcesses - planned, depth: 0 });
     if (!check.ok && check.refusal !== "at_limit") {
-      const quiet = flight?.lease.stale ? " Its claim is past the lease all the same, and stopping a process is the owner's." : "";
+      const quiet = failed
+        ? ` The server failed ${label} as quiet all the same. It stays failed while that process is alive, and stopping a process is the owner's.`
+        : flight?.lease.stale
+          ? " Its claim is past the lease all the same, and stopping a process is the owner's."
+          : "";
       return leave(check.refusal === "epic_already_launched" ? "epic_orchestrator" : "live_process", `${check.reason}${quiet}`, check.holder);
     }
 
@@ -271,9 +330,15 @@ export function decide(snapshot: KeepSnapshot): KeepDecision {
     if (flight && !rows.length) {
       return leave("not_launched", `${label} is executing under a claim${by} that is past its lease, and no launch row is for it. The keeper restarts only what a launch started.`);
     }
+    const quietBy = holder ? ` after no report from ${JSON.stringify(holder)}` : " after no report from its agent";
+    if (failed && !rows.length) {
+      return leave("failed_not_launched", `${label} was failed by the server${quietBy}, and no launch row is for it. The keeper restarts only what a launch started, so it is left failed.`);
+    }
     if (starts >= maxStarts) {
       // True for a worker that died and for a command that could not be started: both are counted starts (run.ts).
-      out.giveUp.push(entry("no_starts_left", `${label} needs its owner: its ${starts} start${starts === 1 ? "" : "s"} did not finish it and the limit is ${maxStarts}, so it is left as it is.${ended}`));
+      out.giveUp.push(
+        entry("no_starts_left", `${label} needs its owner: its ${starts} start${starts === 1 ? "" : "s"} did not finish it and the limit is ${maxStarts}, so it is left ${failed ? "failed" : "as it is"}.${ended}`)
+      );
       return;
     }
     if (timeUp) return leave("time_up", `${label} is not started: the run's time limit was reached.`);
@@ -284,7 +349,11 @@ export function decide(snapshot: KeepSnapshot): KeepDecision {
 
     planned += 1;
     const nth = `start ${starts + 1} of ${maxStarts}`;
-    if (flight) {
+    if (failed) {
+      out.startAgain.push(
+        entry("failed_quiet", `${label} was failed by the server${quietBy}, and its launched process${newest ? ` ${newest.name}` : ""} has exited. It is sent back to the queue and started again. This is ${nth}.`)
+      );
+    } else if (flight) {
       out.startAgain.push(entry("exited_claim_stale", `${label} was left executing: its launched process${newest ? ` ${newest.name}` : ""} exited and its claim${by} is past the lease. This is ${nth}.`));
     } else if (starts > 0) {
       out.start.push(entry("ready_again", `${label} is ready again after ${starts} start${starts === 1 ? "" : "s"}: no worker holds it.${ended} This is ${nth}.`));
@@ -294,6 +363,7 @@ export function decide(snapshot: KeepSnapshot): KeepDecision {
   };
 
   for (const flight of snapshot.inFlight) consider(flight.ticket, flight);
+  for (const ticket of snapshot.failed ?? []) consider(ticket, undefined, true);
   for (const ticket of snapshot.ready) consider(ticket);
 
   // Every started ticket holds the run open, and a ticket given up on never does, so only `leftAlone` is looked at.

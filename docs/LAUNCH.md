@@ -8,9 +8,9 @@ claims its own ticket and completes it.
 A process starts in one of two ways: an agent calls the tool, or a keeper is
 alive on the board. A keeper is a process with no model in it, started by an
 agent (`agent_launch` with `keep`) or by the owner (`tdm keep`). On each tick
-it makes the same launch for every ready ticket, and for a ticket a dead
-worker left `executing` (see "Keeping a run going"). Nothing else starts a
-process. Whoever starts one never claims or completes for it, and no `session`
+it makes the same launch for every ready ticket, for a ticket a dead worker
+left `executing`, and for a ticket the server failed because its agent stopped
+reporting (see "Keeping a run going"). Nothing else starts a process. Whoever starts one never claims or completes for it, and no `session`
 handle is in anything the process is given.
 
 Only the gateway changes (`apps/mcp-gateway/src/launch/` and
@@ -580,7 +580,9 @@ does.
 Without a keeper, a run needs an orchestrator session alive: something has to
 call `agent_launch` for each ticket that becomes ready, and again for a ticket
 a dead worker left `executing`. A keeper makes both calls for one board, with
-no agent session alive.
+no agent session alive. It also starts again a ticket the server failed
+because its agent stopped reporting. No tool an agent has does that: a failed
+ticket goes back to the queue through the keeper or through the owner.
 
 A keeper is the process `tdmcli keep` (`tdm keep` is the same command). It
 has no model in it. It connects to the board, registers as a planner named
@@ -658,20 +660,22 @@ A tick is made at the start and then every `--interval` (30 seconds by
 default). In order:
 
 1. It reads the board's launch rows from `state.json`, then the ready
-   tickets, as `queue_next` lists them, and the executing tickets, for its
-   scope.
+   tickets, as `queue_next` lists them, the executing tickets and the failed
+   tickets, for its scope.
 2. It takes a start off the count again when a worker it started for a ticket
    left `executing` ended and the claim was not taken over, and prints a
    `start not counted:` line (see "The starts limit").
 3. It decides, with one function that reads nothing else (`decide` in
    `apps/mcp-gateway/src/keep/decide.ts`). Executing tickets are decided
-   first, so a ticket a dead worker left gets room before a ticket nobody has
-   begun.
+   first, then failed ones, then ready ones, so a ticket a dead worker left
+   gets room before a ticket nobody has begun.
 4. It records each ticket it gives up on in `keep.json` and prints a
    `gave up:` line.
 5. It calls `agentLaunch` with `task` for each start it planned, restarts
-   first. Each call checks everything again on the board as it is by then, so
-   a planned start can still be refused.
+   first. A ticket the server failed as quiet is sent back to the ready queue
+   before its call (see "A ticket the server failed as quiet"). Each call
+   checks everything again on the board as it is by then, so a planned start
+   can still be refused.
 6. It writes `keep.json`.
 
 What it starts:
@@ -681,6 +685,9 @@ What it starts:
 - **An executing ticket**, when all of these hold: a launch row is for the
   ticket, no launched process for it is alive, its claim has had no heartbeat
   for the lease and one whole minute more, and it has starts left.
+- **A failed ticket**, when all of these hold: the server failed it because
+  its agent stopped reporting, a launch row is for the ticket, no launched
+  process for it is alive, and it has starts left.
 
 The keeper waits that minute and `agent_launch` does not. The gateway counts a
 claim's age in whole minutes, rounded, so `board_status` marks a claim
@@ -702,6 +709,8 @@ What it leaves alone:
 | An executing ticket whose claim is inside the lease, or inside the minute the keeper waits past it, or has no known age. | Waits. |
 | An executing ticket whose last start was not counted, until its claim is one more lease older than at that start. | Waits. |
 | An executing ticket whose claim is a minute past the lease, with no launch row for it. | Nothing, and prints one `left alone:` line. An agent nobody launched holds it, and the keeper restarts only what a launch started. |
+| A ticket failed for any reason other than the server's rule for a quiet agent: its own worker failed it, or a person did. | Nothing. It stays failed and does not hold the run open. |
+| A ticket the server failed as quiet, with no launch row for it. | Nothing, and prints one `left alone:` line. It stays failed and does not hold the run open. |
 | A ticket it gave up on. | Nothing. It does not hold the run open. |
 | A ticket in line for a start when the board has no room. | Waits for room. |
 
@@ -717,7 +726,7 @@ When it stops:
 
 | `stopped.reason` | When |
 |---|---|
-| `drained` | A tick started nothing, no ticket holds the run open, and no launched process is alive on the board. Every ticket the keeper read holds the run open, except a human's and one it gave up on. |
+| `drained` | A tick started nothing, no ticket holds the run open, and no launched process is alive on the board. Every ticket the keeper read holds the run open, except a human's, one it gave up on, and a failed one it does not start. |
 | `time_up` | The time limit was reached. Nothing is started on that tick. |
 | `signal` | It got SIGINT or SIGTERM: Ctrl-C in its terminal, `T` on the keeper line in the pane, or `kill`. |
 | `once` | It was started with `--once` and made its one tick. |
@@ -728,6 +737,54 @@ and the keeper signals none of them. A keeper does not wait for an approval.
 When nothing is ready and nothing is in flight the run is drained, also with
 proposed tickets on the board. A keeper is started again when more tickets are
 ready.
+
+### A ticket the server failed as quiet
+
+The server fails a ticket whose agent sent no report for the lease and its
+grace on top, 30 minutes by default
+([ORCHESTRATION.md](ORCHESTRATION.md), "A quiet ticket is failed by the
+server"). The ticket is then `failed` and its error reads
+`no report from <holder> for <n> min: stopped by Tandem`. The keeper starts a
+ticket left `executing` after 16 minutes, so the server gets to a ticket first
+when the keeper did not start it in that time: for example no keeper was
+running, the board had no room, or a launched process for the ticket was
+still alive.
+
+The keeper treats such a ticket as a dead worker's ticket:
+
+- It knows the ticket by the fixed parts of that error: it starts with
+  `no report from ` and ends with `: stopped by Tandem`. The holder and the
+  minutes are not compared. A ticket failed with any other error, or with
+  none, is never touched.
+- The rules for an executing ticket hold: a launch row is for it, no launched
+  process for it is alive, and no live child orchestrator dispatches its epic.
+  There is no wait, because the server has already waited longer than the
+  keeper does.
+- It first sends the ticket back to the ready queue with the server's requeue
+  call, `POST /api/canvas/actions/{id}/requeue`, which clears the claim and
+  the error, and prints a `requeued:` line. Then it starts a worker as for any
+  ready ticket. The ticket's audit trail gets one entry by the keeper
+  (`agent:keeper-<4 characters>`) with a note that says so.
+- The start is counted in the same `maxStarts` as every other start. A ticket
+  with `maxStarts` counted is not requeued. It is given up on and stays
+  failed.
+
+```text
+2026-12-06T03:10:30Z requeued: TDM-22, which the server failed as quiet, is back in the ready queue.
+2026-12-06T03:10:30Z started tdm-22-claude-4be0 (claude) for TDM-22: TDM-22 was failed by the server after no report from "worker-left", and its launched process tdm-22-claude-9c41 has exited. It is sent back to the queue and started again. This is start 2 of 3. Log: /Users/you/.tandem/launches/MRH2JLK8/tdm-22-claude-4be0.log
+```
+
+A requeue the server refuses prints one `not requeued:` line with the server's
+answer. No worker is started, no start is counted, the ticket stays failed,
+and the keeper asks again on the next tick. A start that is refused after the
+requeue went through leaves the ticket ready, and it is then started as any
+ready ticket is.
+
+The server's claim fence refuses a requeue from a named agent other than the
+agent the ticket names as its holder (`claimed_by_other`), and a failed ticket
+still names the agent that held it. The fence compares the `agent` field of
+the request body before the caller's own name, so the keeper sends the failed
+ticket's holder in that field. The audit entry still names the keeper.
 
 ### The starts limit
 
@@ -743,6 +800,9 @@ first start included. What counts as a start:
 - An `agentLaunch` that answers `spawn_failed`: the harness's command could
   not be started. It will not start on the next tick either, so it is counted,
   and a ticket whose agent CLI is missing is given up on like any other.
+- Every `agentLaunch` that answers `launched: true` for a ticket the keeper
+  requeued after the server failed it as quiet. The ticket is ready by then,
+  so it is counted as a start for a ready ticket is.
 
 No other refusal counts as a start.
 
@@ -769,7 +829,8 @@ such a start and the tick that would take it off, the start stays counted,
 also for a keeper that continues from it.
 
 A ticket that is in line for a start and has `maxStarts` counted is given up
-on. It is left as it is, approved or `executing`. `keep.json` gets an entry
+on. It is left as it is: approved, `executing`, or failed by the server as
+quiet (the line then ends "so it is left failed"). `keep.json` gets an entry
 for it under `gaveUp`, and the keeper prints, on one line:
 
 ```text
@@ -791,9 +852,13 @@ a `continuing the run that ended …` line.
 ### What it never does
 
 - It never claims, completes, fails or releases a ticket. Workers do their
-  own, as with any launch.
+  own, as with any launch. Its one write to a ticket is the requeue of a
+  ticket the server failed as quiet.
+- It never requeues a ticket failed for another reason: one its own worker
+  failed, or one a person marked failed.
 - It restarts only a ticket a launch row is for. A stale claim held by an
-  agent nobody launched is left alone and reported.
+  agent nobody launched is left alone and reported, and so is a ticket the
+  server failed as quiet that no launch row is for.
 - It stops no process. A live worker whose claim went quiet is left alone.
 - It gives no `session` handle to anything it starts, and keeps none itself.
 - It approves nothing, proposes nothing and waits for no approval.

@@ -1,8 +1,8 @@
 /**
  * `tdmcli keep`: the keeper of one board. A process with no model in it
  * that starts a worker for every ready ticket while there is room, and starts
- * one again for a ticket a dead worker left executing, until the board has
- * nothing ready and nothing in flight.
+ * one again for a ticket a dead worker left executing or the server failed as
+ * quiet, until the board has nothing ready and nothing in flight.
  *
  *   tdmcli keep                        keep this folder's board
  *   tdmcli keep --code ABCD1234        that board
@@ -16,10 +16,10 @@
  * `runKeepCli` reads the flags, finds the board, connects to it as a planner
  * named `keeper-<4 chars>` and calls `runKeep`, which is the loop.
  *
- * One tick: read the board's launch rows, read the ready queue and the
- * executing tickets through the facade's own reads (facade.ts `keepReads`),
- * ask `decide` (decide.ts), record every ticket it gives up on, call
- * `agentLaunch` (launch/tool.ts) for every start it planned, and write
+ * One tick: read the board's launch rows, read the ready queue, the executing
+ * tickets and the failed tickets through the facade's own reads (facade.ts
+ * `keepReads`), ask `decide` (decide.ts), record every ticket it gives up on,
+ * call `agentLaunch` (launch/tool.ts) for every start it planned, and write
  * keep.json (state.ts). A start is counted when `agentLaunch` answers
  * `launched: true`, and when it answers the refusal `spawn_failed`: the
  * harness's command could not be started, and it will not start on the next
@@ -44,6 +44,16 @@
  * this needs is kept in memory for the run and is not in keep.json: a run that
  * goes on with `--continue` leaves a start the last run made counted.
  *
+ * A ticket the server failed because its agent stopped reporting (TDM-66:
+ * `failed`, with the error "no report from <holder> for <n> min: stopped by
+ * Tandem") is a dead worker's ticket the server got to first. When `decide`
+ * plans a start for one (`failed_quiet`), the keeper first sends it back to
+ * the ready queue through the server's requeue call (`KeepReads.requeue`) and
+ * prints a `requeued:` line, then starts its worker like any other. That
+ * start is counted as one for a ready ticket is. A requeue the server refuses
+ * is one `not requeued:` line: nothing is started, nothing is counted and the
+ * ticket stays failed. A ticket failed for any other reason is never touched.
+ *
  * The counts (`starts`, `gaveUp`) begin at zero, unless the run was started
  * with `--continue`: then they are taken from the keep.json this run replaces
  * when that run had the same scope and ended less than a day ago
@@ -52,10 +62,11 @@
  * ticket the last run gave up on. The owner running the command by hand gets
  * new counts unless he passes it.
  *
- * The keeper dispatches and does nothing else. It never claims, completes,
- * fails or releases a ticket, and its session is in nothing it starts: a
- * worker's prompt is the ticket's handoff, built by `agentLaunch`, and the
- * keeper keeps no handle at all (its binding is in its Gateway's memory).
+ * The keeper dispatches, and its one write to a ticket is that requeue. It
+ * never claims, completes, fails or releases a ticket, and its session is in
+ * nothing it starts: a worker's prompt is the ticket's handoff, built by
+ * `agentLaunch`, and the keeper keeps no handle at all (its binding is in its
+ * Gateway's memory).
  *
  * A tick that fails (the server is down, a read throws) is one printed line.
  * The loop goes on, and the next tick connects again first, so a canvas token
@@ -331,7 +342,7 @@ export async function runKeep(gateway: Gateway, opts: KeepOptions = {}, deps: Ke
     // shows everything it did, its claim included. And `decide` gets the same rows, so a worker still alive in them holds
     // its ticket (`live_process`) on this tick.
     const launches = readLaunches(code, env);
-    const [ready, executing] = await Promise.all([board.ready(epicId), board.executing(epicId)]);
+    const [ready, executing, failed] = await Promise.all([board.ready(epicId), board.executing(epicId), board.failed(epicId)]);
 
     // A restart that ended with the claim as it was is not counted. See the top of this file.
     for (const [taskId, r] of restarts) {
@@ -361,6 +372,7 @@ export async function runKeep(gateway: Gateway, opts: KeepOptions = {}, deps: Ke
     const decision = decide({
       ready,
       inFlight,
+      failed,
       launches,
       starts: keep.starts,
       gaveUp: keep.gaveUp,
@@ -377,14 +389,27 @@ export async function runKeep(gateway: Gateway, opts: KeepOptions = {}, deps: Ke
       said.delete(e.taskId);
       say(`gave up: ${e.reason}${log ? ` Its log: ${log}` : ""}`);
     }
-    // A stale claim held by an agent nobody launched is the one ticket left alone that the owner has to hear about.
+    // A stale claim held by an agent nobody launched, and a ticket the server failed as quiet that nobody launched, are the tickets left alone that the owner has to hear about.
     for (const e of decision.leftAlone) {
-      if (e.why === "not_launched") sayOnce(e.taskId, e.why, `left alone: ${e.reason}`);
+      if (e.why === "not_launched" || e.why === "failed_not_launched") sayOnce(e.taskId, e.why, `left alone: ${e.reason}`);
     }
 
     // Restarts first, as `decide` gave them room first.
     for (const e of [...decision.startAgain, ...decision.start]) {
       if (signal) break;
+      if (e.why === "failed_quiet") {
+        // Back to the ready queue first: a worker can claim only a ticket that is approved. A refusal is a line, not a failed tick, so the other starts are still made.
+        try {
+          const ticket = failed.find((t) => t.id === e.taskId);
+          if (!ticket) throw new Error("it is not among the failed tickets read on this tick");
+          await board.requeue(ticket, `keeper: the server failed it as quiet. Sent back to the queue for start ${e.starts + 1} of ${maxStarts}.`);
+        } catch (err) {
+          sayOnce(e.taskId, "not_requeued", `not requeued: ${labelOf(e)} stays failed, and no worker is started for it. ${oneLine(message(err))}`);
+          continue;
+        }
+        said.delete(e.taskId);
+        say(`requeued: ${labelOf(e)}, which the server failed as quiet, is back in the ready queue.`);
+      }
       const answer = await launch(gateway, { task: e.taskId }, board.launch, env);
       if (!answer.launched) {
         if (answer.refusal === "spawn_failed") {
@@ -473,6 +498,11 @@ export function keepHelp(): string {
     `past the lease. It stops when nothing is ready and nothing is in flight, at\n` +
     `its time limit, or on Ctrl-C. It claims and completes nothing: workers do\n` +
     `their own.\n` +
+    `A ticket the server failed because its agent stopped reporting (its error\n` +
+    `ends "stopped by Tandem") is started again too, when its launched worker\n` +
+    `exited: the keeper sends it back to the queue and starts a worker, inside\n` +
+    `the same --max-starts count. A ticket failed for any other reason is left\n` +
+    `failed.\n` +
     `One keeper per board. Its state is launches/<CODE>/keep.json in the Tandem\n` +
     `data dir.\n` +
     `\n` +

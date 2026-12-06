@@ -411,7 +411,9 @@ the board and the webhooks hear it like any other failure: `task.completed`
 with `task.state` `failed` and the line in `task.error`. Nothing else is new. A
 failed ticket goes back to ready by the same requeue as before, and a claim, a
 `task_progress` or a takeover is what keeps a ticket out of the rule, because
-each one restarts the clock.
+each one restarts the clock. A keeper makes that requeue for a ticket failed
+by this rule and starts a worker for it again, inside its starts limit
+([LAUNCH.md](LAUNCH.md), "A ticket the server failed as quiet").
 
 `TANDEM_STALE_GRACE` is a Go duration (`15m`, `1h`) set on the server. `0`
 turns the rule off, and so does `CLAIM_TTL_MINUTES=0`, because then no lease

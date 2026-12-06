@@ -182,6 +182,8 @@ export type LaunchTicket = RawTaskAction & {
   type?: string;
   /** When its claim was taken or last had a heartbeat (task_progress). Only while it is executing. */
   claimedAt?: string;
+  /** What it failed with. Only on a failed ticket. */
+  error?: string;
   payload?: RawTaskAction["payload"] & { body?: unknown };
 };
 

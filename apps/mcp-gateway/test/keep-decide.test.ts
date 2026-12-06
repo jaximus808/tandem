@@ -10,11 +10,15 @@
  *
  * TDM-57: the keeper waits a whole minute past the lease, as the gateway
  * counts, and one more lease after a start that was not counted.
+ *
+ * TDM-67: a ticket the server failed because its agent stopped reporting is
+ * requeued and started again inside the same starts count, and a ticket failed
+ * for any other reason is never touched.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { decide, type KeepDecision, type KeepEntry, type KeepInFlight, type KeepSnapshot } from "../src/keep/decide.js";
+import { decide, failedAsQuiet, type KeepDecision, type KeepEntry, type KeepInFlight, type KeepSnapshot } from "../src/keep/decide.js";
 import type { Launch, LaunchFor } from "../src/launch/spawn.js";
 import type { ClaimLease, LaunchTicket } from "../src/launch/tool.js";
 
@@ -370,4 +374,161 @@ test("TDM-57 a ticket is started again only a whole minute past the lease, and a
   const spent = (age: number) => decide(snapshotTdm47({ inFlight: [flightTdm47(1, age)], launches: [rowTdm47(1, "exited", 45)], starts: { [uuidTdm47(1)]: 3 } }));
   assert.equal(whyTdm47(spent(15), 1), "leftAlone:claim_fresh");
   assert.equal(whyTdm47(spent(16), 1), "giveUp:no_starts_left");
+});
+
+// ── TDM-67: a ticket the server failed as quiet ──────────────────────────────
+
+/** The error the server writes on a ticket it failed as quiet (apps/api/internal/store/quiet.go `QuietError`). */
+const quietTdm67 = (holder = "worker-1", min = 30) => `no report from ${holder} for ${min} min: stopped by Tandem`;
+
+/** A failed ticket. A failure leaves the claim's holder on the row, so `holder` is still there. */
+const failedTdm67 = (n: number, error: string | undefined, o: Parameters<typeof ticketTdm47>[2] = {}): LaunchTicket => ({
+  ...ticketTdm47(n, "executing", { holder: `worker-${n}`, ...o }),
+  state: "failed",
+  ...(error === undefined ? {} : { error }),
+});
+
+test("TDM-67 a ticket the server failed as quiet is requeued and started while it has starts left", () => {
+  const quiet = { failed: [failedTdm67(1, quietTdm67())], launches: [rowTdm47(1, "exited", 45), rowTdm47(1, "exited", 90)], starts: { [uuidTdm47(1)]: 1 } };
+
+  const d = decide(snapshotTdm47(quiet));
+  // `failed_quiet` in `startAgain` is what tells run.ts to requeue the ticket and then start its worker.
+  assert.deepEqual(refsTdm47(d.startAgain), ["TDM-1"]);
+  assert.deepEqual(d.start, []);
+  assert.deepEqual(d.giveUp, []);
+  const again = whereTdm47(d, 1).entry;
+  assert.equal(again.why, "failed_quiet");
+  assert.equal(again.taskId, uuidTdm47(1));
+  assert.equal(again.starts, 1);
+  assert.equal(again.holder, "worker-1");
+  assert.equal(again.launch, "tdm-1-fake-45m");
+  assert.equal(
+    again.reason,
+    'TDM-1 was failed by the server after no report from "worker-1", and its launched process tdm-1-fake-45m has exited. It is sent back to the queue and started again. This is start 2 of 3.'
+  );
+  assert.equal(d.stop, undefined, "a start was planned, so the run is not drained");
+
+  // The fixed parts of the line are what is matched: any holder, any number of minutes.
+  for (const error of [quietTdm67("opus executor 3", 4127), quietTdm67("agent", 0), `  ${quietTdm67()}\n`]) {
+    assert.equal(whyTdm47(decide(snapshotTdm47({ ...quiet, failed: [failedTdm67(1, error)] })), 1), "startAgain:failed_quiet", JSON.stringify(error));
+  }
+
+  // The count is the one every start is counted in: a keeper with no start counted for it yet starts at 1, and the last start is still made.
+  assert.match(whereTdm47(decide(snapshotTdm47({ ...quiet, starts: {} })), 1).entry.reason, /This is start 1 of 3\.$/);
+  assert.equal(whyTdm47(decide(snapshotTdm47({ ...quiet, starts: { [uuidTdm47(1)]: 2 } })), 1), "startAgain:failed_quiet");
+
+  // It takes room as any start does: after a ticket left executing, and before a ticket nobody has begun.
+  const room = decide(
+    snapshotTdm47({
+      ready: [readyTdm47(3)],
+      inFlight: [flightTdm47(2, 40)],
+      failed: quiet.failed,
+      launches: [...quiet.launches, rowTdm47(2, "exited")],
+      starts: { [uuidTdm47(1)]: 1, [uuidTdm47(2)]: 1 },
+      maxProcesses: 2,
+    })
+  );
+  assert.deepEqual(refsTdm47(room.startAgain), ["TDM-2", "TDM-1"]);
+  assert.equal(whyTdm47(room, 3), "leftAlone:no_room");
+  const full = decide(snapshotTdm47({ ...quiet, maxProcesses: 1, launches: [...quiet.launches, rowTdm47(9, "running")] }));
+  assert.equal(whyTdm47(full, 1), "leftAlone:no_room");
+
+  // The rules for a dead worker's ticket hold for it. A launched process for it that is still alive is never stopped or doubled.
+  const alive = decide(snapshotTdm47({ ...quiet, launches: [rowTdm47(1, "running", 50)] }));
+  assert.equal(whyTdm47(alive, 1), "leftAlone:live_process");
+  assert.match(whereTdm47(alive, 1).entry.reason, /The server failed TDM-1 as quiet all the same\. It stays failed while that process is alive, and stopping a process is the owner's\.$/);
+  // No launch row is for it: an agent nobody launched held it. It is reported, left failed, and does not hold the run open.
+  const nobody = decide(snapshotTdm47({ failed: [failedTdm67(1, quietTdm67("somebody-else"), { holder: "somebody-else" })], launches: [rowTdm47(2, "exited")] }));
+  assert.equal(whyTdm47(nobody, 1), "leftAlone:failed_not_launched");
+  assert.equal(
+    whereTdm47(nobody, 1).entry.reason,
+    'TDM-1 was failed by the server after no report from "somebody-else", and no launch row is for it. The keeper restarts only what a launch started, so it is left failed.'
+  );
+  assert.equal(nobody.stop, "drained");
+  // At the time limit nothing is started, and a human's ticket is never started.
+  const late = decide(snapshotTdm47({ ...quiet, until: NOW_TDM47 }));
+  assert.equal(whyTdm47(late, 1), "leftAlone:time_up");
+  assert.equal(late.stop, "time_up");
+  assert.equal(whyTdm47(decide(snapshotTdm47({ ...quiet, failed: [failedTdm67(1, quietTdm67(), { assignee: "human" })] })), 1), "leftAlone:human_ticket");
+
+  // Read as failed and as ready on one tick (it was requeued between the two reads): decided once, as failed.
+  const twice = decide(snapshotTdm47({ ...quiet, ready: [readyTdm47(1)] }));
+  assert.equal(whyTdm47(twice, 1), "startAgain:failed_quiet");
+});
+
+test("TDM-67 a quiet-failed ticket at maxStarts is left failed and reported", () => {
+  const spent = { failed: [failedTdm67(1, quietTdm67())], launches: [rowTdm47(1, "exited", 45)], starts: { [uuidTdm47(1)]: 3 } };
+
+  const first = decide(snapshotTdm47(spent));
+  assert.deepEqual(first.startAgain, [], "it is not requeued");
+  assert.deepEqual(first.start, []);
+  assert.deepEqual(refsTdm47(first.giveUp), ["TDM-1"], "giveUp is what run.ts prints as `gave up:` and records in keep.json");
+  const gone = whereTdm47(first, 1).entry;
+  assert.equal(gone.why, "no_starts_left");
+  assert.equal(gone.starts, 3);
+  assert.equal(gone.launch, "tdm-1-fake-45m", "the process whose log says what went wrong");
+  assert.equal(gone.reason, "TDM-1 needs its owner: its 3 starts did not finish it and the limit is 3, so it is left failed. The last one was tdm-1-fake-45m.");
+  assert.equal(first.stop, "drained", "a ticket given up on does not hold the run open");
+
+  // --max-starts is the limit: 1 start is the limit of 1, and 3 starts leave one under a limit of 4.
+  assert.equal(whyTdm47(decide(snapshotTdm47({ ...spent, starts: { [uuidTdm47(1)]: 1 }, maxStarts: 1 })), 1), "giveUp:no_starts_left");
+  assert.equal(whyTdm47(decide(snapshotTdm47({ ...spent, maxStarts: 4 })), 1), "startAgain:failed_quiet");
+
+  // Reported once. On the next ticks it is left failed and nothing is planned for it.
+  const gaveUp = first.giveUp.map((e) => ({ taskId: e.taskId, ticketId: e.ticketId, starts: e.starts }));
+  const later = decide(snapshotTdm47({ ...spent, gaveUp }));
+  assert.deepEqual(later.giveUp, []);
+  assert.deepEqual(later.startAgain, []);
+  assert.equal(whyTdm47(later, 1), "leftAlone:gave_up");
+  assert.equal(later.stop, "drained");
+  // A ticket the keeper gave up on while it was executing, and the server then failed as quiet, stays given up on.
+  assert.equal(whyTdm47(decide(snapshotTdm47({ ...spent, starts: { [uuidTdm47(1)]: 1 }, gaveUp })), 1), "leftAlone:gave_up");
+});
+
+test("TDM-67 a ticket failed by its own worker is not touched", () => {
+  // What a worker or a person wrote when it failed the ticket, a failure with no error, and lines that only look like the server's.
+  const errors = [
+    "The build fails: 3 of 40 tests are red and the fix is outside this ticket.",
+    undefined,
+    "",
+    "stopped by Tandem",
+    "no report from worker-1 for 30 min",
+    "no report from worker-1 for 30 min: stopped by Tandem, then started again by hand",
+    "worker-1 said: no report from the build for 30 min: stopped by Tandem",
+    "no report from : stopped by Tandem",
+  ];
+  for (const error of errors) {
+    assert.equal(failedAsQuiet(error), false, JSON.stringify(error));
+    // Everything else says "start it": a launch row whose process exited, starts left, room, no time limit.
+    const d = decide(snapshotTdm47({ failed: [failedTdm67(1, error)], launches: [rowTdm47(1, "exited", 45)], starts: { [uuidTdm47(1)]: 1 } }));
+    assert.deepEqual(d.start, [], JSON.stringify(error));
+    assert.deepEqual(d.startAgain, [], JSON.stringify(error));
+    assert.deepEqual(d.giveUp, [], JSON.stringify(error));
+    const { list, entry } = whereTdm47(d, 1);
+    assert.equal(`${list}:${entry.why}`, "leftAlone:failed");
+    assert.equal(entry.reason, "TDM-1 is failed, and not by the server's rule for an agent that stopped reporting. It is left failed: its owner sends it back to the queue.");
+    assert.equal(d.stop, "drained", "it does not hold the run open, as before the keeper read failed tickets");
+  }
+  assert.equal(failedAsQuiet(quietTdm67()), true);
+
+  // Out of starts it is not given up on either: the keeper never had it to give up.
+  const spent = decide(snapshotTdm47({ failed: [failedTdm67(1, errors[0])], launches: [rowTdm47(1, "exited", 45)], starts: { [uuidTdm47(1)]: 3 } }));
+  assert.deepEqual(spent.giveUp, []);
+  assert.equal(whyTdm47(spent, 1), "leftAlone:failed");
+
+  // Beside it, a quiet-failed ticket is still started and a ready one too.
+  const mixed = decide(
+    snapshotTdm47({
+      ready: [readyTdm47(3)],
+      failed: [failedTdm67(1, errors[0]), failedTdm67(2, quietTdm67("worker-2"))],
+      launches: [rowTdm47(1, "exited"), rowTdm47(2, "exited")],
+      starts: { [uuidTdm47(1)]: 1, [uuidTdm47(2)]: 1 },
+    })
+  );
+  assert.deepEqual(refsTdm47(mixed.startAgain), ["TDM-2"]);
+  assert.deepEqual(refsTdm47(mixed.start), ["TDM-3"]);
+  assert.equal(whyTdm47(mixed, 1), "leftAlone:failed");
+
+  // A snapshot with no failed tickets is decided as before.
+  assert.equal(decide(snapshotTdm47({})).stop, "drained");
 });
