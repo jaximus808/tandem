@@ -248,16 +248,18 @@ Run once, in the repo:
 tdmcli init --gate                  # or tdmcli init --pane --gate, to open the pane too
 ```
 
-It installs two hooks, each running the same program that ran init:
+It installs three hooks, each running the same program that ran init:
 
 | Hook | Where it goes | Runs |
 |---|---|---|
 | git `pre-commit` | wherever git runs this repo's hooks | `check --staged --hook` before every commit |
+| git `pre-merge-commit` | the same folder | `check --range HEAD..<merged head>` before a merge commit |
 | Claude Code `Stop` | the project's `.claude/settings.json` | `check --worktree --hook claude` when a turn ends |
 
 ```text
   Wrote .git/hooks/pre-commit: the decision gate (check --staged) runs before every commit in this repo.
-  Remove it with init --gate --remove. git commit --no-verify skips it for one commit.
+  Wrote .git/hooks/pre-merge-commit: the decision gate (check --range) runs over every commit a merge brings, before the merge commit.
+  Remove them with init --gate --remove. git commit --no-verify (or git merge --no-verify) skips them once.
   Wrote .claude/settings.json (hooks.Stop): when a Claude Code turn ends, the decision gate (check --worktree) runs over the uncommitted work.
   Start a new Claude Code session in this folder to use it.
 
@@ -268,8 +270,8 @@ It installs two hooks, each running the same program that ran init:
 followed by the Codex block (below). With `--pane` it also adds the pane's
 session-start hook to the same file and prints the status line (PANE.md).
 
-A second run changes nothing. `init --gate --remove` takes both hooks out and
-leaves the rest of both files as they were; the settings file is written back
+A second run changes nothing. `init --gate --remove` takes every hook out and
+leaves the rest of each file as it was; the settings file is written back
 as 2-space JSON, and deleted when the hook was all it held. In
 `.claude/settings.json` every other key and hook is kept, other `Stop` hooks
 included, and the hook is recognized by its command, so one written from an old
@@ -301,7 +303,50 @@ gets the gate as one block between `# >>> tandem gate >>>` and
 rest still runs and still decides. Any other hook is renamed to
 `pre-commit.local` and run after the gate by a small shell `pre-commit`.
 `--remove` puts back exactly what was there, with its mode. A symlinked or
-non-executable `pre-commit` is refused with what to do.
+non-executable `pre-commit` is refused with what to do. `pre-merge-commit` is
+written, kept and removed the same way (`pre-merge-commit.local` for a hook
+that is not a shell script), and init reads both before writing either, so a
+refusal changes neither.
+
+### When a branch is merged
+
+A ticket's commit was read by the rules when it landed. The merge read catches
+the commits that did not come through a landing: a commit made by hand on an
+epic branch, or one that skipped the commit hook. git runs `pre-merge-commit`
+when `git merge` (or `git pull`) is about to make a merge commit, and names
+each merged head in a `GITHEAD_<sha>` variable (`MERGE_HEAD` is not written
+yet at that point). The hook runs `check --range HEAD..<sha>` for each, which
+reads every commit the merge brings, one by one, oldest first:
+
+| The commit | Read |
+|---|---|
+| has a `Tandem-Ticket` trailer | `landed, read at landing`. Only rules saved after its date (the committer date) are read over it again, and only their denies count. |
+| has none | the rules and the built-in detectors, over that commit alone |
+
+```text
+3 commits in HEAD..4f1c2a9e07:
+  0b9d1e33a1  landed   Notes module  (TDM-1, read at landing)
+  7c2e5f0d18  landed   Client  (TDM-2, read at landing)
+  4f1c2a9e07  refused  Agent made by hand  (rule factory-sdk)
+
+4f1c2a9e07 Agent made by hand
+Refused by the owner's rule factory-sdk: "Use the Factory SDK, not the Claude API."
+  agent.ts:1  imports @anthropic-ai/sdk
+```
+
+A deny in any commit stops the merge and names the commit. A later commit that
+takes the denied line out again does not clear it: the commit itself has to be
+rewritten (`git rebase -i`, or the branch squashed). With no deny, a commit
+that adds something new no rule decides makes the gate run once over the
+merge as one diff: the question is written once, and a thing a later commit
+took out again is not asked about. A question stops the merge as it stops a
+commit. A malformed rules or questions file stops it too; any other failure
+prints one line and lets the merge through.
+
+A rule's date is `provenance.at`, which `tdmcli rule` and an answer write as a
+day: a day counts to its end, so a rule saved on the day of a landing is read
+over that landing's commits. A rule with no date is read over every landed
+commit.
 
 ### When an agent ends a turn
 
@@ -398,9 +443,9 @@ same way is closed with it.
 
 ### The command: `tdmcli check`
 
-Both hooks run this command, and you can run it yourself. `--staged` (the
+Every hook runs this command, and you can run it yourself. `--staged` (the
 default) checks the index against HEAD, `--worktree` the working tree with
-untracked files that are not ignored, `<base>..<head>` a range. `--json` prints
+untracked files that are not ignored, `<base>..<head>` a range as one diff. `--json` prints
 one object, `-C <dir>` runs elsewhere. It exits 0 and prints nothing when
 clean, 1 on a deny (each rule's sentence and every `file:line`), 2 when it
 asked you (the question is written once per repo, branch and thing, and
@@ -411,6 +456,14 @@ index outside the repo, so the index, working tree, HEAD, refs and config are
 not changed. Its questions carry `from` (the kind and branch) instead of
 `ticket`, and its fires carry `branch` and `from` (and `range`, for a range)
 instead of `taskId`.
+
+`--range <a>..<b>` reads every commit in the range one by one, as the merge
+hook does, and prints one line per commit with its verdict (`clean`, `landed`,
+`refused`, `asks`). Merge commits in the range are left out. It exits 0 when
+every commit passes, 2 when any commit is refused or asks, or the rules or
+questions file is malformed, 3 when it cannot run (a revision that does not
+resolve, not a git repo), 64 on a usage error. `--json` prints one object with
+a `commits` list. It goes with neither `--hook` nor another mode.
 
 `--hook <caller>` speaks a hook's contract. `--hook git`, or a bare `--hook`
 (what installed `pre-commit` hooks run), goes with `--staged` only: exit 2
@@ -434,6 +487,16 @@ exit 0, and print the hook's JSON or nothing.
   not see a merge that resolves cleanly or commits a rebase replays as they
   were. For `git commit --amend` it checks what the amend changes. A ticket
   landing and `tdmcli check <base>..<head>` check all of these.
+- **The merge hook does not run on every merge.** git skips `pre-merge-commit`
+  on a fast-forward (no merge commit is made), on `git merge --squash` and
+  `--no-commit`, and on a merge that stops on a conflict (the commit that ends
+  it runs `pre-commit`, over the whole merge as one diff). `git merge
+  --no-verify` skips it. Merge commits inside the merged branch are not read.
+- **Landed is read from the trailer alone.** `check` makes no network call, so
+  it does not ask the board whether the ticket is done, and nothing records the
+  tree a landing made to compare with. A commit with a `Tandem-Ticket` trailer
+  typed by hand passes as landed, and is read only for rules saved after its
+  committer date, which the committer sets.
 - **Hooks are pinned to a program path.** Both name the `node` binary and the
   script that ran init. A Node upgrade or a cleared npx cache moves them; the
   hooks then print one line and check nothing. Run `init --gate` again.

@@ -326,3 +326,102 @@ test("--worktree --hook claude: a clean tree prints nothing and writes nothing; 
   assert.deepEqual([outside.code, Object.keys(outside.json)], [0, ["systemMessage"]]);
   assert.match(outside.json.systemMessage, /^tandem gate: the check could not run \(.*is not in a git repository\); this turn was not checked\.$/);
 });
+
+// ── TDM-85: --range reads every commit a branch brings ─────────────────────
+
+/**
+ * A repo `shop` with the rules in a temp TANDEM_DATA_DIR (never ~/.tandem). On
+ * `feature`: two commits that came through a landing (a `Tandem-Ticket`
+ * trailer, committed on 2026-06-01), the second adding the denied import.
+ */
+function tdm85Shop(rules: unknown[]) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tandem-tdm85-range-")));
+  const cwd = path.join(root, "shop");
+  fs.mkdirSync(cwd);
+  const env: NodeJS.ProcessEnv = { ...process.env, TANDEM_DATA_DIR: path.join(root, "data") };
+  delete env.TANDEM_DECISIONS;
+  fs.mkdirSync(env.TANDEM_DATA_DIR!, { recursive: true });
+  fs.writeFileSync(path.join(env.TANDEM_DATA_DIR!, "decisions.json"), JSON.stringify({ rules }));
+  git(cwd, "init", "-q", "-b", "main");
+  git(cwd, "config", "user.email", "t@example.com");
+  git(cwd, "config", "user.name", "T");
+  fs.writeFileSync(path.join(cwd, "package.json"), manifest({ react: "^18.0.0" }));
+  git(cwd, "add", "-A");
+  git(cwd, "commit", "-q", "-m", "base");
+  git(cwd, "checkout", "-q", "-b", "feature");
+  const commitAt = (date: string, ...args: string[]) =>
+    execFileSync("git", ["commit", "-q", ...args], { cwd, env: { ...env, GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date } });
+  fs.writeFileSync(path.join(cwd, "notes.ts"), "export const a = 1;\n");
+  git(cwd, "add", "-A");
+  commitAt("2026-06-01T10:00:00Z", "-m", "Notes module", "-m", "Tandem-Ticket: TDM-1");
+  fs.writeFileSync(path.join(cwd, "client.ts"), 'import Anthropic from "@anthropic-ai/sdk";\n');
+  git(cwd, "add", "-A");
+  commitAt("2026-06-01T11:00:00Z", "-m", "Client", "-m", "Tandem-Ticket: TDM-2");
+  const sha = (rev: string) => git(cwd, "rev-parse", rev).slice(0, 10);
+  return { root, cwd, env, sha };
+}
+
+const tdm85Factory = (at?: string) => ({
+  ...FACTORY,
+  scope: {},
+  ...(at ? { provenance: { by: "owner", at } } : {}),
+});
+
+test("TDM-85: --range with one hand commit adding a denied import exits 2 and names that commit; the landed ones say so", async () => {
+  const s = tdm85Shop([tdm85Factory("2026-01-01")]);
+  fs.writeFileSync(path.join(s.cwd, "agent.ts"), 'import Anthropic from "@anthropic-ai/sdk";\nexport const c = new Anthropic();\n');
+  git(s.cwd, "add", "-A");
+  git(s.cwd, "commit", "-q", "-m", "Agent made by hand");
+
+  const r = await check(s.env, "--range", "main..feature", "-C", s.cwd);
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  const lines = r.stdout.split("\n");
+  assert.equal(lines[0], "3 commits in main..feature:");
+  assert.equal(lines[1], `  ${s.sha("feature~2")}  landed   Notes module  (TDM-1, read at landing)`);
+  assert.equal(lines[2], `  ${s.sha("feature~1")}  landed   Client  (TDM-2, read at landing)`);
+  assert.equal(lines[3], `  ${s.sha("feature")}  refused  Agent made by hand  (rule factory-sdk)`);
+  assert.match(r.stdout, new RegExp(`\\n${s.sha("feature")} Agent made by hand\\nRefused by the owner's rule factory-sdk: "Use the Factory SDK, not the Claude API\\."\\n  agent\\.ts:1  imports @anthropic-ai/sdk\\n`));
+  assert.doesNotMatch(r.stdout, /client\.ts/, "the landed commit is not read again");
+  assert.match(r.stdout, /tandem gate: a commit in this range is refused\. .*do not use --no-verify\.\n$/);
+  assert.equal(fs.existsSync(questionsPath(s.env)), false, "a deny asks nothing");
+  assert.deepEqual(readFires(s.env).map((f) => [f.ruleId, f.verdict, f.from]), [["factory-sdk", "deny", "range"]]);
+
+  const json = JSON.parse((await check(s.env, "--range", "main..feature", "--json", "-C", s.cwd)).stdout);
+  assert.equal(json.status, "denied");
+  assert.deepEqual(json.commits.map((c: { verdict: string }) => c.verdict), ["landed", "landed", "denied"]);
+});
+
+test("TDM-85: --range over landed commits only exits 0; a rule saved after their landing (or with no date) reads them again", async () => {
+  const s = tdm85Shop([tdm85Factory("2026-05-31")]);
+  const ok = await check(s.env, "--range", "main..feature", "-C", s.cwd);
+  assert.equal(ok.code, 0, ok.stdout + ok.stderr);
+  assert.equal(ok.stdout, `2 commits in main..feature:\n  ${s.sha("feature~1")}  landed   Notes module  (TDM-1, read at landing)\n  ${s.sha("feature")}  landed   Client  (TDM-2, read at landing)\n`);
+
+  for (const rule of [tdm85Factory("2026-06-01"), tdm85Factory("2026-07-01T00:00:00Z"), tdm85Factory()]) {
+    fs.writeFileSync(path.join(s.env.TANDEM_DATA_DIR!, "decisions.json"), JSON.stringify({ rules: [rule] }));
+    const again = await check(s.env, "--range", "main..feature", "-C", s.cwd);
+    assert.equal(again.code, 2, JSON.stringify(rule));
+    assert.match(again.stdout, new RegExp(`  ${s.sha("feature")}  refused  Client  \\(rule factory-sdk; TDM-2, read at landing, then by the rules saved since: factory-sdk\\)`));
+    assert.match(again.stdout, /client\.ts:1  imports @anthropic-ai\/sdk/);
+  }
+});
+
+test("TDM-85: --range asks once about a hand commit's new dependency, not about one a later commit took out; usage errors", async () => {
+  const s = tdm85Shop([]);
+  fs.writeFileSync(path.join(s.cwd, "package.json"), manifest({ react: "^18.0.0", "left-pad": "^1.3.0", "is-odd": "^3.0.0" }));
+  git(s.cwd, "commit", "-q", "-am", "add two deps by hand");
+  fs.writeFileSync(path.join(s.cwd, "package.json"), manifest({ react: "^18.0.0", "left-pad": "^1.3.0" }));
+  git(s.cwd, "commit", "-q", "-am", "drop is-odd");
+  const r = await check(s.env, "--range", "main..feature", "-C", s.cwd);
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  assert.match(r.stdout, /  asks     add two deps by hand  \(new: (left-pad, is-odd|is-odd, left-pad)\)/);
+  const open = readQuestions(s.env).questions.filter((q) => q.status === "open");
+  assert.deepEqual(open.map((q) => q.about?.name), ["left-pad"]);
+  assert.match(r.stdout, new RegExp(`\\[${open[0].id}\\] shop on feature, the commits in main\\.\\.feature: new dependency left-pad`));
+
+  for (const bad of [["--range", "main"], ["--range", "a..b", "--staged"], ["--range", "a..b", "c..d"], ["--range", "a..b", "--hook"]]) {
+    assert.throws(() => parseCheckArgs(bad), CheckUsageError, bad.join(" "));
+  }
+  assert.equal((await check(s.env, "--range", "nope..feature", "-C", s.cwd)).code, 3);
+  assert.deepEqual(parseCheckArgs(["--range", "main..HEAD"]), { kind: "range", range: "main..HEAD", json: false, perCommit: true, help: false });
+});

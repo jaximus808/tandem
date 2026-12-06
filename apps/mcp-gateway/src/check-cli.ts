@@ -3,7 +3,8 @@
  *
  *   tdmcli check [--staged]          what is staged, against HEAD (the default)
  *   tdmcli check --worktree          the working tree, tracked and untracked, against HEAD
- *   tdmcli check <base>..<head>      a range of commits
+ *   tdmcli check <base>..<head>      a range of commits, as one diff
+ *   tdmcli check --range <a>..<b>    every commit in a range, one by one
  *
  * The same gate a ticket landing runs (`runDecisionGate` in vcs.ts): the
  * owner's rules and the three built-in detectors. It needs no server, no
@@ -28,7 +29,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import type { Finding, Hit } from "./decisions.js";
+import { detectDecisions, loadRules, matchRules, readChange, RulesFileError, type Finding, type Hit, type Rule } from "./decisions.js";
 import {
   findRepo,
   runDecisionGate,
@@ -62,6 +63,8 @@ export type CheckOptions = {
   hook?: HookCaller;
   /** `-C <dir>`: run as if started there. */
   dir?: string;
+  /** `--range <a>..<b>`: read every commit in `range` one by one, not the range as one diff. */
+  perCommit?: boolean;
   help: boolean;
 };
 
@@ -72,7 +75,25 @@ export class CheckUsageError extends Error {
   }
 }
 
-type Parsing = { kinds: GateFrom["kind"][]; range?: string; json: boolean; hook?: HookCaller; dir?: string; help: boolean };
+type Parsing = {
+  kinds: GateFrom["kind"][];
+  range?: string;
+  perCommit?: boolean;
+  json: boolean;
+  hook?: HookCaller;
+  dir?: string;
+  help: boolean;
+};
+
+/** `<base>..<head>`, as given. Throws a usage error for anything else. */
+function takeRange(p: Parsing, a: string): void {
+  if (a.split("..").length !== 2 || a.includes("...") || a === "..") {
+    throw new CheckUsageError(`"${a}" is not a range: give <base>..<head>, e.g. main..HEAD`);
+  }
+  if (p.range !== undefined) throw new CheckUsageError(`give one range, not "${p.range}" and "${a}"`);
+  p.range = a;
+  p.kinds.push("range");
+}
 
 /**
  * One entry per flag. `value` flags take the next argument. `choices` flags
@@ -82,7 +103,7 @@ type Parsing = { kinds: GateFrom["kind"][]; range?: string; json: boolean; hook?
  */
 export const CHECK_FLAGS: Record<
   string,
-  { value?: true; choices?: readonly string[]; help: string; apply: (p: Parsing, v: string) => void }
+  { value?: true; arg?: string; choices?: readonly string[]; help: string; apply: (p: Parsing, v: string) => void }
 > = {
   "--staged": { help: "Check what is staged, against HEAD. The default.", apply: (p) => void p.kinds.push("staged") },
   "--worktree": {
@@ -96,6 +117,17 @@ export const CHECK_FLAGS: Record<
       "Run inside a hook init --gate writes. git (the default): the pre-commit hook, exit 2 stops the commit. " +
       "claude, codex: the turn-end hook, over --worktree, answering with the Stop hook's JSON.",
     apply: (p, v) => void (p.hook = (v || "git") as HookCaller),
+  },
+  "--range": {
+    value: true,
+    arg: "<a>..<b>",
+    help:
+      "Read every commit in a..b one by one (merges left out): one line per commit with its verdict. " +
+      "Exit 2 when any commit is refused or asks. The pre-merge-commit hook runs it.",
+    apply: (p, v) => {
+      takeRange(p, v);
+      p.perCommit = true;
+    },
   },
   "-C": { value: true, help: "Run as if started in <dir>.", apply: (p, v) => void (p.dir = v) },
   "--help": { help: "Show this help.", apply: (p) => void (p.help = true) },
@@ -127,17 +159,15 @@ export function parseCheckArgs(args: string[]): CheckOptions {
       continue;
     }
     if (a.startsWith("-")) throw new CheckUsageError(`unknown flag ${a}`);
-    if (a.split("..").length !== 2 || a.includes("...") || a === "..") {
-      throw new CheckUsageError(`"${a}" is not a range: give <base>..<head>, e.g. main..HEAD`);
-    }
-    if (p.range !== undefined) throw new CheckUsageError(`give one range, not "${p.range}" and "${a}"`);
-    p.range = a;
-    p.kinds.push("range");
+    takeRange(p, a);
   }
   if (p.help) return { kind: "staged", json: p.json, help: true };
   const kinds = [...new Set(p.kinds)];
   if (kinds.length > 1) {
     throw new CheckUsageError(`give exactly one of --staged, --worktree or a range`);
+  }
+  if (p.perCommit && p.hook) {
+    throw new CheckUsageError(`--range reads commits that are already made and speaks no hook's contract: it goes without --hook`);
   }
   // git's hook checks what is being committed; an agent's turn-end hook, the uncommitted work.
   const kind = kinds[0] ?? (isAgentHook(p.hook) ? "worktree" : "staged");
@@ -153,6 +183,7 @@ export function parseCheckArgs(args: string[]): CheckOptions {
     json: p.json,
     ...(p.hook ? { hook: p.hook } : {}),
     ...(p.dir !== undefined ? { dir: p.dir } : {}),
+    ...(p.perCommit ? { perCommit: true } : {}),
     help: false,
   };
 }
@@ -161,11 +192,12 @@ export function checkHelp(): string {
   const flags = Object.entries(CHECK_FLAGS)
     .filter(([name]) => name !== "-h")
     .map(([name, f]) => {
-      const usage = `${name}${f.value ? " <dir>" : f.choices ? ` [${f.choices.join("|")}]` : ""}`;
+      const usage = `${name}${f.value ? ` ${f.arg ?? "<dir>"}` : f.choices ? ` [${f.choices.join("|")}]` : ""}`;
       return `  ${usage.padEnd(16)}${usage.length >= 16 ? `\n${" ".repeat(18)}` : ""}${f.help}`;
     });
   return (
     `Usage: tdmcli check [--staged | --worktree | <base>..<head>] [--json] [-C <dir>]\n` +
+    `       tdmcli check --range <a>..<b> [--json] [-C <dir>]\n` +
     `       tdmcli check --hook [git | claude | codex]       (inside the hooks init --gate writes)\n` +
     `\n` +
     `Runs the owner's decision rules and the built-in detectors (a new dependency,\n` +
@@ -181,6 +213,8 @@ export function checkHelp(): string {
     `  2   something new: the owner has been asked, and answers in their terminal\n` +
     `  3   the gate cannot run (a malformed rules file, not a git repo, a bad range)\n` +
     `  64  a usage error\n` +
+    `With --range: 0 every commit passes, 2 a commit is refused or asks (or the\n` +
+    `rules file is malformed), 3 the gate cannot run.\n` +
     `With --hook git: 2 stops the commit, 0 lets it through. With --hook claude or\n` +
     `codex: 0, with the Stop hook's JSON on stdout, or nothing when clean.\n` +
     `Notes (new outside hosts, weakened tests or CI, shortcut markers) go to\n` +
@@ -550,6 +584,277 @@ export function agentHookOutcome(r: CheckResult, input: Pick<HookInput, "stopHoo
   }
 }
 
+// ── --range: every commit in a range, one by one ───────────────────────────
+//
+// A merge hook's view: the commits a branch brings, each read on its own, so a
+// commit made by hand on an epic branch is named, not lost in one diff. A
+// commit that came through a landing was read by the rules then.
+
+/** `--range` exit codes: the hook's, so the pre-merge-commit block needs no other. */
+export const RANGE_EXIT = { pass: 0, stop: 2, error: 3 } as const;
+
+/** The trailer a landing writes naming its ticket (TDM-82). Read here with git alone. */
+export const TICKET_TRAILER = "Tandem-Ticket";
+
+export type CommitCheck = {
+  sha: string;
+  subject: string;
+  /** The `Tandem-Ticket` trailer: the commit came through a landing. */
+  ticket?: string;
+  /** Committer date, ISO: for a landed commit, when it landed. */
+  at: string;
+  /**
+   * clean: read, nothing refused or asked. landed: came through a landing and
+   * no rule saved since refuses it. denied: a rule refuses it. asks: something
+   * in it no rule decides (the questions are on the range's result).
+   */
+  verdict: "clean" | "landed" | "denied" | "asks";
+  /** Landed: the rules saved since its landing, read over it again. */
+  reread?: string[];
+  /** Denied: the deny hits and findings. Asks: the ask ones. */
+  hits: Hit[];
+  findings: Finding[];
+};
+
+export type RangeCheckResult = {
+  status: "clean" | "denied" | "asked" | "error";
+  range: string;
+  repo?: string;
+  commits: CommitCheck[];
+  /** Denied where no commit alone was: the range as one diff is refused by these. */
+  whole?: { hits: Hit[]; findings: Finding[] };
+  /** Asked: the questions the range as a whole raised, parked once. */
+  questions: DecisionQuestion[];
+  notes: LandingNote[];
+  /** Status `error` only. `file`: a malformed rules or questions file. */
+  error?: { message: string; file?: string; ruleId?: string };
+};
+
+type RawCommit = { sha: string; parent?: string; at: string; subject: string; ticket?: string };
+
+/** The commits in `a..b`, oldest first, merges left out, with their `Tandem-Ticket` trailer. */
+async function commitsIn(top: string, a: string, b: string, env: Env): Promise<RawCommit[]> {
+  const fmt = `%H%x1f%P%x1f%cI%x1f%s%x1f%(trailers:key=${TICKET_TRAILER},valueonly,separator=%x2C)%x1e`;
+  const out = await gitOut(top, ["log", "--no-merges", "--reverse", `--format=${fmt}`, `${a}..${b}`, "--"], env);
+  return out
+    .split("\x1e")
+    .map((r) => r.replace(/^\n+/, ""))
+    .filter(Boolean)
+    .map((r) => {
+      const [sha, parents, at, subject, ticket] = r.split("\x1f");
+      const t = (ticket ?? "").split(",")[0].trim();
+      return { sha, ...(parents ? { parent: parents.split(" ")[0] } : {}), at, subject, ...(t ? { ticket: t } : {}) };
+    });
+}
+
+/**
+ * Was this rule saved after `landedAt`? A rule's `provenance.at` is a day
+ * (`2026-12-05`) or a time. A day counts to its end, and a rule with no date,
+ * or one that does not parse, counts as saved after: a landed commit is
+ * skipped only for rules known to be older than its landing.
+ */
+export function savedAfter(rule: Rule, landedAt: string): boolean {
+  const at = rule.provenance?.at;
+  const landed = Date.parse(landedAt);
+  if (!at || Number.isNaN(landed)) return true;
+  const saved = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(at) ? `${at}T23:59:59.999Z` : at);
+  return Number.isNaN(saved) || saved >= landed;
+}
+
+const rangeError = (range: string, message: string, more: { file?: string; ruleId?: string } = {}): RangeCheckResult => ({
+  status: "error",
+  range,
+  commits: [],
+  questions: [],
+  notes: [],
+  error: { message, ...more },
+});
+
+/**
+ * `check --range a..b`. Every commit in the range, merges left out, oldest first:
+ *
+ *   a commit with a `Tandem-Ticket` trailer   landed: the rules read it when it
+ *                                             landed, so only rules saved after
+ *                                             its date are read over it again
+ *   any other commit                          the rules and the built-in
+ *                                             detectors, over that commit alone
+ *
+ * A deny in any commit refuses the range; no question is asked then. With no
+ * deny, a commit that asks makes the gate run once over the whole range, so
+ * its questions are parked once (one commit's run must not resolve another's)
+ * and a thing a later commit took out again is not asked about.
+ *
+ * Landed is read from the trailer alone: `check` makes no network call, so the
+ * board is not asked whether the ticket is done, and nothing records a landed
+ * tree to compare with. A trailer typed by hand passes as landed.
+ */
+export async function runRangeCheck(opts: { range: string; dir?: string }, env: Env = process.env): Promise<RangeCheckResult> {
+  const range = opts.range;
+  const dir = path.resolve(opts.dir ?? process.cwd());
+  const top = await gitRun(dir, ["rev-parse", "--show-toplevel"], env);
+  if (top.code !== 0 || !top.stdout.trim()) return rangeError(range, `${dir} is not in a git repository`);
+  const root = top.stdout.trim();
+  const repo = await findRepo(root);
+  if (!repo) return rangeError(range, `${dir} is not in a git repository`);
+  const sym = await gitRun(root, ["symbolic-ref", "-q", "--short", "HEAD"], env);
+  const branch = sym.code === 0 && sym.stdout.trim() ? sym.stdout.trim() : "HEAD";
+  const [a, b] = range.split("..").map((x) => x || "HEAD");
+  for (const rev of [a, b]) {
+    const r = await gitRun(root, ["rev-parse", "--verify", "-q", "--end-of-options", `${rev}^{commit}`], env);
+    if (r.code !== 0 || !r.stdout.trim()) return rangeError(range, `${rev} does not name a commit here`);
+  }
+
+  let rules: Rule[];
+  try {
+    rules = loadRules(env).rules;
+  } catch (err) {
+    if (!(err instanceof RulesFileError)) throw err;
+    return rangeError(range, err.message, { file: err.file, ...(err.ruleId ? { ruleId: err.ruleId } : {}) });
+  }
+
+  const base = { range, repo: repo.mainRoot, questions: [] as DecisionQuestion[], notes: [] as LandingNote[] };
+  const commits: CommitCheck[] = [];
+  for (const c of await commitsIn(root, a, b, env)) {
+    const parent = c.parent ?? EMPTY_TREE;
+    const head = { sha: c.sha, subject: c.subject, at: c.at, ...(c.ticket ? { ticket: c.ticket } : {}) };
+    if (c.ticket) {
+      const since = rules.filter((r) => r.verdict !== "allow" && savedAfter(r, c.at));
+      const hits = since.length
+        ? matchRules(since, await readChange(repo.mainRoot, parent, c.sha)).filter((h) => h.verdict === "deny")
+        : [];
+      commits.push({
+        ...head,
+        verdict: hits.length ? "denied" : "landed",
+        ...(since.length ? { reread: since.map((r) => r.id) } : {}),
+        hits,
+        findings: [],
+      });
+      continue;
+    }
+    const d = await detectDecisions({ cwd: repo.mainRoot, base: parent, head: c.sha, rules, env });
+    const denyHits = d.hits.filter((h) => h.verdict === "deny");
+    const denyFindings = d.findings.filter(
+      (f) => f.verdict === "deny" && !denyHits.some((h) => h.ruleId === f.ruleId && h.file === f.file && h.line === f.line)
+    );
+    if (denyHits.length || denyFindings.length) {
+      // Through the gate itself, so the refusal is recorded as the owner's rule firing. A deny asks nothing.
+      const gate = await runDecisionGate({
+        repo,
+        base: parent,
+        head: c.sha,
+        branch,
+        source: { from: { kind: "range", branch, range: `${parent.slice(0, 10)}..${c.sha.slice(0, 10)}` } },
+        env,
+      });
+      if (gate.status === "error") return { ...rangeError(range, gate.error, { file: gate.file, ...(gate.ruleId ? { ruleId: gate.ruleId } : {}) }), commits };
+      const [hits, findings] = gate.status === "denied" ? [gate.hits, gate.findings] : [denyHits, denyFindings];
+      commits.push({ ...head, verdict: "denied", hits, findings });
+      continue;
+    }
+    const askHits = d.hits.filter((h) => h.verdict === "ask");
+    const askFindings = d.findings.filter((f) => f.verdict === "ask");
+    commits.push({ ...head, verdict: askHits.length || askFindings.length ? "asks" : "clean", hits: askHits, findings: askFindings });
+  }
+
+  if (commits.some((c) => c.verdict === "denied")) return { status: "denied", ...base, commits };
+  if (!commits.some((c) => c.verdict === "asks")) return { status: "clean", ...base, commits };
+
+  // Something new in a commit made outside a landing: ask about what the range brings, once.
+  const mb = await gitRun(root, ["merge-base", a, b], env);
+  const from = mb.code === 0 && mb.stdout.trim() ? mb.stdout.trim() : EMPTY_TREE;
+  const gate = await runDecisionGate({ repo, base: from, head: b, branch, source: { from: { kind: "range", branch, range } }, env });
+  switch (gate.status) {
+    case "error":
+      return { ...rangeError(range, gate.error, { file: gate.file, ...(gate.ruleId ? { ruleId: gate.ruleId } : {}) }), commits };
+    case "asked":
+      return { status: "asked", ...base, commits, questions: gate.questions, notes: gate.notes };
+    case "denied":
+      // The range as one diff is refused where no commit alone was.
+      return { status: "denied", ...base, commits, whole: { hits: gate.hits, findings: gate.findings }, notes: gate.notes };
+    case "clean":
+      // Every thing asked about was taken out again by a later commit.
+      return { status: "clean", ...base, commits: commits.map((c) => (c.verdict === "asks" ? { ...c, verdict: "clean" as const } : c)), notes: gate.notes };
+  }
+}
+
+/** What a commit's verdict is called on its line. */
+const VERDICT_WORD: Record<CommitCheck["verdict"], string> = { clean: "clean", landed: "landed", denied: "refused", asks: "asks" };
+
+/** One line for a commit: its short sha, its verdict, its subject, and why. */
+export function commitLine(c: CommitCheck): string {
+  const why: string[] = [];
+  if (c.verdict === "denied") why.push(`rule ${[...new Set([...c.hits.map((h) => h.ruleId), ...c.findings.map((f) => f.ruleId ?? f.detector)])].join(", ")}`);
+  if (c.verdict === "asks") why.push(`new: ${[...new Set([...c.hits.map((h) => h.found), ...c.findings.map((f) => f.name)])].join(", ")}`);
+  if (c.ticket) {
+    why.push(
+      c.reread?.length
+        ? `${c.ticket}, read at landing, then by the rules saved since: ${c.reread.join(", ")}`
+        : `${c.ticket}, read at landing`
+    );
+  }
+  return `${c.sha.slice(0, 10)}  ${VERDICT_WORD[c.verdict].padEnd(7)}  ${c.subject}${why.length ? `  (${why.join("; ")})` : ""}\n`;
+}
+
+/** The last line of a refused range. */
+export const RANGE_CLOSING =
+  "tandem gate: a commit in this range is refused. Rewrite that commit (git rebase -i, or squash the branch) so no commit adds " +
+  "the line the rule refuses: a later commit that takes it out does not clear an earlier one. Do not edit or work around the rules, " +
+  "and do not use --no-verify.\n";
+
+/** The text of a range check: one line per commit, then each refusal, or the questions. */
+export function formatRangeCheck(r: RangeCheckResult): { stdout: string; stderr: string } {
+  const notes = r.notes.map((n) => `note: ${n.kind}: ${n.text} (${place(n)})\n`).join("");
+  const head = r.commits.length
+    ? `${r.commits.length} commit${r.commits.length === 1 ? "" : "s"} in ${r.range}:\n` + r.commits.map((c) => `  ${commitLine(c)}`).join("")
+    : r.status === "error"
+      ? ""
+      : `No commits in ${r.range} to read (merge commits are left out).\n`;
+  const one = (status: CheckResult["status"], extra: Partial<CheckResult> = {}) =>
+    formatCheck({ status, hits: [], findings: [], questions: [], notes: [], ...extra });
+  if (r.status === "error") {
+    const err = one("error", { error: r.error });
+    return { stdout: head, stderr: err.stderr + notes };
+  }
+  if (r.status === "denied") {
+    const refused = r.commits
+      .filter((c) => c.verdict === "denied")
+      .map((c) => `\n${c.sha.slice(0, 10)} ${c.subject}\n${one("denied", { hits: c.hits, findings: c.findings }).stdout}`)
+      .join("");
+    const whole = r.whole ? `\n${r.range} as one diff\n${one("denied", r.whole).stdout}` : "";
+    return { stdout: head + refused + whole + "\n" + RANGE_CLOSING, stderr: notes };
+  }
+  if (r.status === "asked") return { stdout: head + "\n" + one("asked", { questions: r.questions }).stdout, stderr: notes };
+  return { stdout: head, stderr: notes };
+}
+
+/** The exit code of a range check: 2 stops a merge (a refusal, a question, a malformed rules file), 3 cannot run. */
+export function rangeExitCode(r: RangeCheckResult): number {
+  if (r.status === "clean") return RANGE_EXIT.pass;
+  if (r.status === "error" && !r.error?.file) return RANGE_EXIT.error;
+  return RANGE_EXIT.stop;
+}
+
+/** `tdmcli check --range <a>..<b> [--json] [-C <dir>]`. Returns the exit code. */
+export async function runRangeCheckCli(
+  opts: { range: string; json: boolean; dir?: string },
+  env: Env,
+  io: { out: (s: string) => void; err: (s: string) => void }
+): Promise<number> {
+  let r: RangeCheckResult;
+  try {
+    r = await runRangeCheck(opts, env);
+  } catch (e) {
+    r = rangeError(opts.range, e instanceof Error ? e.message : String(e));
+  }
+  if (opts.json) io.out(`${JSON.stringify(r)}\n`);
+  else {
+    const text = formatRangeCheck(r);
+    if (text.stdout) io.out(text.stdout);
+    if (text.stderr) io.err(text.stderr);
+  }
+  return rangeExitCode(r);
+}
+
 /** `tdmcli check ...`. Returns the exit code. */
 export async function runCheckCli(
   args: string[],
@@ -571,6 +876,7 @@ export async function runCheckCli(
     io.out(checkHelp());
     return 0;
   }
+  if (opts.perCommit) return runRangeCheckCli({ range: opts.range ?? "", json: opts.json, dir: opts.dir }, env, io);
   let input: HookInput = { stopHookActive: false };
   let r: CheckResult;
   try {
