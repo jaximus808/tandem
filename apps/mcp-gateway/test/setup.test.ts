@@ -208,7 +208,7 @@ test("snippet: appended once to an existing file, created when missing, never tw
 
 test("snippet content: the marker, the vocabulary, the loop, and short", () => {
   assert.ok(SETUP_SNIPPET.startsWith(SETUP_MARKER));
-  for (const word of ['"sprint board"', '"task board"', '"canvas"', "`canvas_create`", "`epic_propose`", "`queue_wait`", "`queue_next`", "`task_claim`", "`task_complete`", "markdown file"]) {
+  for (const word of ['"sprint board"', '"task board"', '"canvas"', "`canvas_create`", "`epic_propose`", "`queue_wait`", "`queue_next`", "`task_claim`", "`task_complete`", "`rule_propose`", "markdown file"]) {
     assert.ok(SETUP_SNIPPET.includes(word), `snippet is missing ${word}`);
   }
   assert.ok(SETUP_SNIPPET.trim().split("\n").length <= 15, "snippet must stay short — it lands in a file the user owns");

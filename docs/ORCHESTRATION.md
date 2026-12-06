@@ -1099,12 +1099,12 @@ When the epic finishes, its last completion writes what it shipped
 
 ## Notes on the tool surface
 
-Everything the prompt above uses is on the **default** manifest — the 19-tool
+Everything the prompt above uses is on the **default** manifest — the 20-tool
 intent facade: `canvas_connect`, `canvas_create`, `agent_register`,
 `context_get`, `queue_next`, `queue_wait`, `task_find`, `task_get`, `task_claim`,
 `task_progress`, `task_complete`, `task_propose`, `task_amend`, `task_review`,
-`epic_propose`, `doc_write`, `doc_read`, `board_status`, `agent_launch`. No
-`TANDEM_FULL_TOOLS=1` needed; that env var opens the full CRUD surface, which
+`epic_propose`, `doc_write`, `doc_read`, `board_status`, `agent_launch`,
+`rule_propose`. No `TANDEM_FULL_TOOLS=1` needed; that env var opens the full CRUD surface, which
 orchestration does not require.
 
 `doc_read` is `doc_write`'s twin and closes the last gap that used to send

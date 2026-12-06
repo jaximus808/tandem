@@ -29,6 +29,9 @@ test("SERVER_INSTRUCTIONS carries the four load-bearing rules", () => {
   assert.match(s, /WAIT for the human's approval/i);
   assert.match(s, /before you dispatch|before dispatching/i);
   assert.match(s, /CODE, never your `session`/);
+  // 5. rules (TDM-78): the agent proposes one, the owner never types one
+  assert.match(s, /rule_propose/);
+  assert.match(s, /Never ask the owner to type `tdmcli rule`/);
   // Compact — this rides on every initialize.
   assert.ok(s.length < 1600, `instructions are ${s.length} chars; keep them compact`);
 });

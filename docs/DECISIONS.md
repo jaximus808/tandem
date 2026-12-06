@@ -131,6 +131,49 @@ The whole list is the `KINDS` table at the top of
   the terminal check; dismissing one records it in `suggestions.json` in the
   data dir, for that repo, for good.
 
+## A rule an agent proposes
+
+The owner describes a rule in chat, or corrects the same thing twice, and the
+agent calls the MCP tool `rule_propose`. The agent works out the patterns, a
+folder scope when the rule is about one part of the repo, and one example line
+from the repo. The owner is never handed a `tdmcli rule` command to type.
+
+The proposal goes through the check `tdmcli rule --dry-run` runs: the patterns
+must be valid, they must catch the example, and the rule is replayed over the
+last 300 non-merge commits of the gateway's project folder. One that passes is
+kept in `proposed-rules.json`, beside the rules file, and waits in the pane's
+Rules. One that does not pass writes nothing, and the agent gets a refusal code
+and the reason. Any connected agent may propose. A proposal with the id of one
+already waiting replaces it. An id a rule in force already has is refused.
+
+A proposal is not in force. It is not read at proposal, at claim or at landing
+until the owner saves it: `a` then `y` in the pane, or `tdmcli rules take <id>`
+from a terminal. `x` then `y` in the pane, or `tdmcli rules pass <id>`,
+dismisses it. A save goes through `saveRule`, as `tdmcli rule` does, and the
+rule's provenance is the owner and the day of the save. The agent's name stays
+in the proposal. No tool writes `decisions.json`.
+
+| Input | Meaning |
+|---|---|
+| `say` | The sentence, in the owner's words. Required. |
+| `verdict` | `deny`, `ask` or `allow`. Required. |
+| `example` | One line the rule must catch; a file path for a `path` rule. Required. |
+| `reason` | One line, at most 300 characters: the owner's words, or the event that led to the rule. Shown beside the proposal. Required. |
+| `dep`, `import`, `host`, `env`, `path`, `line` | The patterns, as for `tdmcli rule`. Nothing is derived from the sentence. |
+| `in`, `notIn` | Folder globs the rule is limited to, or never reads (`scope.paths`, `scope.except`). With `in`, `exampleFile` must be inside one of them. |
+| `repo` | The repos the rule is limited to. The replay still runs in the gateway's project folder. |
+| `exampleFile` | The file the example line is in. Left out: the example is tried as code, then as each manifest. |
+| `id` | The rule's id. Left out: made from the sentence. |
+
+| Refusal | Cause |
+|---|---|
+| `example_not_caught` | The patterns do not catch the example. |
+| `invalid_pattern` | A pattern does not parse, a bad regex included. |
+| `invalid_input` | A required input is missing or malformed, or the id is a rule's already. |
+| `example_outside_scope` | `exampleFile` is outside the `in` folders, or inside `notIn`. |
+| `no_project` | The gateway has no project folder (the HTTP gateway), so there is no history to replay. |
+| `rules_file_invalid`, `proposals_file_invalid` | `decisions.json` or `proposed-rules.json` does not parse. |
+
 ## Built-in asks and notes
 
 Three things ask even when no rule names them. "New" means absent at the
@@ -193,6 +236,9 @@ for every flag.
 | `tdmcli rules` | Lists the rules, with hit count and when each last fired, then (only when there are some) the retired ones under a `Retired` line, with the day each was retired. |
 | `tdmcli rules drop <id>` | Retires a rule. It moves to a `retired` list in the same file, whole, with the day it was retired. |
 | `tdmcli rules suggest [-C dir]` | Prints the rules suggested for the repo from what it already has (Suggested rules, below). Reads only: saves nothing and needs no terminal. |
+| `tdmcli rules proposed` | Lists the rules agents proposed with `rule_propose` (A rule an agent proposes, above). Reads only. |
+| `tdmcli rules take <id>` | Saves a proposed rule, after `y`, through the same check as `rule`, and removes the proposal. |
+| `tdmcli rules pass <id>` | Dismisses a proposed rule, after `y`. |
 | `tdmcli rules restore <id>` | Brings a retired rule back. Its newest `retired` entry moves to the end of `rules`, without the day, and the gate reads it again from the next landing. Refuses when an active rule already has that id. |
 | `tdmcli decisions` | Lists open questions, one line each, with the repo, what it already has, and what the agent said. A question from `tdmcli check` opens with its repo and branch and what was checked where a ticket's names the ticket. |
 | `tdmcli decisions answer <id> allow` | Lets that one thing in, in that repo. |
@@ -205,9 +251,9 @@ would have stopped, and you type `y`. `--dry-run` checks and replays without
 writing. An `allow` rule is for one named thing in one repo: no wildcards, and
 it defaults to the repo you run it in.
 
-Answering, writing, dropping and restoring refuse unless stdin is a terminal, and refuse
+Answering, writing, dropping, restoring, taking and passing refuse unless stdin is a terminal, and refuse
 inside a Claude Code session, so run them in a separate terminal. There is no
-MCP tool for any of them. This is an honesty rail, not a guarantee: a process
+MCP tool for any of them; `rule_propose` only proposes. This is an honesty rail, not a guarantee: a process
 running as you can fake a terminal or edit the JSON files directly.
 
 ### The hackathon rule

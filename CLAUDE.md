@@ -39,12 +39,12 @@ local instance (imported from the old hosted one with `cmd/import-supabase`);
 if the MCP server cannot reach it, the local server is simply not running —
 say so, don't hunt for a hosted URL.
 
-The tool names below are the **default MCP surface** — the 19-tool intent facade
+The tool names below are the **default MCP surface** — the 20-tool intent facade
 (`FACADE_NAMES` in `apps/mcp-gateway/src/facade.ts`): `canvas_connect`,
 `canvas_create`, `agent_register`, `context_get`, `queue_next`, `queue_wait`,
 `task_find`, `task_get`, `task_claim`, `task_progress`, `task_complete`,
 `task_propose`, `task_amend`, `task_review`, `epic_propose`, `doc_write`,
-`doc_read`, `board_status`, `agent_launch`. The old ~80-tool
+`doc_read`, `board_status`, `agent_launch`, `rule_propose`. The old ~80-tool
 `canvas_*` CRUD surface is still callable but is only *advertised* behind
 `TANDEM_FULL_TOOLS=1`, so write against these names.
 
@@ -236,6 +236,14 @@ approve a gate they were never told is open, and an agent silently parked on
    dispatch one subagent per task. Jaxon approving on the board **is** the go
    signal; he shouldn't have to prompt you a second time — and he shouldn't have
    to guess that you were waiting on him in the first place.
+
+**Rules are proposed, not typed.** When Jaxon describes a rule in chat, or
+corrects the same thing twice, call `rule_propose` with the sentence in his
+words, the narrowest patterns that catch it, a folder scope (`in`) when it is
+about one part of the repo, and an example line from the repo, then relay its
+`tellHuman` line. The proposal waits in the pane's Rules and is not in force
+until he saves it there. Never hand him a `tdmcli rule` command to type, and
+never write `decisions.json`.
 
 Also keep the canvas current as you make meaningful progress (finish a feature,
 fix a notable bug, change direction) — as you go, not just at the end. Roadmap

@@ -213,6 +213,7 @@ test("rule: the replay reports the one commit that added the banned package; onl
   const write = cli(args);
   assert.equal(write.status, 1, write.stderr);
   assert.match(write.stderr, /refusing to write: stdin is not a terminal/);
+  assert.match(write.stderr, /calls the MCP tool `rule_propose`/, "the refusal an agent reads names rule_propose");
   assert.equal(fs.existsSync(env.TANDEM_DECISIONS!), false, "no rule was written");
 });
 

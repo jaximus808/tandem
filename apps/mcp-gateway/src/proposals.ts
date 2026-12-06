@@ -517,12 +517,15 @@ const PATTERN_PROP = (what: string) => ({
 export const RULE_PROPOSE_TOOL: RawTool = {
   name: "rule_propose",
   description:
-    "Propose a rule for the owner's rules file. Use it when the owner describes a rule in chat: work out the patterns and one " +
-    "example line the rule must catch, then call this. The proposal goes through the check `tdmcli rule --dry-run` runs: the " +
-    "patterns must be valid, they must catch `example`, and the rule is replayed over the repo's last 300 commits. One that " +
-    "passes is kept in a proposals file and waits in the pane's Rules. It is not in force until the owner saves it there, and " +
-    "no tool saves it. A call with the `id` of a proposal already waiting replaces it. One that does not pass writes nothing " +
-    "and answers { proposed: false, refusal, reason } as data, not as an error. Takes the `session` handle from canvas_connect.",
+    "Propose a rule for the owner's rules file. Call it when the owner describes a rule in chat, or corrects the same thing " +
+    "twice. `say` is the rule in the owner's words. Give the narrowest patterns that catch it, `in` when it is about one part " +
+    "of the repo, and `example`: one line the rule must catch, taken from the repo when the repo has one. The proposal goes " +
+    "through the check `tdmcli rule --dry-run` runs: the patterns must be valid, they must catch `example`, and the rule is " +
+    "replayed over the repo's last 300 commits. One that passes is kept in a proposals file and waits in the pane's Rules: " +
+    "relay the answer's `tellHuman` line to the owner. It is not in force until the owner saves it there, and no tool saves " +
+    "it. Never hand the owner a `tdmcli rule` command to type, and never write decisions.json. A call with the `id` of a " +
+    "proposal already waiting replaces it. One that does not pass writes nothing and answers { proposed: false, refusal, " +
+    "reason } as data, not as an error. Takes the `session` handle from canvas_connect.",
   inputSchema: {
     type: "object" as const,
     properties: {

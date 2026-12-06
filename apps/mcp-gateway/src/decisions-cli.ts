@@ -879,7 +879,10 @@ function refuseWrite(what: string, dryRunHint: boolean): number | undefined {
   process.stderr.write(
     `tandem ${what}: refusing to write: ${refusals.join(", and ")}.\n` +
       `Only the owner changes the rules, by typing this command in their own terminal. An agent ` +
-      `must not write or drop a rule; tell the human what rule you think is needed.\n` +
+      (what === "rule"
+        ? `does not write a rule and does not ask the owner to type this command: it calls the MCP tool ` +
+          `\`rule_propose\`, and the proposal waits for the owner in the pane's Rules.\n`
+        : `must not write or drop a rule; tell the human what rule you think is needed.\n`) +
       (dryRunHint ? `\`--dry-run\` checks the example and replays history without writing, from anywhere.\n` : "")
   );
   return 1;
