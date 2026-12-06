@@ -919,6 +919,9 @@ export function ruleHelp(): string {
     `  tdmcli rules drop <id>        Retire a rule.\n` +
     `  tdmcli rules suggest [-C dir]      Rules suggested from what the repo already has. Saves nothing.\n` +
     `  tdmcli rules restore <id> Bring a retired rule back.\n` +
+    `  tdmcli rules proposed         List the rules agents proposed. None is in force.\n` +
+    `  tdmcli rules take <id>        Save a proposed rule.\n` +
+    `  tdmcli rules pass <id>        Dismiss a proposed rule.\n` +
     `\n` +
     `A rule is saved to ${decisionsPath()} only when its patterns catch the example,\n` +
     `and only after you type y. Writing, dropping and restoring only work from your own terminal.\n`
@@ -1008,6 +1011,13 @@ export async function runRulesCli(args: string[], env: Env = process.env): Promi
       const { suggestText } = await import("./suggest.js");
       process.stdout.write(suggestText(root, env));
       return 0;
+    }
+    if (sub === "proposed" || sub === "take" || sub === "pass") {
+      // Rules an agent proposed (proposals.ts). Listing reads only; taking or passing one is the owner's, at a terminal.
+      const refusedHere = sub === "proposed" ? undefined : refuseWrite(`rules ${sub}`, false);
+      if (refusedHere !== undefined) return refusedHere;
+      const { runProposedCli } = await import("./proposals.js");
+      return await runProposedCli(sub, rest, env, { confirm });
     }
     if (sub !== "drop" && sub !== "restore") throw new DecisionsUsageError(`unknown subcommand "${sub}"`);
     const refused = refuseWrite(`rules ${sub}`, false);

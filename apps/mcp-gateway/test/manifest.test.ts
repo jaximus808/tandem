@@ -41,14 +41,15 @@ const EXPECTED_FACADE = [
   "doc_write",
   "doc_read",
   "board_status",
+  "rule_propose",
   // Not with TANDEM_LAUNCH=0: test/launch-tool.test.ts pins that list.
   "agent_launch",
 ];
 
-test("default manifest is exactly the 19-tool intent facade", () => {
+test("default manifest is exactly the 20-tool intent facade", () => {
   const names = manifestFor(false).map((t) => t.name);
   assert.deepEqual(names, EXPECTED_FACADE);
-  assert.equal(names.length, 19);
+  assert.equal(names.length, 20);
 });
 
 test("TANDEM_FULL_TOOLS adds the CRUD surface without dropping or duplicating", () => {
@@ -169,6 +170,8 @@ test("read-only facade tools are annotated read-only", () => {
     "task_review",
     // Starts a process and writes its row.
     "agent_launch",
+    // Writes the proposals file (never the rules file).
+    "rule_propose",
   ]) {
     assert.equal(byName.get(n)!.annotations.readOnlyHint, false, `${n} writes`);
     assert.equal(byName.get(n)!.annotations.destructiveHint, false);

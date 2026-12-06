@@ -1,0 +1,684 @@
+/**
+ * Proposed rules: a rule an agent worked out, kept for the owner to save or
+ * dismiss.
+ *
+ * The owner describes a rule in chat. The agent works out the patterns and an
+ * example and calls `rule_propose`. The proposal goes through the check that
+ * `tdmcli rule --dry-run` runs (`parseRuleArgs`, `catchExample` and
+ * `replayRule` in decisions-cli.ts, called here, not copied): the patterns
+ * must be valid, they must catch the example, and the rule is replayed over
+ * the repo's last commits. One that passes is written to
+ * `proposed-rules.json`, beside the rules file, and waits there.
+ *
+ *   { "proposals": [ {
+ *       "rule": { ... },              the rule as decisions.json would hold it
+ *       "proposedBy": "worker-1",     the agent's name on the board
+ *       "proposedAt": "2026-12-05T18:00:00.000Z",
+ *       "reason": "...",              the owner's words, or the event that led to it
+ *       "replay": { "repo", "scanned", "total", "caught", "newest": [ up to 5 ] }
+ *   } ] }
+ *
+ * Nothing here writes the rules file except `takeProposal`, which saves
+ * through `saveRule` after the terminal check, like every other way a rule is
+ * written. A proposal is not read by the gate.
+ *
+ *   tdmcli rules proposed        list them
+ *   tdmcli rules take <id>       save one as a rule (terminal, after y)
+ *   tdmcli rules pass <id>       dismiss one (terminal, after y)
+ */
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import {
+  answerRefusals,
+  catchExample,
+  DecisionsUsageError,
+  formatRule,
+  parseRuleArgs,
+  REPLAY_LIMIT,
+  replayRule,
+  RuleNotCaughtError,
+  ruleToJson,
+  saveRule,
+} from "./decisions-cli.js";
+import { decisionsPath, loadRules, matchRules, parseRules, pathMatches, RulesFileError, VERDICTS, type Rule, type Verdict } from "./decisions.js";
+import type { Gateway } from "./gateway.js";
+import type { RawTool } from "./tools.js";
+
+type Env = Record<string, string | undefined>;
+
+// ── the file ────────────────────────────────────────────────────────────────
+
+/** `proposed-rules.json`, beside the rules file (so under TANDEM_DATA_DIR, like decisions.json). */
+export function proposalsPath(env: Env = process.env): string {
+  return path.join(path.dirname(decisionsPath(env)), "proposed-rules.json");
+}
+
+/** How many of the newest commits a proposal's rule would have caught are kept with it. */
+export const REPLAY_NEWEST = 5;
+
+/** One commit the rule would have caught. */
+export type ProposalReplayHit = { sha: string; date: string; subject: string; kind: string; found: string; file: string; line?: number };
+
+/** The replay kept with a proposal: how many of the last commits its rule would have caught, and the newest of them. */
+export type ProposalReplay = {
+  /** The repo whose history was read (its main checkout). */
+  repo: string;
+  /** Commits read, newest first, merges skipped: at most 300. */
+  scanned: number;
+  /** Non-merge commits on HEAD in all. */
+  total: number;
+  /** How many of the commits read the rule would have caught. */
+  caught: number;
+  /** The newest of them, at most 5. */
+  newest: ProposalReplayHit[];
+};
+
+export type RuleProposal = {
+  /** The rule as decisions.json would hold it, with no provenance: that is written when the owner saves it. */
+  rule: Rule;
+  /** The agent's name on the board. */
+  proposedBy: string;
+  agentId?: string;
+  /** The board's code. */
+  board?: string;
+  /** ISO time. */
+  proposedAt: string;
+  /** One line: the owner's words, or the event that led to it. */
+  reason: string;
+  replay?: ProposalReplay;
+  /** Why there is no replay (no git repo there). */
+  noReplay?: string;
+  /** Rules in force that outrank this one at its example. */
+  outrankedBy?: string[];
+};
+
+export class ProposalsFileError extends Error {
+  constructor(
+    message: string,
+    readonly file: string
+  ) {
+    super(message);
+    this.name = "ProposalsFileError";
+  }
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+
+/** The id of a stored entry's rule, read without parsing the rule. */
+const entryId = (e: unknown) => (isObject(e) && isObject(e.rule) ? text(e.rule.id) : undefined);
+
+function readText(file: string): string | undefined {
+  try {
+    return fs.readFileSync(file, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new ProposalsFileError(`${file}: cannot read: ${(err as Error).message}`, file);
+  }
+}
+
+/** The stored entries as they are. A missing file is none; one that is not `{ "proposals": [...] }` throws. */
+function rawEntries(file: string, before: string | undefined): unknown[] {
+  if (before === undefined) return [];
+  let doc: unknown;
+  try {
+    doc = JSON.parse(before);
+  } catch (err) {
+    throw new ProposalsFileError(`${file}: not valid JSON: ${(err as Error).message}`, file);
+  }
+  if (!isObject(doc) || !Array.isArray(doc.proposals)) {
+    throw new ProposalsFileError(`${file}: expected an object with a "proposals" array`, file);
+  }
+  return doc.proposals;
+}
+
+function parseReplay(v: unknown): ProposalReplay | undefined {
+  if (!isObject(v) || typeof v.repo !== "string") return undefined;
+  const n = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? x : 0);
+  const newest = (Array.isArray(v.newest) ? v.newest : []).filter(isObject).map((h) => ({
+    sha: String(h.sha ?? ""),
+    date: String(h.date ?? ""),
+    subject: String(h.subject ?? ""),
+    kind: String(h.kind ?? ""),
+    found: String(h.found ?? ""),
+    file: String(h.file ?? ""),
+    ...(typeof h.line === "number" ? { line: h.line } : {}),
+  }));
+  return { repo: v.repo, scanned: n(v.scanned), total: n(v.total), caught: n(v.caught), newest };
+}
+
+function parseEntry(entry: unknown, file: string): RuleProposal | undefined {
+  if (!isObject(entry)) return undefined;
+  let rule: Rule;
+  try {
+    rule = parseRules(JSON.stringify({ rules: [entry.rule] }), file)[0];
+  } catch {
+    return undefined;
+  }
+  const replay = parseReplay(entry.replay);
+  const outranked = Array.isArray(entry.outrankedBy) ? entry.outrankedBy.filter((s): s is string => typeof s === "string") : [];
+  return {
+    rule,
+    proposedBy: text(entry.proposedBy) ?? "an agent",
+    ...(text(entry.agentId) ? { agentId: text(entry.agentId) } : {}),
+    ...(text(entry.board) ? { board: text(entry.board) } : {}),
+    proposedAt: text(entry.proposedAt) ?? "",
+    reason: text(entry.reason) ?? "",
+    ...(replay ? { replay } : {}),
+    ...(text(entry.noReplay) ? { noReplay: text(entry.noReplay) } : {}),
+    ...(outranked.length ? { outrankedBy: outranked } : {}),
+  };
+}
+
+/**
+ * The proposals waiting, in file order. A missing file is none; a malformed
+ * one throws. An entry whose rule is not a valid rule is skipped here and
+ * left in the file.
+ */
+export function readProposals(env: Env = process.env): { path: string; proposals: RuleProposal[] } {
+  const file = proposalsPath(env);
+  const proposals = rawEntries(file, readText(file))
+    .map((e) => parseEntry(e, file))
+    .filter((p): p is RuleProposal => p !== undefined);
+  return { path: file, proposals };
+}
+
+const toEntry = (p: RuleProposal): Record<string, unknown> => ({ ...p, rule: ruleToJson(p.rule) });
+
+/**
+ * Read the file, change its entries, and replace it: a temp file renamed over
+ * the original, so a reader never sees half a file. If the file changed while
+ * this ran it is read again, a few times, before giving up with nothing
+ * written. A malformed file throws and is left as it is.
+ */
+function rewrite<T>(env: Env, change: (entries: unknown[]) => { entries: unknown[]; result: T }): T {
+  const file = proposalsPath(env);
+  for (let attempt = 0; ; attempt++) {
+    const before = readText(file);
+    const { entries, result } = change([...rawEntries(file, before)]);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+    fs.writeFileSync(tmp, `${JSON.stringify({ proposals: entries }, null, 2)}\n`, { flag: "wx" });
+    try {
+      if (readText(file) === before) {
+        fs.renameSync(tmp, file);
+        return result;
+      }
+    } finally {
+      fs.rmSync(tmp, { force: true });
+    }
+    if (attempt >= 3) throw new ProposalsFileError(`${file}: changed while it was being written; nothing was written, run it again`, file);
+  }
+}
+
+/** Add a proposal. One with the id of a proposal already waiting replaces it, in its place. */
+export function addProposal(p: RuleProposal, env: Env = process.env): { path: string; replaced: boolean } {
+  const replaced = rewrite(env, (entries) => {
+    const i = entries.findIndex((e) => entryId(e) === p.rule.id);
+    if (i >= 0) entries[i] = toEntry(p);
+    else entries.push(toEntry(p));
+    return { entries, result: i >= 0 };
+  });
+  return { path: proposalsPath(env), replaced };
+}
+
+/** Remove the proposal with this id. Returns it, or undefined when none has that id (nothing is written then). */
+export function removeProposal(id: string, env: Env = process.env): RuleProposal | undefined {
+  const found = readProposals(env).proposals.find((p) => p.rule.id === id);
+  if (!found) return undefined;
+  rewrite(env, (entries) => ({ entries: entries.filter((e) => entryId(e) !== id), result: undefined }));
+  return found;
+}
+
+// ── proposing ───────────────────────────────────────────────────────────────
+
+/** What `rule_propose` takes. Every pattern, `in`, `notIn` and `repo` is one string or a list. */
+export type RuleProposalInput = {
+  say?: unknown;
+  verdict?: unknown;
+  dep?: unknown;
+  import?: unknown;
+  host?: unknown;
+  env?: unknown;
+  path?: unknown;
+  line?: unknown;
+  in?: unknown;
+  notIn?: unknown;
+  repo?: unknown;
+  example?: unknown;
+  exampleFile?: unknown;
+  id?: unknown;
+  reason?: unknown;
+};
+
+export type ProposalRefusal =
+  | "no_project"
+  | "invalid_input"
+  | "invalid_pattern"
+  | "example_outside_scope"
+  | "example_not_caught"
+  | "rules_file_invalid"
+  | "proposals_file_invalid";
+
+export type ProposeAnswer =
+  | { proposed: false; refusal: ProposalRefusal; reason: string; _next: string }
+  | {
+      proposed: true;
+      /** A proposal with this id was already waiting, and this one took its place. */
+      replaced: boolean;
+      id: string;
+      rule: Record<string, unknown>;
+      /** What in the example the rule caught, and where. */
+      caught: string;
+      replay?: ProposalReplay;
+      noReplay?: string;
+      outrankedBy?: string[];
+      file: string;
+      tellHuman: string;
+      _next: string;
+    };
+
+class Refused extends Error {
+  constructor(
+    readonly refusal: ProposalRefusal,
+    message: string
+  ) {
+    super(message);
+  }
+}
+
+const PATTERN_FIELDS = ["dep", "import", "host", "env", "path", "line"] as const;
+const REASON_MAX = 300;
+
+/** A field that is one string or a list of them, as a list. */
+function listOf(v: unknown, field: string): string[] {
+  if (v === undefined || v === null) return [];
+  const list = Array.isArray(v) ? v : [v];
+  if (!list.every((s): s is string => typeof s === "string" && s.trim() !== "")) {
+    throw new Refused("invalid_input", `\`${field}\` must be a string or a list of strings, none of them empty`);
+  }
+  return list.map((s) => s.trim());
+}
+
+function oneOf(v: unknown, field: string, required: boolean): string | undefined {
+  if (v === undefined || v === null) {
+    if (required) throw new Refused("invalid_input", `\`${field}\` is required`);
+    return undefined;
+  }
+  if (typeof v !== "string" || !v.trim()) throw new Refused("invalid_input", `\`${field}\` must be a string that is not empty`);
+  return v;
+}
+
+/** A message from the command line's own check, with its flags named as this tool's fields. */
+const asFields = (message: string) =>
+  message.replace(/--example-file\b/g, "`exampleFile`").replace(/--(repo|id|dep|import|host|env|path|line|example)\b/g, "`$1`");
+
+/** A folder glob is inside the repo: not absolute, and no `..` step. */
+function folderGlobs(v: unknown, field: string): string[] {
+  const list = listOf(v, field);
+  for (const g of list) {
+    if (path.isAbsolute(g) || g.split("/").includes("..")) {
+      throw new Refused("invalid_input", `\`${field}\` takes a glob inside the repo, like src/pane/**: ${g} is not one`);
+    }
+  }
+  return list;
+}
+
+const VERDICT_DONE: Record<Verdict, string> = { deny: "refused", ask: "parked with a question", allow: "let through" };
+
+/** "3 of the last 300 commits of app would have been refused", or "none of ...". */
+export function replaySentence(verdict: Verdict, r: ProposalReplay): string {
+  const window = r.scanned < r.total ? `the last ${r.scanned} commits` : `all ${r.scanned} commits`;
+  const count = r.caught === 0 ? "none" : String(r.caught);
+  return `${count} of ${window} of ${path.basename(r.repo)} would have been ${VERDICT_DONE[verdict]}`;
+}
+
+function safeUser(): string {
+  try {
+    return os.userInfo().username || "owner";
+  } catch {
+    return "owner";
+  }
+}
+
+/**
+ * Check a proposed rule and, when it passes, keep it in the proposals file.
+ *
+ * The check is `tdmcli rule --dry-run`'s: the input is read by `parseRuleArgs`
+ * (the same validation, bad regexes included), the example must be caught
+ * (`catchExample`), and the rule is replayed over the last 300 commits of the
+ * repo at `dir` (`replayRule`). `in` and `notIn` are the rule's `scope.paths`
+ * and `scope.except`, and the example's file must be inside them.
+ *
+ * Never throws for a rule that does not pass: the answer is `proposed: false`
+ * with a refusal code and the reason, and nothing is written. Never writes the
+ * rules file.
+ */
+export async function proposeRule(
+  input: RuleProposalInput,
+  ctx: { dir?: string; by: string; agentId?: string; board?: string; env?: Env; now?: Date }
+): Promise<ProposeAnswer> {
+  const env = ctx.env ?? process.env;
+  const now = ctx.now ?? new Date();
+  try {
+    if (!ctx.dir) {
+      throw new Refused("no_project", "This gateway serves no project folder, so it has no repo to check a rule against and keeps no proposals.");
+    }
+
+    const say = oneOf(input.say, "say", true)!.trim();
+    if (say.startsWith("-")) throw new Refused("invalid_input", "`say` is the rule's sentence, so it cannot start with a dash");
+    const verdict = typeof input.verdict === "string" ? (input.verdict.trim().toLowerCase() as Verdict) : undefined;
+    if (!verdict || !VERDICTS.includes(verdict)) throw new Refused("invalid_input", "`verdict` must be deny, ask or allow");
+    const example = oneOf(input.example, "example", true)!;
+    const exampleFile = oneOf(input.exampleFile, "exampleFile", false)?.trim();
+    const id = oneOf(input.id, "id", false)?.trim();
+    const reason = oneOf(input.reason, "reason", true)!.replace(/\s+/g, " ").trim();
+    if (reason.length > REASON_MAX) throw new Refused("invalid_input", `\`reason\` is one line of at most ${REASON_MAX} characters; this one has ${reason.length}`);
+
+    const args = [say, `--${verdict}`];
+    for (const field of PATTERN_FIELDS) for (const p of listOf(input[field], field)) args.push(`--${field}`, p);
+    if (args.length === 2) throw new Refused("invalid_input", "Name what the rule matches: `dep`, `import`, `host`, `env`, `path` or `line`");
+    const inside = folderGlobs(input.in, "in");
+    const outside = folderGlobs(input.notIn, "notIn");
+    for (const r of listOf(input.repo, "repo")) args.push("--repo", r);
+    args.push("--example", example);
+    if (exampleFile) args.push("--example-file", exampleFile);
+    if (id) args.push("--id", id);
+
+    let rules: Rule[];
+    try {
+      rules = loadRules(env).rules;
+    } catch (err) {
+      throw new Refused("rules_file_invalid", `The rules file does not parse, so nothing can be checked against it: ${(err as Error).message}`);
+    }
+
+    // The command line's own reading of a rule: its validation is the gate's (bad regexes and all).
+    let rule: Rule;
+    try {
+      const draft = (await parseRuleArgs(args, { cwd: ctx.dir, existing: rules, by: ctx.by, now })).rule;
+      const { provenance: _provenance, ...bare } = draft;
+      const scope = { ...bare.scope, ...(inside.length ? { paths: inside } : {}), ...(outside.length ? { except: outside } : {}) };
+      [rule] = parseRules(JSON.stringify({ rules: [ruleToJson({ ...bare, scope })] }), "the proposed rule");
+    } catch (err) {
+      if (err instanceof DecisionsUsageError) throw new Refused("invalid_input", asFields(err.message));
+      if (err instanceof RulesFileError) throw new Refused("invalid_pattern", err.message);
+      throw err;
+    }
+
+    // A rule limited to folders reads only files inside them, so its example needs a file that is.
+    if (inside.length || outside.length) {
+      const scopeText = [...(inside.length ? [`in ${inside.join(", ")}`] : []), ...(outside.length ? [`not in ${outside.join(", ")}`] : [])].join(", ");
+      const file = rule.example.file;
+      if (!file && inside.length) {
+        throw new Refused("example_outside_scope", `The rule is limited to ${inside.join(", ")}, so \`exampleFile\` must name a file inside it.`);
+      }
+      if (file && ((inside.length && !inside.some((g) => pathMatches(g, file))) || outside.some((g) => pathMatches(g, file)))) {
+        throw new Refused("example_outside_scope", `The example's file ${file} is outside the rule's scope (${scopeText}).`);
+      }
+    }
+
+    const caught = catchExample(rule);
+    if (!caught) {
+      const said = new RuleNotCaughtError(rule).message;
+      throw new Refused("example_not_caught", said.replace(/^not saved: the example/, "The example").replace(/--example-file says which file/, "`exampleFile` says which file"));
+    }
+    rule = { ...rule, example: caught.example };
+    const winners = [...new Set(matchRules([...rules, rule], caught.change).map((h) => h.ruleId))];
+    const outrankedBy = winners.includes(rule.id) ? [] : winners;
+
+    let replay: ProposalReplay | undefined;
+    let noReplay: string | undefined;
+    try {
+      const r = await replayRule(rule, ctx.dir, { limit: REPLAY_LIMIT });
+      replay = {
+        repo: r.repo,
+        scanned: r.scanned,
+        total: r.total,
+        caught: r.matched.length,
+        newest: r.matched.slice(0, REPLAY_NEWEST).map((m) => ({
+          sha: m.sha,
+          date: m.date,
+          subject: m.subject,
+          kind: m.hit.kind,
+          found: m.hit.found,
+          file: m.hit.file,
+          ...(m.hit.line ? { line: m.hit.line } : {}),
+        })),
+      };
+    } catch (err) {
+      noReplay = err instanceof Error ? err.message : String(err);
+    }
+
+    const proposal: RuleProposal = {
+      rule,
+      proposedBy: ctx.by,
+      ...(ctx.agentId ? { agentId: ctx.agentId } : {}),
+      ...(ctx.board ? { board: ctx.board } : {}),
+      proposedAt: now.toISOString(),
+      reason,
+      ...(replay ? { replay } : {}),
+      ...(noReplay ? { noReplay } : {}),
+      ...(outrankedBy.length ? { outrankedBy } : {}),
+    };
+    let written: { path: string; replaced: boolean };
+    try {
+      written = addProposal(proposal, env);
+    } catch (err) {
+      if (err instanceof ProposalsFileError) throw new Refused("proposals_file_invalid", err.message);
+      throw err;
+    }
+
+    const at = caught.example.file ? ` in ${caught.example.file}` : "";
+    const sentence = replay ? replaySentence(rule.verdict, replay) : "";
+    const replayed = replay ? `${sentence[0].toUpperCase()}${sentence.slice(1)}.` : `No replay: ${noReplay}.`;
+    return {
+      proposed: true,
+      replaced: written.replaced,
+      id: rule.id,
+      rule: ruleToJson(rule),
+      caught: `${caught.hit.kind} ${caught.hit.found}${at}`,
+      ...(replay ? { replay } : {}),
+      ...(noReplay ? { noReplay } : {}),
+      ...(outrankedBy.length ? { outrankedBy } : {}),
+      file: written.path,
+      tellHuman:
+        `A proposed rule waits in the pane's Rules: ${rule.verdict} "${rule.say}" (${rule.id}). ${replayed} ` +
+        `It is not in force until the owner saves it: a then y in the pane, or \`tdmcli rules take ${rule.id}\` in a terminal.`,
+      _next:
+        "Relay `tellHuman` to the human in the next message. The rule is not in force and no tool saves it: only the owner does, " +
+        "in the pane or a terminal. Do not wait on that, carry on with the work. To change the proposal, call rule_propose again with the same `id`." +
+        (outrankedBy.length ? ` At its example, the rule in force ${outrankedBy.join(", ")} outranks this one, so the gate would apply that instead: say so.` : ""),
+    };
+  } catch (err) {
+    if (!(err instanceof Refused)) throw err;
+    return {
+      proposed: false,
+      refusal: err.refusal,
+      reason: err.message,
+      _next:
+        err.refusal === "no_project"
+          ? "Nothing was written. Tell the human the rule in words; the owner writes it with `tdmcli rule` in a terminal."
+          : "Nothing was written. Fix what the reason names and call rule_propose again.",
+    };
+  }
+}
+
+// ── the tool ────────────────────────────────────────────────────────────────
+
+const PATTERN_PROP = (what: string) => ({
+  anyOf: [{ type: "string" }, { type: "array", items: { type: "string" } }],
+  description: what,
+});
+
+/** The manifest entry. */
+export const RULE_PROPOSE_TOOL: RawTool = {
+  name: "rule_propose",
+  description:
+    "Propose a rule for the owner's rules file. Use it when the owner describes a rule in chat: work out the patterns and one " +
+    "example line the rule must catch, then call this. The proposal goes through the check `tdmcli rule --dry-run` runs: the " +
+    "patterns must be valid, they must catch `example`, and the rule is replayed over the repo's last 300 commits. One that " +
+    "passes is kept in a proposals file and waits in the pane's Rules. It is not in force until the owner saves it there, and " +
+    "no tool saves it. A call with the `id` of a proposal already waiting replaces it. One that does not pass writes nothing " +
+    "and answers { proposed: false, refusal, reason } as data, not as an error. Takes the `session` handle from canvas_connect.",
+  inputSchema: {
+    type: "object" as const,
+    properties: {
+      say: { type: "string", description: "The rule's sentence, as the owner would say it. An agent whose landing the rule stops reads it." },
+      verdict: { type: "string", enum: ["deny", "ask", "allow"], description: "deny: a landing that matches is refused. ask: it is parked with a question for the owner. allow: one named thing is let in, in one repo." },
+      dep: PATTERN_PROP("A dependency added to a manifest (package.json, go.mod, ...). * is a wildcard."),
+      import: PATTERN_PROP("An import of that module or a subpath of it."),
+      host: PATTERN_PROP("A host name in an added line. *.x.com covers subdomains."),
+      env: PATTERN_PROP("An env var name in an added line."),
+      path: PATTERN_PROP("A glob of changed files. The rule matches when a landing changes one."),
+      line: PATTERN_PROP("A regex an added line matches."),
+      in: PATTERN_PROP("Limit the rule to files under these globs, like src/pane/**. Needs `exampleFile` inside one of them."),
+      notIn: PATTERN_PROP("Globs of files the rule never reads."),
+      repo: PATTERN_PROP("Limit the rule to these repos: a name, a path, or '.' for this one. Left out: every repo (an allow rule: this one)."),
+      example: { type: "string", description: "One line the rule must catch. For a `path` rule, a file path." },
+      exampleFile: { type: "string", description: "The file the example line is in. Left out: tried as code, then as each manifest." },
+      id: { type: "string", description: "The rule's id. Left out: made from the sentence. The id of a proposal already waiting replaces that proposal." },
+      reason: { type: "string", description: "One line: the owner's words, or the event that led to the rule. The owner reads it beside the proposal." },
+    },
+    required: ["say", "verdict", "example", "reason"],
+  },
+};
+
+/** `rule_propose`: any connected agent may propose. The gateway's project folder is the repo the rule is replayed in. */
+export async function ruleProposeTool(gateway: Gateway, args: Record<string, unknown>, env: Env = process.env): Promise<ProposeAnswer> {
+  const s = gateway.getSession();
+  return proposeRule(args as RuleProposalInput, {
+    dir: gateway.projectDir,
+    by: gateway.claimant(),
+    ...(s.agentId ? { agentId: s.agentId } : {}),
+    ...(s.canvasCode ? { board: s.canvasCode } : {}),
+    env,
+  });
+}
+
+// ── the owner's side ────────────────────────────────────────────────────────
+
+export type ProposalOutcome = { action: "take" | "pass"; id: string; done: boolean; proposal?: RuleProposal; rule?: Rule; path?: string; refused?: string };
+
+type OwnerOpts = { env?: Env; check?: () => string[]; by?: string; now?: Date };
+
+/**
+ * Save a proposal as a rule and remove it from the proposals file. After the
+ * terminal check (`check`, default `answerRefusals`), and through `saveRule`,
+ * the save path `tdmcli rule` uses: the example must still be caught, and the
+ * id must not be a rule's already. The rule's provenance is the owner and the
+ * day it was saved. Never throws.
+ */
+export function takeProposal(id: string, opts: OwnerOpts = {}): ProposalOutcome {
+  const env = opts.env ?? process.env;
+  const why = (opts.check ?? answerRefusals)();
+  if (why.length) return { action: "take", id, done: false, refused: `writing a rule is off here: ${why.join(", and ")}` };
+  try {
+    const proposal = readProposals(env).proposals.find((p) => p.rule.id === id);
+    if (!proposal) return { action: "take", id, done: false, refused: `no proposed rule "${id}" in ${proposalsPath(env)}` };
+    const at = (opts.now ?? new Date()).toISOString().slice(0, 10);
+    const saved = saveRule({ ...proposal.rule, provenance: { by: opts.by ?? safeUser(), at } }, env);
+    removeProposal(id, env);
+    return { action: "take", id, done: true, proposal, rule: saved.rule, path: saved.path };
+  } catch (err) {
+    return { action: "take", id, done: false, refused: err instanceof RuleNotCaughtError ? "it does not catch its own example" : (err as Error).message };
+  }
+}
+
+/** Dismiss a proposal: it leaves the proposals file and nothing else is written. After the terminal check. Never throws. */
+export function passProposal(id: string, opts: OwnerOpts = {}): ProposalOutcome {
+  const env = opts.env ?? process.env;
+  const why = (opts.check ?? answerRefusals)();
+  if (why.length) return { action: "pass", id, done: false, refused: `writing is off here: ${why.join(", and ")}` };
+  try {
+    const proposal = removeProposal(id, env);
+    if (!proposal) return { action: "pass", id, done: false, refused: `no proposed rule "${id}" in ${proposalsPath(env)}` };
+    return { action: "pass", id, done: true, proposal, path: proposalsPath(env) };
+  } catch (err) {
+    return { action: "pass", id, done: false, refused: (err as Error).message };
+  }
+}
+
+/** A proposal in three lines: the rule, who proposed it and why, and the replay. */
+export function formatProposal(p: RuleProposal): string {
+  const lines = [formatRule(p.rule), `    proposed by ${p.proposedBy}${p.proposedAt ? ` on ${p.proposedAt.slice(0, 10)}` : ""}: ${p.reason || "(no reason given)"}`];
+  if (p.replay) {
+    const newest = p.replay.newest[0];
+    lines.push(`    replay: ${replaySentence(p.rule.verdict, p.replay)}${newest ? `; newest ${newest.sha} ${newest.date} ${newest.subject.slice(0, 60)}` : ""}`);
+  } else if (p.noReplay) lines.push(`    no replay: ${p.noReplay}`);
+  if (p.outrankedBy?.length) lines.push(`    at its example, the rule in force ${p.outrankedBy.join(", ")} outranks it`);
+  return lines.join("\n");
+}
+
+/** `tdmcli rules proposed`: the proposals waiting. Reads only. */
+export function proposedText(env: Env = process.env): string {
+  const { path: file, proposals } = readProposals(env);
+  if (!proposals.length) return `No proposed rules. (${file})\n`;
+  return (
+    `${proposals.length} proposed rule${proposals.length === 1 ? "" : "s"} in ${file}, not in force:\n\n` +
+    proposals.map(formatProposal).join("\n\n") +
+    `\n\nFrom a terminal: tdmcli rules take <id> saves one as a rule, tdmcli rules pass <id> dismisses one.\n`
+  );
+}
+
+/** What the commands need of a terminal. A test passes its own. */
+export type OwnerTerminal = {
+  /** Asks a y/N question. */
+  confirm: (question: string) => Promise<boolean>;
+  /** Why this process may not write. Default: `answerRefusals`. */
+  refusals?: () => string[];
+  out?: (s: string) => void;
+};
+
+/**
+ * `tdmcli rules proposed | take <id> | pass <id>`. Returns the exit code.
+ * `runRulesCli` refuses `take` and `pass` without a terminal before it calls
+ * this, and `takeProposal` and `passProposal` check again. A usage error is
+ * thrown as `DecisionsUsageError`, for `runRulesCli` to print with the help.
+ */
+export async function runProposedCli(sub: "proposed" | "take" | "pass", rest: string[], env: Env, term: OwnerTerminal): Promise<number> {
+  const out = term.out ?? ((s: string) => process.stdout.write(s));
+  if (sub === "proposed") {
+    if (rest.length) throw new DecisionsUsageError(`proposed takes no arguments`);
+    out(proposedText(env));
+    return 0;
+  }
+  const [id, ...extra] = rest;
+  if (!id || extra.length) throw new DecisionsUsageError(`${sub} takes one proposed rule's id (run \`tdmcli rules proposed\` to see them)`);
+  const proposal = readProposals(env).proposals.find((p) => p.rule.id === id);
+  if (!proposal) throw new Error(`no proposed rule "${id}" in ${proposalsPath(env)} (run \`tdmcli rules proposed\` to see them)`);
+  out(`Proposed rule: ${formatProposal(proposal)}\n`);
+
+  if (sub === "pass") {
+    if (!(await term.confirm(`Dismiss this proposed rule? [y/N] `))) {
+      out(`Not changed.\n`);
+      return 1;
+    }
+    const passed = passProposal(id, { env, check: term.refusals });
+    if (!passed.done) throw new Error(`not dismissed: ${passed.refused}`);
+    out(`Dismissed proposed rule ${id}. No rule was saved.\n`);
+    return 0;
+  }
+
+  if (loadRules(env).rules.some((r) => r.id === id)) {
+    throw new Error(`a rule in force already has the id "${id}"; retire that one first (tdmcli rules drop ${id}), or dismiss this proposal`);
+  }
+  if (!(await term.confirm(`Save this rule to ${decisionsPath(env)}? [y/N] `))) {
+    out(`Not saved.\n`);
+    return 1;
+  }
+  const taken = takeProposal(id, { env, check: term.refusals });
+  if (!taken.done || !taken.rule) throw new Error(`not saved: ${taken.refused}`);
+  const { rule } = taken;
+  out(
+    `Saved rule ${rule.id} to ${taken.path}.\n` +
+      (rule.verdict === "deny"
+        ? `A landing that matches it is refused with: "${rule.say}"\n`
+        : rule.verdict === "ask"
+          ? `A landing that matches it parks with a question for the owner.\n`
+          : `It lets that one thing in, in ${(rule.scope.repos ?? []).join(", ")}.\n`)
+  );
+  return 0;
+}
