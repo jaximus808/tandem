@@ -514,7 +514,8 @@ test("FLOW draws the After: order as waves: a ticket waiting on two others is in
 /** The row and column where the section whose heading starts `title` begins: its box's top corner, or its rule. */
 function sectionAt(lines: string[], title: string) {
   for (const [row, l] of lines.entries()) {
-    const col = l.search(new RegExp(`[╭─]─ (▸ )?${title}`));
+    // A section's number key (TDM-63) shows before its name while the number keys jump to sections; not while a plan is open.
+    const col = l.search(new RegExp(`[╭─]─ (▸ )?(\\d )?${title}`));
     if (col >= 0) return { row, col };
   }
   return undefined;

@@ -131,6 +131,8 @@ import {
   initialUi,
   withAppChart,
   openTicketId,
+  numberKeys,
+  planBlocks,
   planOpen,
   planTickets,
   reduceKey,
@@ -430,6 +432,14 @@ export function paneHelp(): string {
     `switch section too. An open ticket, a plan and the other full views keep\n` +
     `up/down to themselves. i shows the selected row in full (esc hides it), q\n` +
     `or Ctrl-C quits.\n` +
+    `Number keys jump to a section: 1 Waiting, 2 Board, 3 Behaviour, 4 Fleet,\n` +
+    `5 Recent, 6 Rules, each heading showing its number. A section not on\n` +
+    `screen is skipped (3 does nothing with no machine drawn); the others keep\n` +
+    `their numbers. In a plan the number keys jump to its blocks in the order\n` +
+    `drawn (DECISIONS, TOUCHES, FLOW when the plan declares an order, TICKETS),\n` +
+    `each head showing its number. A number keeps its own meaning on a question\n` +
+    `card with several lines (it picks a line), in the policy list, a move's\n` +
+    `list and home's board list; no heading shows a number then.\n` +
     `Moving is the same in every list and scrolling view (sections, the Board, a\n` +
     `ticket, a plan, the board list, home, documents, settings, the app chart, the\n` +
     `repos, a session, the rules):\n` +
@@ -787,14 +797,18 @@ function heldDetail(entry: HeldEntry | undefined, width: number): string[] {
 /** What an owner call on its way is, in words. */
 const OWNER_CALL_WORD = { approve: "an approval", reject: "a rejection", move: "a move", batch: "a batch", create: "a new task", edit: "a note's save", policy: "a policy change", board: "a board change" } as const;
 
-/** The browse hint. The answer keys are listed on the question card itself. On a narrow screen `q quit` goes first, then `H home`, then `v repos`, then `s settings`. */
-const KEY_HINT = "↑↓ move · tab section · i details · b boards · d docs · c chart · s settings · v repos · H home · q quit";
+/**
+ * The browse hint. The answer keys are listed on the question card itself. On a narrow screen `q quit` goes first, then `H home`, then `v repos`, then `s settings`.
+ * `1-6` are the sections' number keys (keys.ts numberKeys); on a card with several lines they pick a line instead, and the card says so.
+ */
+const KEY_HINT = "↑↓ move · tab/1-6 section · i details · b boards · d docs · c chart · s settings · v repos · H home · q quit";
 /**
  * The browse hint; with `M move` after `i details` when the selected row is a ticket the server allows a move on, `w watch`
  * on a Fleet card, and `m machine` while Behaviour draws a plan (its own heading names the key too, so it goes early on a narrow screen).
  */
 const keyHint = (width: number, ui?: PaneUi) => {
   let hint = ui && movable(ui) ? KEY_HINT.replace("i details", "i details · M move") : KEY_HINT;
+  if (ui && numberKeys(ui) !== "sections") hint = hint.replace("tab/1-6 section", "tab section");
   const pick = ui && ui.section === "working" ? ui.fleet[ui.selected] : undefined;
   // A launched process is selected (its agent's card, or its own row): its log, and stop while it is alive.
   if (ui && pick?.launch) hint = hint.replace(" · b boards", ` · ${launchKeys(ui, pick.launch.alive)} · b boards`);
@@ -804,7 +818,7 @@ const keyHint = (width: number, ui?: PaneUi) => {
   if (ui && behavePlanOf(ui)) hint = hint.replace(" · b boards", " · m machine · b boards");
   for (const drop of [" · q quit", " · H home", " · v repos", " · m machine", " · s settings", " · c chart"]) if (visibleWidth(hint) > width) hint = hint.replace(drop, "");
   // With a launched process selected its keys stay on a narrow screen: the keys every section has go before them.
-  if (pick?.launch || pick?.keeper) for (const drop of [" · d docs", " · b boards", " · w watch", " · tab section"]) if (visibleWidth(hint) > width) hint = hint.replace(drop, "");
+  if (pick?.launch || pick?.keeper) for (const drop of [" · d docs", " · b boards", " · w watch", " · tab/1-6 section"]) if (visibleWidth(hint) > width) hint = hint.replace(drop, "");
   return hint;
 };
 /** A launched process's keys, for a hint: `T stop` only while it is alive and where answering works. */
@@ -851,13 +865,13 @@ const movable = (ui: PaneUi) => {
 /** The hint while an agent's session is open over the Fleet. */
 const WATCH_HINT = "k/j scroll · G latest · esc back · q quit";
 /** The browse hint in Your rules: what `x` does is in the rule's last block. */
-const RULES_HINT = "↑↓ move · / filter · x retire/restore · tab section · q quit";
+const RULES_HINT = "↑↓ move · / filter · x retire/restore · tab/1-6 section · q quit";
 const RULES_FILTERED_HINT = "↑↓ move · / edit filter · esc all rules · x retire/restore";
 /** On a suggested rule: take it or dismiss it. */
-const SUGGESTED_HINT = "↑↓ move · a take it · x dismiss it · / filter · tab section · q quit";
+const SUGGESTED_HINT = "↑↓ move · a take it · x dismiss it · / filter · tab/1-6 section · q quit";
 
 /** The footer with Behaviour focused: its machine scrolls, h/l go round the plan's machines, and p opens the plan whole. */
-export const BEHAVE_HINT = "j/k scroll · h/l machine · p plan · tab section · q quit";
+export const BEHAVE_HINT = "j/k scroll · h/l machine · p plan · tab/1-6 section · q quit";
 
 /**
  * The browse hint on the Board: what `i` does to the selected row, the filter,
@@ -873,7 +887,7 @@ export function boardHint(ui: PaneUi, width = Infinity): string {
   const approve = approveTarget(ui) ? "A approve" : "";
   const moves = movable(ui) ? "M move" : "";
   const parts = ui.boardOpen
-    ? ["j/k scroll", ...(approve ? [approve] : []), ...(reject ? [reject] : []), ...(moves ? [moves] : []), "esc back to the list", "tab section", "q quit"]
+    ? ["j/k scroll", ...(approve ? [approve] : []), ...(reject ? [reject] : []), ...(moves ? [moves] : []), "esc back to the list", "tab/1-6 section", "q quit"]
     : [
         "↑↓ move",
         !row ? "" : row.kind === "ticket" ? "i open" : row.epic.state === "proposed" ? "i plan" : row.folded ? "i unfold" : "i fold",
@@ -886,12 +900,12 @@ export function boardHint(ui: PaneUi, width = Infinity): string {
         moves,
         filtered ? "/ edit filter" : "/ filter",
         "N add",
-        filtered ? "esc all tickets" : "tab section",
+        filtered ? "esc all tickets" : "tab/1-6 section",
         "q quit",
       ].filter(Boolean);
   let hint = parts.join(" · ");
   const dropped: string[] = [];
-  for (const drop of ["q quit", "tab section", "N add", "m machine", "p plan"]) {
+  for (const drop of ["q quit", "tab/1-6 section", "N add", "m machine", "p plan"]) {
     if (visibleWidth(hint) <= width) break;
     dropped.push(drop);
     hint = parts.filter((p) => !dropped.includes(p)).join(" · ");
@@ -900,18 +914,22 @@ export function boardHint(ui: PaneUi, width = Infinity): string {
 }
 
 /**
- * The browse hint in a plan: j/k over its tickets, `i` to open one, `A` and
- * `X` while they work here, Esc back. With a ticket of it open: scroll, `X`
+ * The browse hint in a plan: j/k over its tickets, the number keys of its
+ * blocks, `i` to open one, `A` and `X` while they work here, Esc back. With a ticket of it open: scroll, `X`
  * while that ticket is proposed, and back to the plan.
  */
 export function planHint(ui: PaneUi, width = Infinity): string {
   const p = planOpen(ui);
   const reject = rejectTarget(ui) ? ["X reject"] : [];
+  // The number keys of the plan's blocks (keys.ts planBlocks), as their heads show them.
+  const n = p && !p.open ? planBlocks(ui).length : 0;
+  const blocks = n > 1 ? `1-${n} block` : n === 1 ? "1 block" : "";
   const parts = p?.open
     ? ["j/k scroll", ...(approveTarget(ui) ? ["A approve"] : []), ...reject, ...(movable(ui) ? ["M move"] : []), "esc back to the plan", "q quit"]
-    : ["j/k move", "i open", ...(approveTarget(ui) ? ["A approve"] : []), ...reject, "esc back", "q quit"];
+    : ["j/k move", ...(blocks ? [blocks] : []), "i open", ...(approveTarget(ui) ? ["A approve"] : []), ...reject, "esc back", "q quit"];
   let hint = parts.join(" · ");
-  if (visibleWidth(hint) > width) hint = parts.filter((x) => x !== "q quit").join(" · ");
+  // On a narrow screen `q quit` goes first, then the blocks' number keys.
+  for (const drop of [["q quit"], ["q quit", blocks]]) if (visibleWidth(hint) > width) hint = parts.filter((x) => !drop.includes(x)).join(" · ");
   return hint;
 }
 
@@ -1589,6 +1607,7 @@ function frameUnder(state: PaneState | null, ui: PaneUi, opts: FrameOptions): st
   if (footer.length > Math.max(1, Math.floor(height / 2))) footer = [...footer.slice(0, Math.max(0, Math.floor(height / 2) - 1)), footer[footer.length - 1]];
   const plan = planOpen(ui);
   const data = plan && opts.plan?.epicId === plan.epicId ? opts.plan : undefined;
+  const numbers = numberKeys(ui);
   const pane = (h: number) =>
     state
       ? renderPane(state, {
@@ -1640,6 +1659,8 @@ function frameUnder(state: PaneState | null, ui: PaneUi, opts: FrameOptions): st
           ...(opts.feed ? { feed: opts.feed } : {}),
           ...(opts.now !== undefined ? { now: opts.now } : {}),
           ...(opts.frames ? { frames: true } : {}),
+          // The headings a number key reaches show its number.
+          ...(numbers ? { numbers } : {}),
         })
       : [fit(dim("Tandem  reading the board…"), width)];
   // The repos take the whole screen above the footer, over home and everything else.

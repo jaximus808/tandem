@@ -184,12 +184,16 @@ const paneFocus = (ui: PaneUi, section: PaneUi["section"]) => {
   return at;
 };
 
-test("the answer keys act only while Waiting has the focus: elsewhere y, n, Enter, numbers and flips do nothing", async () => {
+test("the answer keys act only while Waiting has the focus: elsewhere y, n, Enter and flips do nothing, and a number jumps to its section, picking nothing", async () => {
   const { env, load } = paneCardsEnv();
   const ui = withState(initialUi(), await load());
   for (const section of ["board", "working", "recent", "rules"] as const) {
     const there = paneFocus(ui, section);
-    for (const keys of [["y"], ["n"], ["return"], ["1"], ["2"], ["1", "y"], ["2", "n"], ["2", "return"], ["right"], ["l"], ["left"], ["h"], ["right", "y"]]) {
+    // A number is a section's key there (TDM-63): 1 is Waiting, with no line of the card picked and nothing answered.
+    const one = press(there, "1");
+    assert.deepEqual([one.intent, one.ui.section, one.ui.picked, one.ui.card], [undefined, "waiting", undefined, there.card], `${section} 1: Waiting, nothing picked`);
+    assert.deepEqual([press(there, "2").intent, press(there, "2").ui.section, press(there, "2").ui.picked], [undefined, "board", undefined], `${section} 2: the Board`);
+    for (const keys of [["y"], ["n"], ["return"], ["right"], ["l"], ["left"], ["h"], ["right", "y"]]) {
       const r = press(there, ...keys);
       assert.equal(r.intent, undefined, `${section} ${keys.join(" ")}: no intent`);
       assert.equal(r.ui.mode, "browse", `${section} ${keys.join(" ")}: no prompt`);

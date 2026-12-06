@@ -295,8 +295,8 @@ test("the keeper line: a drained keeper and a dead one say KEEP STOPPED and why,
     }
     // One that drained and needs nothing: the heading says so with the counts. One that died: before them, where a narrow heading keeps it.
     // (The right column at 120 cuts the calm word's end; the warning is first so that it is never what is cut.)
-    assert.match(paneKeepHeading(paneKeepFrame(drained, { width, section: "board" })), width === 80 ? /Fleet {2}3 agents · 2 working · 2 launched · keep stopped / : /Fleet {2}3 agents · 2 working · 2 launched · keep stop/);
-    assert.match(paneKeepHeading(paneKeepFrame(dead, { width, section: "board" })), /Fleet {2}keep stopped · 3 agents · 2 working · 2 /);
+    assert.match(paneKeepHeading(paneKeepFrame(drained, { width, section: "board" })), width === 80 ? /4 Fleet {2}3 agents · 2 working · 2 launched · keep stopped / : /4 Fleet {2}3 agents · 2 working · 2 launched · keep sto/);
+    assert.match(paneKeepHeading(paneKeepFrame(dead, { width, section: "board" })), /4 Fleet {2}keep stopped · 3 agents · 2 working · 2 /);
   }
   assert.equal(paneKeepSaid(drained), "3 agents · 2 working · 2 launched · keep stopped");
   assert.equal(paneKeepSaid(dead), "keep stopped · 3 agents · 2 working · 2 launched");

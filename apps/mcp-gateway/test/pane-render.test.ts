@@ -478,7 +478,7 @@ test("i on a ticket opens it in full in place of the list, wrapped, with its che
   ui = opened.ui;
 
   const reading = renderFrame(state, ui, { width: 62, height: 60, color: false, now: Date.parse(NOW) }).join("\n");
-  assert.match(reading, /  Board {2}TDM-32 in full/);
+  assert.match(reading, /  2 Board {2}TDM-32 in full/);
   assert.match(reading, /reading the ticket…/, "what the row knows, at once");
   assert.ok(!reading.includes("TDM-40"), "the list gives way");
 
@@ -689,12 +689,12 @@ for (const [width, height] of [
     const plain = renderFrame(state, { ...withState(initialUi(), state), section: "working" }, { width, height, color: false, frames: true, feed: "polling", now: Date.parse(NOW) });
     assert.ok(!plain.join("\n").includes("\x1b"));
     // The live screen draws the Fleet where Working is: one card per agent holding a claim.
-    assert.ok(plain.some((l) => l.startsWith("╭─ Fleet  2 agents · 1 working · 1 stalled ─")));
+    assert.ok(plain.some((l) => l.startsWith("╭─ 4 Fleet  2 agents · 1 working · 1 stalled ─")));
     assert.match(plain[0], /● polling/);
     // The board takes the screen: its box reaches down to the sections shrunk under it.
     const board = renderFrame(state, { ...withState(initialUi(), state), section: "board" }, { width, height, color: false, frames: true, now: Date.parse(NOW) });
     const bottom = board.findIndex((l) => l.startsWith("╰"));
-    assert.deepEqual(board.slice(bottom + 1, bottom + 4).map((l) => l.slice(0, 12)), ["── Fleet  2 ", "── Recent  3", "── Rules ───"]);
+    assert.deepEqual(board.slice(bottom + 1, bottom + 4).map((l) => l.slice(0, 12)), ["── 4 Fleet  ", "── 5 Recent ", "── 6 Rules ─"]);
     assert.equal(bottom, height - 5, "the footer line is all that follows them");
   });
 }
@@ -766,10 +766,11 @@ test("two columns from 120: Waiting and the Board on the left, the Fleet beside 
       }
     }
   }
-  /** The row and column where the section whose heading starts `title` begins: its box's top corner, or its rule. */
+  /** The row and column where the section whose heading starts `title` begins: its box's top corner, or its rule. Its number key (TDM-63) is before the name, except where a number picks a card's line. */
+  const keyOf: Record<string, number> = { Waiting: 1, Board: 2, Behaviour: 3, Fleet: 4, Recent: 5, Rules: 6 };
   const where = (lines: string[], title: string) => {
     for (const [row, l] of lines.entries()) {
-      const col = l.search(new RegExp(`[╭─]─ (▸ )?${title}`));
+      const col = l.search(new RegExp(`[╭─]─ (${keyOf[title]} )?${title}`));
       if (col >= 0) return { row, col };
     }
     return undefined;
@@ -789,7 +790,7 @@ test("two columns from 120: Waiting and the Board on the left, the Fleet beside 
   const focused = frame(140, 40, "board");
   assert.equal(where(focused, "Board")!.col, 0);
   assert.equal(where(focused, "Fleet")!.col, 70);
-  assert.match(focused[where(focused, "Waiting")!.row], /^── Waiting/);
+  assert.match(focused[where(focused, "Waiting")!.row], /^── 1 Waiting/);
   // Rules focused takes the whole screen, as in one column.
   const ruled = frame(140, 40, "rules");
   assert.ok(ruled.every((l) => !/│ │/.test(l)) && where(ruled, "Fleet")!.col === 0);

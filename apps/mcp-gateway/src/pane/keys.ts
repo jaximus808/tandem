@@ -1325,18 +1325,84 @@ function handOff(ui: PaneUi, by: number): KeyResult {
   return { ui: by > 0 ? next : { ...next, selected: Math.max(0, rowCount(next) - 1) } };
 }
 
+/**
+ * The focus on `section`, on its first row, as tab moves it. `shown`: the plan
+ * Behaviour draws (behaveStop), which it keeps while it has the focus.
+ */
+function focusSection(ui: PaneUi, section: PaneSection, shown: BoardEpic | undefined): PaneUi {
+  if (section === "behave" && shown) {
+    return { ...ui, section, selected: 0, behave: { epicId: shown.id, machine: ui.behave?.epicId === shown.id ? ui.behave.machine : 0 }, behaveScroll: undefined };
+  }
+  const next = { ...ui, section, selected: 0, ...(ui.section === "behave" ? { behaveScroll: undefined } : {}) };
+  return section === "board" ? syncBoard(next) : syncFleet(next);
+}
+
 /** Tab and shift-tab. The Board keeps its selected row (and an open ticket) between visits. */
 const switchSection = (by: number): Binding => (ui) => {
   // Behaviour is a stop only while a machine is drawn there; the plan it shows then is kept while it has the focus.
   const shown = behaveStop(ui) ? behavePlanOf(ui) : undefined;
   const order = PANE_SECTIONS.filter((s) => s !== "behave" || !!shown);
   const i = order.indexOf(ui.section);
-  const section = order[(i + by + order.length) % order.length];
-  if (section === "behave" && shown) {
-    return { ui: { ...ui, section, selected: 0, behave: { epicId: shown.id, machine: ui.behave?.epicId === shown.id ? ui.behave.machine : 0 }, behaveScroll: undefined } };
-  }
-  const next = { ...ui, section, selected: 0, ...(ui.section === "behave" ? { behaveScroll: undefined } : {}) };
-  return { ui: section === "board" ? syncBoard(next) : syncFleet(next) };
+  return { ui: focusSection(ui, order[(i + by + order.length) % order.length], shown) };
+};
+
+/**
+ * Number key `n` on the main screen: section n (PANE_SECTIONS order: 1
+ * Waiting, 2 Board, 3 Behaviour, 4 Fleet, 5 Recent, 6 Rules), as tab reaches
+ * it. A section not on screen (Behaviour with no machine drawn) is skipped:
+ * its key does nothing, and the others keep their numbers. The section that
+ * has the focus already stays as it is.
+ */
+const jumpSection = (n: number): Binding => (ui) => {
+  const section = PANE_SECTIONS[n - 1];
+  if (!section || section === ui.section) return { ui };
+  const shown = behaveStop(ui) ? behavePlanOf(ui) : undefined;
+  if (section === "behave" && !shown) return { ui };
+  return { ui: focusSection(ui, section, shown) };
+};
+
+/**
+ * Number key `n` in a plan open in full: its n-th block in the order drawn
+ * (planStops: DECISIONS, TOUCHES, FLOW when the plan declares an order, then
+ * TICKETS on the first ticket). It lands as j lands on a landmark: the
+ * block's head at the top of the view.
+ */
+const jumpPlanBlock = (n: number): Binding => (ui) => {
+  const p = planOpen(ui);
+  const to = p && !p.open ? planBlocks(ui)[n - 1] : undefined;
+  if (!p || !to) return { ui };
+  const { at: _at, into: _into, block: _block, ...rest } = p;
+  return { ui: withPlan(ui, { ...rest, at: to, selected: 0 }) };
+};
+
+/** The plan's blocks a number key jumps to, in the order drawn: its stops after the top. */
+export function planBlocks(ui: PaneUi): PlanStop[] {
+  return planStops(ui).filter((s): s is PlanStop => s !== undefined);
+}
+
+/** A question card with several lines is on screen with its keys: a number picks one of its lines (`pick`). */
+const cardLines = (ui: PaneUi) => ui.section === "waiting" && !planOpen(ui) && (ui.cards[ui.card]?.ids.length ?? 0) > 1;
+
+/**
+ * The number keys' meaning on the main screen now, and so which headings show
+ * their number: `plan`, a block of the plan open in full; `sections`, a
+ * section. Undefined while a number keeps another meaning (a question card
+ * with several lines, the policy list, a move's list, home's board list, any
+ * view over the screen, a prompt) or does nothing (a ticket open from a plan).
+ */
+export function numberKeys(ui: PaneUi): "sections" | "plan" | undefined {
+  if (ui.mode !== "browse" || startedShown(ui)) return undefined;
+  if (ui.repos || ui.boards || ui.home || ui.appChart || ui.docs || ui.settings || ui.watch || ui.launchLog) return undefined;
+  const p = planOpen(ui);
+  if (p) return p.open ? undefined : "plan";
+  return cardLines(ui) ? undefined : "sections";
+}
+
+/** Number key `n` in browse mode: a card's line, a plan's block, or a section (numberKeys). */
+const numberKey = (n: number): Binding => (ui, key) => {
+  if (cardLines(ui)) return pick(n)(ui, key);
+  if (planOpen(ui)) return jumpPlanBlock(n)(ui, key);
+  return jumpSection(n)(ui, key);
 };
 
 const quit: Binding = (ui) => ({ ui, intent: { type: "quit" } });
@@ -2936,7 +3002,7 @@ const ANY_MODE: Record<string, Binding> = {
   "ctrl-c": quit,
 };
 
-const NUMBER_KEYS = Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [String(n), pick(n)]));
+const NUMBER_KEYS = Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [String(n), numberKey(n)]));
 
 export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
   browse: {

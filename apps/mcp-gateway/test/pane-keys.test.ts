@@ -15,7 +15,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { boardTarget, GG_MS, initialUi, KEYMAPS, openPrompt, reduceKey, withBoardList, withRows, withState, withViewRows, type PaneKey, type PaneUi } from "../src/pane/keys.js";
-import { parsePaneArgs, PaneUsageError } from "../src/pane/index.js";
+import { parsePaneArgs, PaneUsageError, renderFrame } from "../src/pane/index.js";
 import { renderPane } from "../src/pane/render.js";
 import type { PaneState, PaneTicketRow } from "../src/pane/state.js";
 import { writeQuestions } from "../src/vcs.js";
@@ -438,4 +438,98 @@ test("space picks and un-picks proposed ticket rows under Waiting; with picks, A
   assert.match(lines, /Waiting {2}2 picked · 1 epic to approve/);
   assert.match(lines, /› ● task {2}TDM-1 {2}Ticket 1\n {2}○ task {2}TDM-2 {2}Ticket 2\n {2}● task {2}TDM-3/);
   assert.match(lines, /A approves the 2 picked · X rejects them, with one reason/);
+});
+
+// ── number keys jump to a section, and inside a plan to a block (TDM-63) ──
+
+/** paneKeysBoard with TDM-4, the executing ticket, carrying a chart: Behaviour draws a machine, so 3 is a stop. */
+function paneKeysCharted(): PaneState {
+  const state = paneKeysBoard();
+  const epics = state.tickets!.epics.map((e) => (e.id === "e-open" ? { ...e, tickets: e.tickets.map((t) => (t.id === "t-4" ? { ...t, charts: 1 } : t)) } : e));
+  return { ...state, tickets: { ...state.tickets!, epics } };
+}
+const paneKeysPlain = (lines: string[]) => lines.map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
+
+test("1 to 6 move the focus to Waiting, Board, Behaviour, Fleet, Recent and Rules; each heading shows its number", () => {
+  const state = paneKeysCharted();
+  const sections = ["waiting", "board", "behave", "working", "recent", "rules"] as const;
+  const fromWaiting = withState(initialUi(), state);
+  const fromRules = press(fromWaiting, "6").ui;
+  assert.equal(fromRules.section, "rules");
+  for (const [i, section] of sections.entries()) {
+    for (const from of [fromWaiting, fromRules]) {
+      const r = press(from, String(i + 1));
+      assert.equal(r.ui.section, section, `${i + 1} from ${from.section}`);
+      assert.equal(r.intent, undefined);
+    }
+  }
+  // As tab lands: Behaviour on the plan it draws, the Board on its selected row.
+  assert.equal(press(fromWaiting, "3").ui.behave?.epicId, "e-open");
+  assert.equal(press(fromRules, "2").ui.boardKey, "ticket:t-4");
+  // 7 to 9 name no section.
+  for (const k of ["7", "8", "9"]) assert.equal(press(fromRules, k).ui, fromRules, `${k} does nothing`);
+
+  const lines = paneKeysPlain(renderFrame(state, fromWaiting, { width: 80, height: 50, color: false, frames: true, behave: {} }));
+  for (const [n, name] of [[1, "Waiting"], [2, "Board"], [3, "Behaviour"], [4, "Fleet"], [5, "Recent"], [6, "Rules"]] as const) {
+    assert.ok(lines.some((l) => new RegExp(`^[╭├─]─ ${n} ${name}\\b`).test(l)), `${n} ${name}:\n${lines.join("\n")}`);
+  }
+  assert.match(lines.at(-1)!, /tab\/1-6 section/);
+});
+
+test("3 does nothing while Behaviour is not shown, and the other numbers keep theirs", () => {
+  const state = paneKeysBoard(); // no ticket carries a chart: no machine is drawn
+  const ui = press(withState(initialUi(), state), "5").ui;
+  assert.equal(ui.section, "recent");
+  assert.equal(press(ui, "3").ui, ui, "3 changes nothing");
+  assert.deepEqual(["4", "6", "2", "1"].map((k) => press(ui, k).ui.section), ["working", "rules", "board", "waiting"]);
+  const lines = paneKeysPlain(renderFrame(state, ui, { width: 80, height: 40, color: false, frames: true, behave: {} }));
+  assert.ok(!lines.some((l) => /3 Behaviour/.test(l)), "no heading numbered 3");
+  assert.ok(lines.some((l) => /^[╭─]─ 4 Fleet\b/.test(l)) && lines.some((l) => /^[╭─]─ 6 Rules\b/.test(l)));
+});
+
+test("inside a plan 1 to n jump to its blocks in the order drawn: 2 puts TOUCHES at the top of the window, as j lands on it", () => {
+  const state = paneKeysBoard();
+  const plan = press(withState(initialUi(), state), "2", "p").ui;
+  assert.equal(plan.plan?.epicId, "e-open");
+  const draw = (ui: PaneUi) => paneKeysPlain(renderFrame(state, ui, { width: 80, height: 16, color: false, frames: true, plan: { epicId: "e-open", decisions: { hits: [] } } }));
+  // No After: line: FLOW is one line and no stop, so the blocks are DECISIONS, TOUCHES, TICKETS.
+  assert.deepEqual(["1", "2", "3"].map((k) => press(plan, k).ui.plan?.at), ["DECISIONS", "TOUCHES", "tickets"]);
+  assert.equal(press(plan, "4").ui, plan, "no fourth block");
+  const touches = press(plan, "2").ui;
+  assert.deepEqual(touches.plan, press(plan, "j", "j").ui.plan, "the same place two j reach");
+  assert.equal(touches.section, "board", "the focus stays on the plan");
+  const lines = draw(touches);
+  const box = lines.findIndex((l) => l.includes("┌"));
+  assert.match(lines[box], /┌ ↑ \d+ more lines · in TOUCHES/);
+  assert.match(lines[box + 1], /┃ 2 TOUCHES/, `TOUCHES at the top:\n${lines.join("\n")}`);
+  // Each block head shows its number; the section headings show none while the numbers are the plan's.
+  const top = draw(plan);
+  const decisions = draw(press(plan, "1").ui);
+  assert.ok(decisions.some((l) => /┃ 1 DECISIONS/.test(l)), decisions.join("\n"));
+  assert.ok(draw(press(plan, "3").ui).some((l) => /│ 3 TICKETS/.test(l)));
+  assert.ok(!top.some((l) => /─ \d (Waiting|Board|Fleet|Recent|Rules)/.test(l)), "no section number over a plan");
+  assert.match(top.at(-1)!, /1-3 block/);
+  // A ticket open from the plan: the numbers do nothing.
+  const open = press(touches, "3", "i").ui;
+  assert.ok(open.plan?.open);
+  assert.equal(press(open, "1").ui, open);
+});
+
+test("with a card of several lines open, 2 still picks line 2 and no heading shows a number; a card of one line leaves the numbers to the sections", () => {
+  const state = paneKeysBoard();
+  const ui = { ...withState(initialUi(), state), cards: [{ taskId: "t-a", ids: ["q-a1", "q-a2", "q-a3"] }, { taskId: "t-b", ids: ["q-b1"] }] };
+  assert.equal(ui.section, "waiting");
+  const two = press(ui, "2").ui;
+  assert.deepEqual([two.section, two.picked], ["waiting", 1], "2 picks line 2");
+  assert.deepEqual([press(ui, "6").ui.section, press(ui, "6").ui.picked], ["waiting", undefined], "6: no line 6 and no jump");
+  const lines = paneKeysPlain(renderFrame(state, ui, { width: 80, height: 40, color: false, frames: true }));
+  assert.ok(!lines.some((l) => /─ \d (Waiting|Board|Fleet|Recent|Rules)/.test(l)), lines.join("\n"));
+  assert.match(lines.at(-1)!, /tab section/);
+  assert.doesNotMatch(lines.at(-1)!, /1-6/);
+  // The next card has one line: 2 is the Board's key again.
+  assert.equal(press(ui, "right", "2").ui.section, "board");
+  // Elsewhere the numbers are the sections' even with the card: 1 back to Waiting picks nothing.
+  assert.equal(press(ui, "4").ui.section, "waiting", "4 is no line of the card and no jump while it is open");
+  const back = press(ui, "tab", "1").ui;
+  assert.deepEqual([back.section, back.picked], ["waiting", undefined]);
 });

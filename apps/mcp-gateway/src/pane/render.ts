@@ -128,6 +128,13 @@ export type RenderOptions = {
    * snapshot, an older caller): the section is not drawn.
    */
   behave?: BehaveRenderView;
+  /**
+   * The number keys' meaning now (keys.ts numberKeys), and so which headings
+   * show their number, dim, before the name: `sections`, each section's
+   * heading (1 Waiting to 6 Rules); `plan`, each block head of the plan open
+   * in full. Absent (a snapshot, or a number meaning something else): none.
+   */
+  numbers?: "sections" | "plan";
 };
 
 /** What renderPane reports back about the frame it drew. */
@@ -966,8 +973,18 @@ export function renderHeldGroupCard(g: HeldGroup, opts: CardOptions & { at: numb
  * The focus has no mark of its own: the section's frame takes the accent, so
  * the row cursor stays the one `›` on screen. `focused` is kept for callers.
  */
-export function heading(title: string, detail: string, _focused: boolean, paint: Paint): string {
-  return `  ${paint("bold", title)}${detail ? `  ${paint("dim", detail)}` : ""}`;
+export function heading(title: string, detail: string, _focused: boolean, paint: Paint, num?: number): string {
+  return `  ${numberMark(num, paint)}${paint("bold", title)}${detail ? `  ${paint("dim", detail)}` : ""}`;
+}
+
+/** A heading's number key, dim, and a space before the name; none without one. */
+function numberMark(num: number | undefined, paint: Paint): string {
+  return num ? `${paint("dim", String(num))} ` : "";
+}
+
+/** The number key of `section`'s heading while number keys jump to sections (RenderOptions `numbers`): its place in PANE_SECTIONS. */
+function sectionNum(opts: RenderOptions, section: PaneSection): number | undefined {
+  return opts.numbers === "sections" ? PANE_SECTIONS.indexOf(section) + 1 : undefined;
 }
 
 export function rowMark(selected: boolean, paint: Paint): string {
@@ -1051,7 +1068,7 @@ function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint, lev
   const marked = new Set((opts.marked ?? []).filter((id) => listedIds.has(id)));
   const picked = marked.size ? paint("ask", `${marked.size} picked`) : "";
   // The picks first: on a narrow column the heading is cut from the end.
-  const lines = [fit(heading("Waiting", [picked, ...parts].filter(Boolean).join(" · "), focused, paint), width)];
+  const lines = [fit(heading("Waiting", [picked, ...parts].filter(Boolean).join(" · "), focused, paint, sectionNum(opts, "waiting")), width)];
   if (!parts.length) {
     lines.push(fit(`  ${paint("dim", "Nothing.")}`, width), ...offer);
     return lines;
@@ -1130,7 +1147,7 @@ function workingSection(state: PaneState, opts: RenderOptions, paint: Paint): st
   const stalled = rows.filter((r) => r.stalled).length;
   const live = rows.length - stalled;
   const detail = [live ? `${live} working` : "", stalled ? `${stalled} stalled` : ""].filter(Boolean).join(" · ");
-  const lines = [fit(heading("Working", detail, focused, paint), width)];
+  const lines = [fit(heading("Working", detail, focused, paint, sectionNum(opts, "working")), width)];
   if (!rows.length) {
     lines.push(fit(`  ${paint("dim", state.reading ? "Reading the board…" : state.offline ? "Unknown: the board is offline." : "Nothing in flight.")}`, width));
     return lines;
@@ -1181,7 +1198,8 @@ function fleetSection(state: PaneState, opts: RenderOptions, paint: Paint, maxRo
     view: { ...opts.fleet, selected: focused ? opts.fleet?.selected : undefined },
   });
   // A keeper that needs the owner is said first, in the warning colour, so a narrow heading keeps it (fleet.ts `alert`).
-  const said = draw.alert ? `${heading("Fleet", "", focused, paint)}  ${paint("yellow", draw.alert)}${draw.detail ? paint("dim", ` · ${draw.detail}`) : ""}` : heading("Fleet", draw.detail, focused, paint);
+  const num = sectionNum(opts, "working");
+  const said = draw.alert ? `${heading("Fleet", "", focused, paint, num)}  ${paint("yellow", draw.alert)}${draw.detail ? paint("dim", ` · ${draw.detail}`) : ""}` : heading("Fleet", draw.detail, focused, paint, num);
   const head = fit(said, opts.width);
   // A launched process with no card is a row of the Fleet as a card is: the section is not empty with one.
   const rows = draw.rows ?? 0;
@@ -1362,7 +1380,7 @@ const outcomeStyle = (v: Verdict): Style => (v === "deny" ? "deny" : v === "ask"
 
 /** The heading line of Recent, alone: what a section without the focus shrinks to. */
 function recentHeading(state: PaneState, opts: RenderOptions, paint: Paint): string {
-  return fit(heading("Recent", recentCount(recentRows(state.fires)), opts.section === "recent", paint), opts.width);
+  return fit(heading("Recent", recentCount(recentRows(state.fires)), opts.section === "recent", paint, sectionNum(opts, "recent")), opts.width);
 }
 
 function recentSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLines: number): string[] {
@@ -1375,7 +1393,7 @@ function recentSection(state: PaneState, opts: RenderOptions, paint: Paint, maxL
   // Newest first, and only as many as there is room for.
   const rows = all.slice(0, Math.max(1, Math.floor(maxLines / (twoLines ? 2 : 1))));
   const hidden = all.length - rows.length;
-  const lines = [fit(heading("Recent", hidden > 0 ? `${hidden} older not shown` : "", focused, paint), width)];
+  const lines = [fit(heading("Recent", hidden > 0 ? `${hidden} older not shown` : "", focused, paint, sectionNum(opts, "recent")), width)];
   if (!all.length) {
     lines.push(fit(`  ${paint("dim", "No rule has fired.")}`, width));
     return lines;
@@ -1437,9 +1455,9 @@ const hitsWord = (n: number) => plural(n, "hit");
  * ones, each in its colour. With a filter (only with the focus): the filter
  * and how many rules it leaves of how many, "filter: resend · 2 of 10".
  */
-function rulesHeading(state: PaneState, focused: boolean, paint: Paint, width: number, filter = ""): string {
+function rulesHeading(state: PaneState, focused: boolean, paint: Paint, width: number, filter = "", num?: number): string {
   const book = state.rules;
-  const title = `  ${paint("bold", "Rules")}`;
+  const title = `  ${numberMark(num, paint)}${paint("bold", "Rules")}`;
   if (!book) return fit(title, width);
   if (book.error) return fit(`${title}  ${paint("yellow", "cannot be read")}`, width);
   const f = clean(filter);
@@ -1702,7 +1720,7 @@ function rulesSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
   const { width } = opts;
   const focused = opts.section === "rules";
   const filter = focused ? clean(opts.ruleFilter) : "";
-  const lines = [rulesHeading(state, focused, paint, width, filter)];
+  const lines = [rulesHeading(state, focused, paint, width, filter, sectionNum(opts, "rules"))];
   const book = state.rules;
   if (book?.error) {
     lines.push(...wrapWords("The rules file cannot be read, so every landing is refused until it is fixed. The fault is at the top.", Math.max(1, width - 2), 3).map((l) => fit(`  ${paint("yellow", l)}`, width)));
@@ -2370,8 +2388,8 @@ function flashOf(opts: RenderOptions, id: string, now: number): BoardFlash | und
  * tickets are done, and how many claims are stalled. With one (focused): the
  * filter and how many tickets it leaves. With a ticket open: its ref.
  */
-function boardHeading(model: BoardModel, focused: boolean, paint: Paint, width: number, filter = "", open?: string, now = NaN): string {
-  const title = `  ${paint("bold", "Board")}`;
+function boardHeading(model: BoardModel, focused: boolean, paint: Paint, width: number, filter = "", open?: string, now = NaN, num?: number): string {
+  const title = `  ${numberMark(num, paint)}${paint("bold", "Board")}`;
   const all = allTickets(model);
   const f = focused ? clean(filter) : "";
   const parts: string[] = [];
@@ -2408,7 +2426,7 @@ function boardSummary(state: PaneState, opts: RenderOptions, paint: Paint): stri
   const { width } = opts;
   const model = boardModel(state);
   if (!model.epics.length && !model.loose.length && !model.todos?.length) return [];
-  const lines = [boardHeading(model, false, paint, width, "", undefined, toMs(opts.now ?? state.readAt))];
+  const lines = [boardHeading(model, false, paint, width, "", undefined, toMs(opts.now ?? state.readAt), sectionNum(opts, "board"))];
   const open = model.epics.filter((e) => !e.drained);
   const shown = open.slice(0, BOARD_SUMMARY_EPICS);
   // The todos' one line goes where the focused Board has their group: under the last epic in motion listed here.
@@ -2534,7 +2552,7 @@ function boardSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
   const view: BoardRenderView = focused ? (opts.board ?? {}) : { ...opts.board, filter: undefined, open: undefined };
   const filter = clean(view.filter);
   if (view.open) return openTicketSection(state, model, opts, paint, maxLines);
-  const lines = [boardHeading(model, focused, paint, width, filter, undefined, toMs(opts.now ?? state.readAt))];
+  const lines = [boardHeading(model, focused, paint, width, filter, undefined, toMs(opts.now ?? state.readAt), sectionNum(opts, "board"))];
   if (!model.epics.length && !model.loose.length && !model.todos?.length) {
     const why = state.reading
       ? "Reading the board…"
@@ -2610,7 +2628,7 @@ function openTicketSection(state: PaneState, model: BoardModel, opts: RenderOpti
   const row = findBoardTicket(model, open.id);
   const epic = row?.epicId ? model.epics.find((e) => e.id === row.epicId) : undefined;
   const ref = row ? ticketRefOf(row) : open.read?.ok ? ticketRefOf(open.read) : clean(open.id).slice(0, 8);
-  const lines = [boardHeading(model, true, paint, width, clean(opts.board?.filter), ref)];
+  const lines = [boardHeading(model, true, paint, width, clean(opts.board?.filter), ref, NaN, sectionNum(opts, "board"))];
   const now = toMs(opts.now ?? state.readAt);
   const body = renderTicketView(row, open.read, {
     width,
@@ -3669,6 +3687,11 @@ const PLAN_BLOCKS: PlanBlock[] = [
 export const PLAN_LANDMARKS = ["DECISIONS", "TOUCHES", "FLOW"] as const;
 export type PlanStop = (typeof PLAN_LANDMARKS)[number] | "tickets";
 
+/** The blocks number keys jump to, by their names in PLAN_BLOCKS, in order: the landmarks j stops at, then TICKETS (keys.ts planStops). */
+function planBlockNames(tickets: PaneTicketRow[]): string[] {
+  return [...PLAN_LANDMARKS.filter((m) => m !== "FLOW" || planDeclaresOrder(tickets)), ...(tickets.length ? ["TICKETS"] : [])];
+}
+
 /** From this inner width DECISIONS and TOUCHES sit side by side. */
 const PLAN_SIDE_BY_SIDE = 100;
 
@@ -3717,6 +3740,12 @@ export function renderPlanView(
   const body: string[] = [];
   const landmarks: { line: number; name: string }[] = [];
   let selected: [number, number] | undefined;
+  // While number keys jump to blocks (keys.ts planBlocks): each block a key reaches shows its number before its head.
+  const numbered = opts.numbers === "plan" ? planBlockNames(tickets) : [];
+  const withNumber = (name: string, lines: string[], width: number) => {
+    const n = numbered.indexOf(name) + 1;
+    return n && lines.length ? [fit(`${numberMark(n, paint)}${lines[0]}`, width), ...lines.slice(1)] : lines;
+  };
   const put = (name: string, lines: string[]) => {
     if (!lines.length) return;
     if (body.length) body.push("");
@@ -3729,13 +3758,13 @@ export function renderPlanView(
     // On a wide screen DECISIONS and TOUCHES side by side, each half the width.
     if (b.name === "DECISIONS" && next?.name === "TOUCHES" && inner >= PLAN_SIDE_BY_SIDE) {
       const half = Math.floor((inner - 3) / 2);
-      const left = b.draw(c, half);
-      const right = next.draw(c, inner - 3 - half);
+      const left = withNumber(b.name, b.draw(c, half), half);
+      const right = withNumber(next.name, next.draw(c, inner - 3 - half), inner - 3 - half);
       put("DECISIONS", joinColumns([{ lines: left, width: half }, { lines: right, width: inner - 3 - half }], 3).map((l) => l.trimEnd()));
       i++;
       continue;
     }
-    const lines = b.draw(c, inner);
+    const lines = withNumber(b.name, b.draw(c, inner), inner);
     const at = body.length + (body.length && lines.length ? 1 : 0);
     put(b.name, lines);
     if (b.name === "TICKETS" && c.span) selected = [at + c.span[0], at + c.span[1]];
@@ -4623,7 +4652,9 @@ function behaveSection(state: PaneState, opts: RenderOptions, paint: Paint): Beh
   const stage = behaveState(epic);
   const moving = stage.moving ? undefined : newestEpic(model.epics.filter((e) => epicCharted(e) && inMotion(e)));
   const elsewhere = moving ? `in motion: ${fit(clean(moving.title) || clean(moving.id).slice(0, 8), BEHAVE_ELSEWHERE_KEEP)}` : "";
-  const key = JSON.stringify([width, lead, color ?? false, at, opts.keys !== false, epic.id, epic.title, epic.charts ?? 0, focused, stage.word, stage.refs, elsewhere]);
+  // Its number key (3) while number keys jump to sections: a machine drawn is a stop.
+  const num = sectionNum(opts, "behave");
+  const key = JSON.stringify([width, lead, color ?? false, at, opts.keys !== false, epic.id, epic.title, epic.charts ?? 0, focused, stage.word, stage.refs, elsewhere, num ?? 0]);
   const last = behaveDrawn.get(epic.tickets);
   if (last && last.key === key && last.appChart === held?.appChart && last.epic === held?.epic) return last.section;
   const parts = planChartParts(held?.appChart, planChartTickets(epic.tickets), { width: inner, ...(color ? { color } : {}) });
@@ -4665,7 +4696,7 @@ function behaveSection(state: PaneState, opts: RenderOptions, paint: Paint): Beh
       { text: [count, build, next].filter(Boolean).join(" · "), tone: "dim" as Tone },
     ].filter((p) => p.text);
   const widthOf = (t: Part[]) => t.reduce((w, p) => w + visibleWidth(p.text), 0) + 3 * Math.max(0, t.length - 1);
-  const roomWith = (t: Part[]) => width - 2 - BEHAVE_TITLE.length - 2 - 3 - widthOf(t);
+  const roomWith = (t: Part[]) => width - 2 - (num ? 2 : 0) - BEHAVE_TITLE.length - 2 - 3 - widthOf(t);
   // In words when they fit (`7 of 12 transitions built · 2 being built`), then `7/12 built · 2 being built`, then `7/12 built`.
   const tails = [progressWords(parts?.progress), built, built.split(" · ")[0], ""].filter((b, i, all) => all.indexOf(b) === i).map((b) => tailOf(stated, elsewhere, b));
   // What the line loses, in order, when it cannot hold the state with a title beside it. With no title there is no separator either: three columns back.
@@ -4679,7 +4710,7 @@ function behaveSection(state: PaneState, opts: RenderOptions, paint: Paint): Beh
   const room = roomWith(tail);
   const sep = paint("dim", " · ");
   const detail = [...(room >= 2 ? [paint("dim", fit(title, room))] : []), ...tail.map((p) => paint(p.tone, p.text))].join(sep);
-  const head = fit(`${heading(BEHAVE_TITLE, "", focused, paint)}  ${detail}`, width);
+  const head = fit(`${heading(BEHAVE_TITLE, "", focused, paint, num)}  ${detail}`, width);
   const body = n ? machines[k]() : broken;
   const section = { head, lines: [head, ...body.map((l) => fit(`${" ".repeat(lead)}${l}`, width))] };
   behaveDrawn.set(epic.tickets, { key, ...(held?.appChart ? { appChart: held.appChart } : {}), ...(held?.epic ? { epic: held.epic } : {}), section });
@@ -4883,7 +4914,7 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
     if (f?.animating && opts.layout) opts.layout.fleetTick = true;
   };
   const h = opts.height === undefined ? undefined : Math.floor(opts.height);
-  const waitingHeading = fit(heading("Waiting", waitingParts(state).join(" · "), false, paint), o.width);
+  const waitingHeading = fit(heading("Waiting", waitingParts(state).join(" · "), false, paint, sectionNum(o, "waiting")), o.width);
   const room = (above: Piece[], below: Piece[] = []) => (h === undefined ? Infinity : h - cost(above) - cost(below) - boxRow);
 
   // A plan open takes the whole width, two columns or not: the Fleet gives way to its heading while it is open.
@@ -4909,7 +4940,7 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
     const epic = framed && boardHead ? behavePlan(boardModel(state), behaveSelection(state, opts)) : undefined;
     const inBoard = epic ? [boardHead, behavePlanRow(epic, o.width, paint)] : [];
     const top = [...pre, GAP, asHead(waitingHeading), ...(inBoard.length || !boardHead ? [] : [asHead(boardHead)]), GAP];
-    const below = [GAP, asHead(workHead), asHead(recentHeading(state, o, paint)), asHead(rulesHeading(state, false, paint, o.width))];
+    const below = [GAP, asHead(workHead), asHead(recentHeading(state, o, paint)), asHead(rulesHeading(state, false, paint, o.width, "", sectionNum(o, "rules")))];
     const rows = room(top, below) - inBoard.length;
     const [head, ...body] = behave.lines;
     const fits = body.length <= rows - 1;
@@ -4930,14 +4961,14 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
   if (planShown) {
     // A plan takes the focused section's height; the other sections shrink to their heading lines.
     const onBoard = opts.section === "board";
-    const below = [GAP, ...(onBoard ? [] : boardSummary(state, o, paint).slice(0, 1).map(asHead)), asHead(workHead), asHead(recentHeading(state, o, paint)), asHead(rulesHeading(state, false, paint, o.width))];
+    const below = [GAP, ...(onBoard ? [] : boardSummary(state, o, paint).slice(0, 1).map(asHead)), asHead(workHead), asHead(recentHeading(state, o, paint)), asHead(rulesHeading(state, false, paint, o.width, "", sectionNum(o, "rules")))];
     const top = [...pre, GAP, ...(onBoard ? [asHead(waitingHeading), GAP] : [])];
     return cut(lay([...top, ...asSection(planSection(state, o, paint, room(top, below)), true, room(top, below) + boxRow), ...below]), h, width, paint);
   }
 
   if (opts.section === "board") {
     // The Board takes the screen; the sections after it shrink to their heading lines below it.
-    const heads = (first: Piece[]) => [GAP, ...first, asHead(workHead), asHead(recentHeading(state, o, paint)), asHead(rulesHeading(state, false, paint, o.width))];
+    const heads = (first: Piece[]) => [GAP, ...first, asHead(workHead), asHead(recentHeading(state, o, paint)), asHead(rulesHeading(state, false, paint, o.width, "", sectionNum(o, "rules")))];
     const top = [...pre, GAP, asHead(waitingHeading), GAP];
     // Behaviour under the Board, which is where the selection picks its plan. The Board keeps its heading and
     // BOARD_BESIDE_MACHINE rows of list (its whole list when that is shorter), scrolled to the selected row; the
@@ -4985,7 +5016,7 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
   if (over) {
     // A session, or a launched process's log, open over the Fleet takes the Fleet's place, at the Fleet's height.
     const top = [...pre, GAP, asHead(waitingHeading), ...boardSummary(state, o, paint).slice(0, 1).map(asHead), ...behaveHead, GAP];
-    const below = [GAP, asHead(recentHeading(state, o, paint)), asHead(rulesHeading(state, false, paint, o.width))];
+    const below = [GAP, asHead(recentHeading(state, o, paint)), asHead(rulesHeading(state, false, paint, o.width, "", sectionNum(o, "rules")))];
     const rows = h === undefined ? undefined : h - cost(top) - cost(below);
     return cut(lay([...top, ...asSection(over(o, rows), true, rows), ...below]), h, width, paint);
   }
@@ -4993,7 +5024,7 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
   if (fleetFull && opts.section === "working") {
     // The Fleet takes the screen, its cards grown; the other sections shrink to their heading lines around it.
     const top = [...pre, GAP, asHead(waitingHeading), ...boardSummary(state, o, paint).slice(0, 1).map(asHead), ...behaveHead, GAP];
-    const below = [GAP, asHead(recentHeading(state, o, paint)), asHead(rulesHeading(state, false, paint, o.width))];
+    const below = [GAP, asHead(recentHeading(state, o, paint)), asHead(rulesHeading(state, false, paint, o.width, "", sectionNum(o, "rules")))];
     const rows = h === undefined ? undefined : h - cost(top) - cost(below);
     const f = rows === undefined ? fleetFull : fleetSection(state, o, paint, rows, true);
     report(f);
@@ -5002,7 +5033,7 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
 
   const focus = opts.section ?? "waiting";
   const rulesFull = asSection(rulesSection(state, o, paint));
-  const rulesShort = [asHead(rulesHeading(state, false, paint, o.width))];
+  const rulesShort = [asHead(rulesHeading(state, false, paint, o.width, "", sectionNum(o, "rules")))];
   // The Board without the focus, with the blank line above it; nothing for a board with no tickets.
   const boardLines = boardSummary(state, o, paint);
   const boardFull = boardLines.length ? [GAP, ...asSection(boardLines)] : [];
@@ -5163,10 +5194,10 @@ function twoColumns(state: PaneState, opts: RenderOptions, paint: Paint, at: { p
   // A section that takes its column: the bottom shrinks to its heading lines.
   const takes = focus === "board" || focus === "working";
 
-  const waitingHead = asHead(fit(heading("Waiting", waitingParts(state).join(" · "), false, paint), lo.width));
+  const waitingHead = asHead(fit(heading("Waiting", waitingParts(state).join(" · "), false, paint, sectionNum(lo, "waiting")), lo.width));
   const summary = boardSummary(state, lo, paint);
   const recentHead = asHead(recentHeading(state, o, paint));
-  const rulesHead = asHead(rulesHeading(state, false, paint, o.width));
+  const rulesHead = asHead(rulesHeading(state, false, paint, o.width, "", sectionNum(o, "rules")));
   const recentBox = (rows: number) => asSection(recentSection(state, o, paint, rows), focus === "recent");
   // The lines one Recent row takes (one at this width), when there is one.
   const need = state.fires.length ? 1 : 0;
