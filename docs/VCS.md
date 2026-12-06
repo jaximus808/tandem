@@ -130,6 +130,7 @@ stays `executing`, and `_landing` says what to do.
 | `check_failed` | The check failed on the tree that would land. | Fix in the worktree, commit, complete again. |
 | `blocked` | The integration branch is checked out somewhere with local changes, or kept moving. | Complete again, or clean that checkout. |
 | `blocked` | Tandem's worktree for the ticket is there, but its record of the landing branch is gone and no branch is recorded for its epic. | Tell the human. The work stays on `tandem-wip/<ticket>`. |
+| `no_workspace` with `unlanded` | `tandem-wip/<ticket>` holds commits that are not on the landing branch, and no worktree has it checked out. | Tell the human. The work stays on that branch; once a worktree has it checked out again, complete again. |
 
 A merge commit the agent makes to resolve a conflict never reaches the
 integration branch. The squash removes it.
@@ -137,12 +138,14 @@ integration branch. The squash removes it.
 ### A ticket is never completed past its worktree
 
 `task_complete` marks a ticket done without landing only when there is nothing
-of the ticket's to land from. Three cases come close to that and are handled:
+of the ticket's to land from. These cases come close to that and are handled:
 
 | Found at completion | What happens |
 |---|---|
+| Tandem's worktree for the ticket, and not at the recorded path (or Tandem's own folder) | It is found in `git worktree list` by its branch `tandem-wip/<ticket>` and lands from there. The result carries the note `record: this ticket's worktree was not at <path>; it landed from <path>`. |
+| No worktree with `tandem-wip/<ticket>` checked out, and that branch holds commits not on the landing branch | Refused: `completed: false`, `landing.status` `no_workspace` with `unlanded` naming the branch. The ticket stays `executing` and the branch is left as it is. With no record, the landing branch is the one recorded for its epic. |
 | Tandem's worktree for the ticket (on `tandem-wip/<ticket>`), and no record of its landing branch | It lands on the branch recorded for its epic (`tandem/loose` without one). The result carries the note `record: this ticket's record of its landing branch was missing`. In a repo with settings, or when no branch is recorded for the epic, it is refused as `blocked` instead. |
-| A record of the landing branch, and no worktree at its path | The ticket completes, and its result ends with `Nothing landed: Tandem has no worktree for this ticket (<path> is not there).` |
+| A record of the landing branch, no worktree at its path, and nothing on `tandem-wip/<ticket>` that is not landed | The ticket completes, and its result ends with `Nothing landed: Tandem has no worktree for this ticket (<path> is not there).` |
 | No record, and no Tandem worktree | The ticket completes as without git. This is a ticket claimed where no worktree could be made, or with `TANDEM_VCS=0`. |
 
 ### Claims at the same moment

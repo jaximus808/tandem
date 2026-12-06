@@ -695,8 +695,12 @@ export type Landing =
       push?: string;
     }
   | { status: "no_changes"; branch: string; path: string }
-  /** Nothing of this ticket's to land from. `missing`: a worktree was recorded for it at that path and is not there. */
-  | { status: "no_workspace"; missing?: string }
+  /**
+   * Nothing of this ticket's to land from. `missing`: a worktree was recorded for it at that
+   * path and is not there. `unlanded`: Tandem's branch for the ticket holds commits that are not
+   * on its landing branch, and no worktree has it checked out; the completion is refused.
+   */
+  | { status: "no_workspace"; missing?: string; unlanded?: string }
   | { status: "conflict"; branch: string; path: string; files: string[] }
   | { status: "check_failed"; branch: string; path: string; check: CheckRun; rules?: RuleRead[]; worktree?: WorkedIn }
   | { status: "blocked"; branch: string; reason: string }
@@ -1722,6 +1726,36 @@ type Staged = { tip: string; sha: string; notes: (LandingNote | ChartNote)[]; ch
  * Stops with a landing when there is nothing to land from, or an adopted
  * worktree has uncommitted changes.
  */
+/**
+ * Where git has `branch` checked out, from `git worktree list`: a linked
+ * worktree that is still on disk, never the main checkout. Undefined when none.
+ */
+async function worktreeOn(repo: Repo, branch: string): Promise<string | undefined> {
+  const listed = await git(repo.cwd, ["worktree", "list", "--porcelain"]);
+  if (listed.code !== 0) return undefined;
+  let at = "";
+  for (const line of listed.stdout.split("\n")) {
+    if (line.startsWith("worktree ")) at = line.slice("worktree ".length).trim();
+    else if (line.trim() === `branch refs/heads/${branch}` && at && real(at) !== real(repo.mainRoot) && fs.existsSync(path.join(at, ".git"))) {
+      return at;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The branch a ticket lands on when its own record is gone: its epic's, from
+ * the repo's map (`tandem.<epic>.branch`, or `loose`). Empty when no such
+ * branch exists, and always in a repo with settings, where a ticket may land
+ * on a branch of its own.
+ */
+async function epicBranchOf(repo: Repo, epicId: string | undefined, env: Env): Promise<string> {
+  if (claimSettings(repo.mainRoot, env)) return "";
+  const epicKey = epicId ? slugify(epicId) : "loose";
+  const mapped = (await git(repo.cwd, ["config", "--local", "--get", `tandem.${epicKey}.branch`])).stdout.trim();
+  return mapped && (await branchExists(repo.cwd, mapped)) ? mapped : "";
+}
+
 async function openLanding(input: LandInput): Promise<{ ctx: LandingContext } | { landing: Landing }> {
   const repo = await findRepo(input.cwd);
   if (!repo) return { landing: { status: "no_workspace" } };
@@ -1731,25 +1765,40 @@ async function openLanding(input: LandInput): Promise<{ ctx: LandingContext } | 
   // An adopted worktree is the worker's own: Tandem lands from it but never
   // commits in it, moves its branch, or removes it.
   const adopted = rec.workspace ?? "";
-  const wt = adopted || rec.worktree || path.join(worktreeRoot(repo, env), key.toUpperCase());
+  const wip = rec.wip || `${WIP_PREFIX}${key}`;
+  const expected = adopted || rec.worktree || path.join(worktreeRoot(repo, env), key.toUpperCase());
+  let wt = expected;
+  const settingsNotes: (SettingsNote | RecordNote)[] = [];
+  if (!adopted && !fs.existsSync(path.join(wt, ".git"))) {
+    // Not where the record (or Tandem's own folder) says: git's list finds it by its branch.
+    const at = await worktreeOn(repo, wip);
+    if (at) {
+      wt = at;
+      settingsNotes.push({ kind: "record", text: `this ticket's worktree was not at ${expected}; it landed from ${at}, which has ${wip} checked out` });
+    }
+  }
   if (!fs.existsSync(path.join(wt, ".git"))) {
+    // No worktree. Commits of the ticket's on Tandem's branch for it are never passed over:
+    // with nothing to land them from, the completion is refused.
+    if (!adopted && (await branchExists(repo.cwd, wip))) {
+      const onto = rec.integration || (await epicBranchOf(repo, input.epicId, env));
+      const held = !onto || (await git(repo.cwd, ["merge-base", "--is-ancestor", wip, onto])).code !== 0;
+      if (held) return { landing: { status: "no_workspace", missing: wt, unlanded: wip } };
+    }
     return { landing: { status: "no_workspace", ...(rec.integration ? { missing: wt } : {}) } };
   }
 
   // The settings the ticket was claimed under, never the file as it is now.
   const settings = rec.settings;
-  const settingsNotes: (SettingsNote | RecordNote)[] = [];
   let integration = rec.integration ?? "";
   if (!integration) {
     // No record of where this ticket lands. If the folder is not the worktree Tandem made
     // for it, there is nothing of the ticket's here. If it is, the work in it is never
     // passed over: it lands on the epic's branch, or the completion is refused.
-    const wip = `${WIP_PREFIX}${key}`;
     const on = await git(wt, ["symbolic-ref", "-q", "--short", "HEAD"]);
     if (on.code !== 0 || on.stdout.trim() !== wip) return { landing: { status: "no_workspace" } };
-    const epicKey = input.epicId ? slugify(input.epicId) : "loose";
-    const mapped = claimSettings(repo.mainRoot, env) ? "" : (await git(repo.cwd, ["config", "--local", "--get", `tandem.${epicKey}.branch`])).stdout.trim();
-    if (!mapped || !(await branchExists(repo.cwd, mapped))) {
+    const mapped = await epicBranchOf(repo, input.epicId, env);
+    if (!mapped) {
       return {
         landing: {
           status: "blocked",
@@ -2143,13 +2192,11 @@ export async function removeWorkspace(
   // An adopted worktree and its branch are the worker's: only Tandem's record of them goes.
   const adopted = rec.workspace ?? "";
   if (!adopted) {
-    await git(repo.cwd, [
-      "worktree",
-      "remove",
-      "--force",
-      path.join(worktreeRoot(repo, env), key.toUpperCase()),
-    ]);
-    await git(repo.cwd, ["branch", "-D", `${WIP_PREFIX}${key}`]);
+    const wip = `${WIP_PREFIX}${key}`;
+    // Where the landing found it: Tandem's own folder, else wherever git lists its branch.
+    const at = (await worktreeOn(repo, wip)) ?? path.join(worktreeRoot(repo, env), key.toUpperCase());
+    await git(repo.cwd, ["worktree", "remove", "--force", at]);
+    await git(repo.cwd, ["branch", "-D", wip]);
   }
   await unsetConfig(repo.cwd, `tandem.${key}.integration`);
   await unsetConfig(repo.cwd, `tandem.${key}.workspace`);
@@ -2702,9 +2749,24 @@ export async function vcsComplete(
   }
 
   if (landing.status === "no_workspace") {
+    if (landing.unlanded) {
+      // Commits of this ticket's that never landed, and nothing to land them from: the ticket
+      // is not marked done past them.
+      return {
+        completed: false,
+        landing,
+        _landing:
+          `Nothing landed and the ticket is still executing: ${landing.unlanded} holds commits of ` +
+          `this ticket that are not on its landing branch, and no worktree has that branch checked ` +
+          `out (${landing.missing} is not there). Do not move the work yourself: tell the human it ` +
+          `is on ${landing.unlanded}. Once a worktree has it checked out again, call task_complete ` +
+          `again and it lands from there.`,
+      };
+    }
     if (!landing.missing) return complete(args);
     // The claim recorded a worktree and it is not there (it could not be made, or was removed
-    // since). The board is told, so a ticket never reads as landed when it did not.
+    // since), and Tandem's branch for it holds nothing unlanded. The board is told, so a ticket
+    // never reads as landed when it did not.
     const said = `Nothing landed: Tandem has no worktree for this ticket (${landing.missing} is not there). Its work is wherever the worker left it.`;
     return complete({ ...args, result: [typeof args.result === "string" ? args.result.trim() : "", said].filter(Boolean).join("\n\n") });
   }
