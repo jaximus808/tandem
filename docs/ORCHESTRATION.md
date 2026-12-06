@@ -393,6 +393,31 @@ supports. A release contradicts nothing (the work was never finished, so no
 terminal event was ever published), and a requeue follows a `task.completed` with
 `state:"failed"` that already told you the truth.
 
+### A quiet ticket is failed by the server
+
+A ticket whose agent stopped reporting does not stay `executing`. The server
+moves it by a fixed rule, with no model involved:
+
+| Time since the last report | The ticket is | What can happen |
+|---|---|---|
+| under 15 minutes (the claim lease, `CLAIM_TTL_MINUTES`) | `executing` | Only its holder reports on it or completes it. |
+| 15 to 30 minutes | `executing`, and quiet | Another agent's `task_claim` takes it over. A report from the holder also restarts the clock. |
+| over 30 minutes (the lease plus `TANDEM_STALE_GRACE`, default `15m`) | `failed` | The server fails it. |
+
+Once a minute the server fails every ticket in the last row. The ticket's error
+reads `no report from <holder> for <n> min: stopped by Tandem`, its audit trail
+gets one entry by `tandem` with the same line and the claim that went quiet, and
+the board and the webhooks hear it like any other failure: `task.completed`
+with `task.state` `failed` and the line in `task.error`. Nothing else is new. A
+failed ticket goes back to ready by the same requeue as before, and a claim, a
+`task_progress` or a takeover is what keeps a ticket out of the rule, because
+each one restarts the clock.
+
+`TANDEM_STALE_GRACE` is a Go duration (`15m`, `1h`) set on the server. `0`
+turns the rule off, and so does `CLAIM_TTL_MINUTES=0`, because then no lease
+runs out. A ticket a person started on the board, or one assigned to a human,
+is never failed by the rule: a person sends no reports.
+
 ### Payload
 
 ```json

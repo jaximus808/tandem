@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // setRequired isolates Load() from the developer's real ~/.tandem and pins the
@@ -159,5 +160,43 @@ func TestGoogleModeRequiresClientID(t *testing.T) {
 	t.Setenv("GOOGLE_CLIENT_ID", "x")
 	if _, err := Load(); err == nil {
 		t.Fatal("unknown TANDEM_AUTH must fail to load")
+	}
+}
+
+// TANDEM_STALE_GRACE (TDM-66): how long past its claim lease a quiet task is
+// left before the server fails it. Default 15m; 0 turns the worker off.
+func TestStaleGrace(t *testing.T) {
+	cases := []struct {
+		raw     string
+		want    time.Duration
+		wantErr bool
+	}{
+		{"", 15 * time.Minute, false},
+		{"0", 0, false},
+		{"0s", 0, false},
+		{"45m", 45 * time.Minute, false},
+		{"1h", time.Hour, false},
+		{"-5m", 0, true},
+		{"15", 0, true}, // a Go duration needs its unit
+		{"soon", 0, true},
+	}
+	for _, tc := range cases {
+		t.Run("value="+tc.raw, func(t *testing.T) {
+			setRequired(t)
+			t.Setenv("TANDEM_STALE_GRACE", tc.raw)
+			cfg, err := Load()
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("Load accepted TANDEM_STALE_GRACE=%q", tc.raw)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.StaleGrace != tc.want {
+				t.Errorf("StaleGrace = %s for %q, want %s", cfg.StaleGrace, tc.raw, tc.want)
+			}
+		})
 	}
 }

@@ -504,6 +504,122 @@ func (s *Store) RequeueAction(ctx context.Context, canvasID, id uuid.UUID) (*sto
 		})
 }
 
+// FailQuietTasks fails every task, on every canvas, that is 'executing' and
+// whose lease ran out more than `grace` ago as of `now` (TDM-66): executing →
+// failed, error set to store.QuietError, and one audit entry carrying the same
+// line and the claim that went quiet. claimed_by and claimed_at stay on the row,
+// as they do on any other failure; RequeueAction clears them.
+//
+// The clock is claimed_at, which a progress report and a takeover both restamp,
+// so a task that reported or changed hands inside the window is not matched. A
+// task with no claimed_at has no lease and is never matched. grace <= 0, or a
+// claim TTL of 0 (expiry disabled), fails nothing.
+//
+// The rule is for agents. A task a person started on the board (claimed_by
+// store.QuietHumanHolder) or one assigned to a human is never matched: a person
+// sends no reports, so silence from one says nothing.
+//
+// One transaction for the whole sweep, one version bump per canvas touched. A
+// second call finds nothing left in 'executing' to match and returns empty.
+func (s *Store) FailQuietTasks(ctx context.Context, grace time.Duration, now time.Time) ([]store.QuietFailure, error) {
+	if grace <= 0 || s.claimTTL <= 0 {
+		return nil, nil
+	}
+	now = now.UTC()
+	cutoff := fmtTime(now.Add(-(s.claimTTL + grace)))
+	var out []store.QuietFailure
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT canvas_id, `+actionCols+` FROM actions
+			WHERE type = 'task' AND state = 'executing' AND claimed_at IS NOT NULL AND claimed_at < ?
+			AND COALESCE(claimed_by, '') <> ?
+			AND COALESCE(json_extract(payload, '$.assignee'), 'agent') <> 'human'
+			ORDER BY canvas_id, created_at, id`, cutoff, store.QuietHumanHolder)
+		if err != nil {
+			return err
+		}
+		type quietRow struct {
+			canvasID uuid.UUID
+			row      *actionRow
+		}
+		var quiet []quietRow
+		for rows.Next() {
+			var canvasID string
+			row, err := scanActionRow(prefixedScanner{first: &canvasID, r: rows})
+			if err != nil {
+				rows.Close()
+				return err
+			}
+			quiet = append(quiet, quietRow{canvasID: mustUUID(canvasID), row: row})
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+
+		nowRaw := fmtTime(now)
+		bumped := map[uuid.UUID]bool{}
+		for _, q := range quiet {
+			a := q.row.action
+			if a.ClaimedAt == nil || !q.row.claimedAtRaw.Valid {
+				continue
+			}
+			holder := ""
+			if a.ClaimedBy != nil {
+				holder = *a.ClaimedBy
+			}
+			quietFor := now.Sub(*a.ClaimedAt)
+			line := store.QuietError(holder, quietFor)
+			entry := store.NewStateAudit(store.QuietActor, "executing", "failed", line, now)
+			entry.Summary += fmt.Sprintf(" (claim generation %d, last report %s)",
+				store.ReadClaimRecord(a.Payload).Generation, a.ClaimedAt.UTC().Format(time.RFC3339))
+			payload, err := store.AppendAudit(a.Payload, entry)
+			if err != nil {
+				// A payload that cannot take the entry still must not hold the
+				// task in 'executing' for ever: fail it, keep the payload as is.
+				payload = a.Payload
+			}
+			res, err := tx.ExecContext(ctx, `UPDATE actions SET state = 'failed', error = ?, payload = ?, updated_at = ?
+				WHERE id = ? AND canvas_id = ? AND type = 'task' AND state = 'executing' AND claimed_at = ?`,
+				line, string(payload), nowRaw, a.ID.String(), q.canvasID.String(), q.row.claimedAtRaw.String)
+			if err != nil {
+				return err
+			}
+			if affected(res) != 1 {
+				continue
+			}
+			fresh, err := getAction(ctx, tx, q.canvasID, a.ID)
+			if err != nil {
+				return err
+			}
+			if !bumped[q.canvasID] {
+				if _, err := s.bumpVersion(ctx, tx, q.canvasID); err != nil {
+					return err
+				}
+				bumped[q.canvasID] = true
+			}
+			out = append(out, store.QuietFailure{CanvasID: q.canvasID, Action: fresh, Holder: holder, QuietFor: quietFor})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// prefixedScanner scans one leading column into `first` and hands the rest to
+// the wrapped scanner's destinations, so a query that selects an extra column
+// ahead of actionCols can reuse scanActionRow.
+type prefixedScanner struct {
+	first any
+	r     rowScanner
+}
+
+func (p prefixedScanner) Scan(dest ...any) error {
+	return p.r.Scan(append([]any{p.first}, dest...)...)
+}
+
 // ReopenAction is the human rewind out of a terminal-ish state (done →
 // approved, rejected → proposed). (from, to) is the caller's validated pair.
 func (s *Store) ReopenAction(ctx context.Context, canvasID, id uuid.UUID, from, to string) (*store.Action, int, error) {

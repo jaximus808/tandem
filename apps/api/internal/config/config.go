@@ -18,6 +18,12 @@ const defaultJWTTokenTTL = 24 * time.Hour
 // sweeper). Override with CLAIM_TTL_MINUTES; 0 disables expiry entirely.
 const defaultClaimTTL = 15 * time.Minute
 
+// defaultStaleGrace is how long past its claim lease an 'executing' task is
+// left before the server fails it (the quiet-ticket worker, TDM-66). With the
+// default lease that is 30 minutes after the task's last report. Override with
+// TANDEM_STALE_GRACE (a Go duration); 0 turns the worker off.
+const defaultStaleGrace = 15 * time.Minute
+
 type Config struct {
 	// AuthMode is TANDEM_AUTH: "none" (default — local mode: one machine, one
 	// user, no sign-in) or "google" (self-hosted: Google sign-in, accounts,
@@ -59,6 +65,13 @@ type Config struct {
 	// task_start (lazy expiry, evaluated at claim time — no sweeper job).
 	// 0 disables expiry (claims are held until released/completed).
 	ClaimTTL time.Duration
+
+	// StaleGrace is TANDEM_STALE_GRACE: how long past its claim lease an
+	// 'executing' task may stay quiet before the server fails it with
+	// "no report from <holder> for <n> min: stopped by Tandem". Default 15m, so
+	// 30 minutes after the last report with the default lease. 0 turns the
+	// worker off, and so does ClaimTTL 0 (no lease ever runs out).
+	StaleGrace time.Duration
 
 	// WebhooksEnabled starts the outbound-webhook delivery worker. Defaults to
 	// enabled — set WEBHOOKS_ENABLED=false to keep the loop off.
@@ -155,6 +168,18 @@ func Load() (*Config, error) {
 		claimTTL = time.Duration(mins) * time.Minute
 	}
 
+	staleGrace := defaultStaleGrace
+	if raw := strings.TrimSpace(os.Getenv("TANDEM_STALE_GRACE")); raw != "" {
+		parsed, err := time.ParseDuration(raw)
+		if err != nil {
+			return nil, fmt.Errorf("TANDEM_STALE_GRACE: %w (expected a Go duration, e.g. 15m or 1h; 0 turns the quiet-ticket worker off)", err)
+		}
+		if parsed < 0 {
+			return nil, fmt.Errorf("TANDEM_STALE_GRACE must be >= 0, got %s", parsed)
+		}
+		staleGrace = parsed
+	}
+
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "7891"
@@ -172,6 +197,7 @@ func Load() (*Config, error) {
 		JWTSecret:                   jwtSecret,
 		JWTTokenTTL:                 jwtTTL,
 		ClaimTTL:                    claimTTL,
+		StaleGrace:                  staleGrace,
 		Port:                        port,
 		WebDistPath:                 os.Getenv("WEB_DIST_PATH"),
 		ImageDir:                    imageDir,

@@ -120,6 +120,27 @@ func main() {
 		log.Printf("WEBHOOKS_ENABLED=false — outbound webhook delivery worker disabled")
 	}
 
+	// Quiet-ticket worker (TDM-66). Same shape as the webhooks worker above: a
+	// goroutine started at boot, stopped by cancelling its context at shutdown.
+	// Once a minute it fails every task that is 'executing' and whose claim lease
+	// ran out more than TANDEM_STALE_GRACE ago, by a fixed rule in the store.
+	quietCtx, stopQuiet := context.WithCancel(context.Background())
+	defer stopQuiet()
+	switch {
+	case cfg.StaleGrace <= 0:
+		log.Printf("TANDEM_STALE_GRACE=0: quiet tickets are not failed by the server")
+	case cfg.ClaimTTL <= 0:
+		log.Printf("CLAIM_TTL_MINUTES=0: no claim lease runs out, so quiet tickets are not failed by the server")
+	default:
+		// A nil *webhooks.Emitter must reach the worker as a nil interface.
+		var quietEvents api.TaskEventEmitter
+		if emitter != nil {
+			quietEvents = emitter
+		}
+		go api.NewQuietSweeper(db, hub, quietEvents, cfg.StaleGrace).Run(quietCtx)
+		log.Printf("quiet tickets: a task with no report for %s is failed", cfg.ClaimTTL+cfg.StaleGrace)
+	}
+
 	// Confidentiality gate for the GitHub status proxy (TDM-140): drop a
 	// GH_STATUS_TOKEN that can read PRIVATE repos BEFORE the (lazily-built) client
 	// reads the env, so the proxy can never surface private-repo state cross-canvas.
@@ -164,6 +185,7 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
+	stopQuiet()
 	hub.Shutdown()
 	stopWebhooks()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
