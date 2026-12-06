@@ -71,9 +71,11 @@ import {
   vcsEnabled,
   vcsProposalCheck,
   type ProposalCheck,
+  type DecisionWarning,
   type ProposalText,
 } from "./vcs.js";
 import { folderRepos, proposalRepoWarnings, repoHandoffStep } from "./ticket-repos.js";
+import { findingWords } from "./decisions.js";
 import { AGENT_LAUNCH_TOOL, agentKeep, agentLaunch, keepAsked, launchEnabled, type ClaimLease, type LaunchDeps, type LaunchTicket } from "./launch/tool.js";
 import { RULE_PROPOSE_TOOL, ruleProposeTool } from "./proposals.js";
 import { agentLineWarnings, agentOf, parseAgentLine } from "./launch/agent-line.js";
@@ -2250,7 +2252,8 @@ function ignoredFlagAnswer(
 function decisionAnswer(
   check: ProposalCheck | undefined,
   rows: Array<{ id?: unknown; ticketId?: unknown }>,
-  tellHuman: string | undefined
+  tellHuman: string | undefined,
+  held?: string[]
 ): Record<string, unknown> {
   if (!check) return {};
   if (check.error) {
@@ -2267,13 +2270,10 @@ function decisionAnswer(
     if (typeof row?.id === "string") w.taskId = row.id;
     if (typeof row?.ticketId === "string") w.ticketId = row.ticketId;
   }
-  const named = check.warnings.map((w) => {
-    const who = w.epic ? "the epic" : w.ticketId ?? `"${w.title}"`;
-    return w.source === "rule"
-      ? `${who} names ${w.found}, which your rule "${w.ruleId}" ${w.verdict === "deny" ? "denies" : "asks about"} ("${w.say}")`
-      : `${who}: ${w.reason.replace(/\.$/, "")}`;
-  });
+  const named = check.warnings.map(trippedSentence);
+  const trips = held ? heldTrips(held, rows, check) : undefined;
   return {
+    ...(trips ? { held: trips } : {}),
     decisionWarnings: check.warnings,
     _decisionWarnings:
       "This text names something the owner's rules cover, or something new to the repo (a " +
@@ -2284,12 +2284,80 @@ function decisionAnswer(
         ? "The epic's own text tripped one, so the epic and EVERY ticket under it wait, and one " +
           "approval of the epic releases them. "
         : "") +
+      (trips
+        ? "`held` names each trip: the ticket (or `epic: true`), the rule id or detector, the " +
+          "verdict, the sentence and the line of text it matched; a plain ref there waits " +
+          "without a trip of its own. "
+        : "") +
       "Landing checks the real diff and refuses a deny, so fix a denied plan now with " +
       "task_amend rather than build it. If the text names the thing only to remove it, say so " +
       "to the human.",
-    ...(tellHuman ? { tellHuman: `${tellHuman} Heads up: ${named.join("; ")}.` } : {}),
+    ...(tellHuman ? { tellHuman: `${tellHuman} Tripped: ${named.join(" ")}` } : {}),
   };
 }
+
+/**
+ * One trip in a propose answer's `held` (TDM-97): the ticket it holds (or
+ * `epic: true` for the epic's own text), the rule or the detector, its verdict,
+ * the sentence the owner reads, the thing it caught and the line of text it
+ * matched. A held ticket whose own text tripped nothing (the epic's text held
+ * it, or plan mode did) stays a plain ref string in `held`.
+ */
+export type HeldTrip = {
+  ticketId?: string;
+  epic?: true;
+  ruleId?: string;
+  detector?: string;
+  verdict: "deny" | "ask";
+  say: string;
+  name: string;
+  line: string;
+};
+
+const tripOf = (w: DecisionWarning, at: { ticketId?: string; epic?: true }): HeldTrip => ({
+  ...at,
+  ...(w.ruleId ? { ruleId: w.ruleId } : {}),
+  ...(w.source === "detector" ? { detector: String(w.kind) } : {}),
+  verdict: w.verdict,
+  say: w.say ?? finding(w),
+  name: w.found,
+  line: w.text,
+});
+
+/**
+ * `held` with the trip named: the epic's own trips first, then per held ref,
+ * in order, each trip of that ticket as an object, or the plain ref when its
+ * own text tripped nothing.
+ */
+function heldTrips(
+  held: string[],
+  rows: Array<{ id?: unknown; ticketId?: unknown }>,
+  check: ProposalCheck
+): Array<string | HeldTrip> {
+  const refOf = (r: { id?: unknown; ticketId?: unknown } | undefined) =>
+    typeof r?.ticketId === "string" ? r.ticketId : String(r?.id ?? "");
+  const out: Array<string | HeldTrip> = check.warnings.filter((w) => w.epic).map((w) => tripOf(w, { epic: true }));
+  for (const ref of held) {
+    const at = rows.findIndex((r) => refOf(r) === ref);
+    const own = at < 0 ? [] : check.warnings.filter((w) => !w.epic && w.index === at);
+    if (!own.length) out.push(ref);
+    else out.push(...own.map((w) => tripOf(w, { ticketId: ref })));
+  }
+  return out;
+}
+
+/** One trip in a sentence for `tellHuman`: which ticket waits, on which rule or detector, and the line it matched. */
+function trippedSentence(w: DecisionWarning): string {
+  const who = w.epic ? "The epic" : w.ticketId ?? `"${w.title}"`;
+  const on =
+    w.source === "rule"
+      ? `rule ${w.ruleId} (${w.verdict}): "${w.say}"`
+      : `the ${w.kind} detector (${w.verdict}): ${finding(w)}` + (w.ruleId ? ` Rule ${w.ruleId}: "${w.say}"` : "");
+  return `${who} waits on ${on} Line: "${w.text}"`;
+}
+
+/** A detector's finding in its own words, without the rule clause decisions.ts appends. */
+const finding = (w: DecisionWarning) => findingWords(w.reason);
 
 /** An epic's tasks split by what the board's policy did with them at birth. */
 type BornSplit = { ready: Array<Record<string, unknown>>; waiting: Array<Record<string, unknown>> };
@@ -3945,7 +4013,7 @@ async function dispatchFacadeTool(
         })) as { actions?: ProposedRow[] };
         // The ids stay exactly as they were; what's added is the ask (TDM-186).
         const ask = taskProposalAsk(gateway, batch.actions ?? []);
-        const decided = decisionAnswer(check, batch.actions ?? [], ask.tellHuman);
+        const decided = decisionAnswer(check, batch.actions ?? [], ask.tellHuman, ask.held);
         const proposed = (many as Args[]).map((t, i) => ({ ...(batch.actions?.[i] as Record<string, unknown> | undefined), title: t.title, body: t.body }));
         return {
           ...batch,
@@ -3969,7 +4037,7 @@ async function dispatchFacadeTool(
         ...gateDenied(check, 0),
       })) as ProposedRow;
       const ask = taskProposalAsk(gateway, [task]);
-      const decided = decisionAnswer(check, [task], ask.tellHuman);
+      const decided = decisionAnswer(check, [task], ask.tellHuman, ask.held);
       const proposed = [{ ...(task as Record<string, unknown>), title: args.title, body: args.body }];
       return {
         ...task,
@@ -4505,7 +4573,8 @@ async function dispatchFacadeTool(
                 pane,
               })
             : undefined;
-      const decided = decisionAnswer(check, tasks, tellHuman);
+      const heldNow = born.waiting.length || (check?.epicHeld && epicState === "proposed") ? heldRefs(born.waiting) : undefined;
+      const decided = decisionAnswer(check, tasks, tellHuman, heldNow);
       const proposed = many.map((t, i) => ({ ...tasks[i], title: t.title, body: t.body }));
 
       return {
@@ -4513,7 +4582,7 @@ async function dispatchFacadeTool(
         epicId: epic.id,
         state: epicState,
         ...(many.length > 0 ? { tasks } : {}),
-        ...(born.waiting.length ? { held: heldRefs(born.waiting) } : {}),
+        ...(heldNow ? { held: heldNow } : {}),
         ...(warnings.length > 0
           ? { warnings, _warnings: ticketWarningsNote(warnings, many.length) }
           : {}),

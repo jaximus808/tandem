@@ -20,7 +20,7 @@
 import path from "node:path";
 
 import { answerOnce, answerQuestion, caughtLine, dropRule, reopenQuestion, ruleForAnswer, RuleNotCaughtError, saveRule, type Answer } from "../decisions-cli.js";
-import { loadRules, matchRules, settleFinding, type Detector, type ProposalReason, type Rule, type RuleMatch } from "../decisions.js";
+import { findingWords, loadRules, matchRules, settleFinding, type Detector, type ProposalReason, type Rule, type RuleMatch } from "../decisions.js";
 import { checkSubject, type DecisionQuestion } from "../vcs.js";
 import { approveFromPane, describeApproval, plain, type ApproveOptions, type ApproveOutcome } from "./approve.js";
 import { describeRejection, rejectFromPane, type RejectOutcome } from "./reject.js";
@@ -355,8 +355,8 @@ export type HeldTicket = {
   body: string;
   /** The main checkout the reasons were worked out against; absent outside a repo. */
   repo?: string;
-  /** Why it was held back, worked out again here; empty or absent when nothing can be (the rules changed since, or no repo here). */
-  reasons?: ProposalReason[];
+  /** The reasons it was held back, worked out again here; empty or absent when nothing can be (the rules changed since, or no repo here). `epic`: the trip is in its epic's own text. */
+  reasons?: (ProposalReason & { epic?: true })[];
 };
 
 /** A file and an added line a rule for this kind of thing must catch, as a landing would show it. */
@@ -379,9 +379,29 @@ function exampleOf(kind: string, name: string): { file: string; text: string } {
   }
 }
 
+/** A trip as the pane names it: from a ticket's held reasons or a plan's decision hits. */
+type Trip = { source?: string; kind?: string; ruleId?: string; say?: string; reason?: string; verdict: string };
+
+/**
+ * The thing that held it, as the pane names it (TDM-97): `rule <id>` for a rule's hit;
+ * `detector <kind>` for a detector's finding, with `, rule <id>` when a rule
+ * settles that finding.
+ */
+export function heldByWords(r: Trip): string {
+  if (r.source !== "detector") return `rule ${r.ruleId ?? "?"}`;
+  return `detector ${r.kind ?? "?"}${r.ruleId ? `, rule ${r.ruleId}` : ""}`;
+}
+
+/** The sentence the owner reads for a trip: the rule's own, else the detector's finding (without the rule clause decisions.ts adds). */
+export function heldSentence(r: Trip): string {
+  return r.say ?? findingWords(r.reason ?? "");
+}
+
 /**
  * One reason as the landing question it would be, so `ruleForAnswer` writes
  * the rule a landing answer would: the same match by kind, scoped to `repo`.
+ * The question names the trip: the ticket, the rule or detector, its verdict,
+ * the sentence and the line of text it matched.
  */
 export function questionOfReason(t: HeldTicket, r: ProposalReason, repo: string): DecisionQuestion {
   const ex = exampleOf(r.kind, r.name);
@@ -389,7 +409,7 @@ export function questionOfReason(t: HeldTicket, r: ProposalReason, repo: string)
     id: `q-held-${t.id.slice(0, 8)}-${r.kind}-${r.name}`.replace(/[^\w.@/-]+/g, "-"),
     key: `held:${t.id}:${r.kind}:${r.name}`,
     status: "open",
-    question: r.reason,
+    question: `${t.ref} held by ${heldByWords(r)} (${r.verdict}): ${heldSentence(r)}${r.text ? ` Line: "${r.text}"` : ""}`,
     repo,
     branch: "",
     ticket: { taskId: t.id, ticketId: t.ref, title: t.title },

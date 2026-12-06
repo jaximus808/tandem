@@ -340,8 +340,9 @@ for (const width of PANE_WORDS_WIDTHS) {
       for (const [how, lines] of paneWordsFrames(state, { ...withState(initialUi(), state), card, plan: undefined }, width)) seen.draw(`screen, held card ${card + 1}, ${how}`, lines);
     }
     for (const part of [
-      "TRIPPED 4 things",
-      'rule: "Use the Factory SDK, not the Claude API."',
+      "HELD BY 4 things",
+      'rule factory-sdk: "Use the Factory SDK, not the Claude API."',
+      "HELD BY rule factory-sdk (deny)",
       "It asked for approval, and nothing in the rules or this repo gives the reason now",
       "Asks for a reason; the agent that proposed TDM-40 gets it back with it.",
       "saves the reason as a deny rule for",

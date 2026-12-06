@@ -283,6 +283,12 @@ export type PaneProposedTicket = {
   held?: true;
   /** The epic it was filed under, when it names one: held-back tickets of one epic are one card (render.ts `heldEntries`). */
   epicId?: string;
+  /**
+   * A held ticket's epic's own title and body, when the epic list holds them:
+   * a trip in the epic's text holds every ticket under it (vcs.ts
+   * `ProposalCheck.epicHeld`), so `withHeldReasons` reads it too.
+   */
+  epicText?: string;
   /** Its assignee is the owner (`assignee: human`): an agent proposed work for him, and it waits for his approval like any other. */
   yours?: true;
 };
@@ -515,7 +521,7 @@ export type PaneState = {
    * from its text and the local rules (`withHeldReasons`). Absent: not worked
    * out (the card says the ticket asked for approval and shows its body).
    */
-  heldReasons?: Record<string, ProposalReason[]>;
+  heldReasons?: Record<string, HeldReason[]>;
   /** The main checkout the held reasons were worked out against; absent outside a repo. */
   repoRoot?: string;
 };
@@ -795,8 +801,13 @@ type TaskListRow = {
  * (one that needs its own approval) is one of these. A ticket assigned to the
  * owner is marked `yours`.
  */
-export function proposedTicketsOf(tasks: TaskListRow[], epics: PaneEpicRow[]): PaneProposedTicket[] {
+export function proposedTicketsOf(tasks: TaskListRow[], epics: PaneEpicRow[], epicList: EpicListRow[] = []): PaneProposedTicket[] {
   const proposedEpics = new Set(epics.filter((e) => e.state === "proposed").map((e) => e.id));
+  const epicTexts = new Map(
+    epicList
+      .filter((e): e is EpicListRow & { id: string } => typeof e.id === "string")
+      .map((e) => [e.id, joinText(e.payload?.title, e.payload?.body)])
+  );
   return tasks
     .filter((a) => a.state === "proposed" && typeof a.id === "string" && a.id && !proposedEpics.has(a.payload?.epicId ?? ""))
     .map((a) => ({
@@ -806,12 +817,23 @@ export function proposedTicketsOf(tasks: TaskListRow[], epics: PaneEpicRow[]): P
       ...(typeof a.payload?.body === "string" ? { body: a.payload.body } : {}),
       ...(a.payload?.requiresApproval === true ? { held: true as const } : {}),
       ...(typeof a.payload?.epicId === "string" && a.payload.epicId ? { epicId: a.payload.epicId } : {}),
+      ...(a.payload?.requiresApproval === true && epicTexts.get(a.payload?.epicId ?? "") ? { epicText: epicTexts.get(a.payload!.epicId!) } : {}),
       ...(a.payload?.assignee === "human" ? { yours: true as const } : {}),
     }));
 }
 
+/** Title and body as the proposal check reads them: the non-blank ones, a line apart. */
+const joinText = (...parts: unknown[]) => parts.filter((x): x is string => typeof x === "string" && x.trim() !== "").join("\n");
+
+/**
+ * A reason a held ticket waits on, as the pane keeps it: the proposal check's
+ * reason, and `epic` when it tripped on the epic's own text, which holds every
+ * ticket under it.
+ */
+export type HeldReason = ProposalReason & { epic?: true };
+
 /** What `withHeldReasons` keeps between reads: per ticket, the text and rules its reasons were worked out from. */
-export type HeldCache = Map<string, { key: string; reasons: ProposalReason[] }>;
+export type HeldCache = Map<string, { key: string; reasons: HeldReason[] }>;
 
 /**
  * The state with each held-back ticket's reasons worked out again
@@ -826,21 +848,25 @@ export function withHeldReasons(state: PaneState, repoRoot: string | undefined, 
   if (!held.length) return state.heldReasons || state.repoRoot ? { ...state, heldReasons: undefined, repoRoot: undefined } : state;
   const rules = state.rules?.rules ?? [];
   const rulesKey = JSON.stringify(rules);
-  const out: Record<string, ProposalReason[]> = {};
+  const out: Record<string, HeldReason[]> = {};
+  const reasonsOf = (text: string): ProposalReason[] => {
+    try {
+      return text ? proposalReasons(text, repoRoot, rules) : [];
+    } catch {
+      return [];
+    }
+  };
   for (const t of held) {
-    const text = [t.title, t.body].filter((x): x is string => typeof x === "string" && x.trim() !== "").join("\n");
-    const key = `${repoRoot ?? ""}\0${rulesKey}\0${text}`;
+    const text = joinText(t.title, t.body);
+    // As the proposal check: the epic's own text holds every ticket under it, so its trips are this ticket's too.
+    const epicText = t.epicText ?? "";
+    const key = `${repoRoot ?? ""}\0${rulesKey}\0${text}\0${epicText}`;
     const hit = cache.get(t.id);
     if (hit?.key === key) {
       out[t.id] = hit.reasons;
       continue;
     }
-    let reasons: ProposalReason[] = [];
-    try {
-      reasons = proposalReasons(text, repoRoot, rules);
-    } catch {
-      reasons = [];
-    }
+    const reasons: HeldReason[] = [...reasonsOf(epicText).map((r) => ({ ...r, epic: true as const })), ...reasonsOf(text)];
     cache.set(t.id, { key, reasons });
     out[t.id] = reasons;
   }
@@ -1206,7 +1232,12 @@ export type PlanHit = {
 };
 
 /** The decisions in a plan: the hits, deny first, then ask, each in text order. `error`: the rules file cannot be read. */
-export type PlanDecisions = { hits: PlanHit[]; error?: string };
+export type PlanDecisions = {
+  hits: PlanHit[];
+  error?: string;
+  /** The epic's own text tripped: the epic and every ticket under it wait on it (vcs.ts `ProposalCheck.epicHeld`). */
+  epicHeld?: true;
+};
 
 /** The text a plan's decisions are read from. */
 export type PlanText = { epic?: { title?: string; body?: string }; tickets: { id: string; title?: string; body?: string }[] };
@@ -1269,7 +1300,7 @@ export async function planDecisions(plan: PlanText, env: Env = process.env): Pro
   });
   // Deny first, then ask; the sort is stable, so each keeps its text order.
   hits.sort((a, b) => VERDICTS.indexOf(a.verdict) - VERDICTS.indexOf(b.verdict));
-  return { hits, ...(checked.error ? { error: checked.error.error } : {}) };
+  return { hits, ...(checked.error ? { error: checked.error.error } : {}), ...(checked.epicHeld ? { epicHeld: true as const } : {}) };
 }
 
 // ── the two halves ──────────────────────────────────────────────────────────
@@ -1369,7 +1400,7 @@ export async function loadPaneBoard(opts: LoadPaneStateOptions): Promise<PaneBoa
   out.tickets = ticketsOf(read.tasks, board.epics, board.working, read.epics);
   // A proposed ticket assigned to the owner is one an agent proposed for him (his own are born approved): it waits
   // for his approval too, so it is listed with the agents', after them. Every other count leaves his todos out.
-  out.proposedTickets = proposedTicketsOf([...read.tasks, ...read.todos], board.epics);
+  out.proposedTickets = proposedTicketsOf([...read.tasks, ...read.todos], board.epics, read.epics);
   // The owner's own: split from the same list, so no request of their own, and never in the counts above.
   out.todos = todosOf(read.todos);
   if (opts.decisionCounts) await countDecisions(out.tickets, read, opts.env ?? process.env);

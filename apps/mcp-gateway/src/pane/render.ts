@@ -21,7 +21,7 @@ import type { PaneMarks } from "./alert.js";
 import { FLEET_SETTLE_MS, heldWords, launchLogDetail, launchLogLines, launchViews, renderFleet, type FleetEvent, type FleetRenderView, type LaunchLogData } from "./fleet.js";
 import type { BoardFlash } from "./live.js";
 import { watchDetail, watchLines, type WatchData } from "./watch.js";
-import { canSaveRules, heldRules, matchWords, previewAnswer, ruleScope, rulesNear, type AnswerPreview, type HeldTicket } from "./answer.js";
+import { canSaveRules, heldByWords, heldRules, heldSentence, matchWords, previewAnswer, ruleScope, rulesNear, type AnswerPreview, type HeldTicket } from "./answer.js";
 import { caughtLine } from "../decisions-cli.js";
 import { filterRules, ruleConsequence, ruleList, SUGGESTIONS_SHOWN, type RuleRow } from "./rules.js";
 import { suggestionMatches, type Suggestion } from "../suggest.js";
@@ -841,11 +841,44 @@ export function renderCard(cards: QuestionCard[], opts: CardOptions): string[] {
   return body.map((l, i) => fit(`  ${paint("dim", i === 0 ? "┌ " : i === body.length - 1 ? "└ " : "│ ")}${l}`.trimEnd(), width));
 }
 
-/** What tripped, in a few words: the rule's sentence, or the detector's finding by kind. */
-function trippedWords(r: ProposalReason): string {
-  if (r.source === "rule") return `rule: "${clean(r.say)}"`;
-  const what = r.kind === "dependency" ? "a new dependency" : r.kind === "datastore" ? "a new datastore or service" : r.kind === "env" ? "a new secret" : `a new ${clean(r.kind)}`;
-  return `names ${what}: ${clean(r.name)}`;
+/** The trip in a few words: the rule's id and sentence, or the detector's finding by kind; `the epic's text` first for a trip in the epic. */
+function trippedWords(r: ProposalReason & { epic?: true }): string {
+  const lead = r.epic ? "the epic's text, " : "";
+  if (r.source === "rule") return `${lead}rule ${clean(r.ruleId ?? "?")}: "${clean(r.say)}"`;
+  const kindWords = r.kind === "dependency" ? "a new dependency" : r.kind === "datastore" ? "a new datastore or service" : r.kind === "env" ? "a new secret" : `a new ${clean(r.kind)}`;
+  return `${lead}names ${kindWords}: ${clean(r.name)}${r.ruleId ? `, rule ${clean(r.ruleId)}` : ""}`;
+}
+
+/**
+ * HELD BY, the lead of a held decision (TDM-97): the rule or detector that
+ * held it and its verdict, the sentence in quotes, then the ticket (or the
+ * epic) and the line of its text that matched. The trips after the first are
+ * one line each, at most `others`, then a count. Empty for no trip.
+ */
+function heldByLines(
+  trips: { trip: { source?: string; kind?: string; ruleId?: string; say?: string; reason?: string; verdict: string; text: string }; who: string }[],
+  width: number,
+  paint: Paint,
+  opts: { short?: boolean; others?: number } = {}
+): string[] {
+  if (!trips.length) return [];
+  const [{ trip, who }, ...rest] = trips;
+  const inner = Math.max(1, width);
+  const wrap = (text: string, indent: number, max: number, style?: Style) =>
+    wrapWords(text, Math.max(1, inner - indent), max).map((l) => `${" ".repeat(indent)}${style ? paint(style, l) : l}`);
+  const verdict = paint(trip.verdict === "deny" ? "deny" : "ask", trip.verdict);
+  const head = fit(`${paint("bold", "HELD BY")}  ${clean(heldByWords(trip))} (${verdict})`, inner);
+  const said = `"${clean(heldSentence(trip))}"`;
+  const line = clean(trip.text);
+  if (opts.short) return [head, fit(`  ${paint("bold", who)}  ${line ? `"${line}"` : said}`, inner)];
+  const shown = rest.slice(0, opts.others ?? 3);
+  return [
+    head,
+    ...wrap(said, 2, 4),
+    ...(line ? wrap(`${who} matched "${line}"`, 2, 4) : [fit(`  ${paint("bold", who)}`, inner)]),
+    ...shown.map((x) => fit(`  ${paint("dim", "also")} ${paint("bold", x.who)}  ${clean(heldByWords(x.trip))} (${x.trip.verdict})`, inner)),
+    ...(rest.length > shown.length ? [fit(`  ${paint("dim", `+${rest.length - shown.length} more`)}`, inner)] : []),
+  ];
 }
 
 /** The plain kind word for what the repo already has of a detector's kind. */
@@ -865,7 +898,7 @@ function bodyExcerpt(body: string, width: number, max: number): string[] {
 
 /**
  * A held-back ticket's card, in the landing card's form: the heading (PLAN,
- * which of the sequence, the ticket), TRIPPED (each rule sentence or
+ * which of the sequence, the ticket), HELD BY (each rule id and sentence or
  * detector finding with the line of ticket text it was found in), what the
  * repo already has, then the choices: y approve (a confirm, then a second
  * y), n reject (the prompt for a reason), and Y and N, which also save a rule
@@ -898,7 +931,7 @@ export function renderHeldCard(t: HeldTicket, opts: CardOptions & { at: number; 
   // first two and a count: the choices under it stay on screen (i shows every one in full).
   const reasons = t.reasons ?? [];
   if (reasons.length) {
-    const lines = [label(reasons.length > 1 ? `TRIPPED  ${reasons.length} things` : "TRIPPED")];
+    const lines = [label(reasons.length > 1 ? `HELD BY  ${reasons.length} things` : "HELD BY")];
     const listed = level < 6 ? reasons : reasons.slice(0, 2);
     for (const r of listed) {
       const verdict = r.verdict === "deny" ? paint("deny", "deny") : `${paint("ask", "ask")} `;
@@ -910,7 +943,7 @@ export function renderHeldCard(t: HeldTicket, opts: CardOptions & { at: number; 
     blocks.push(lines);
   } else {
     blocks.push([
-      label("TRIPPED"),
+      label("HELD BY"),
       ...wrap("It asked for approval, and nothing in the rules or this repo gives the reason now: the rules may have changed since, or this pane is not in its repo.", 2, 4),
     ]);
     const body = bodyExcerpt(t.body, Math.max(1, inner - 2), level < 2 ? 10 : 4);
@@ -1005,10 +1038,14 @@ export function renderHeldGroupCard(g: HeldGroup, opts: CardOptions & { at: numb
   const fresh = g.tickets.some((t) => (opts.fresh ?? []).includes(t.id)) ? `${paint("magenta", "new")}  ` : "";
   const blocks: string[][] = [];
 
-  // 1. The heading: the epic, not a ticket.
+  // 1. The heading: the epic, not a ticket. Then, in the same block, the trip before the plan (TDM-97): the rule or
+  // detector, the sentence, the ticket and the line it matched.
+  const trips = g.tickets.flatMap((t) => (t.reasons ?? []).map((r) => ({ trip: r, who: r.epic ? "the epic" : t.ref, key: `${r.epic ? "" : t.id}:${r.source}:${r.ruleId ?? r.kind}:${r.name}` })));
+  const once = trips.filter((x, i) => trips.findIndex((y) => y.key === x.key) === i);
   blocks.push([
     `${paint("bold", "PLAN DECISION")} ${paint("cyan", `${opts.at + 1} of ${opts.of}`)}  ${fresh}${paint("bold", g.title || g.epicId.slice(0, 8))}`,
     `${plural(n, "ticket")} held back before any work · the epic is ${g.state || "?"} · nothing is written yet`,
+    ...(once.length && level < 6 ? heldByLines(once, inner, paint, { short: level >= 4, others: level < 2 ? 3 : 1 }) : []),
   ]);
 
   // 2. What the epic is for, in its own words.
@@ -3441,6 +3478,25 @@ function hitWords(h: PlanHit, paint: Paint): string {
   return `${v}  names ${what}: ${paint("name", clean(h.found))}`;
 }
 
+/**
+ * HELD BY, first in a plan that waits on a trip (TDM-97), before the plan
+ * itself: the rule or detector, its verdict, the sentence, the ticket (or the
+ * epic) and the line of its text that matched; the other trips one line each.
+ * Only on a proposed epic whose decisions are read and hold the epic or a
+ * ticket still proposed.
+ */
+function planHeldBlock(c: PlanCtx, width: number): string[] {
+  const d = c.view.decisions;
+  if (clean(c.epic.state) !== "proposed" || !d || d.error) return [];
+  const waiting = new Map(c.tickets.filter((t) => t.state === "proposed").map((t) => [t.id, t]));
+  const trips = d.hits
+    .filter((h) => h.epic || (h.taskId && waiting.has(h.taskId)))
+    .map((h) => ({ trip: h, who: h.epic ? "the epic" : ticketRefOf(waiting.get(h.taskId!)!) }));
+  const lines = heldByLines(trips, width, c.paint);
+  if (lines.length && d.epicHeld) lines.push(...c.text(width).wrap("A trip in the epic's own text holds every ticket under it.", 2, 2, "dim"));
+  return lines;
+}
+
 /** PLAN: the title, who proposed it and how long ago, the counts, what the quality contract reads in it. */
 function planHeadBlock(c: PlanCtx, width: number): string[] {
   const { paint, epic, tickets, read } = c;
@@ -3687,7 +3743,8 @@ function planDecisionsBlock(c: PlanCtx, width: number): string[] {
   for (const t of tickets) {
     const hits = d.hits.filter((h) => h.taskId === t.id);
     const held = t.requiresApproval && t.state === "proposed";
-    if (hits.length || held) entries.push({ who: paint("bold", ticketRefOf(t)), state: clean(t.state), hits });
+    // A ticket held by the epic's own text (vcs.ts epicHeld) and nothing of its own is listed by the epic's entry above.
+    if (hits.length || (held && !(d.epicHeld && epicHits.length))) entries.push({ who: paint("bold", ticketRefOf(t)), state: clean(t.state), hits });
   }
   if (!entries.length) {
     return [
@@ -3916,6 +3973,7 @@ function planTicketsBlock(c: PlanCtx, width: number): string[] {
 
 /** The plan's blocks in order. */
 const PLAN_BLOCKS: PlanBlock[] = [
+  { name: "HELD BY", draw: planHeldBlock },
   { name: "PLAN", draw: planHeadBlock },
   { name: "NOW", draw: planNowBlock },
   { name: "DESCRIPTION", draw: planIntroBlock },
@@ -3935,7 +3993,7 @@ const PLAN_BLOCKS: PlanBlock[] = [
  */
 export const PLAN_LANDMARKS = ["DECISIONS", "TOUCHES", "FLOW"] as const;
 /** The blocks of the plan's top, above the first landmark: j scrolls through them when they are taller than the view. */
-const PLAN_TOP_BLOCKS = ["PLAN", "NOW", "DESCRIPTION", "HOW IT WILL BEHAVE"];
+const PLAN_TOP_BLOCKS = ["HELD BY", "PLAN", "NOW", "DESCRIPTION", "HOW IT WILL BEHAVE"];
 export type PlanStop = (typeof PLAN_LANDMARKS)[number] | "tickets";
 
 /** The blocks number keys jump to, by their names in PLAN_BLOCKS, in order: the landmarks j stops at, then TICKETS (keys.ts planStops). */

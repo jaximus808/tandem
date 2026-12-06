@@ -161,7 +161,7 @@ test("a ticket that adds Supabase is flagged under the one-database rule; its ne
     assert.equal(w.say, ONE_DATABASE.say);
     assert.equal(w.found, "Supabase");
     assert.match(w.text, /Add Supabase/);
-    assert.match(res.tellHuman, /TDM-1 names Supabase, which your rule "one-database" denies/);
+    assert.match(res.tellHuman, /Tripped: TDM-1 waits on rule one-database \(deny\): "We already have SQLite\. Do not add another database\." Line: "Add Supabase/);
 
     assert.equal(sent[0].requiresApproval, true, "a deny hit cannot be born approved");
     assert.equal("requiresApproval" in sent[1], false, "the unrelated ticket is untouched");
@@ -317,7 +317,12 @@ test("under auto, tellHuman asks only about the held ticket, and says nothing wh
     assert.deepEqual(res.tasks.map((t: any) => t.state), ["approved", "proposed"]);
     assert.equal(res.state, "proposed", "one held ticket holds the epic: it is the one thing to approve");
     assert.match(res.tellHuman, /^Epic "Billing": 1 task started without you, and 1 is held back for YOUR approval \(TDM-2\)\. Approving the epic on the board: \S+ releases it in one go/);
-    assert.match(res.tellHuman, /Heads up: TDM-2: New dependency stripe: no manifest in .* lists it\.$/);
+    assert.match(res.tellHuman, /Tripped: TDM-2 waits on the dependency detector \(ask\): New dependency stripe: no manifest in .* lists it\. Line: "Add `stripe` to package\.json and charge in src\/db\.ts\."$/);
+    // TDM-97: `held` carries the trip; the ticket that tripped nothing is not in it.
+    assert.deepEqual(res.held, [
+      { ticketId: "TDM-2", detector: "dependency", verdict: "ask", say: res.held[0].say, name: "stripe", line: "Add `stripe` to package.json and charge in src/db.ts." },
+    ]);
+    assert.match(res.held[0].say, /^New dependency stripe: no manifest in .* lists it\.$/);
     assert.match(res._next, /ONE human approval of the epic releases all of them/);
 
     const quiet = await propose([plain, { ...plain, title: "Price badge" }]);

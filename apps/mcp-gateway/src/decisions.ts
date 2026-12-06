@@ -1277,6 +1277,9 @@ export async function detectDecisions(input: {
 // A missed mention costs little (the landing gate reads the real diff); a false
 // alarm puts the owner back to approving everything. So when in doubt, no.
 
+/** A detector's finding in its own words: its `reason` without the rule clause `proposalReasons` appends when a rule settles it. */
+export const findingWords = (reason: string): string => reason.replace(/\s*Your rule [\s\S]*$/, "");
+
 /** Why a proposal is held back: a rule hit, or a built-in detector's finding. */
 export type ProposalReason = {
   source: "rule" | "detector";

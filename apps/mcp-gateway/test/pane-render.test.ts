@@ -1356,7 +1356,8 @@ test("j to the end of the plan and k back: the strip stays in place and the curs
     assert.deepEqual(paneStripOf(lines), strip, `the strip in place: ${name}`);
     const arrows = lines.filter((l) => l.includes("›"));
     const bars = lines.filter((l) => l.includes("┃"));
-    if (!p.at) assert.ok(lines.some((l) => /┌ PLAN {2}/.test(l)), `the plan's head: ${name}`);
+    // A held plan leads with what held it (TDM-97): HELD BY is then the plan's first line.
+    if (!p.at) assert.ok(lines.some((l) => /┌ (PLAN|HELD BY) {2}/.test(l)), `the plan's head: ${name}`);
     else if (p.at === "tickets") assert.ok(arrows.length === 1 && new RegExp(`› +${p.selected + 1} {2}TDM-`).test(arrows[0]), `the selected ticket: ${name}`);
     else assert.equal(bars.length, 1, `the landmark's bar: ${name}`);
   };

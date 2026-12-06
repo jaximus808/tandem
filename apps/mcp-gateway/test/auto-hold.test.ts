@@ -154,7 +154,18 @@ test("(1) epic text naming a datastore the repo lacks holds the whole plan", asy
     assert.deepEqual([w.source, w.kind, w.name], ["detector", "datastore", "supabase"]);
     assert.match(res._decisionWarnings, /epic's own text tripped one, so the epic and EVERY ticket under it wait/);
     assert.match(res.tellHuman, /is waiting for YOUR approval/);
-    assert.match(res.tellHuman, /Heads up: the epic: New datastore or service supabase/);
+    assert.match(res.tellHuman, /Tripped: The epic waits on the datastore detector \(ask\): New datastore or service supabase: .* Line: "Move the scores to Supabase\."/);
+    // TDM-97: the epic's trip leads `held`; the tickets it holds tripped nothing themselves, so they stay plain refs.
+    assert.deepEqual(res.held[0], {
+      epic: true,
+      detector: "datastore",
+      verdict: "ask",
+      say: res.held[0].say,
+      name: "supabase",
+      line: "Move the scores to Supabase.",
+    });
+    assert.match(res.held[0].say, /^New datastore or service supabase: /);
+    assert.deepEqual(res.held.slice(1), ["TDM-1", "TDM-2", "TDM-3"]);
     assert.equal("requiresApprovalIgnored" in res, false);
   });
 });
@@ -172,6 +183,21 @@ test("(2) a ticket matching an ask rule holds that ticket and the epic; the othe
     assert.deepEqual(res.tasks.map((t: any) => t.state), ["approved", "proposed", "approved"]);
     assert.deepEqual(res.decisionWarnings.map((w: any) => [w.ticketId, w.ruleId, w.verdict]), [["TDM-2", "no-redis", "ask"]]);
     assert.match(res.tellHuman, /2 tasks started without you, and 1 is held back for YOUR approval \(TDM-2\)/);
+    // TDM-97: `held` and tellHuman name the ticket, the rule, its sentence and the line it matched.
+    assert.deepEqual(res.held, [
+      {
+        ticketId: "TDM-2",
+        ruleId: "no-redis",
+        verdict: "ask",
+        say: "Ask before adding a cache server.",
+        name: res.held[0].name,
+        line: res.held[0].line,
+      },
+    ]);
+    assert.match(res.held[0].name, /redis/i);
+    assert.match(res.held[0].line, /Use Redis for the score cache/);
+    assert.match(res.tellHuman, /Tripped: TDM-2 waits on rule no-redis \(ask\): "Ask before adding a cache server\." Line: "Use Redis for the score cache/);
+    assert.match(res._decisionWarnings, /`held` names each trip/);
   });
 });
 
