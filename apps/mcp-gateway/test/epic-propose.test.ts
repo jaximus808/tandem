@@ -329,6 +329,10 @@ test("an epic born approved has no approval ask: tellHuman says it started, _nex
       );
       assert.doesNotMatch(String(res._next), /queue_wait|A HUMAN approves|The epic is 'proposed'|RELAY/);
       assert.match(String(res._next), /queue_next/);
+      // TDM-99: born approved means work it now, in this turn; the answer says nothing about waiting.
+      assert.match(String(res._next), /work them now, in this turn/);
+      assert.doesNotMatch(String(res._next), /wait/i);
+      assert.equal("held" in res, false, "nothing waits, so nothing is listed under `held`");
       // Nothing held: neither the epic nor a ticket carries the flag.
       const epic = calls.find((c) => c.body?.type === "epic")!;
       assert.equal("requiresApproval" in epic.body.payload, false);
@@ -357,6 +361,9 @@ test("one held ticket makes the epic proposed: tellHuman counts what started and
       assert.match(String(res._next), /^RELAY `tellHuman`/);
       assert.match(String(res._next), /queue_next/);
       assert.match(String(res._next), /ONE human approval of the epic releases all of them/);
+      // TDM-99: the answer names what waits, and only that is waited on.
+      assert.deepEqual(res.held, ["TDM-2"]);
+      assert.match(String(res._next), /queue_wait with this `epicId` for the held ones/);
     },
     { auto: true }
   );

@@ -31,10 +31,12 @@ export const SERVER_NAME = "tandem";
  * It carries the five things a session must not get wrong:
  *   1. connect first, then carry the `session` handle on EVERY later call;
  *   2. the executor loop (queue_next → task_claim → task_progress → task_complete);
- *   3. the human approval gate (proposals wait; never approve your own);
- *   4. orchestrator SEQUENCING — propose, WAIT for the human's approval, and only
- *      then dispatch; dispatch only board handoffs; pass the CODE, never the
- *      session handle. Nothing else binds those three into a sequence.
+ *   3. proposing (TDM-99): on 'auto', the default, a plan is born approved and is
+ *      worked at once; only tickets the answer lists under `held` wait. On a
+ *      'plan' board everything waits for a human. Never approve your own;
+ *   4. orchestrator SEQUENCING — dispatch only board handoffs; pass the CODE,
+ *      never the session handle; on 'plan', or for `held` tickets, WAIT for the
+ *      human's approval and only then dispatch.
  *   5. rules (TDM-78): the owner describes a rule and the agent proposes it with
  *      `rule_propose`. It never hands the owner a `tdmcli rule` command to type
  *      and never writes the rules file.
@@ -46,24 +48,24 @@ export const SERVER_INSTRUCTIONS =
   "Tandem checks agent commits by script before they land. " +
   "START with canvas_connect and the canvas code; it returns a `session` handle: pass it " +
   "back as `session` on EVERY later call. " +
-  "EXECUTOR loop: queue_next (the ready, approved queue) → task_claim ONE task (claimed:false: " +
+  "EXECUTOR loop: queue_next (the ready queue) → task_claim ONE task (claimed:false: " +
   "another session won it, take another; never work a task you did not claim) → do " +
   "the work, task_progress as you go (it also heartbeats your claim) → task_complete. task_get " +
   "reads a task's full brief. " +
-  "APPROVAL GATE: anything you propose (task_propose / epic_propose) lands as 'proposed' and a " +
-  "HUMAN approves it on the board before it can be claimed: never work unapproved work, and " +
-  "never approve your own. The one exception, off by default: on a " +
-  "'peer' canvas a REVIEWER agent uses task_review on a DIFFERENT agent's work: 'pass' approves " +
-  "a proposed task, 'changes_requested' sends finished work back with a reason. Read it first; " +
-  "epics and rejection stay human-only. " +
+  "PROPOSING (task_propose / epic_propose): on an 'auto' board (the default) a plan is born " +
+  "approved: work it now. Only tickets the answer lists under `held` (a rule tripped) wait: " +
+  "relay `tellHuman`, then call queue_wait, never end your turn ('timeout': call again). On a " +
+  "'plan' board it lands 'proposed' till a HUMAN approves it on the board. Never work unapproved " +
+  "work; never approve your own. One exception, off by default: a 'peer' canvas lets a REVIEWER " +
+  "agent task_review a DIFFERENT agent's work: 'pass' approves a proposed task, " +
+  "'changes_requested' sends finished work back with a reason. Epics and rejection stay " +
+  "human-only. " +
   "RULES: when the owner describes a rule, or corrects the same thing twice, call rule_propose " +
   "and relay its `tellHuman`. Never ask the owner to type `tdmcli rule` or write decisions.json. " +
-  "WAITING for an approval: never end your turn: call queue_wait, which returns when work is " +
-  "approved ('timeout' means nothing yet: call it again). " +
-  "ORCHESTRATOR (dispatching to subagents): propose the epic, then WAIT for the human's approval " +
-  "before dispatching (queue_wait). Dispatch ONLY tasks queue_next returns " +
-  "with a `handoff` block, one subagent per task, and pass the canvas CODE, never your `session` " +
-  "handle. You claim nothing; the workers claim their own.";
+  "ORCHESTRATOR (dispatching subagents): dispatch ONLY tasks queue_next returns with a " +
+  "`handoff` block, one subagent per task, and pass the canvas CODE, never your `session` " +
+  "handle. You claim nothing; workers claim their own. On 'plan', or for `held` tickets, " +
+  "WAIT for the human's approval before dispatching.";
 
 // Keep in sync with package.json `version`. Surfaced via `--version` and the
 // MCP server's self-identification over both transports.

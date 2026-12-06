@@ -325,6 +325,7 @@ test("under auto, tellHuman asks only about the held ticket, and says nothing wh
     assert.match(quiet.tellHuman, /^Epic "Billing" started under this board's policy: 2 tasks \(TDM-1\.\.TDM-2\) are in the ready queue\. Nothing waits on you\. Watch it on the board: /);
     assert.doesNotMatch(quiet.tellHuman, /YOUR approval/);
     assert.match(quiet._next, /born APPROVED/);
-    assert.match(quiet._next, /do not wait for an approval/);
+    assert.match(quiet._next, /work them now, in this turn/);
+    assert.doesNotMatch(quiet._next, /wait/i);
   }, repoWith(SQLITE_REPO));
 });

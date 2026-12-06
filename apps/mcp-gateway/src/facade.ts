@@ -2120,22 +2120,38 @@ type ProposedRow = { ticketId?: string; state?: string; payload?: { title?: stri
 function taskProposalAsk(
   gateway: Gateway,
   rows: ProposedRow[]
-): { tellHuman?: string; url: string; _next: string } {
+): { tellHuman?: string; url: string; held?: string[]; _next: string } {
   const url = canvasBlock(gateway).url;
   const waiting = rows.filter((r) => (r.state ?? "proposed") === "proposed");
+  const started =
+    "born APPROVED under this board's policy and in the ready queue: work them now, in this turn. " +
+    "Call queue_next and claim one, or dispatch one subagent per task with the `handoff` blocks it hands back.";
   if (waiting.length === 0) {
-    return {
-      url,
-      _next:
-        "These were born APPROVED under this canvas's approval policy — there is no gate here and " +
-        "nothing to relay. They are already in the ready queue: call queue_next to pick one up, or " +
-        "dispatch one subagent per task with the `handoff` blocks it hands back.",
-    };
+    return { url, _next: `These were ${started} There is no gate here and nothing to relay.` };
   }
   const many = waiting.length > 1;
   const title = (waiting[0].payload?.title ?? "").trim();
+  const ready = rows.length - waiting.length;
+  if (ready > 0) {
+    return {
+      url,
+      held: heldRefs(waiting),
+      tellHuman: approvalAsk({
+        subject: many ? `${waiting.length} proposed tasks` : `Task ${title ? `"${title}"` : "(untitled)"}`,
+        detail: ticketRange(waiting.map((r) => r.ticketId)),
+        url,
+        plural: many,
+        pane: paneShowingFor(gateway),
+      }),
+      _next:
+        "RELAY `tellHuman` TO THE HUMAN NOW, in your very next message: the tickets under `held` wait " +
+        `for a human approval, which you must not give yourself. The other ${ready} were ${started} ` +
+        "Then queue_wait for the held ones; 'timeout' means not yet, so call it again.",
+    };
+  }
   return {
     url,
+    held: heldRefs(waiting),
     tellHuman: approvalAsk({
       subject: many ? `${waiting.length} proposed tasks` : `Task ${title ? `"${title}"` : "(untitled)"}`,
       detail: ticketRange(waiting.map((r) => r.ticketId)),
@@ -2323,28 +2339,33 @@ function startedTell(title: string, born: BornSplit, tasks: Array<Record<string,
 
 function bornApprovedNext(born: BornSplit, epicState = "proposed"): string {
   const ready = born.ready.length
-    ? `${born.ready.length} task(s) were born APPROVED under this canvas's approval policy and are in the ` +
-      "ready queue now: call queue_next and work them, or dispatch one subagent per task with the " +
-      "`handoff` blocks it hands back. "
-    : "The epic was born APPROVED under this canvas's approval policy. Add its tickets with task_propose and this `epicId`. ";
+    ? `${born.ready.length} task(s) were born APPROVED under this board's policy and are in the ready ` +
+      "queue: work them now, in this turn. Call queue_next and claim one, or dispatch one subagent " +
+      "per task with the `handoff` blocks it hands back. "
+    : "The epic was born APPROVED under this board's policy. Add its tickets with task_propose and this `epicId`. ";
   if (!born.waiting.length) {
     return (
       ready +
-      "Nothing here waits on the human, so do not wait for an approval. `tellHuman` is news, not " +
-      "a question: say it once so they know the work started, and carry on."
+      "Nothing here needs the human. `tellHuman` is news, not a question: say it once so they " +
+      "know the work started, and carry on."
     );
   }
   return (
-    "RELAY `tellHuman` TO THE HUMAN NOW, in your very next message: the held tickets cannot be " +
-    "worked until they approve them, and they cannot approve what nobody told them about. " +
+    "RELAY `tellHuman` TO THE HUMAN NOW, in your very next message: the tickets under `held` cannot " +
+    "be worked until they approve them, and they cannot approve what nobody told them about. " +
     ready +
-    `The other ${born.waiting.length} ticket(s) were held back for the owner` +
+    `The ${born.waiting.length} ticket(s) under \`held\` wait for the owner` +
     (epicState === "proposed"
-      ? ", and so was the epic: ONE human approval of the epic releases all of them, which you must not give yourself. "
+      ? ", and so does the epic: ONE human approval of the epic releases all of them, which you must not give yourself. "
       : ": each waits for a human approval, which you must not give yourself. ") +
-    "After dispatching the ready ones, " +
-    "queue_wait with this `epicId` returns when they are approved; 'timeout' means not yet, so call it again."
+    "After starting the ready ones, queue_wait with this `epicId` for the held ones; 'timeout' " +
+    "means not yet, so call it again."
   );
+}
+
+/** The refs of tickets still proposed: what an answer lists under `held`. */
+function heldRefs(rows: Array<{ id?: unknown; ticketId?: unknown }>): string[] {
+  return rows.map((r) => (typeof r.ticketId === "string" ? r.ticketId : String(r.id ?? "")));
 }
 
 // ── Which repos a ticket touches (TANDEM_VCS only, ticket-repos.ts) ─────────
@@ -4492,6 +4513,7 @@ async function dispatchFacadeTool(
         epicId: epic.id,
         state: epicState,
         ...(many.length > 0 ? { tasks } : {}),
+        ...(born.waiting.length ? { held: heldRefs(born.waiting) } : {}),
         ...(warnings.length > 0
           ? { warnings, _warnings: ticketWarningsNote(warnings, many.length) }
           : {}),
@@ -4899,10 +4921,10 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
       " " +
       "WAIT HERE INSTEAD OF ENDING YOUR TURN. One call that RETURNS THE MOMENT approved work " +
       "exists — you are parked on the server, not polling, and you are woken the instant a human " +
-      "(or a peer reviewer) approves something. This is the tool for every 'now we wait for " +
-      "approval' moment: you proposed an epic, you finished a task and there may be more coming, " +
-      "the queue is empty but work is expected. Do NOT stop and ask the human to prompt you " +
-      "again — the approval on the board IS the go signal, and this call is how you hear it. " +
+      "(or a peer reviewer) approves something. Use it when a propose answer lists tickets under " +
+      "`held` or left a plan-mode epic 'proposed', you finished a task and more may come, or " +
+      "the queue is empty but work is expected. A plan born approved is NOT one of these: " +
+      "work it. Do NOT ask the human to prompt you again: the approval IS the go signal. " +
       "TELL THE HUMAN BEFORE YOU WAIT: waiting is the SECOND beat, never the first. If you (or " +
       "whoever briefed you) just proposed this work, relay the `tellHuman` line from the " +
       "epic_propose / task_propose answer in chat FIRST — nobody can approve a gate they were " +
@@ -5082,17 +5104,17 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
       SESSION_CONVENTION +
       " " +
       "Propose work for LATER sessions — one task, or a whole plan at once via `tasks` (strongly " +
-      "preferred over calling this repeatedly). Proposals land as 'proposed' and a human approves " +
-      "them on the board before any session can claim them, so this is how you hand off work " +
-      "instead of doing it. Keep `body` a tight brief (what to do, acceptance criteria) and put " +
+      "preferred over calling this repeatedly). On 'auto', the default, a proposal is born " +
+      "approved unless an owner rule or detector trips on its text; in plan mode it waits as " +
+      "'proposed' for a human. Keep `body` a tight brief (what to do, acceptance criteria) and put " +
       "the heavy context in notes/roadmap items referenced by `linkedIds` — task_get hydrates " +
       "those for whoever picks it up. For a whole plan, prefer epic_propose: it creates the epic " +
-      "AND its tasks in one call, so the human approves once instead of task by task. " +
+      "AND its tasks in one call (in plan mode, one approval for the batch). " +
       "A ticket that changes how something behaves says so as a `Statechart: region / machine` " +
       "block with one `from -> to : event` line per transition, which the owner's pane draws. " +
-      "The answer hands back `tellHuman` — a paste-ready line naming what is waiting, its ticket " +
-      "range and the board URL. RELAY IT in your very next message before you wait on anything: " +
-      "a gate nobody was told about is just a stall. " +
+      "Anything that waits comes back under `held`, with `tellHuman`, a paste-ready line naming " +
+      "it and the board URL: RELAY IT in your very next message, then queue_wait. A gate nobody " +
+      "was told about is just a stall. " +
       PEER_APPROVAL_CLAUSE,
     inputSchema: {
       type: "object" as const,
@@ -5314,29 +5336,21 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
       "is written — fix them all and call again. The rest comes back as non-blocking `warnings` " +
       "on the response, each naming a ticket and what it is missing: read them and amend with " +
       "task_amend while the tickets are still 'proposed'. Warnings never block approval. " +
-      "The epic lands as 'proposed'; a HUMAN approves it ONCE on the board " +
-      "and that single approval cascades to every task under it. The one board where it does " +
-      "not wait is one the owner set to the 'auto' policy: there the epic and its tasks are born " +
-      "approved and work starts at once, UNLESS the owner's rules or the built-in detectors trip " +
-      "on its text: a hit on the epic's own text holds the whole plan, a hit on one ticket holds " +
-      "that ticket and the epic. There an agent's own `requiresApproval` holds nothing and the " +
-      "answer says it was ignored. On every other policy `requiresApproval: true` on the CALL " +
-      "holds the whole plan (the epic and every ticket) for the owner's sign-off, and on one " +
-      "ticket holds that ticket and the epic. Either way it is ONE " +
+      "WHAT HAPPENS NEXT is the board's policy. On 'auto', the default, the epic and its tasks " +
+      "are born approved and work starts at once, UNLESS the owner's rules or the built-in " +
+      "detectors trip on its text: a hit on the epic's own text holds the whole plan, a hit on one " +
+      "ticket holds that ticket and the epic. There an agent's own `requiresApproval` holds nothing " +
+      "and the answer says it was ignored. In plan mode the epic lands 'proposed' and ONE human " +
+      "approval of it cascades to every task under it; there `requiresApproval: true` on the CALL " +
+      "holds the whole plan, and on one ticket holds that ticket and the epic. Either way it is ONE " +
       "approval, of the epic, that releases everything held: never flag every ticket one by one. " +
-      "The answer's `state` and each task's `state` say what the server did; believe those. " +
-      "You must NOT try to approve " +
-      "it yourself — that gate is the human's on every canvas, epics included, and the server " +
-      "refuses agent approval of an epic even where it allows peer review of a task (there the " +
-      "cascade is off and each task is approved on its own; see task_review). " +
-      "After proposing, TELL THE HUMAN FIRST, then listen: the answer hands you `tellHuman`, a " +
-      "paste-ready line naming the epic, its ticket range and the board URL — relay it in your " +
-      "very next message, because a gate nobody was told about is just a stall. THEN, without " +
-      "ending your turn, LISTEN for the approval with queue_wait and the " +
-      "returned `epicId` — one call that returns when the work is approved — so the human's " +
-      "approval on the board, not another prompt, is what starts the work. (When the epic came " +
-      "back approved, `tellHuman` says it started and `_next` says to work it: there is no " +
-      "approval to wait for.) " +
+      "The answer's `state`, each task's `state` and `held` say what the server did; believe those. " +
+      "You must NOT try to approve it yourself: the server refuses agent approval of an epic on " +
+      "every canvas, even where it allows peer review of a task (see task_review). " +
+      "AFTER PROPOSING, follow `_next`. Born approved: work the tickets in this same turn and say " +
+      "`tellHuman` once, as news. Tickets under `held`, or a plan-mode epic: relay `tellHuman` in " +
+      "your very next message (a gate nobody was told about is just a stall), then queue_wait with " +
+      "the returned `epicId` instead of ending your turn; the human's approval starts that work. " +
       "Returns `epicId`: pass it as `epicId` on later task_propose calls to add work to the same " +
       "batch (once the epic is approved, those tasks are born approved).",
     inputSchema: {

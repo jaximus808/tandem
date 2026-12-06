@@ -79,7 +79,7 @@ What goes wrong when agents write faster than anyone reads:
 
 4. **Answer once.** Allow it, deny it, or say what to use instead. The answer becomes a rule and the ticket lands. The same thing is not asked again.
 
-A board made in the pane starts on **approve by exception**: agents start at once, and a ticket waits for you only when it trips one of your rules or names something new. A board an agent makes starts on the older policy, where you approve an epic once before its tickets can be claimed, until you change it (`s` then `P` in the pane). The four policies are in [docs/ORCHESTRATION.md](docs/ORCHESTRATION.md).
+A new board starts on `auto`: an agent's plan is born approved and work starts at once, and a ticket waits for you only when it trips one of your rules or names something new. Plan mode (`plan`), where you approve an epic once before its tickets can be claimed, is the opt-in: `s` then `P` in the pane. The four policies are in [docs/ORCHESTRATION.md](docs/ORCHESTRATION.md).
 
 ## The gate
 
@@ -284,20 +284,22 @@ this off. See [docs/VCS.md](docs/VCS.md).
 
 Planning from a spec: when asked to decompose SPEC.md (or any spec file)
 into work, use `epic_propose` — one epic per spec section, with that
-section's tasks passed in the SAME call via `tasks`, so the human approves
-once instead of task by task. In the epic body, record the spec file path,
-the section heading, and the current commit SHA of the spec file. One human
-approval of the epic approves its tasks (canvas approval policy `epic`, the
-default); add more tasks to an existing epic later with `task_propose` and
-that `epicId`. Before working a claimed task that belongs to an epic, diff
+section's tasks passed in the SAME call via `tasks`. In the epic body, record the spec file path,
+the section heading, and the current commit SHA of the spec file. On an
+`auto` board (the default) the plan is born approved: work it in the same
+turn. Tickets the answer lists under `held` (a rule tripped), or the whole
+plan on a `plan` board, wait for the owner: relay the answer's `tellHuman`
+line, then `queue_wait`. Add more tasks to an existing epic later with
+`task_propose` and that `epicId`. Before working a claimed task that belongs to an epic, diff
 the spec section against the SHA recorded in the epic body: if the section
 changed since the epic was planned, do not proceed — flag the task back
 with `task_complete` using `status: "failed"` and an `error` noting the spec
 drift, so the plan gets redone against the current spec.
 
-If a task needs to deviate from the approved plan, don't silently do it —
-propose the deviation with `task_propose` and `requiresApproval: true` so a
-human gates it.
+If a task needs to deviate from the plan, don't silently do it — ask the
+owner in chat, or propose the deviation with `task_propose` (on a `plan`
+board, `requiresApproval: true` holds it for the owner; on `auto` only a rule
+does, so propose one with `rule_propose` if the call should always be his).
 
 When the owner describes a rule, or corrects the same thing twice, call
 `rule_propose` with the sentence in the owner's words, the narrowest patterns

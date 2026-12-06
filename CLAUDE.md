@@ -116,12 +116,14 @@ The full recipes: `docs/ORCHESTRATION.md` — the live session that waits on
 `tandem-watch` skill in `.claude/skills/tandem-watch/` (in-session watch loop).
 
 When asked to plan work rather than execute it, use `epic_propose`: it creates the
-named container **and** its tasks in the same call (pass them via `tasks`), so
-Jaxon approves once instead of task by task. One task per unit of work, concise
-body, heavy context linked via `linkedIds` (`task_get` hydrates those for whoever
-picks it up). Add more tasks to an existing batch later with `task_propose` and
-that `epicId`. Everything lands as `proposed` for human approval in the web UI —
-never try to approve your own work; epic approval is the human's on every canvas.
+named container **and** its tasks in the same call (pass them via `tasks`). One
+task per unit of work, concise body, heavy context linked via `linkedIds`
+(`task_get` hydrates those for whoever picks it up). Add more tasks to an existing
+batch later with `task_propose` and that `epicId`. What happens next is the
+board's policy, and the answer's `state`s say which: on `auto` (a new board's
+default) the plan is born approved and you work it in the same turn; in plan mode
+(`plan`, stored as `epic`) it lands `proposed` until Jaxon approves the epic once.
+Never try to approve your own work; epic approval is the human's on every canvas.
 
 **Which asks become a plan, and which you just do.** "Plan work rather than
 execute it" is not usually stated; it arrives as a lazy prompt. The test is the
@@ -132,8 +134,8 @@ out of what the human actually said?**
 - **No → `epic_propose` FIRST, before you write a line of code.** *"Fix auth, the
   email service, and messaging"* names three **areas** and zero surfaces: to
   start, you would have to invent the surfaces, the scope and the done
-  conditions. Those invented calls are precisely what the plan gate exists to
-  show the human. Same for one area that is vague (*"make onboarding not suck"*)
+  conditions. Those invented calls belong on the board, where the rules and
+  the human can see them before the code exists. Same for one area that is vague (*"make onboarding not suck"*)
   or one ask plainly larger than a sitting. Reading eleven ticket titles costs
   twenty seconds; reading eleven wrong diffs costs an afternoon.
 - **Yes, for every part of the ask → just do the work.** *"Fix the bell
@@ -145,10 +147,11 @@ out of what the human actually said?**
   one-ticket epic outright, because that is a task.
 
 Propose the **whole** batch in one `epic_propose` — don't start on "the easy one"
-while the rest waits — then **tell the human it is waiting on them** and
-`queue_wait` on the returned `epicId`. The propose answer hands you a paste-ready
-`tellHuman` line (what is waiting, the ticket range, the board URL); relay it in
-chat before you park, because a gate nobody was told about is just a stall. If a ticket
+while the rest waits — then follow the answer's `_next`. Born approved: work it
+now and say `tellHuman` once, as news. Anything listed under `held` (or the whole
+plan, in plan mode) waits on the human: relay the paste-ready `tellHuman` line
+(what is waiting, the ticket range, the board URL) in chat, then `queue_wait` on
+the returned `epicId`, because a gate nobody was told about is just a stall. If a ticket
 comes back, `task_get` answers with a `review` block carrying the decider's
 reason verbatim: a **rejection** is a correction to the *plan* (`task_amend` the
 neighbours it also condemns), a **bounce** is the brief for the next attempt at
@@ -160,21 +163,21 @@ original reason and your note on its audit trail. Never file a fresh copy
 instead; it arrives with no memory of the rejection and lands the same way. A
 resubmit is not an approval — tell the human it is back, then `queue_wait`.
 
-None of this is a fifth mode: it is the default `epic` policy's shape, where one
-human approval per batch releases every ticket under it. The owner picks the
-policy (next paragraph) — you only pick whether there is a plan worth reviewing.
-The one that changes the answer is `auto`: no gate at all, so proposing there is
-record-keeping and the direct path is the norm. Worked examples and the policy
-table: `docs/ORCHESTRATION.md` §6.
+None of this is a fifth mode. The owner picks the policy (next paragraph); you
+only pick whether there is a plan worth writing down. On `auto` only the owner's
+rules and the built-in detectors stop a plan, each with a reason he can read; in
+plan mode one human approval per batch releases every ticket under it. Worked
+examples and the policy table: `docs/ORCHESTRATION.md` §6.
 
 **The one exception — `approval_policy: 'peer'`, off by default.** A canvas is on
 exactly one of **four** approval policies (`strict | epic | auto | peer`,
 migrations 0033 + 0041), and only the OWNER sets it: `strict` lands every
-agent-proposed task `proposed`; `epic` (the default) births a task approved when
-its epic is already approved; `auto` births everything approved, the epic
-included, unless the plan holds something back (`requiresApproval` on the
-`epic_propose` call holds the whole plan, on one ticket holds that ticket and
-the epic; one approval of the epic releases them); `peer` is the
+agent-proposed task `proposed`; `epic` (plan mode; `plan` is accepted as its
+name) births a task approved when its epic is already approved; `auto` (a new
+board's default) births everything approved, the epic included, unless an owner
+rule or a built-in detector trips on the text (a hit on the epic's text holds the
+whole plan, on one ticket that ticket and the epic; one approval of the epic
+releases them; an agent's own `requiresApproval` holds nothing there); `peer` is the
 review loop's policy — nothing is born approved, the epic cascade is **off**, and
 each task is gated by a **reviewer agent** instead of by Jaxon.
 
@@ -218,10 +221,13 @@ Full recipe, including the four-policy table and every refusal code:
 sessions that learned it, but it is no longer advertised and only does the `pass`
 half — write `task_review`.)
 
-**After proposing: TELL the human, then LISTEN for the approval.** The loop is
-**propose → tell → wait**, and the middle beat is not optional — nobody can
-approve a gate they were never told is open, and an agent silently parked on
-`queue_wait` is indistinguishable from an agent that has hung.
+**After proposing: work what started; TELL the human what waits, then LISTEN.**
+On `auto`, a plan born approved is worked in the same turn: no `queue_wait`, and
+`tellHuman` is news to say once. Only tickets the answer lists under `held` (an
+owner rule or detector tripped), or a whole plan in plan mode, wait on the
+human, and for those the loop is **propose → tell → wait**. The middle beat is not
+optional — nobody can approve a gate they were never told is open, and an agent
+silently parked on `queue_wait` is indistinguishable from one that has hung.
 
 1. **Tell them in chat, now.** `epic_propose` / `task_propose` answer with a
    `tellHuman` line — what is waiting, the ticket range, the board URL — written

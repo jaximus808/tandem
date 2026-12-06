@@ -508,8 +508,8 @@ One canvas, one policy, set by the **owner** only (`PATCH
 | Policy | An agent-proposed task is born… | Does approving an epic cascade? | Who may approve a proposed task |
 |---|---|---|---|
 | `strict` | `proposed` | No — each task keeps its own gate | Human |
-| `epic` (default) | `approved` if its epic is already approved, else `proposed` | Yes | Human |
-| `auto` | `approved` | n/a | n/a — nothing waits |
+| `epic` (plan mode) | `approved` if its epic is already approved, else `proposed` | Yes | Human |
+| `auto` (a new board's default) | `approved`, unless a rule or detector trips on its text | Yes, for what was held | Human |
 | `peer` | `proposed`, always | **No** — deliberately off, see below | Human, **or a different agent** |
 
 **The review loop requires `peer`.** Nothing defaults to it and no migration
@@ -520,8 +520,9 @@ moves a canvas onto it; on every other policy `task_review` answers
 one epic approval could walk around would be decoration.
 
 A task that carries `requiresApproval: true` in its payload lands `proposed`
-under *every* policy, `auto` included — that is how an agent flags its own
-deviation and asks to be looked at. It leaves `proposed` when the owner approves
+under *every* policy, `auto` included. On `auto` the gateway sets it only for a
+rule or detector hit and drops an agent's own flag (the answer says so); on the
+other policies it is also how an agent flags its own deviation. It leaves `proposed` when the owner approves
 it, or approves the epic it is under: on the policies where the epic cascades,
 one approval of a plan releases every proposed ticket in it, held ones included.
 A held ticket proposed into an epic that is already approved waits for its own
@@ -532,10 +533,10 @@ is the human's gate. On `auto` an agent-proposed epic is born `approved`
 (`approved_by: policy:auto`), because that policy has no gate and an epic left
 `proposed` there read as "waiting on you" while its tickets were already being
 worked. The one thing that holds it is `requiresApproval: true` on the epic's
-own payload. `epic_propose` sets that for the proposer in two cases: a ticket of
-the plan is held (by the proposal check, or by `requiresApproval` on that
-ticket), or the call itself carries `requiresApproval: true`, which holds the
-whole plan (the epic and every ticket). Either way one approval of the epic
+own payload. `epic_propose` sets that for the proposer when the epic's own text
+trips a rule or detector, or (off `auto`) the call carries `requiresApproval:
+true`: either holds the whole plan, the epic and every ticket. It also sets it
+when a ticket of the plan is held. Either way one approval of the epic
 releases everything held under it. The answer is written from the states the
 server returned: an approved epic gets a `tellHuman` that says it started and a
 `_next` that says to work it; a proposed epic with tickets already started says
@@ -822,11 +823,13 @@ before it, and it is the one an agent gets wrong in both directions: executing a
 sprawling ask it should have planned, or ceremonially wrapping a one-line fix in
 an epic nobody wanted to approve.
 
-The pitch is that **the gate moves to before the code**. Every review tool on the
-market intervenes at the diff — the agent builds the wrong thing, and you read
-400 lines to find out it was the wrong thing. A plan intervenes earlier: eleven
-ticket titles cost twenty seconds to read, eleven wrong diffs cost an afternoon.
-That only pays if the routing is reliable, which is what this section is.
+The point is that **the check moves to before the code**. Every review tool on
+the market intervenes at the diff — the agent builds the wrong thing, and you read
+400 lines to find out it was the wrong thing. A plan on the board is text the
+owner's rules and the built-in detectors read before a line is written, and a
+human can skim: eleven ticket titles cost twenty seconds to read, eleven wrong
+diffs cost an afternoon. That only pays if the routing is reliable, which is what
+this section is.
 
 ### The test
 
@@ -843,8 +846,9 @@ whether what you wrote is worth reviewing.
   You would be inventing the surfaces, the scope and the done conditions
   yourself, and those invented calls are exactly what the human is being shown.
 - **Yes, for every part → do the work.** There is nothing to review: the human
-  already made the calls when they asked. Wrapping it in an epic charges them an
-  approval click for a decision they have already taken.
+  already made the calls when they asked. Wrapping it in an epic adds a record
+  nobody needs, and on a plan-mode board an approval click for a decision they
+  have already taken.
 
 It turns on how **specified** the ask is, not how many parts it has.
 
@@ -863,7 +867,8 @@ State it out loud, because overreach is what makes a gate annoying enough to tur
 off: **a single specific ask must not become an epic.** Three reasons it is a
 rule and not a preference:
 
-1. It costs the human an approval for work they authorised by asking for it.
+1. In plan mode it costs the human an approval for work they authorised by
+   asking for it.
 2. It is slower than the thing it replaced, on the one case where direct
    instruction genuinely wins.
 3. `epic_propose` **refuses a one-ticket epic** outright — an epic with a single
@@ -878,27 +883,35 @@ phone. Claiming it wins at N=3 loses the argument for the case where it wins.
 
 ### What the policy has to do with it
 
-Nothing you choose. The route is *whether there is a plan worth reviewing*; the
-canvas's `approval_policy` is *who lets it through*, and only the owner sets it
-(§5 has the full table). There is no fifth mode for this:
+Nothing you choose. The route is *whether there is a plan worth writing down*;
+the canvas's `approval_policy` is *what lets it through*, and only the owner sets
+it (§5 has the full table). There is no fifth mode for this:
 
 | Policy | What the route looks like there |
 |---|---|
-| `epic` (default) | **The pairing.** One human approval on the epic releases every ticket under it — which is what makes proposing a whole batch cheap enough to be the default answer to a vague ask. |
+| `auto` (a new board's default) | **Propose and go.** The epic and its tickets are born approved and you work them in the same turn. The only hold is the owner's rules and the built-in detectors reading the text: a hit on the epic's text holds the whole plan, a hit on one ticket holds that ticket and the epic, and the answer lists what waits under `held`. An agent's own `requiresApproval` holds nothing here; the answer says it was ignored. |
+| `epic` (plan mode; `plan` is accepted as its name) | One human approval on the epic releases every ticket under it. Everything you propose waits for it. |
 | `strict` | Same route, ticket-by-ticket gate. Propose the batch anyway; the human approves each. |
 | `peer` | Same route, but nothing is born approved and the epic cascade is off — a reviewer agent passes each ticket on its own (§5). |
-| `auto` | **The direct path.** Nothing waits, so proposing is record-keeping rather than review. Worth doing for a batch you want claimable and trackable; not worth it to gate a one-line fix that no longer gets gated anyway. |
 
 ### After you propose
 
-Three beats, in this order: **propose → tell the human → wait.**
+Read the answer's `state`s and `_next`; they say what the server did.
 
-1. **Relay the approval ask.** The `epic_propose` answer carries a `tellHuman`
-   line — batch title, ticket range, board URL — written to be pasted straight
-   into chat. Do that before your next tool call. You are the only thing that
-   knows a gate just opened; the board does not tap anyone on the shoulder.
+**Born approved** (`auto`, nothing tripped): work it now, in the same turn —
+`queue_next` and claim, or dispatch one subagent per ticket with its `handoff`.
+`tellHuman` says the plan started; say it once, as news. No `queue_wait`.
+
+**Something waits** (tickets under `held`, or the whole plan in plan mode): three
+beats, in this order: **propose → tell the human → wait.** Work any tickets that
+did start first.
+
+1. **Relay the ask.** The answer carries a `tellHuman` line — what waits, the
+   ticket range, the board URL — written to be pasted straight into chat. Do
+   that before your next tool call. You are the only thing that knows a gate
+   just opened; the board does not tap anyone on the shoulder.
 2. **Then wait.** Do not end the turn and do not poll. `queue_wait` with the
-   returned `epicId` returns the moment the batch is approved; `status:
+   returned `epicId` returns the moment the held work is approved; `status:
    "timeout"` means nothing yet, so call it again (§0). The first timeout answer
    carries a `_tell_human` reminder — the backstop for step 1, not a substitute
    for it.
