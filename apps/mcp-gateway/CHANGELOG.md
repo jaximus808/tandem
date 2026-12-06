@@ -1,5 +1,61 @@
 # Changelog — tdmcli
 
+## 0.5.0 (2026-12-06)
+
+New boards run on auto: an agent's plan starts at once and waits for a person
+only when one of the owner's rules or a built-in detector matches its text,
+and the pane says exactly what matched. Tandem now runs the fleet inside the
+machine's room: it measures what each launched worker uses, stops one past its
+limit, starts workers only while there is room, shares build caches across
+worktrees and cleans them up. A token bench measures what Tandem costs an
+agent. Pairs with server v0.2.5, which starts new boards on `auto`.
+
+- **Auto by default.** A board created by server v0.2.5 is on `auto`. Plan
+  mode is the old `epic` gate, opt in with `tdmcli init --plan`, `P` in the
+  pane, or web Settings (auto, plan, strict, peer, in that order). Plain
+  `init` prints the board's policy and how to switch.
+- **Only a rule or a detector holds a plan.** A match in the epic's own text
+  holds the whole plan; a match in one ticket holds that ticket and the epic,
+  and the rest start. On `auto`, an agent's own `requiresApproval` is ignored
+  and the answer says so.
+- **What tripped comes first.** The propose answer's `held` lists the ticket,
+  the rule id or detector, the verdict, the sentence and the matched line.
+  tellHuman ends `Tripped: TDM-n waits on rule <id> (ask): "..."`. A held plan
+  in the pane opens with a HELD BY block.
+- **Agents are told to propose and go.** The connect instructions, the
+  propose and queue_wait descriptions, and the `_next` of a born-approved plan
+  say to work it in the same turn and wait only for held tickets.
+- **Usage.** Every worker started by `agent_launch` or `tdmcli keep` is sampled
+  every 5 s across its process tree: memory, CPU, run time. `tdmcli usage
+  [TDM-n]` prints the record (`~/.tandem/usage.jsonl`); `board_status` shows it.
+- **Limits.** `harnesses.json` `limits: { memoryMb, wallMinutes }`, for every
+  harness or one. Past a limit the worker is stopped (SIGTERM, SIGKILL after
+  10 s), the ticket gets a line naming the limit and the reading, and the
+  keeper starts it again within `maxStarts`. Linux also sets a cgroup
+  `memory.max` when it can (not yet run on Linux).
+- **Room.** The keeper and `agent_launch` start a worker only while free memory
+  after its expected size stays above `minFreeMb` (2048) and load per core is
+  at most `maxLoadPerCore` (1.0), set in `harnesses.json` `room`. On macOS free
+  memory comes from `vm_stat`. `TANDEM_ROOM=0` turns it off.
+- **Shared caches and cleanup.** Launched workers share pnpm, Go and pip caches
+  in `~/.tandem/cache` unless the owner set them. A landed ticket's worktree is
+  removed (`TANDEM_KEEP_WORKTREES=1` keeps it). `tdmcli gc` lists finished
+  worktrees and removes them after `y`.
+- **Usage rules.** `tdmcli rule "..." --ask --usage wall>30m`; also through
+  `rule_propose`. Read at landing; `deny` refuses with `usage_denied`.
+- **The pane shows the runtime.** Fleet rows carry memory and CPU, a room line
+  sits under the Fleet heading, a worker near its limit is drawn in yellow.
+- **A ticket with a check is never done on no changes alone.** With nothing to
+  land, the check runs on the branch; it must pass or the ticket is not done.
+- **The built-in claude harness can do a ticket.** It allows Read, Edit,
+  Write, git add/commit/status/diff/log, the package runners' install, run,
+  test and build, and ls, cat, grep. No push.
+- **Token bench.** `tdmcli bench tokens` measures the instructions, the tool
+  list and each call of a worker and an orchestrator loop over frozen
+  fixtures. `pnpm token-round "<hypothesis>"` keeps or throws out a change by
+  script; `docs/TOKEN-LOOP.md` is the loop's program; `scripts/token-live.ts`
+  runs one real worker on a throwaway board.
+
 ## 0.4.0 (2026-12-06)
 
 The pane says less and moves more plainly, a wide terminal keeps the fleet on

@@ -25,9 +25,9 @@
  *     makes a board, proposes the fixture ticket, which this script approves
  *     as the board's local owner, and reads the ticket's `handoff`;
  *   - `claude -p <workerPrompt> --permission-mode acceptEdits --model M
- *     --allowedTools mcp__tandem --mcp-config <this tree's dist/index.js>`,
- *     the built-in harness, with the fixture's own commands added to the
- *     allowed list (FIXTURE_TOOLS: file edits, git, grep), plus
+ *     --allowedTools mcp__tandem <worker tools> --mcp-config <this tree's
+ *     dist/index.js>`, the built-in harness as it stands (its worker tools
+ *     let the worker edit the file, commit and run the check), plus
  *     `--output-format stream-json --verbose`
  *     (the last line is the `--output-format json` object; the lines before it
  *     are what the Tandem calls are counted from), `--strict-mcp-config` (no
@@ -76,9 +76,6 @@ const FIXTURE = {
   title: "Make greeting.txt say hello, world",
   body: "greeting.txt holds one line, `hello`. Change that line to `hello, world`. Change no other file.\n\nCheck: `grep -qx 'hello, world' greeting.txt`",
 };
-
-/** What the worker may run besides the Tandem tools: read and edit files, look at and commit its worktree, run the check. */
-const FIXTURE_TOOLS = ["Read", "Edit", "Write", "Bash(git:*)", "Bash(grep:*)", "Bash(cat:*)", "Bash(ls:*)"];
 
 const say = (s = "") => process.stdout.write(`${s}\n`);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -385,13 +382,8 @@ async function main(): Promise<number> {
       env: tandemEnv,
       mcpEnv: { TANDEM_PANE_AUTO: "0" },
     });
-    // The built-in harness allows the Tandem tools only, and acceptEdits allows file edits. A headless worker
-    // whose shell is refused never edits the file (the first row in bench/live.tsv): that measures the
-    // harness, not the text. So the fixture's own commands are allowed too, inside the list `--allowedTools` starts.
+    // The built-in harness as it stands: its own --allowedTools list lets the worker edit, commit and run the check.
     const args = [...spec.args];
-    const allowAt = args.indexOf("--allowedTools");
-    if (allowAt === -1) throw new Error("the built-in claude harness has no --allowedTools list to add the fixture's commands to");
-    args.splice(allowAt + 2, 0, ...FIXTURE_TOOLS);
     args.push(
       "--output-format",
       "stream-json",

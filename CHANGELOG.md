@@ -4,6 +4,18 @@ Releases of the `tandem` binary (version: `apps/api/VERSION`, tag `v<version>`).
 The MCP gateway (`tdmcli`) has its own log in
 [`apps/mcp-gateway/CHANGELOG.md`](apps/mcp-gateway/CHANGELOG.md).
 
+## v0.2.5 — 2026-12-06
+
+Pairs with `tdmcli` 0.5.0. No schema version change and no migration step:
+replacing the binary and restarting is enough. Existing boards keep their
+approval policy.
+
+- **New boards start on `auto`.** The `approval_policy` column default is
+  `auto`, and creating or copying a canvas sets it explicitly, so a database
+  made before this release also gives new boards `auto`.
+- **`plan` is accepted** by `PATCH /api/canvases/{code}/approval-policy` as the
+  name for `epic`; it is stored and answered as `epic`.
+
 ## v0.2.4 — 2026-12-06
 
 Pairs with `tdmcli` 0.4.0. No schema change and no migration: replacing the

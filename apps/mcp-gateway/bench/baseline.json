@@ -1,16 +1,16 @@
 {
   "recorded": "2026-12-06",
-  "variant": "baseline",
+  "variant": "rebaseline: merge of the auto-by-default, runtime and loose epics into main (new features, not a round)",
   "bench": "tokens",
   "version": "0.4.0",
   "tokenizer": "chars/4 (est)",
   "vcs": "off",
   "fixed": {
-    "instructionsChars": 1585,
-    "toolsChars": 55489,
+    "instructionsChars": 1584,
+    "toolsChars": 55824,
     "tools": 20,
-    "chars": 57074,
-    "tokens": 14269
+    "chars": 57408,
+    "tokens": 14352
   },
   "worker": [
     {
@@ -216,9 +216,9 @@
       {
         "call": "epic_propose",
         "requestChars": 1193,
-        "answerChars": 2204,
-        "chars": 3397,
-        "tokens": 850
+        "answerChars": 2237,
+        "chars": 3430,
+        "tokens": 858
       },
       {
         "call": "queue_wait",
@@ -235,12 +235,12 @@
         "tokens": 198
       }
     ],
-    "chars": 12783,
-    "tokens": 3196
+    "chars": 12816,
+    "tokens": 3204
   },
   "total": {
-    "chars": 267657,
-    "tokens": 66915,
+    "chars": 269026,
+    "tokens": 67257,
     "formula": "4 x fixed + small + typical + heavy + orchestrator"
   },
   "unexpected": []
