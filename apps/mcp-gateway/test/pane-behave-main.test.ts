@@ -351,10 +351,10 @@ test("a short terminal shows only the heading line, on one column and on two; wi
   assert.doesNotMatch(grown, more);
   // The Board focused: the machine whole under its list; cut when the Board is down to its 8 rows; its heading line when not four lines of it fit, and with a ticket open in full.
   const board = behaveMainSelect(ui, "ticket:bm-15");
-  assert.match(behaveMainFrame(state, board, 60, 60).join("\n"), /▸ Board[\s\S]*TDM-17[\s\S]*├─ Behaviour[\s\S]*app \/ a launched process[\s\S]*solid built · ╍ being built/);
+  assert.match(behaveMainFrame(state, board, 60, 60).join("\n"), /╭─ Board[\s\S]*TDM-17[\s\S]*├─ Behaviour[\s\S]*app \/ a launched process[\s\S]*solid built · ╍ being built/);
   const tight = behaveMainFrame(state, board, 60, 30);
   const divider = tight.findIndex((l) => /^├─ Behaviour {2}/.test(l));
-  assert.equal(divider - tight.findIndex((l) => /^╭─ ▸ Board/.test(l)) - 1, BOARD_BESIDE_MACHINE, "the Board keeps 8 rows of list");
+  assert.equal(divider - tight.findIndex((l) => /^╭─ Board/.test(l)) - 1, BOARD_BESIDE_MACHINE, "the Board keeps 8 rows of list");
   assert.ok(tight.slice(0, divider).some((l) => /^│ › +TDM-15/.test(l)), "the selected row is among them");
   assert.match(tight.slice(divider).join("\n"), more);
   const short = behaveMainFrame(state, board, 60, 18);
@@ -645,7 +645,7 @@ test("tab goes from the Board to Behaviour and on to the Fleet, shift-tab back; 
   assert.equal(withState(focused, bare).section, "board");
 });
 
-test("Behaviour focused is marked and its machine is drawn whole, where unfocused it was only a heading line", () => {
+test("Behaviour focused is a divider row with no mark and its machine is drawn whole, where unfocused it was only a heading line", () => {
   const state = behaveMainState();
   const onBoard = behaveMainPress(behaveMainUi(state), "tab");
   const focused = behaveMainPress(onBoard, "tab");
@@ -655,8 +655,8 @@ test("Behaviour focused is marked and its machine is drawn whole, where unfocuse
     assert.equal(after.length, height);
     for (const l of after) assert.ok(behaveMainVisible(l) <= width, `over ${width}: ${l}`);
     const text = after.join("\n");
-    assert.match(behaveMainHead(after)!, /^├─ ▸ Behaviour {2}.*┤$/, `${width}x${height}: the marked divider row`);
-    // It is the Board's box: its heading is the box's title, unmarked, with the plan's row under it and one box bottom.
+    assert.match(behaveMainHead(after)!, /^├─ Behaviour {2}.*┤$/, `${width}x${height}: the divider row, no focus mark`);
+    // It is the Board's box: its heading is the box's title, with the plan's row under it and one box bottom.
     const boxTop = after.findIndex((l) => /^╭─ Board {2}/.test(l));
     assert.ok(boxTop >= 0, text);
     assert.match(after[boxTop + 1], /^│ +Launch agents from the bo\S* {2}approved/);
@@ -695,7 +695,8 @@ test("with Behaviour focused h and l go round the plan's machines, j scrolls a m
   const top = draw(0);
   assert.ok(top.max > 0, "the machine does not fit");
   assert.equal(top.lines.length, 22);
-  assert.match(top.text, /▸ Behaviour {2}/);
+  assert.match(top.text, /Behaviour {2}/);
+  assert.doesNotMatch(top.text, /▸/);
   assert.match(top.text, /… \d+ more lines? · j\/k scroll/);
   assert.match(top.text, /╍ queued {2}\(start\)/);
   const end = draw(top.max);
@@ -722,7 +723,7 @@ test("with the Board focused on one column, the machine is inside the Board's bo
   const onBoard = behaveMainPress(behaveMainUi(state), "tab");
   const lines = behaveMainFrame(state, onBoard, 60, 60);
   for (const l of lines) assert.ok(behaveMainVisible(l) <= 60, l);
-  const top = lines.findIndex((l) => /^╭─ ▸ Board {2}/.test(l));
+  const top = lines.findIndex((l) => /^╭─ Board {2}/.test(l));
   const divider = lines.findIndex((l) => /^├─ Behaviour {2}.*┤$/.test(l));
   const bottom = lines.findIndex((l) => l.startsWith("╰"));
   assert.ok(top >= 0 && divider > top && bottom > divider, lines.join("\n"));
@@ -734,8 +735,8 @@ test("with the Board focused on one column, the machine is inside the Board's bo
   assert.match(inside(divider, bottom), /app \/ a launched process/);
   assert.match(inside(divider, bottom), /solid built · ╍ being built/);
   for (const l of lines.slice(top + 1, bottom)) assert.match(l, /^[│├]/, l);
-  // The divider is not marked: the focus mark is the Board's.
-  assert.doesNotMatch(lines[divider], /▸/);
+  // No heading carries a focus mark: the focus is the frame's colour.
+  assert.doesNotMatch(lines.join("\n"), /▸/);
 
   // With the Fleet focused nothing is merged: Behaviour is its own heading or box, as before.
   let onFleet = onBoard;
@@ -804,7 +805,7 @@ const keepRead = (): BehaveData => ({ epicId: "ke-keep", epic: { ok: true, id: "
 const KEEP_MORE = /↓ (\d+) more lines? · tab to Behaviour, then j\/k scrolls/;
 /** The rows of the focused Board's list above Behaviour's divider row, and the lines of Behaviour's box (or of its part of the Board's box). */
 function keepParts(lines: string[]): { list: string[]; machine: string[] } {
-  const top = lines.findIndex((l) => /^╭─ ▸ Board {2}/.test(l));
+  const top = lines.findIndex((l) => /^╭─ Board {2}/.test(l));
   const head = lines.findIndex((l) => /^[├╭]─ Behaviour {2}/.test(l));
   assert.ok(top >= 0 && head > top, lines.join("\n"));
   const end = lines.findIndex((l, i) => i > head && l.startsWith("╰"));

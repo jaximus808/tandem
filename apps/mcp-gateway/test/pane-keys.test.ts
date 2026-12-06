@@ -362,7 +362,7 @@ test("/ on the Board filters the tickets as typed, by ref, title or holder; Esc 
   const typing = paneKeysType(press(board, { name: "/", sequence: "/" }).ui, "plan");
   assert.equal(typing.mode, "prompt");
   const text = view(typing);
-  assert.match(text, /▸ Board {2}filter: plan · 2 of 5 tickets/);
+  assert.match(text, /  Board {2}filter: plan · 2 of 5 tickets/);
   assert.match(text, /TDM-3 +● ready +Export the plan/);
   assert.match(text, /TDM-5 +● ready +Plan view/);
   assert.ok(!/TDM-4 |Finished/.test(text), "a ticket that does not match, and an epic with none, are gone");

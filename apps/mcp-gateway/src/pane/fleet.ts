@@ -625,7 +625,7 @@ function launchRow(v: LaunchView, o: { width: number; selected: boolean; paint: 
   const { paint } = o;
   const tone = launchTone(v);
   const mark = v.problem ? paint("failed", "✗") : paint(v.launch.alive ? agentTone(v.launch.name) : "dim", "◌");
-  const lead = `${o.selected ? paint("accent", "▸ ") : "  "}${mark} ${paint(v.launch.alive || o.selected ? "mid" : "dim", v.ref)}`;
+  const lead = `${o.selected ? paint("cyan", "› ") : "  "}${mark} ${paint(v.launch.alive || o.selected ? "mid" : "dim", v.ref)}`;
   const tail = paint(tone, launchSaid(v));
   const line = firstFit(
     [
@@ -777,8 +777,8 @@ function drawCard(card: FleetCard, events: FleetEvent[], o: { width: number; bod
   const model = modelLabel(card.model);
   const ink: Tone = card.stalled ? "dim" : "mid";
   const mark = paint(card.stalled ? "dim" : card.tone, card.planner ? "■" : "●");
-  // The selection: the accent border, and `▸` for a screen without colour.
-  const name = `${o.selected ? paint("accent", "▸ ") : ""}${mark} ${paint(ink, card.name)}`;
+  // The selection: the accent border, and the row cursor `›` for a screen without colour.
+  const name = `${o.selected ? paint("cyan", "› ") : ""}${mark} ${paint(ink, card.name)}`;
   const room = (right: string) => o.width - 6 - (right ? visibleWidth(right) + 3 : 0);
   let right = holdsWord(card, o.paint);
   let title = model ? `${name}${paint("dim", ` · ${model}`)}` : name;

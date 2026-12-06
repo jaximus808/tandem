@@ -262,7 +262,7 @@ test("the keeper line: a live keeper says KEEPING, its scope, how long it has ru
       const text = lines.map(paneKeepStrip);
       // The first row of the section, above the cards and the launched processes.
       const head = text.findIndex((l) => /Fleet {2}/.test(l));
-      assert.match(text[head + 1], /│ ▸ ◆ KEEPING {2}/, `${width}: the keeper line is the Fleet's first row, selected`);
+      assert.match(text[head + 1], /│ › ◆ KEEPING {2}/, `${width}: the keeper line is the Fleet's first row, selected`);
       assert.match(text[head + 1], state === epic ? / {2}2h 14m {2}until 18:00 *│$/ : /KEEPING {2}the board {2}2h 14m *│$/);
       assert.ok(text.findIndex((l) => l.includes("worker-12")) > head + 1, "the cards come under it");
       // The heading counts it, after the agents and the launched processes.
@@ -291,7 +291,7 @@ test("the keeper line: a drained keeper and a dead one say KEEP STOPPED and why,
       const text = lines.map(paneKeepStrip);
       const head = text.findIndex((l) => /Fleet {2}/.test(l));
       // At 120 columns the Fleet is the right column, 56 wide inside: the dead keeper's `last tick 12m ago` does not fit there and goes, the reason stays.
-      assert.match(text[head + 1], state === drained ? /│ ▸ ◇ KEEP STOPPED {2}drained: nothing left to do {2}12m ago *│$/ : width === 80 ? /│ ▸ ◇ KEEP STOPPED {2}died: no reason recorded {2}last tick 12m ago *│$/ : /│ ▸ ◇ KEEP STOPPED {2}died: no reason recorded *│$/);
+      assert.match(text[head + 1], state === drained ? /│ › ◇ KEEP STOPPED {2}drained: nothing left to do {2}12m ago *│$/ : width === 80 ? /│ › ◇ KEEP STOPPED {2}died: no reason recorded {2}last tick 12m ago *│$/ : /│ › ◇ KEEP STOPPED {2}died: no reason recorded *│$/);
     }
     // One that drained and needs nothing: the heading says so with the counts. One that died: before them, where a narrow heading keeps it.
     // (The right column at 120 cuts the calm word's end; the warning is first so that it is never what is cut.)
@@ -347,7 +347,7 @@ test("a Fleet with a keeper and no agent shows the keeper, not the empty Fleet's
   const text = paneKeepFrame(state, { width: 80 }).map(paneKeepStrip);
   const head = text.findIndex((l) => /Fleet {2}/.test(l));
   assert.match(text[head], /Fleet {2}keeping /);
-  assert.match(text[head + 1], /^│ ▸ ◆ KEEPING {2}the board {2}2h 14m *│$/);
+  assert.match(text[head + 1], /^│ › ◆ KEEPING {2}the board {2}2h 14m *│$/);
   assert.ok(!text.some((l) => l.includes("No agent has worked")));
   assert.deepEqual(fleetPicks(state), [{ name: KEEPER_PICK, keeper: { pid: 4100, alive: true, scope: "the board" } }]);
 });
@@ -389,7 +389,7 @@ test("a gave-up ticket is one red row under the keeper line: its ref, needs you 
     "    ✗ TDM-21  needs you: started 3 times",
     "    ✗ TDM-22  needs you: started 3 times",
     "    ✗ TDM-23  needs you: started 3 times",
-    "▸   ✗ TDM-26  needs you: started 3 times",
+    "›   ✗ TDM-26  needs you: started 3 times",
   ]);
   assert.equal(cut.draw.more, 2);
   // With one row to draw in, it is the keeper line.
@@ -415,7 +415,7 @@ test("the picks: the keeper line first, then each gave-up ticket, then the cards
   assert.deepEqual(fleetPicks(state)[1].launch, { name: "tdm-14-claude-77aa", ref: "TDM-14", alive: false, own: true });
 
   const row = paneKeepSelect(state, gaveUpPickKey("kt-14"));
-  assert.match(paneKeepFrame(state, { width: 80, ui: row }).map(paneKeepStrip).join("\n"), /│ ▸ {3}✗ TDM-14 {2}needs you: started 3 times {2}o log/);
+  assert.match(paneKeepFrame(state, { width: 80, ui: row }).map(paneKeepStrip).join("\n"), /│ › {3}✗ TDM-14 {2}needs you: started 3 times {2}o log/);
   const hint = (ui: PaneUi, width = 120) => paneKeepStrip(paneKeepFrame(state, { width, ui }).at(-1)!);
   assert.match(hint(row), /o log · b boards/);
   assert.ok(!/T stop|w watch/.test(hint(row)), "an ended worker's log: nothing to stop, and no session to watch");

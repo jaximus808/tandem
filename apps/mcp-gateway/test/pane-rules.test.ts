@@ -187,7 +187,7 @@ test("typing /resend leaves only the rules that mention resend, active and retir
   assert.equal(kept.mode, "browse");
   assert.equal(shownRuleRows(kept).length, 2);
   const screen = renderPane(state, { width: 62, section: "rules", selected: kept.selected, ruleFilter: kept.ruleFilter, color: false, now: NOW });
-  assert.match(screen.join("\n"), /▸ Rules {2}filter: Resend · 2 of 5/);
+  assert.match(screen.join("\n"), /  Rules {2}filter: Resend · 2 of 5/);
   assert.ok(!screen.some((l) => /factory|zod|AWS_SESSION/.test(l)), "the other rules are not listed");
   assert.equal(press(kept, "j", "j").ui.selected, 1, "j stops at the last row the filter leaves");
 

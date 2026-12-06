@@ -167,7 +167,7 @@ test("c opens the view and asks for the read; tab to the legend, enter opens the
 
 test("a board with no app chart says so in one line; a failed read says why and the view stays usable", () => {
   const none = renderAppChart(boardState([TASKS[4]]), { read: { ok: true, chart: { regions: [], problems: [], exists: false } }, focus: "machines", scroll: 0 }, { width: 80, height: 23 });
-  assert.deepEqual(none.slice(2), ["▸ App chart", "  No app chart yet. S files tasks that chart what is already built."]);
+  assert.deepEqual(none.slice(2), ["  App chart", "  No app chart yet. S files tasks that chart what is already built."]);
   const failed = renderAppChart(boardState(), { read: { ok: false, why: "HTTP 500" }, focus: "machines", scroll: 0 }, { width: 80, height: 23 }).join("\n");
   assert.match(failed, /Could not read the app chart: HTTP 500\. Esc closes this view\./);
 });

@@ -450,7 +450,8 @@ test("DECISIONS lists a held-back ticket and what tripped, or says none was foun
     assert.match(text, /TOUCHES {2}2 packages · 1 file · 1 collision/);
     assert.match(text, /◆ apps\/api\/src\/invoices\.ts +TDM-45, TDM-46/);
     const lines = text.split("\n");
-    const pkg = lines.findIndex((l) => /› apps\/api {2}1 file · 2 tickets/.test(l));
+    const pkg = lines.findIndex((l) => / {3}apps\/api {2}1 file · 2 tickets/.test(l));
+    assert.doesNotMatch(text, /› apps/, `a package is a group head, not a row the cursor goes to, at ${width}`);
     assert.ok(pkg > 0 && /◆ src\/invoices\.ts +TDM-45, TDM-46/.test(lines[pkg + 1]), `the file under its package, marked, at ${width}`);
     // The held-back ticket stays listed even when nothing in the text says why now.
     assert.match(flatText([]).replace(/\n {2}│ +/g, " "), /◆ TDM-45 +waiting +asked for its own approval/);
@@ -472,7 +473,9 @@ test("FLOW draws the After: order as waves: a ticket waiting on two others is in
   const flowOf = (width: number, r = rows) => {
     const lines = renderPane(planState(r), { width, height: 300, section: "board", plan: { epicId: "e-bill", at: "FLOW" } });
     for (const l of lines) assert.ok(visible(l) <= width, `over ${width}: ${l}`);
-    const plain = lines.map((l) => l.replace(/^ {2}[│›┌└] ?/, ""));
+    // j's landmark is marked in the box's edge by a heavy bar, not an arrow.
+    assert.ok(lines.some((l) => l.startsWith("  ┃ FLOW")), `FLOW marked at ${width}`);
+    const plain = lines.map((l) => l.replace(/^ {2}[│┃┌└] ?/, ""));
     return plain.slice(plain.findIndex((l) => /^FLOW/.test(l)), plain.findIndex((l) => /^PROGRESS/.test(l)));
   };
 
@@ -549,7 +552,7 @@ test("an open plan takes the whole width from 120 columns: FLOW is the diagram, 
     const fleet = sectionAt(lines, "Fleet");
     assert.ok(fleet && fleet.row > sectionAt(lines, "Board")!.row, `the Fleet under the plan at ${width}`);
     assert.match(lines[fleet.row], /^── Fleet.*─$/);
-    assert.match(lines[sectionAt(lines, "Board")!.row], /^╭─ ▸ Board.*╮$/, `the plan the whole width at ${width}`);
+    assert.match(lines[sectionAt(lines, "Board")!.row], /^╭─ Board.*╮$/, `the plan the whole width at ${width}`);
   }
   // Esc closes the plan: the Board in its column again, the Fleet beside it.
   const closed = frame(press(opened, "escape").ui);

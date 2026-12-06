@@ -191,7 +191,7 @@ type RowOptions = { width: number; now: number; selected: boolean; paint: Paint 
  */
 export function keepLine(v: KeepView, o: RowOptions): string {
   const { paint, width } = o;
-  const lead = o.selected ? paint("accent", "▸ ") : "  ";
+  const lead = o.selected ? paint("cyan", "› ") : "  ";
   if (v.alive) {
     const head = `${lead}${paint("green", "◆")} ${paint("bold", "KEEPING")}  `;
     const ran = Number.isFinite(v.startedAt) ? `  ${paint("dim", spanOf(o.now - v.startedAt))}` : "";
@@ -212,7 +212,7 @@ export function keepLine(v: KeepView, o: RowOptions): string {
 /** A gave-up ticket's row, exactly `width` columns, in red: `✗ TDM-12  needs you: started 3 times  o log`. The key is named only when there is a log to open. */
 export function gaveUpLine(g: KeepGaveUpView, o: RowOptions): string {
   const { paint } = o;
-  const lead = o.selected ? paint("accent", "▸ ") : "  ";
+  const lead = o.selected ? paint("cyan", "› ") : "  ";
   const said = `${lead}  ${paint("failed", "✗")} ${paint("failed", g.ref)}  ${paint("red", `needs you: started ${g.starts} time${g.starts === 1 ? "" : "s"}`)}`;
   const key = g.log ? `  ${paint("dim", "o log")}` : "";
   return padTo(fit(`${said}${key}`, o.width), o.width);

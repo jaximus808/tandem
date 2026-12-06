@@ -411,7 +411,7 @@ test("Fleet: the launched rows take their room before the cards, leave one card 
   assert.match(one.lines[0], /✗ TDM-66/);
   // The selection is kept on screen and marked.
   const sel = draw({ selected: launchPickKey("tdm-65-codex-0005") });
-  assert.match(rowsOf(sel.lines).join("\n"), /▸ ◌ TDM-65/);
+  assert.match(rowsOf(sel.lines).join("\n"), /› ◌ TDM-65/);
 });
 
 // ── the keys ────────────────────────────────────────────────────────────────
@@ -451,7 +451,7 @@ test("the picks: a launched agent's card names its process, a process with no ca
   assert.equal(ui.selected, 3);
   assert.deepEqual(launchTarget(ui), { name: "tdm-14-claude-9c1e", ref: "TDM-14", alive: true, own: true });
   // The row is drawn selected.
-  assert.match(paneLaunchFrame(state, { width: 60, ui }).lines.map(paneLaunchStrip).join("\n"), /▸ ◌ TDM-14/);
+  assert.match(paneLaunchFrame(state, { width: 60, ui }).lines.map(paneLaunchStrip).join("\n"), /› ◌ TDM-14/);
   // `w` has no session to open on a process that is no agent; `i` opens its ticket.
   assert.deepEqual(reduceKey(ui, paneLaunchKey("w")), { ui });
   const info = reduceKey(ui, paneLaunchKey("i"));
@@ -653,7 +653,7 @@ test("the log view, from a state file and a log file in the data dir: its last l
     paneLaunchAssertFits(lines, width, `the log at ${width}`);
     const plain = lines.map(paneLaunchStrip);
     const text = plain.join("\n");
-    assert.match(text, /▸ Log {2}tdm-13-claude-51be · following/);
+    assert.match(text, /╭─ Log {2}tdm-13-claude-51be · following/);
     // What it is and how it ended, whole; its model and pid where there is room for them.
     assert.match(text, /TDM-13 · claude · exit 1 · exited without completing {2,}│/);
     assert.ok(!/Fleet {2}\d+ agents/.test(text) && !text.includes("task_claim TDM-12"), "the log takes the Fleet's place");

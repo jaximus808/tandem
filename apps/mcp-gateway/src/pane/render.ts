@@ -961,9 +961,13 @@ export function renderHeldGroupCard(g: HeldGroup, opts: CardOptions & { at: numb
   return body.map((l, i) => fit(`  ${paint("dim", i === 0 ? "┌ " : i === body.length - 1 ? "└ " : "│ ")}${l}`.trimEnd(), width));
 }
 
-export function heading(title: string, detail: string, focused: boolean, paint: Paint): string {
-  const mark = focused ? paint("cyan", "▸ ") : "  ";
-  return `${mark}${paint("bold", title)}${detail ? `  ${paint("dim", detail)}` : ""}`;
+/**
+ * A section's heading: two blank columns, the title in bold, the detail dim.
+ * The focus has no mark of its own: the section's frame takes the accent, so
+ * the row cursor stays the one `›` on screen. `focused` is kept for callers.
+ */
+export function heading(title: string, detail: string, _focused: boolean, paint: Paint): string {
+  return `  ${paint("bold", title)}${detail ? `  ${paint("dim", detail)}` : ""}`;
 }
 
 export function rowMark(selected: boolean, paint: Paint): string {
@@ -1435,8 +1439,7 @@ const hitsWord = (n: number) => plural(n, "hit");
  */
 function rulesHeading(state: PaneState, focused: boolean, paint: Paint, width: number, filter = ""): string {
   const book = state.rules;
-  const mark = focused ? paint("cyan", "▸ ") : "  ";
-  const title = `${mark}${paint("bold", "Rules")}`;
+  const title = `  ${paint("bold", "Rules")}`;
   if (!book) return fit(title, width);
   if (book.error) return fit(`${title}  ${paint("yellow", "cannot be read")}`, width);
   const f = clean(filter);
@@ -2368,7 +2371,7 @@ function flashOf(opts: RenderOptions, id: string, now: number): BoardFlash | und
  * filter and how many tickets it leaves. With a ticket open: its ref.
  */
 function boardHeading(model: BoardModel, focused: boolean, paint: Paint, width: number, filter = "", open?: string, now = NaN): string {
-  const title = `${focused ? paint("cyan", "▸ ") : "  "}${paint("bold", "Board")}`;
+  const title = `  ${paint("bold", "Board")}`;
   const all = allTickets(model);
   const f = focused ? clean(filter) : "";
   const parts: string[] = [];
@@ -3544,7 +3547,8 @@ function planTouchesBlock(c: PlanCtx, width: number): string[] {
   for (const p of t.packages) {
     const open = !!selRef && p.tickets.includes(selRef);
     const what = [p.files.size ? plural(p.files.size, "file") : "named", plural(p.tickets.length, "ticket")].join(" · ");
-    out.push(fit(`${rowMark(open, paint)}${paint(open ? "bold" : "repo", clean(p.name))}  ${paint("dim", what)}`, width));
+    // A group head, not a row the cursor goes to: no mark, the name bold, the counts dim.
+    out.push(fit(`  ${paint("bold", clean(p.name))}  ${paint("dim", what)}`, width));
     if (!open) continue;
     // The selected ticket's own files first, then the rest, each by name.
     const list = [...p.files].sort(([a, ra], [b, rb]) => Number(rb.includes(selRef)) - Number(ra.includes(selRef)) || a.localeCompare(b));
@@ -3807,9 +3811,9 @@ function planSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLin
     ];
   }
   const all = action.length ? [...shown, "", ...action] : shown;
-  // The landmark the view is at: its heading marked in the box's edge, so j shows where it went even when all fits.
+  // The landmark the view is at: its heading marked in the box's edge by a heavy bar (not an arrow: the row cursor is the one `›`), so j shows where it went even when all fits.
   const marked = at ? all.indexOf(body[at.line]) : -1;
-  return [head, ...all.map((l, i) => fit(`  ${i === marked && i > 0 && i < all.length - 1 ? paint("cyan", "› ") : paint("dim", i === 0 ? "┌ " : i === all.length - 1 ? "└ " : "│ ")}${l}`.trimEnd(), width))];
+  return [head, ...all.map((l, i) => fit(`  ${i === marked && i > 0 && i < all.length - 1 ? paint("bold", "┃ ") : paint("dim", i === 0 ? "┌ " : i === all.length - 1 ? "└ " : "│ ")}${l}`.trimEnd(), width))];
 }
 
 // ── the board list ──────────────────────────────────────────────────────────
@@ -4374,11 +4378,10 @@ type Piece =
 /**
  * A section that holds another one inside its box (the Board, with Behaviour
  * under its list). `dividers`: the lines (by index) that are the inner
- * sections' headings, drawn framed as divider rows. `mark`: the line that
- * carries the focus mark in place of the box's title; -1, none does (the frame
- * alone is in the focus colour).
+ * sections' headings, drawn framed as divider rows. The focus is the frame's
+ * colour alone: no heading carries a mark.
  */
-type InnerHeads = { dividers?: number[]; mark?: number };
+type InnerHeads = { dividers?: number[] };
 
 const GAP: Piece = { kind: "gap" };
 const asLine = (line: string): Piece => ({ kind: "line", line });
@@ -4389,9 +4392,9 @@ const asSection = (lines: string[], focused = false, fill?: number, footer?: str
 /** How to draw the pieces framed: the screen's width and the paint; absent, flat. */
 type Framing = { width: number; paint: Paint } | undefined;
 
-/** A heading line as a frame's title: its two-column mark taken off, the focus mark put back in the accent. */
-function frameTitle(heading: string, focused: boolean, paint: Paint): string {
-  return `${focused ? paint("accent", "▸ ") : ""}${dropColumns(heading, 2).trimEnd()}`;
+/** A heading line as a frame's title: its two blank columns taken off. The focus is the frame's colour, not a mark. */
+function frameTitle(heading: string): string {
+  return dropColumns(heading, 2).trimEnd();
 }
 
 function layPieces(pieces: Piece[], framing: Framing): string[] {
@@ -4400,11 +4403,10 @@ function layPieces(pieces: Piece[], framing: Framing): string[] {
   return pieces.flatMap((p): string[] => {
     if (p.kind === "gap") return [];
     if (p.kind === "line") return [p.line];
-    if (p.kind === "head") return [rule(frameTitle(p.line, false, paint), { width, paint })];
-    const mark = p.inner?.mark ?? 0;
-    const title = frameTitle(p.lines[0] ?? "", p.focused && mark === 0, paint);
+    if (p.kind === "head") return [rule(frameTitle(p.line), { width, paint })];
+    const title = frameTitle(p.lines[0] ?? "");
     if (p.lines.length <= 1) return [rule(title, { width, paint, focused: p.focused })];
-    const dividers = Object.fromEntries((p.inner?.dividers ?? []).filter((i) => i > 0 && i < p.lines.length).map((i) => [i - 1, frameTitle(p.lines[i], p.focused && mark === i, paint)]));
+    const dividers = Object.fromEntries((p.inner?.dividers ?? []).filter((i) => i > 0 && i < p.lines.length).map((i) => [i - 1, frameTitle(p.lines[i])]));
     return box(p.lines.slice(1), {
       width,
       title,
@@ -4657,8 +4659,7 @@ function behaveSection(state: PaneState, opts: RenderOptions, paint: Paint): Beh
       { text: [count, build, next].filter(Boolean).join(" · "), tone: "dim" as Tone },
     ].filter((p) => p.text);
   const widthOf = (t: Part[]) => t.reduce((w, p) => w + visibleWidth(p.text), 0) + 3 * Math.max(0, t.length - 1);
-  // The focus mark takes two columns of the heading.
-  const roomWith = (t: Part[]) => width - 2 - BEHAVE_TITLE.length - 2 - 3 - widthOf(t) - (focused ? 2 : 0);
+  const roomWith = (t: Part[]) => width - 2 - BEHAVE_TITLE.length - 2 - 3 - widthOf(t);
   // In words when they fit (`7 of 12 transitions built · 2 being built`), then `7/12 built · 2 being built`, then `7/12 built`.
   const tails = [progressWords(parts?.progress), built, built.split(" · ")[0], ""].filter((b, i, all) => all.indexOf(b) === i).map((b) => tailOf(stated, elsewhere, b));
   // What the line loses, in order, when it cannot hold the state with a title beside it. With no title there is no separator either: three columns back.
@@ -4897,7 +4898,7 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
     // Behaviour takes the screen, over the whole width: the machine whole, the other sections their heading lines.
     // A machine taller than the room left scrolls (j/k), the heading staying; the last row then says how much is below.
     // Framed, it stays inside the Board's box, which keeps the focus colour: the Board's heading as the box's title,
-    // one row for the plan the machine belongs to, then Behaviour's heading as a divider row carrying the focus mark.
+    // one row for the plan the machine belongs to, then Behaviour's heading as a divider row.
     const boardHead = boardSummary(state, o, paint)[0];
     const epic = framed && boardHead ? behavePlan(boardModel(state), behaveSelection(state, opts)) : undefined;
     const inBoard = epic ? [boardHead, behavePlanRow(epic, o.width, paint)] : [];
@@ -4913,7 +4914,7 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
     const left = body.length - from - view;
     const shown = fits ? body : [...body.slice(from, from + view), fit(paint("dim", left > 0 ? `… ${plural(left, "more line")}${opts.keys === false ? "" : " · j/k scroll"}` : "the end · k scrolls back"), o.width)];
     const fill = Number.isFinite(rows) ? rows + inBoard.length + boxRow : undefined;
-    const inner = inBoard.length ? { dividers: [inBoard.length], mark: inBoard.length } : undefined;
+    const inner = inBoard.length ? { dividers: [inBoard.length] } : undefined;
     return cut(lay([...top, ...asSection([...inBoard, head, ...shown], true, fill, undefined, inner), ...below]), h, width, paint);
   }
 
@@ -5235,8 +5236,8 @@ function twoColumns(state: PaneState, opts: RenderOptions, paint: Paint, at: { p
     // shorter) and no ticket open in full. Your rules and Recent's spare rows give way for it as they do for the
     // card; the one row Recent needs does not. Whole when it fits; else cut at the bottom (behaveCut), with the
     // columns at the fewest rows those terms allow.
-    // With the Board focused its frame takes the focus colour too (no mark: the mark is the Board's): the machine is the selected plan's.
-    const bandOf = (lines: string[]) => asSection(lines, focus === "board" && !behave.bare, undefined, undefined, { mark: -1 });
+    // With the Board focused its frame takes the focus colour too: the machine is the selected plan's.
+    const bandOf = (lines: string[]) => asSection(lines, focus === "board" && !behave.bare);
     const waiting = waitingSection(state, lo, paint, 0);
     const fleetRows = cost(asSection(fleetSection(state, ro, paint).lines));
     const unders = takes || !need ? bottoms : bottoms.slice(0, -1);
@@ -5290,7 +5291,8 @@ function cut(lines: string[], height: number | undefined, width: number, paint: 
   let top = plain.length - 1;
   while (top >= 0 && !plain[top].startsWith(FRAME_CHARS.tl)) top--;
   if (top >= 0 && !plain.slice(top + 1).some((l) => l.startsWith(FRAME_CHARS.bl)) && plain[kept.length - 1]?.startsWith(FRAME_CHARS.v)) {
-    const focused = plain[top].startsWith(`${FRAME_CHARS.tl}${FRAME_CHARS.h} ▸ `);
+    // A focused box's top border is in the accent: the cut-off bottom keeps it.
+    const focused = kept[top].startsWith(paint("accent", `${FRAME_CHARS.tl}${FRAME_CHARS.h}`));
     return [...kept, box([], { width, footer: paint("dim", more), focused, paint }).at(-1)!];
   }
   return [...kept, fit(paint("dim", more), width)];

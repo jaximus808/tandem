@@ -252,7 +252,7 @@ for (const width of [100, 50]) {
     }
     const lines = renderPane(state, { width: 100, section: "rules", color: false, now: NOW });
     const text = lines.join("\n");
-    assert.match(text, /▸ Rules {2}2 deny · 2 allow · 1 retired/);
+    assert.match(text, /  Rules {2}2 deny · 2 allow · 1 retired/);
     const row = (say: string) => lines.findIndex((l) => l.includes(`"${say}"`) && /^. (deny|allow) /.test(l));
     const says = ["Use the Factory SDK, not the Claude API.", "Do not add the env var AWS_SESSION_TOKEN in notes-23.", "Allow the env var RESEND_API_KEY in notes-31.", "Allow the dependency resend in notes-31."];
     assert.deepEqual(says.map(row).map((i) => i >= 0), [true, true, true, true], "a row for each, with its sentence");
@@ -412,7 +412,7 @@ for (const width of [100, 50]) {
     for (const l of [...plain, ...colored]) assert.ok(visible(l) <= width, `too wide (${visible(l)}): ${JSON.stringify(l)}`);
     const text = plain.join("\n");
     assert.ok(!text.includes("\x1b"), "colour off: no escape bytes");
-    assert.match(text, /▸ Board {2}3 epics · 4\/11 tickets done · 1 stalled/);
+    assert.match(text, /  Board {2}3 epics · 4\/11 tickets done · 1 stalled/);
     assert.match(text, /▹ Decision gate {2}finished {2}3\/3/, "the finished epic is one line");
     assert.ok(!/TDM-1 /.test(text), "its tickets are folded away");
     assert.match(text, /▾ The board in the pane {2}in motion/);
@@ -443,7 +443,7 @@ test("the owner's own todos: their own group on the Board under the epic in moti
     }
   }
   const text = renderPane(state, { width: 80, section: "board", color: false, now: NOW }).join("\n");
-  assert.match(text, /▸ Board {2}3 epics · 4\/11 tickets done · 1 stalled/, "the agent counts leave the todos out");
+  assert.match(text, /  Board {2}3 epics · 4\/11 tickets done · 1 stalled/, "the agent counts leave the todos out");
   assert.match(text, /Todos {2}2 open · 1 finished · for the owner\n +□ TDM-60 +● todo +Call the bank/);
   assert.match(text, /□ TDM-61 +● executing +Renew the domain/);
   assert.ok(!/TDM-62/.test(text), "a finished todo is counted, not listed");
@@ -478,7 +478,7 @@ test("i on a ticket opens it in full in place of the list, wrapped, with its che
   ui = opened.ui;
 
   const reading = renderFrame(state, ui, { width: 62, height: 60, color: false, now: Date.parse(NOW) }).join("\n");
-  assert.match(reading, /▸ Board {2}TDM-32 in full/);
+  assert.match(reading, /  Board {2}TDM-32 in full/);
   assert.match(reading, /reading the ticket…/, "what the row knows, at once");
   assert.ok(!reading.includes("TDM-40"), "the list gives way");
 
@@ -674,7 +674,9 @@ for (const [width, height] of [
         for (const l of lines) assert.ok(visible(l) <= width, `${section} ${depth}: too wide (${visible(l)}): ${JSON.stringify(l)}`);
         const strip = lines.map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
         const tops = lines.filter((_, i) => strip[i].startsWith("╭─"));
-        const focused = tops.filter((l) => l.replace(/\x1b\[[0-9;]*m/g, "").startsWith("╭─ ▸ "));
+        // The focus is the border's colour alone: no `▸` in any title.
+        assert.ok(!strip.some((l) => l.includes("▸")), `${section}: no focus mark`);
+        const focused = tops.filter((l) => l.startsWith(PANE_FRAMES_ACCENT[depth]));
         assert.equal(focused.length, 1, `${section}: one focused box`);
         assert.ok(focused[0].startsWith(PANE_FRAMES_ACCENT[depth]), `${section} ${depth}: the focused border is the accent: ${JSON.stringify(focused[0])}`);
         for (const top of tops.filter((t) => t !== focused[0])) assert.ok(top.startsWith(PANE_FRAMES_GREY[depth]), `${section}: another box is grey: ${JSON.stringify(top)}`);
@@ -683,11 +685,11 @@ for (const [width, height] of [
         assert.match(strip[0], /^ Tandem {2}Shop · SHOPCODE .*● live {2}2 waiting · 1 working · 1 stalled/, "the bar: the board, the feed's dot, the counts");
       }
     }
-    // With no colour the focus is still read: the mark in the border.
+    // With no colour the titles carry no mark: the focus is the border's colour alone.
     const plain = renderFrame(state, { ...withState(initialUi(), state), section: "working" }, { width, height, color: false, frames: true, feed: "polling", now: Date.parse(NOW) });
     assert.ok(!plain.join("\n").includes("\x1b"));
     // The live screen draws the Fleet where Working is: one card per agent holding a claim.
-    assert.ok(plain.some((l) => l.startsWith("╭─ ▸ Fleet  2 agents · 1 working · 1 stalled ─")));
+    assert.ok(plain.some((l) => l.startsWith("╭─ Fleet  2 agents · 1 working · 1 stalled ─")));
     assert.match(plain[0], /● polling/);
     // The board takes the screen: its box reaches down to the sections shrunk under it.
     const board = renderFrame(state, { ...withState(initialUi(), state), section: "board" }, { width, height, color: false, frames: true, now: Date.parse(NOW) });
@@ -701,7 +703,7 @@ test("framed, a short screen keeps the card first: the other sections shrink to 
   const state = paneRenderState();
   const lines = renderPane(state, { width: 80, height: 40, color: false, frames: true, now: NOW });
   assert.ok(lines.length <= 40);
-  assert.match(lines[1], /^╭─ ▸ Waiting {2}3 questions ─/);
+  assert.match(lines[1], /^╭─ Waiting {2}3 questions ─/);
   assert.ok(lines.some((l) => l.includes("DECISION 1 of 2")));
   const rules = lines.filter((l) => l.startsWith("── "));
   assert.deepEqual(rules.map((l) => l.replace(/ ─+$/, "")), ["── Fleet  2 agents · 1 working · 1 stalled", "── Recent  3 landings", "── Rules"]);
@@ -756,7 +758,11 @@ test("two columns from 120: Waiting and the Board on the left, the Fleet beside 
         const lines = frame(width, height, section, depth);
         assert.equal(lines.length, height);
         for (const l of lines) assert.ok(visible(l) <= width, `${width} ${section}: too wide (${visible(l)}): ${JSON.stringify(l)}`);
-        assert.equal(lines.map((l) => l.replace(/\x1b\[[0-9;]*m/g, "")).join("\n").match(/[╭─]─ ▸ /g)?.length, 1, `${width} ${section}: one focused section`);
+        const strip = lines.map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
+        assert.ok(!strip.some((l) => l.includes("▸")), `${width} ${section}: no focus mark`);
+        // With colour: one box top (in either column) or one rule line in the accent.
+        const accent = PANE_FRAMES_ACCENT.truecolor;
+        if (depth) assert.equal(lines.join("\n").split(`${accent}╭─`).length - 1 + lines.filter((l) => l.startsWith(`${accent}──`)).length, 1, `${width} ${section}: one focused section, its border the accent`);
       }
     }
   }
@@ -807,7 +813,7 @@ test("--once is as before: no escape codes, the same words, no frame", () => {
   assert.deepEqual(once80, [
     "Tandem  Shop · SHOPCODE",
     "",
-    "▸ Waiting  1 epic to approve · 1 task to approve",
+    "  Waiting  1 epic to approve · 1 task to approve",
     "› epic  Board export  3 tasks",
     "  task  1 task outside an epic",
     "  Approve on the board.",
@@ -1207,7 +1213,7 @@ test("a folded finished epic says when it drained and what it delivered, or no s
     for (const l of lines) assert.ok(visible(l) <= width, `too wide (${visible(l)}): ${l}`);
     const text = lines.join("\n");
     // TDM-31 is done; TDM-32 is the oldest of the open ones, created 3d less an hour ago.
-    assert.match(text, /▸ Board {2}4 epics · 5\/12 tickets done · 1 stalled · oldest open TDM-32 2d/);
+    assert.match(text, /  Board {2}4 epics · 5\/12 tickets done · 1 stalled · oldest open TDM-32 2d/);
     const folded = lines.find((l) => l.includes("Decision gate"))!;
     assert.match(folded, /▹ Decision gate {2}finished {2}3\/3 {2}drained 2d ago · Shipped the decision gate/, "one line: when, then the summary's first line");
     assert.doesNotMatch(text, /Follow-ups are filed/, "only the first line while folded");

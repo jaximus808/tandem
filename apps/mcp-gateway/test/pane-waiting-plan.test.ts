@@ -66,7 +66,7 @@ test("a board read with one proposed epic draws its plan under Waiting with no k
 
   // As the board read has it, before the epic itself is read: the first paragraph of its description.
   const early = renderFrame(state, ui, { width: 100, height: 60, color: false }).join("\n");
-  assert.match(early, /▸ Waiting {2}1 epic to approve/);
+  assert.match(early, /  Waiting {2}1 epic to approve/);
   assert.match(early, /┌ PLAN {2}Deployments/);
   assert.match(early, /│ DESCRIPTION\n {2}│ {3}A customer sets up a deployment in the console: a model, an instruction, robots and a\n {2}│ {3}schedule\.\n/);
   assert.match(early, /│ IF APPROVED\n {2}│ {3}2 tickets go to agents now: TDM-29 and TDM-30\./);
@@ -102,7 +102,7 @@ test("several plans waiting: the heading says which, and left and right move bet
   const state = waitingState([DEPLOY, BILLING]);
   const ui = withState(initialUi(), state);
   assert.equal(ui.plan?.epicId, DEPLOY.id);
-  assert.match(renderFrame(state, ui, { width: 100, height: 50, color: false }).join("\n"), /▸ Waiting {2}plan 1 of 2 · ←\/→ the others · 2 epics to approve/);
+  assert.match(renderFrame(state, ui, { width: 100, height: 50, color: false }).join("\n"), /  Waiting {2}plan 1 of 2 · ←\/→ the others · 2 epics to approve/);
   const next = press(ui, "right");
   assert.deepEqual(next.intent, { type: "plan", epicId: BILLING.id });
   assert.deepEqual([next.ui.plan?.epicId, next.ui.plan?.from, next.ui.selected], [BILLING.id, "waiting", 1]);
