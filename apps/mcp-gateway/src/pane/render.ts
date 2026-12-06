@@ -47,7 +47,7 @@ import {
 } from "./state.js";
 import { POLICY_WORDS, type PolicyOffer } from "./settings.js";
 import { planChartLines, planChartParts, progressWords, type PlanChartTicket } from "./appview.js";
-import { drawStatechart } from "./chartdraw.js";
+import { drawStatechart, STAGE_LEGEND } from "./chartdraw.js";
 import type { StoredAppChart } from "../appchart.js";
 import { flowLines, flowModel, type FlowTask } from "./flow.js";
 import { orderGate, type OrderTask } from "../order.js";
@@ -5199,6 +5199,8 @@ function renderMain(state: PaneState, opts: RenderOptions): string[] {
 
 /** From this many columns the screen has the side column. */
 export const SIDE_COLUMN_MIN = 150;
+/** Rows Behaviour takes in the side column at most, its box's borders included. */
+export const SIDE_BEHAVE_ROWS = 12;
 /** The side column's width, its frames included. */
 export const SIDE_COLUMN_WIDTH = 48;
 /** Blank columns between the main column and the side column. */
@@ -5208,7 +5210,11 @@ export const SIDE_RECENT_ROWS = 10;
 
 /** One block of the side column, drawn without the focus. */
 export type SideBlock = {
-  /** The section it shows. While the side column shows it, the main column draws it as its heading line unless it has the focus. */
+  /**
+   * The section it shows. While the side column shows the Fleet or Recent, the main column draws it as its heading line
+   * unless it has the focus. Behaviour keeps its place in the main column, which draws the machine of the plan the
+   * selection is on; the side column's is the epic in flight, in short.
+   */
   section: PaneSection;
   /** Rows it takes at most (a box's borders included), the blocks with a number given theirs first; "rest": an equal share of the rows they leave. */
   rows: number | "rest";
@@ -5227,12 +5233,76 @@ export const SIDE_BLOCKS: readonly SideBlock[] = [
     draw: (state, o, paint, rows) => (o.frames ? fleetSection(state, o, paint, rows) : { lines: rows === undefined ? workingSection(state, o, paint) : workingSection(state, o, paint).slice(0, Math.max(1, rows)) }),
   },
   {
+    // The machine of the epic in flight, one line per state.
+    section: "behave",
+    rows: SIDE_BEHAVE_ROWS,
+    draw: (state, o, paint, rows) => ({ lines: sideBehaviour(state, o, paint, rows === undefined ? undefined : sideLines(o, rows)) }),
+  },
+  {
     // The newest landings.
     section: "recent",
     rows: SIDE_RECENT_ROWS,
     draw: (state, o, paint, rows) => ({ lines: recentSection(state, o, paint, sideLines(o, rows ?? SIDE_RECENT_ROWS)) }),
   },
 ];
+
+/** The side column's Behaviour as last drawn for an epic's tickets (the array each board read renews): the same tickets, app chart and room are the same lines. */
+const sideBehaveDrawn = new WeakMap<PaneTicketRow[], { key: string; appChart?: StoredAppChart; lines: string[] }>();
+
+/**
+ * Behaviour in the side column, in at most `rows` lines (undefined: its own
+ * size): the newest epic in flight (a ticket of it executing) whose tickets
+ * carry a chart, as its heading with the epic's title, then the machine its
+ * tickets are building most of (`2 more machines` when there are others), and
+ * one line per state marked built, being built or planned (chartdraw
+ * `shortChart`), from the same data and strokes as the main column's
+ * Behaviour, and the marks' legend when a row is left.
+ * Nothing in flight, or an epic in flight with no machine: the heading line
+ * alone, saying so.
+ */
+function sideBehaviour(state: PaneState, o: RenderOptions, paint: Paint, rows: number | undefined): string[] {
+  const width = Math.max(1, Math.floor(o.width));
+  const num = sectionNum(o, "behave");
+  const head = (detail: string) => fit(heading(BEHAVE_TITLE, detail, false, paint, num), width);
+  const titled = (e: BoardEpic, tail: string) => {
+    const room = width - 2 - (num ? 2 : 0) - BEHAVE_TITLE.length - 2 - (tail ? 3 + visibleWidth(tail) : 0);
+    const title = clean(e.title) || clean(e.id).slice(0, 8);
+    return [room >= 4 ? fit(title, room) : "", tail].filter(Boolean).join(" · ");
+  };
+  const model = boardModel(state);
+  const moving = model.epics.filter(inMotion);
+  if (!moving.length) return [head("nothing in flight")];
+  const epic = newestEpic(moving.filter((e) => e.tickets.some((t) => !!t.charts)));
+  if (!epic) return [head(titled(newestEpic(moving)!, "no state machine"))];
+  const appChart = o.behave?.read?.appChart;
+  const lead = o.frames ? 0 : 2;
+  const inner = Math.max(1, width - lead);
+  const key = JSON.stringify([width, lead, o.color ?? false, rows ?? -1, num ?? 0, epic.id, epic.title]);
+  const last = sideBehaveDrawn.get(epic.tickets);
+  if (last && last.key === key && last.appChart === appChart) return last.lines;
+  const parts = planChartParts(appChart, planChartTickets(epic.tickets), { width: inner, ...(o.color ? { color: o.color } : {}) });
+  const machines = parts?.machines ?? [];
+  let lines: string[];
+  if (!machines.length) lines = [head(titled(epic, "no machine drawn"))];
+  else {
+    // The machine its tickets are building most of; the first of them when none is being built.
+    const m = machines.reduce((best, x) => (x.progress.building > best.progress.building ? x : best), machines[0]);
+    const more = machines.length - 1;
+    // The count after the name: `1/4 built · 2 being built`, else `1/4 built`, else none, as the room allows.
+    const counts = [progressWords(m.progress, true), progressWords(m.progress, true).split(" · ")[0], ""];
+    const factsOf = (c: string) => [c, more ? plural(more, "more machine") : ""].filter(Boolean).join(" · ");
+    const facts = factsOf(counts.find((c) => lead + visibleWidth(m.label) + 2 + visibleWidth(factsOf(c)) <= width) ?? "");
+    const name = fit(`${" ".repeat(lead)}${paint("bold", m.label)}${facts ? `  ${paint("dim", facts)}` : ""}`, width);
+    const room = rows === undefined ? undefined : Math.max(0, Math.floor(rows));
+    const states = room === undefined || room > 2 ? m.short({ width: inner, ...(room !== undefined ? { rows: room - 2 } : {}) }) : [];
+    const body = [name, ...states.map((l) => fit(`${" ".repeat(lead)}${l}`, width))];
+    // The marks' legend, under them, when a row is left.
+    if (room === undefined || 1 + body.length < room) body.push(fit(`${" ".repeat(lead)}${paint("dim", STAGE_LEGEND)}`, width));
+    lines = [head(titled(epic, "")), ...body].slice(0, room === undefined ? undefined : Math.max(1, room));
+  }
+  sideBehaveDrawn.set(epic.tickets, { key, ...(appChart ? { appChart } : {}), lines });
+  return lines;
+}
 
 /**
  * The side column's lines, in `rows` rows when given: each block of

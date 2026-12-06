@@ -1198,3 +1198,79 @@ export function drawStatechart(chart: Statechart, o: ChartDrawOptions): ChartDra
   const lines = chosen.lines;
   return { lines, form: "diagram", height: lines.length, tall: o.maxHeight !== undefined && lines.length > o.maxHeight, bands: chosen.bands, cut: labelsWith(chosen.cut) };
 }
+
+// ── the short form: one line per state ──────────────────────────────────────
+
+/**
+ * How far a state is, for the short form: `done` (built), `moving` (an agent
+ * is building it, or a transition into it), `todo` (planned, not started),
+ * `removed`.
+ */
+export type ChartStage = "done" | "moving" | "todo" | "removed";
+
+/** The mark before a state's name in the short form, and its tone. Each reads without colour. */
+export const STAGE_MARK: Record<ChartStage, { mark: string; tone: Tone }> = {
+  done: { mark: "●", tone: "done" },
+  moving: { mark: "◐", tone: "executing" },
+  todo: { mark: "○", tone: "dim" },
+  removed: { mark: "×", tone: "dim" },
+};
+
+/** The marks' meaning, in one line. */
+export const STAGE_LEGEND = "● built · ◐ being built · ○ planned";
+
+/**
+ * Each state of the machine, start first, then in the chart's order, with how
+ * far it is, from the same marks the diagram draws its boxes by: `building`
+ * (the heavy dash) is in motion, `planned` (dashed) not started, `removed`
+ * removed, the rest (solid) built.
+ */
+export function chartStages(chart: Statechart, o: Pick<ChartDrawOptions, "states">): { name: string; stage: ChartStage }[] {
+  const key = (s: string | undefined) => clean(s).toLowerCase();
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const s of [...(chart.start !== undefined ? [chart.start] : []), ...chart.states, ...chart.transitions.flatMap((t) => [t.from, t.to])]) {
+    const k = key(s);
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    names.push(clean(s));
+  }
+  const styleOf = new Map(Object.entries(o.states ?? {}).map(([s, mk]) => [key(s), mk.style ?? "built"] as const));
+  return names.map((name) => {
+    const style = styleOf.get(key(name)) ?? "built";
+    const stage: ChartStage = style === "removed" ? "removed" : style === "building" ? "moving" : style === "planned" ? "todo" : "done";
+    return { name, stage };
+  });
+}
+
+/**
+ * The machine in short: one line per state, its mark (STAGE_MARK) then its
+ * name, in at most `rows` lines. More states than that: the states in motion
+ * are kept, then the others in order, and the last line counts the rest
+ * ("and 4 more"). The lines keep the chart's order.
+ */
+export function shortChart(chart: Statechart, o: Pick<ChartDrawOptions, "width" | "color" | "states"> & { rows?: number }): string[] {
+  const width = Math.max(1, Math.floor(o.width));
+  const paint = painter(o.color);
+  const all = chartStages(chart, o);
+  const rows = o.rows === undefined ? all.length : Math.max(0, Math.floor(o.rows));
+  if (!rows) return [];
+  let shown = all;
+  if (all.length > rows) {
+    const slots = rows - 1;
+    const kept = new Set<number>();
+    for (const pass of [(s: ChartStage) => s === "moving", () => true]) {
+      all.forEach((x, i) => {
+        if (kept.size < slots && pass(x.stage)) kept.add(i);
+      });
+    }
+    shown = all.filter((_, i) => kept.has(i));
+  }
+  const lines = shown.map(({ name, stage }) => {
+    const { mark, tone } = STAGE_MARK[stage];
+    const text = stage === "moving" ? paint("bold", name) : stage === "done" ? name : paint("dim", name);
+    return fit(`${paint(tone, mark)} ${text}`, width);
+  });
+  if (shown.length < all.length) lines.push(fit(paint("dim", `and ${all.length - shown.length} more`), width));
+  return lines;
+}

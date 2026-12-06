@@ -22,11 +22,11 @@ const sideState = (): PaneState => {
 /** The side column's part of a line: the columns after the main column and the gap. */
 const sidePart = (line: string, width: number) => [...line].slice(width - SIDE_COLUMN_WIDTH).join("");
 
-test("the side column holds Recent and the Fleet, in that list, and starts at 150 columns", () => {
+test("the side column holds the Fleet, Behaviour (TDM-65) and Recent, in that list, and starts at 150 columns", () => {
   assert.equal(SIDE_COLUMN_MIN, 150);
   assert.deepEqual(
     SIDE_BLOCKS.map((b) => b.section),
-    ["working", "recent"]
+    ["working", "behave", "recent"]
   );
 });
 

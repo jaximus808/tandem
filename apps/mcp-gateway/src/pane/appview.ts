@@ -41,7 +41,7 @@ import {
   type TicketOnMachine,
 } from "../appchart.js";
 import { builtVerdict, pairStatecharts, type AppTransition, type ChartCollision, type Statechart, type StatechartDiff, type StatechartTransition } from "../statechart.js";
-import { drawStatechart, type ChartDrawing, type ChartMark, type ChartStyle } from "./chartdraw.js";
+import { drawStatechart, shortChart, type ChartDrawing, type ChartMark, type ChartStyle } from "./chartdraw.js";
 import type { ApproveOptions } from "./approve.js";
 import { createTaskFromPane, type ComposeOutcome } from "./compose.js";
 import { docLine, wrapText } from "./docs.js";
@@ -834,7 +834,15 @@ const NO_CHART: StoredAppChart = { regions: [], problems: [], exists: false };
  * `behaveSection`).
  */
 export type PlanChartParts = {
-  machines: { key: string; lines: () => string[]; progress: BuildProgress }[];
+  machines: {
+    key: string;
+    /** The machine's name. */
+    label: string;
+    lines: () => string[];
+    /** The machine in short (chartdraw `shortChart`): one line per state with how far it is, in at most `rows` lines. */
+    short: (o: { width: number; rows?: number }) => string[];
+    progress: BuildProgress;
+  }[];
   broken: { num: number; ref: string }[];
   style: string;
   /** Over every machine of the plan. */
@@ -871,7 +879,9 @@ export function planChartParts(stored: StoredAppChart | undefined, tickets: Plan
       total.building += progress.building;
       machines.push({
         key: mv.key,
+        label: docLine(mv.label),
         progress,
+        short: (s) => shortChart(m.chart, { width: Math.max(1, Math.floor(s.width)), ...(s.rows !== undefined ? { rows: s.rows } : {}), ...(o.color ? { color: o.color } : {}), ...machineMarks(m, numbers) }),
         lines: () => {
           const d = drawMachine(m, numbers, { width, ...(o.color ? { color: o.color } : {}) });
           // How far the plan's tickets are with this machine leads its line; with nothing of theirs to count, what the app chart has of it.
