@@ -174,11 +174,13 @@ export type PaneLayout = {
   /** With the repos open (`v`): the largest scroll of the selected repo's "In this repo now". */
   reposScrollMax?: number;
   /**
-   * With a plan open at a landmark: how many lines of that block are still
-   * below the view (`more`), and how far one j scrolls (`step`, one line).
-   * j scrolls through the block before it moves on (keys.ts withPlanBlock).
+   * With a plan open at a landmark, or at its top taller than the view: how
+   * many lines of that block are still below the view (`more`), and how far
+   * one j scrolls (`step`, one line). j scrolls through the block before it
+   * moves on (keys.ts withPlanBlock). At the top also `into`, the scroll the
+   * screen drew, kept within the top's lines.
    */
-  planBlock?: { more: number; step: number };
+  planBlock?: { more: number; step: number; into?: number };
   /** With Behaviour focused: the largest scroll that still shows the machine's last line (0 when it fits). */
   behaveScrollMax?: number;
   /** With a question card under Waiting on one column: how much of it was left out (CARD_LEVELS) and whether the screen cut it. */
@@ -3857,6 +3859,8 @@ const PLAN_BLOCKS: PlanBlock[] = [
  * without one it is a single line.
  */
 export const PLAN_LANDMARKS = ["DECISIONS", "TOUCHES", "FLOW"] as const;
+/** The blocks of the plan's top, above the first landmark: j scrolls through them when they are taller than the view. */
+const PLAN_TOP_BLOCKS = ["PLAN", "NOW", "DESCRIPTION", "HOW IT WILL BEHAVE"];
 export type PlanStop = (typeof PLAN_LANDMARKS)[number] | "tickets";
 
 /** The blocks number keys jump to, by their names in PLAN_BLOCKS, in order: the landmarks j stops at, then TICKETS (keys.ts planStops). */
@@ -3996,6 +4000,25 @@ function planSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLin
     const top = (!view.at || (view.at !== "tickets" && !at)) && (view.selected ?? 0) <= 0;
     // Scrolled into a block taller than the view (`into`): that many lines further down.
     let start = mark ? Math.min(mark.line + Math.max(0, view.into ?? 0), Math.max(0, body.length - take)) : top || to <= take + 1 ? 0 : Math.min(to - take, body.length - take);
+    // At the top, a top taller than the view: j scrolls it one line at a time (`into`), the PLAN heading
+    // pinned as the first line, so the cursor line stays on screen; past its last line j goes to DECISIONS.
+    if (top && !view.at && room >= 4) {
+      const first = room - 1;
+      const topEnd = (landmarks.find((m) => !PLAN_TOP_BLOCKS.includes(m.name))?.line ?? body.length + 1) - 1;
+      const most = Math.max(0, topEnd - first);
+      const into = clamp(view.into ?? 0, 0, most);
+      if (opts.layout && most > 0) opts.layout.planBlock = { more: most - into, step: 1, into };
+      if (into > 0) {
+        const last = first + into;
+        const cut = last - (room - 3);
+        shown = [
+          body[0],
+          paint("dim", `↑ ${plural(cut - 1, "more line")}${blockAt(cut) ? ` · in ${blockAt(cut)}` : ""}`),
+          ...body.slice(cut, last),
+          ...(last < body.length ? [paint("dim", `↓ ${plural(body.length - last, "more line")} · j moves`)] : []),
+        ];
+      }
+    }
     if (!top && !mark && from < start) start = from;
     // Cut between entries, never inside one: start after a blank line, end at one, the selected entry kept whole.
     if (start > 0 && !mark) {
@@ -4012,7 +4035,7 @@ function planSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLin
       opts.layout.planBlock = { more: Math.max(0, blockEnd - end), step: 1 };
     }
     if (mark) markAt = (start > 0 ? 1 : 0) + Math.max(mark.line, start) - start;
-    shown = [
+    if (shown === body) shown = [
       ...(start > 0 ? [paint("dim", `↑ ${plural(start, "more line")}${blockAt(start) ? ` · in ${blockAt(start)}` : ""}`)] : []),
       ...body.slice(start, end),
       ...(end < body.length ? [paint("dim", `↓ ${plural(body.length - end, "more line")} · j moves`)] : []),

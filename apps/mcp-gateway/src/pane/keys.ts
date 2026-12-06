@@ -332,9 +332,9 @@ export type PanePlan = {
    * once j reaches the first ticket, where `selected` moves. k walks back.
    */
   at?: PlanStop;
-  /** At a landmark whose block is taller than the view: how many lines j has scrolled into it. */
+  /** At a landmark whose block is taller than the view, or at the top taller than the view: how many lines j has scrolled into it. */
   into?: number;
-  /** At a landmark: the block's lines below the view and one j's scroll, as the screen last drew it (withPlanBlock). */
+  /** At a landmark or the top: the block's lines below the view and one j's scroll, as the screen last drew it (withPlanBlock). */
   block?: { more: number; step: number };
   /** The plan's ticket opened in full, by id; absent: the plan. Its scroll is `boardScroll`. */
   open?: string;
@@ -738,15 +738,21 @@ export function withWaitingPlan(ui: PaneUi): PaneUi {
 }
 
 /**
- * What the screen last drew of the plan's block at a landmark (render.ts
- * PaneLayout `planBlock`): kept on the plan so j knows whether the block goes
- * on below the view. Absent (not at a landmark, or it all fits): cleared.
+ * What the screen last drew of the plan's block at a landmark, or of its top
+ * taller than the view (render.ts PaneLayout `planBlock`): kept on the plan so
+ * j knows whether the block goes on below the view. At the top the scroll
+ * drawn (`into`, kept within the top) is kept too. Absent (not at a landmark
+ * or the top, or it all fits): cleared, and at the top no scroll.
  */
-export function withPlanBlock(ui: PaneUi, block: { more: number; step: number } | undefined): PaneUi {
+export function withPlanBlock(ui: PaneUi, block: { more: number; step: number; into?: number } | undefined): PaneUi {
   const p = ui.plan;
-  if (!p || (!block && !p.block) || (block && p.block && block.more === p.block.more && block.step === p.block.step)) return ui;
-  const { block: _was, ...rest } = p;
-  return withPlan(ui, block && p.at && p.at !== "tickets" && !p.open ? { ...rest, block } : rest);
+  if (!p) return ui;
+  const top = !p.at && !p.selected && !p.open;
+  const keep = block && (top || (p.at && p.at !== "tickets" && !p.open)) ? { more: block.more, step: block.step } : undefined;
+  const into = top ? (keep ? (block?.into ?? 0) : 0) : (p.into ?? 0);
+  if ((keep?.more === p.block?.more && keep?.step === p.block?.step) && into === (p.into ?? 0)) return ui;
+  const { block: _was, into: _into, ...rest } = p;
+  return withPlan(ui, { ...rest, ...(keep ? { block: keep } : {}), ...(into ? { into } : {}) });
 }
 
 /**
@@ -1159,17 +1165,19 @@ const move = (by: number): Binding => (ui) => {
   if (p) {
     const stops = planStops(ui);
     const here = stops.indexOf(p.at);
-    // A block taller than the view (a long FLOW diagram): j scrolls through it, k back, before moving on.
+    // A block taller than the view (a long FLOW diagram, or the plan's top): j scrolls through it, k back, before moving on.
     const into = p.into ?? 0;
-    if (p.at && p.at !== "tickets" && p.block) {
+    if (p.at !== "tickets" && p.block) {
       const n = by > 0 ? Math.min(p.block.more, p.block.step) : Math.min(into, p.block.step);
       if (n > 0) return { ui: withPlan(ui, { ...p, into: into + Math.sign(by) * n, block: { ...p.block, more: p.block.more - Math.sign(by) * n } }) };
-    } else if (p.at && p.at !== "tickets" && by < 0 && into > 0) {
+    } else if (p.at !== "tickets" && by < 0 && into > 0) {
       return { ui: withPlan(ui, { ...p, into: 0 }) };
     }
     if (p.at !== "tickets" || (by < 0 && p.selected === 0)) {
       const to = stops[Math.max(0, Math.min(stops.length - 1, here + by))];
       const { at: _was, into: _into, block: _block, ...rest } = p;
+      // k from the first landmark back to the top: the top's last lines, so k walks back up through them (the screen keeps the scroll within the top).
+      if (!to && p.at) return { ui: withPlan(ui, { ...rest, selected: 0, into: Number.MAX_SAFE_INTEGER }) };
       return { ui: withPlan(ui, to ? { ...rest, at: to, selected: 0 } : { ...rest, selected: 0 }) };
     }
     return { ui: withPlan(ui, { ...p, selected: Math.max(0, Math.min(planTickets(ui).length - 1, p.selected + by)) }) };

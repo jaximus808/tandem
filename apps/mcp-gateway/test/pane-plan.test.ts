@@ -578,7 +578,8 @@ test("j on a FLOW taller than the view scrolls through it before it moves to the
     return { lines, ui: withPlanBlock(ui, layout.planBlock) };
   };
   let ui = draw(press(withState(initialUi(), state), "tab", "p").ui).ui;
-  for (const _ of [1, 2, 3]) ui = draw(press(ui, "j").ui).ui;
+  // At 18 rows the plan's top is taller than the view: j scrolls it first (TDM-87), then DECISIONS, TOUCHES, FLOW.
+  for (let n = 0; ui.plan?.at !== "FLOW" && n < 60; n++) ui = draw(press(ui, "j").ui).ui;
   assert.equal(ui.plan?.at, "FLOW");
   assert.ok((ui.plan?.block?.more ?? 0) > 0, "FLOW goes on below the view");
   const seen = new Set<string>();
