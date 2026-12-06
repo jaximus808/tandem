@@ -128,6 +128,7 @@ stays `executing`, and `_landing` says what to do.
 |---|---|---|
 | `conflict` | The ticket conflicts with what already landed. Lists the files. | `git merge <integration branch>` in the worktree, resolve, commit, complete again. |
 | `check_failed` | The check failed on the tree that would land. | Fix in the worktree, commit, complete again. |
+| `check_failed` with `unchanged` | The worktree has no change over the landing branch, and the ticket's check fails on that branch as it is: the work was not done. | Do the work in the worktree, commit, complete again; or complete with `status: "failed"`. |
 | `blocked` | The integration branch is checked out somewhere with local changes, or kept moving. | Complete again, or clean that checkout. |
 | `blocked` | Tandem's worktree for the ticket is there, but its record of the landing branch is gone and no branch is recorded for its epic. | Tell the human. The work stays on `tandem-wip/<ticket>`. |
 | `no_workspace` with `unlanded` | `tandem-wip/<ticket>` holds commits that are not on the landing branch, and no worktree has it checked out. | Tell the human. The work stays on that branch; once a worktree has it checked out again, complete again. |
@@ -219,6 +220,14 @@ checkout's name) is used instead when there is one, in a session inside one
 repo too. A ticket with no `Check:` line uses `TANDEM_VCS_CHECK` if set, and
 otherwise lands on a clean merge alone. The ticket author and the approver are
 trusted here in the same way the worker already trusts the ticket text.
+
+A ticket with a check is never done on nothing. When its worktree has no
+change over the landing branch, the check runs on the branch's tree as it is.
+It passes: the ticket completes with `landing.status: "no_changes"`, and the
+result says the check passed with no change. It fails or cannot run: nothing
+completes, `landing.status` is `check_failed` with `unchanged: true` and the
+output's tail, and `_landing` says the work was not done. A ticket with no check
+still completes on no change, as before.
 
 The worktree starts without installed dependencies. A check that needs them has
 to install them, or the worker does as part of the ticket.
@@ -591,7 +600,8 @@ worktrees of finished tickets are listed and removed by `tdmcli gc`.
   returned to the agent and written into `result`. There is no structured field
   or UI for them yet.
 - **An agent can ignore the worktree.** Work done in the main checkout does not
-  land. The ticket then completes with "No code change landed" in its result.
+  land. The ticket then completes with "No code change landed" in its result,
+  unless it has a check that fails on the landing branch as it is.
 - **A reopened ticket lands a second commit** on top of its first one.
 - **Test numbers are reported, not enforced.** Landing counts test lines and new
   test files and returns them. Nothing fails on them.
