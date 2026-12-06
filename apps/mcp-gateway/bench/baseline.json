@@ -1,16 +1,16 @@
 {
   "recorded": "2026-12-06",
-  "variant": "rebaseline: merge of the auto-by-default, runtime and loose epics into main (new features, not a round)",
+  "variant": "Rewrite the queue_next and task_claim descriptions to say each fact once, without the restated asides",
   "bench": "tokens",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "tokenizer": "chars/4 (est)",
   "vcs": "off",
   "fixed": {
     "instructionsChars": 1584,
-    "toolsChars": 55824,
+    "toolsChars": 48645,
     "tools": 20,
-    "chars": 57408,
-    "tokens": 14352
+    "chars": 50229,
+    "tokens": 12558
   },
   "worker": [
     {
@@ -26,9 +26,9 @@
         {
           "call": "queue_next",
           "requestChars": 62,
-          "answerChars": 1694,
-          "chars": 1756,
-          "tokens": 439
+          "answerChars": 1520,
+          "chars": 1582,
+          "tokens": 396
         },
         {
           "call": "task_get",
@@ -73,8 +73,8 @@
           "tokens": 114
         }
       ],
-      "chars": 4443,
-      "tokens": 1111
+      "chars": 4269,
+      "tokens": 1068
     },
     {
       "name": "typical",
@@ -89,9 +89,9 @@
         {
           "call": "queue_next",
           "requestChars": 62,
-          "answerChars": 2373,
-          "chars": 2435,
-          "tokens": 609
+          "answerChars": 2175,
+          "chars": 2237,
+          "tokens": 560
         },
         {
           "call": "task_get",
@@ -136,8 +136,8 @@
           "tokens": 342
         }
       ],
-      "chars": 8630,
-      "tokens": 2158
+      "chars": 8432,
+      "tokens": 2108
     },
     {
       "name": "heavy",
@@ -152,9 +152,9 @@
         {
           "call": "queue_next",
           "requestChars": 62,
-          "answerChars": 2454,
-          "chars": 2516,
-          "tokens": 629
+          "answerChars": 2259,
+          "chars": 2321,
+          "tokens": 581
         },
         {
           "call": "task_get",
@@ -199,8 +199,8 @@
           "tokens": 456
         }
       ],
-      "chars": 13505,
-      "tokens": 3377
+      "chars": 13310,
+      "tokens": 3328
     }
   ],
   "orchestrator": {
@@ -223,9 +223,9 @@
       {
         "call": "queue_wait",
         "requestChars": 110,
-        "answerChars": 7335,
-        "chars": 7445,
-        "tokens": 1862
+        "answerChars": 6318,
+        "chars": 6428,
+        "tokens": 1607
       },
       {
         "call": "board_status",
@@ -235,12 +235,12 @@
         "tokens": 198
       }
     ],
-    "chars": 12816,
-    "tokens": 3204
+    "chars": 11799,
+    "tokens": 2950
   },
   "total": {
-    "chars": 269026,
-    "tokens": 67257,
+    "chars": 238726,
+    "tokens": 59682,
     "formula": "4 x fixed + small + typical + heavy + orchestrator"
   },
   "unexpected": []

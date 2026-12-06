@@ -1165,23 +1165,21 @@ export const AGENT_IDENTITY_PROPS = {
     enum: ["planner", "executor"],
     description:
       "'planner' if you dispatch work to other agents, 'executor' if you claim and do tasks " +
-      "yourself. Registering is what puts you on the board's fleet view.",
+      "yourself. Registering puts you on the board's fleet view.",
   },
   name: {
     type: "string",
     description:
-      "Human-readable agent name shown on the board (e.g. 'opus-executor-3'). Omit it and you " +
-      "get a distinct one, '<role>-<4 chars>'. This session re-registering its name refreshes " +
-      "the SAME agent; a name already held by a different agent (another planner's worker, or " +
-      "a live sibling under the same parent) gets a suffix instead of merging — use the `name` " +
-      "the result returns.",
+      "Agent name shown on the board, e.g. 'opus-executor-3' (omitted: '<role>-<4 chars>'). " +
+      "Re-registering it from this session refreshes the SAME agent; a name another agent " +
+      "holds gets a suffix: use the `name` the result returns.",
   },
   model: { type: "string", description: "Optional model id, e.g. 'claude-opus-4-8'." },
   parentAgentId: {
     type: "string",
     description:
-      "For subagents spawned by an orchestrator: the orchestrator's registered agentId, so the " +
-      "fleet view nests this executor under it. Omit when not spawned by another registered agent.",
+      "If a registered orchestrator spawned you: its agentId, so the fleet view nests you " +
+      "under it. Omit otherwise.",
   },
 } as const;
 
@@ -1211,23 +1209,18 @@ const RAW_TOOLS = [
   {
     name: "canvas_create",
     description:
-      "Create a NEW canvas and bind this session to it in one step — no human needs to make " +
-      "one in the browser first. Use this to start fresh (e.g. the user says 'put a plan on a " +
-      "canvas' and gave no code). Good moment to OFFER this: when the user is brainstorming or " +
-      "planning and would benefit from seeing it laid out — ask if they want it on a Tandem " +
-      "canvas. Returns: `url` (ownership-free view/share link). Surface `url` to the user " +
-      "IMMEDIATELY — the very next thing you emit after this tool returns is TEXT giving them the " +
-      "url, before any research, planning, edits, or further tool calls — so they can open the " +
-      "canvas and watch your changes appear live instead of waiting with nothing to look at; then " +
-      "repeat it in your final summary of what changed. ALSO REGISTER HERE: pass `role` (plus " +
-      "`agentName`, `model`, `parentAgentId`) to register as an agent in the SAME call — you get " +
-      "back an `agentId` and a `session` handle already carrying that identity, so there is no " +
-      "follow-up agent_register call to make. Also returns, for these agent-created canvases, " +
-      "`claimUrl` + `claimHint`. The " +
-      "claimUrl is a PRIVATE link that lets the user claim the canvas as their own (it then " +
-      "appears in their account and stays the very canvas you keep editing). Give claimUrl only " +
-      "to the intended user; never use it as the public share link. After this, all other " +
-      "canvas.* tools operate on the new canvas with no ID needed.",
+      "Create a NEW canvas and bind this session to it in one step, with no human making one in " +
+      "the browser first. Use it to start fresh (the user says 'put a plan on a canvas' and " +
+      "gave no code), and OFFER it when the user is brainstorming or planning and would benefit " +
+      "from seeing it laid out. Returns `url`, the ownership-free view/share link: the very " +
+      "next thing you emit is TEXT giving the user that url, before any research, edits or " +
+      "further tool calls, so they can watch your changes appear live; repeat it in your final " +
+      "summary. ALSO REGISTER HERE: pass `role` (plus `agentName`, `model`, `parentAgentId`) " +
+      "and you get an `agentId` and a `session` handle carrying it, with no agent_register call " +
+      "to make. Also returns `claimUrl` + `claimHint`: claimUrl is a PRIVATE link that lets the " +
+      "user claim the canvas as their own (it stays the canvas you keep editing); give it only " +
+      "to the intended user, never as the share link. Afterwards all other canvas.* tools " +
+      "operate on the new canvas with no ID needed.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -1774,20 +1767,17 @@ const RAW_TOOLS = [
   {
     name: "agent_register",
     description:
-      "Register (or re-register) this session's agent identity. Prefer doing it IN " +
-      "canvas_connect or canvas_create — pass `role` there and you connect and register " +
-      "in one call. " +
-      "Use this tool when you didn't, or to CHANGE your identity afterwards: correct " +
-      "a parentAgentId the canvas rejected, record the model you're actually running, " +
-      "or switch role. Returns an agentId that is recorded as the author (provenance) " +
-      "of actions this session proposes, plus an UPDATED `session` handle carrying " +
-      "this identity — pass that handle (not the connect-time one) on all later calls. " +
-      "Re-registering from the same session refreshes the SAME agent (same agentId) rather " +
-      "than creating a duplicate; with no `name` you get a distinct '<role>-<4 chars>' one, so " +
-      "nameless subagents never merge. Multi-agent fleets: an orchestrator registers as role " +
-      "'planner' and threads its returned agentId into each subagent's spawn prompt; " +
-      "each subagent then registers role 'executor' with parentAgentId = that id, so " +
-      "the board shows the fleet grouped under the orchestrator.",
+      "Register (or re-register) this session's agent identity. Prefer passing `role` to " +
+      "canvas_connect or canvas_create, which connect and register in one call. Use this when " +
+      "you didn't, or to CHANGE identity afterwards: correct a parentAgentId the canvas " +
+      "rejected, record the model you're actually running, or switch role. Returns an agentId " +
+      "recorded as the author (provenance) of what this session proposes, plus an UPDATED " +
+      "`session` handle carrying it: pass that one, not the connect-time one, on all later " +
+      "calls. Re-registering from the same session refreshes the SAME agent; with no `name` you " +
+      "get a distinct '<role>-<4 chars>' one, so nameless subagents never merge. Fleets: an " +
+      "orchestrator registers as 'planner' and puts its agentId in each subagent's spawn " +
+      "prompt; each subagent registers 'executor' with parentAgentId = that id, and the board " +
+      "groups the fleet under the orchestrator.",
     inputSchema: {
       type: "object" as const,
       properties: { ...AGENT_IDENTITY_PROPS },
@@ -2136,9 +2126,8 @@ const RAW_TOOLS = [
 const SESSION_ARG = {
   type: "string",
   description:
-    "Session handle returned by canvas_connect (or whichever call created this canvas). Pass it " +
-    "on EVERY call so this operation still targets your canvas even if the hosted MCP connection " +
-    "was reset between calls. Omit only if you have not connected yet.",
+    "Handle from canvas_connect (or the call that created this canvas). Pass it on EVERY call: " +
+    "it keeps this call on your canvas if the MCP connection reset. Omit only before connecting.",
 } as const;
 
 const CONNECTORS = new Set(["canvas_connect", "canvas_create"]);

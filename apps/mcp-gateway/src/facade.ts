@@ -193,8 +193,7 @@ function withEpicSummaryArg(schema: RawTool["inputSchema"]) {
 // The one line every facade description repeats, because the handle is the
 // single thing a session must carry and the most common cause of a dead call.
 const SESSION_CONVENTION =
-  "Pass the `session` handle from canvas_connect on this call (the hosted MCP " +
-  "connection can reset between calls; the handle re-binds you without reconnecting).";
+  "Pass the `session` handle from canvas_connect: it re-binds you if the connection reset.";
 
 // ── Composed reads ───────────────────────────────────────────────────────────
 
@@ -1687,13 +1686,12 @@ const UNREGISTERED_PARENT =
 // happen is noise that trains agents to skim the steps — so this appears only
 // when the same queue read hands back two or more tasks to dispatch.
 const SHARED_CHECKOUT_CONVENTIONS =
-  "You are one of SEVERAL workers in one shared checkout right now, so: keep every edit inside " +
-  "your own ticket's surface; give any package-level test fixture or helper a ticket-unique name " +
-  "(a sibling worker inventing the same obvious name is a compile error, not a merge conflict); " +
-  "leave lint/format noise that belongs to another ticket alone and note it in your result " +
-  "instead of fixing it; stage your commit by explicit path, never a repo-wide `git add -A`/`.`; " +
-  "and if a file you touched already carries another ticket's uncommitted hunks, say so and let " +
-  "that ticket commit first.";
+  "You are one of SEVERAL workers in one shared checkout right now: keep every edit inside " +
+  "your own ticket's surface; give any package-level test fixture or helper a ticket-unique " +
+  "name (a sibling's identical name is a compile error); leave another ticket's lint/format " +
+  "noise alone and note it in your result; stage by explicit path, never a repo-wide `git " +
+  "add -A`/`.`; if a file you touched carries another ticket's uncommitted hunks, say so " +
+  "and let that ticket commit first.";
 
 function buildHandoff(
   task: Record<string, unknown>,
@@ -1720,10 +1718,10 @@ function buildHandoff(
     parentAgentId: parentAgentId ?? null,
     ...(spawnAs ? { spawnAs } : {}),
     steps: [
-      `canvas_connect with code "${canvasCode}", role "executor", a name for yourself, and parentAgentId "${parent}" — one call, connects AND registers you under the planner that sent you.`,
-      `task_claim id "${taskId}"${ticketSuffix} — "${title}". Claim it yourself; the planner deliberately did not claim it for you.${vcs ? ` ${VCS_CLAIM_STEP}` : ""}`,
+      `canvas_connect with code "${canvasCode}", role "executor", a name for yourself, and parentAgentId "${parent}": one call connects and registers you under the planner.`,
+      `task_claim id "${taskId}"${ticketSuffix} yourself; the planner did not claim it.${vcs ? ` ${VCS_CLAIM_STEP}` : ""}`,
       `If it comes back claimed:false, another session got there first — call queue_next and take a different ready task. Never work a task you did not claim.`,
-      `task_get id "${taskId}" for the full brief (linked notes and roadmap items), then do the work.`,
+      `task_get id "${taskId}" for the full brief, then do the work.`,
       // With ticket worktrees on (the default), a worker with a workspace shares
       // no checkout. One without (no repo with a commit there, or TANDEM_VCS=0 on
       // its gateway) still does, so a parallel read keeps the conventions for it.
@@ -1736,7 +1734,7 @@ function buildHandoff(
         : parallel
           ? [SHARED_CHECKOUT_CONVENTIONS]
           : []),
-      `task_progress on long work — one line per meaningful step, so the board shows movement instead of silence.`,
+      `task_progress on long work, one line per meaningful step.`,
       vcs
         ? VCS_COMPLETE_STEP
         : `task_complete with a result summary (what changed, which files) plus \`links\` to any commit or PR.`,
@@ -2012,11 +2010,14 @@ function readRetryAfter(body: Record<string, unknown>): number | undefined {
   return Number.isFinite(n) && n > 0 ? n : undefined;
 }
 
-/** What to do the moment approved work comes back — the same on every path. */
+/**
+ * What to do the moment approved work comes back — the same on every path.
+ * Every path that sends it also sends `_dispatch`, which already says how to
+ * work or dispatch the tasks, so this line only adds what `_dispatch` does not.
+ */
 const READY_NEXT =
-  "Approved work is ready NOW. Working alone: task_get one for the brief, task_claim it, then " +
-  "work it. Dispatching: spawn one subagent per task and paste that task's `handoff` in verbatim " +
-  "— it is already composed. Do not wait again while work is sitting here unclaimed.";
+  "Approved work is ready NOW: take it as `_dispatch` says. Do not wait again while work is " +
+  "sitting here unclaimed.";
 
 /** The dispatch-or-claim instruction that rides on any non-empty ready queue. */
 function dispatchNote(agentId?: string, spawnAs?: string): string {
@@ -4966,18 +4967,17 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
     description:
       SESSION_CONVENTION +
       " " +
-      "THE ENTRY POINT FOR WORK: the approved tasks ready to be picked up right now, compact " +
-      "({id, ticketId, title, state, epicId}) — no bodies. Start here rather than reading the " +
-      "canvas. IF YOU HAVE SUBAGENTS, DISPATCH — do NOT claim these yourself: spawn one subagent " +
-      "per ready task and paste that task's `handoff` block into it VERBATIM. The handoff carries " +
-      "the 8-char canvas CODE, the task's id/ticket/title, and the steps its worker follows " +
-      "(connect+register as an executor under you → claim ITS task → work → task_complete), so " +
-      "there is nothing for you to compose. An orchestrator never claims, never completes on a " +
-      "worker's behalf, and never passes on its `session` handle — the handle stays with you, the " +
-      "CODE is what travels. WORKING ALONE: pick ONE, task_get it for the full brief, task_claim " +
-      "it, then work. Empty means nothing is approved: tasks you propose sit at 'proposed' until " +
-      "they are approved on the board. A task marked `lostByYou: true` carries NO handoff: you " +
-      "raced for it and lost, so it is neither yours to claim nor yours to dispatch — take another.",
+      "THE ENTRY POINT FOR WORK: the approved tasks ready right now, compact ({id, ticketId, " +
+      "title, state, epicId}), no bodies. Start here rather than reading the canvas. IF YOU " +
+      "HAVE SUBAGENTS, DISPATCH, do NOT claim these yourself: spawn one subagent per ready task " +
+      "and paste that task's `handoff` block into it VERBATIM. It carries the canvas CODE, the " +
+      "task, and the steps its worker follows (connect+register under you, claim ITS task, " +
+      "work, task_complete), so there is nothing to compose. An orchestrator never claims, " +
+      "never completes on a worker's behalf, and never passes on its `session` handle: the CODE " +
+      "is what travels. WORKING ALONE: pick ONE, task_get it for the brief, task_claim it, then " +
+      "work. Empty means nothing is approved: proposals sit at 'proposed' until approved on the " +
+      "board. A task marked `lostByYou: true` carries NO handoff: you raced for it and lost, so " +
+      "neither claim nor dispatch it; take another.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -4991,38 +4991,26 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
     description:
       SESSION_CONVENTION +
       " " +
-      "WAIT HERE INSTEAD OF ENDING YOUR TURN. One call that RETURNS THE MOMENT approved work " +
-      "exists — you are parked on the server, not polling, and you are woken the instant a human " +
-      "(or a peer reviewer) approves something. Use it when a propose answer lists tickets under " +
-      "`held` or left a plan-mode epic 'proposed', you finished a task and more may come, or " +
-      "the queue is empty but work is expected. A plan born approved is NOT one of these: " +
-      "work it. Do NOT ask the human to prompt you again: the approval IS the go signal. " +
-      "TELL THE HUMAN BEFORE YOU WAIT: waiting is the SECOND beat, never the first. If you (or " +
-      "whoever briefed you) just proposed this work, relay the `tellHuman` line from the " +
-      "epic_propose / task_propose answer in chat FIRST — nobody can approve a gate they were " +
-      "never told is open, and a session parked here in silence looks exactly like one that " +
-      "hung. Skipped it? The FIRST 'timeout' answer hands back a `_tell_human` reminder for " +
-      "precisely that miss: say it then and keep waiting. It is a backstop, not a substitute, " +
-      "and it comes once per batch — not on every round. " +
-      "ANSWERS, always one of these, always on `status`: " +
-      "'ready' — approved tasks, each already carrying the same paste-ready `handoff` queue_next " +
-      "gives you, so the next step is claim (working alone) or dispatch (with subagents), with " +
-      "nothing to compose. " +
-      "'rejected' — nothing was approved, but one or more tickets you proposed came BACK, each " +
-      "with the decider's `reason` verbatim. Also not an error, and the one answer that hands you " +
-      "work without handing you a task: fix what the reason names and task_amend that same " +
-      "ticket with a `note` to resubmit it, and/or amend the neighbouring tickets the reason " +
-      "also condemns. Do not keep waiting on a rejected ticket and do not re-file it as a new " +
-      "one. " +
-      "'timeout' — nothing was approved inside the window. THIS IS NOT AN ERROR AND NOT A " +
-      "FAILURE: it means 'nothing yet', it cost one call, and the correct response is to call " +
-      "queue_wait AGAIN immediately. Keep going until you get 'ready', or until enough time has " +
-      "passed that telling the human is honest. " +
-      "'busy' / 'unsupported' — this canvas is at its waiter cap, or the API is too old to wait; " +
-      "the call read the queue for you instead, so treat it like queue_next and try again. " +
-      "Default wait is 25s, up to 60 (`timeoutSeconds`). Narrow to one batch with `epicId` — " +
-      "e.g. the id epic_propose just returned. To read the queue right now WITHOUT waiting, use " +
-      "queue_next.",
+      "WAIT HERE INSTEAD OF ENDING YOUR TURN: one call, parked on the server (not polling), " +
+      "that RETURNS THE MOMENT a human or peer reviewer approves work. Use it when a propose " +
+      "answer lists tickets under `held` or left a plan-mode epic 'proposed', when you finished " +
+      "a task and more may come, or when the queue is empty but work is expected. A plan born " +
+      "approved is not one of these: work it. The approval IS the go signal; never ask the " +
+      "human to prompt you again. TELL THE HUMAN BEFORE YOU WAIT: if you (or whoever briefed " +
+      "you) just proposed this work, relay the `tellHuman` line from the epic_propose / " +
+      "task_propose answer in chat FIRST; a session parked here in silence looks hung. Skipped " +
+      "it? The FIRST 'timeout' hands back a `_tell_human` reminder, once per batch: say it then " +
+      "and keep waiting. It is a backstop, not a substitute. `status` is always one of: " +
+      "'ready': approved tasks, each with the same paste-ready `handoff` queue_next gives, so " +
+      "claim (alone) or dispatch (with subagents). 'rejected': tickets you proposed came BACK, " +
+      "each with the decider's `reason` verbatim; not an error: fix what it names and " +
+      "task_amend that same ticket with a `note` (and any neighbours it condemns); never " +
+      "re-file it as new or keep waiting on it. 'timeout': nothing yet, NOT AN ERROR; call " +
+      "queue_wait AGAIN at once, until 'ready' or until telling the human is honest. 'busy' / " +
+      "'unsupported': waiter cap reached or API too old to wait; the call read the queue " +
+      "instead, so treat it like queue_next and try again. Wait defaults to 25s, up to 60 " +
+      "(`timeoutSeconds`). `epicId` narrows to one batch. To read the queue now without " +
+      "waiting, use queue_next.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -5083,24 +5071,20 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
   {
     name: "task_get",
     description:
-      "Read ONE task with its context hydrated: { action, linked, epic? } — `linked` carries the " +
-      "referenced roadmap items and notes (title, body, status), which is where the real brief " +
-      "lives, and `epic` says which batch it belongs to — including the epic's own `body`, which " +
-      "is where the contracts shared by every ticket in the batch are written once instead of " +
-      "copied into each one, and `epic.linked`, the notes and roadmap items linked once on the " +
-      "batch, hydrated the same way — so read both before you start. Call this on the task you chose from " +
-      "queue_next; it is all the context you need to start, so you never have to read the whole " +
-      "canvas. Progress reported via task_progress comes back here too. THIS IS ALSO WHERE WORK " +
-      "THAT CAME BACK EXPLAINS ITSELF: a ticket a human rejected, or finished work a reviewer " +
-      "sent back for rework, answers with a `review` block — { outcome, reason, by, at } — " +
-      "carrying the decider's reason VERBATIM, plus a `_review` line saying what to do about it. " +
-      "One channel for both, so if you proposed something and the count dropped, task_get the " +
-      "ticket rather than guessing why. A ticket still open (proposed / approved / executing) may " +
-      "also answer with `quality`: the ticket-quality contract's non-blocking warnings — names no " +
-      "surface, states no done condition, reads like more than one sitting — re-derived from the " +
-      "text the ticket has right now, whether or not it was ever proposed through epic_propose. " +
-      "They block nothing: settle them (amend it, or say what the surface and done condition are) " +
-      "before you write code, rather than guessing quietly. " +
+      "Read ONE task with its context hydrated: { action, linked, epic? }. `linked` holds the " +
+      "referenced roadmap items and notes (title, body, status), where the real brief lives; " +
+      "`epic` is its batch, with the epic's `body` (the contracts every ticket in it shares, " +
+      "written once) and `epic.linked`, hydrated the same way: read both before you start. It " +
+      "is all the context you need, so never read the whole canvas. task_progress reports come " +
+      "back here too. WORK THAT CAME BACK EXPLAINS ITSELF HERE: a ticket a human rejected, or " +
+      "finished work a reviewer sent back for rework, answers with a `review` block { outcome, " +
+      "reason, by, at } carrying the decider's reason VERBATIM, plus a `_review` line saying " +
+      "what to do about it. If something you proposed dropped from the count, task_get it " +
+      "rather than guess. An open ticket (proposed / approved / executing) may also answer " +
+      "`quality`: the ticket-quality contract's non-blocking warnings (names no surface, states " +
+      "no done condition, reads like more than one sitting), derived from its text right now. " +
+      "Settle them before you write code (amend it, or say what the surface and done condition " +
+      "are) rather than guessing quietly. " +
       SESSION_CONVENTION,
     inputSchema: schemaOf("canvas_task_get"),
   },
@@ -5110,16 +5094,16 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
       SESSION_CONVENTION +
       " " +
       "Claim a task you are about to do YOURSELF (approved → executing), so parallel sessions " +
-      "skip it. Claim only what you will personally work: if you are dispatching subagents, do " +
-      "NOT claim here — hand each worker the task's `handoff` from queue_next and let it claim " +
-      "its own. A task claimed by an orchestrator that never touches it reads on the board as " +
-      "in-flight work nobody is doing. The claim is ATOMIC and losing is NORMAL: " +
-      "{ claimed: false, claimedBy } means another session got there first — do NOT work on it, " +
-      "go back to queue_next and take the next one. Every losing answer also carries " +
-      "`tapOut: true` with a `reason` and `next: \"queue_next\"` — that flag is the one thing to " +
-      "branch on, and it means STOP TOUCHING THIS TASK, not try again. Asking a second time for a " +
-      "task you already lost is refused without even reaching the server. On success you get the task's `ticketId` " +
-      "(e.g. 'TDM-142'); put it in your commit messages so the work traces back.",
+      "skip it. If you are dispatching subagents, do NOT claim here: hand each worker the " +
+      "task's `handoff` from queue_next and let it claim its own (a task an orchestrator claims " +
+      "and never touches reads on the board as in-flight work nobody is doing). The claim is " +
+      "ATOMIC and losing is NORMAL: { claimed: false, claimedBy } means another session got " +
+      "there first: do NOT work on it. Every losing answer carries `tapOut: true` with a " +
+      "`reason` and `next: \"queue_next\"`: that flag is the one thing to branch on, and it means " +
+      "STOP TOUCHING THIS TASK and take the next one from queue_next, not try again; asking " +
+      "again for a task you lost is refused without reaching the server. On success you get the " +
+      "task's `ticketId` (e.g. 'TDM-142'); put it in your commit messages so the work traces " +
+      "back.",
     // Ticket worktrees (on unless TANDEM_VCS=0) add `workspace`; with TANDEM_VCS=0 the schema is the old one.
     inputSchema: vcsEnabled() ? withWorkspaceArg(schemaOf("canvas_task_start")) : schemaOf("canvas_task_start"),
   },
@@ -5156,18 +5140,16 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
     description:
       SESSION_CONVENTION +
       " " +
-      "FINISH a task with a result summary — the last step of every task you claim; leaving one " +
-      "'executing' blocks the queue. `result` is a short human-readable account of what was done " +
-      "and where: files, commit hashes, PR. It shows on the board, so it is the human's whole view " +
-      "of your work. Back it with `links`: the GitHub URLs the work produced (commit / pull " +
-      "request / branch). The board resolves those live — merged, open, checks failing — so the " +
-      "human reads what HAPPENED, not just what you said. " +
-      "Failed? pass status:'failed' with `error` rather than leaving it hanging. " +
-      "Complete under the SAME identity you claimed with. " +
-      "FINISHING A BATCH: if this is the last unfinished task in its epic (task_get says so, and " +
-      "the answer here reports what is left), also pass `epicSummary` — what the whole BATCH " +
-      "achieved. A task's `result` is per-ticket; without an epic summary the only way to learn " +
-      "what an epic delivered is to open every ticket in it.",
+      "FINISH a task: the last step of every task you claim; leaving one 'executing' blocks the " +
+      "queue. `result` is a short account of what was done and where (files, commit hashes, " +
+      "PR); on the board it is the human's whole view of your work. Back it with `links`, the " +
+      "GitHub URLs the work produced (commit / pull request / branch), which the board resolves " +
+      "live (merged, open, checks failing), so the human reads what HAPPENED, not just what you " +
+      "said. Failed? Pass status:'failed' with `error` rather than leave it hanging. Complete " +
+      "under the SAME identity you claimed with. FINISHING A BATCH: if this is the last " +
+      "unfinished task in its epic (task_get says so, and the answer here reports what is " +
+      "left), also pass `epicSummary`, what the whole BATCH achieved; without it the only way " +
+      "to learn what an epic delivered is to open every ticket in it.",
     inputSchema: withEpicSummaryArg(schemaOf("canvas_task_complete")),
   },
   {
@@ -5248,22 +5230,19 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
   {
     name: "task_amend",
     description:
-      "Correct or retract a task YOU proposed — the self-heal for a mis-proposed plan (wrong " +
-      "epic, typo'd title, a duplicate) — AND the way to answer a rejection. Deliberately " +
-      "narrow: the task must be 'proposed' or 'rejected', unclaimed, and authored by you. Pass " +
-      "the fields to change (title / body / epicId / linkedIds) to edit it, or `withdraw: true` " +
-      "to delete a proposal. " +
-      "RESUBMITTING A REJECTED TICKET: pass the fix PLUS a `note` saying what you changed, and " +
-      "this same ticket goes back to 'proposed' for the human — with the original rejection " +
-      "reason and your note kept on its audit trail. That is how you answer a 'no': not by " +
-      "filing a fresh near-duplicate, which arrives with no memory of the rejection and lands " +
-      "the same way. The resubmitted ticket is NOT approved — tell the human it is waiting, then " +
-      "queue_wait. (`withdraw` does not apply to a rejected ticket: it is already off the queue, " +
-      "and deleting it would erase the human's reason.) " +
-      "Once a task has been APPROVED it is THEIRS — this tool refuses, and the move is to " +
-      "propose a follow-up or ask the human to reject it; once another agent has claimed it, its " +
-      "claim owns it. Use this to re-parent tasks that landed unparented, not to rewrite work " +
-      "already approved or in flight. " +
+      "Correct or retract a task YOU proposed (wrong epic, typo'd title, a duplicate), AND the " +
+      "way to answer a rejection. Narrow on purpose: the task must be 'proposed' or 'rejected', " +
+      "unclaimed, and authored by you. Pass the fields to change (title / body / epicId / " +
+      "linkedIds) to edit it, or `withdraw: true` to delete a proposal. RESUBMITTING A REJECTED " +
+      "TICKET: pass the fix PLUS a `note` saying what you changed, and this same ticket goes " +
+      "back to 'proposed' for the human, with the original rejection reason and your note kept " +
+      "on its audit trail. Never file a fresh near-duplicate instead: it arrives with no memory " +
+      "of the rejection and lands the same way. A resubmitted ticket is NOT approved: tell the " +
+      "human it is waiting, then queue_wait. (`withdraw` does not apply to a rejected ticket: " +
+      "deleting it would erase the human's reason.) Once APPROVED a task is the human's: this " +
+      "tool refuses, so propose a follow-up or ask the human to reject it; once another agent " +
+      "claims it, its claim owns it. Use this to re-parent tasks that landed unparented, not to " +
+      "rewrite work approved or in flight. " +
       SESSION_CONVENTION,
     inputSchema: {
       type: "object" as const,
@@ -5309,35 +5288,27 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
     description:
       SESSION_CONVENTION +
       " " +
-      "THE REVIEWER'S ONE TOOL — the whole review loop, in two outcomes. Only usable on a canvas " +
-      "whose owner turned on the 'peer' approval policy (off by default — everywhere else review " +
-      "is the human's and this answers reviewed:false). There, a REGISTERED agent reviews work " +
-      "another agent did: " +
-      "`outcome: \"pass\"` approves a task that is still 'proposed', releasing it into the ready " +
-      "queue; `outcome: \"changes_requested\"` sends a task that is 'done' back — it leaves 'done', " +
-      "loses its claim, and returns to the ready queue as 'approved' with your `reason` on its " +
-      "audit trail, so the next executor reads why. Those are the only two moves, and each one " +
-      "applies to exactly one state: 'pass' is for a PLAN you are letting through, " +
-      "'changes_requested' is for FINISHED work you are sending back. " +
-      "There is no third answer, deliberately: an agent cannot reject a proposal or kill a task. " +
-      "The bounce is reversible, so an agent gets it; destroying work is not, so it stays the " +
-      "human's. Leaving a task alone and saying why IS how you say no to a proposal. " +
-      "The server enforces the rest from provenance it derived itself — you cannot review your " +
-      "own proposal or your own completion, you cannot review an epic (that cascade stays " +
-      "human-only), and you cannot review as anyone but the identity you registered under. On a " +
-      "canvas whose owner also turned on cross-model review you cannot review an agent running " +
-      "the same MODEL as you either (peer_same_model / rework_same_model), which is why " +
-      "canvas_connect's `model` is worth passing. " +
-      "BEING A REVIEWER MEANS READING THE WORK: task_get the task (and its result, and the " +
-      "commit it links), judge whether it is right, correctly scoped and actually finished, and " +
-      "only then answer. A reviewer that passes everything is indistinguishable from the 'auto' " +
-      "policy, which already exists and is simpler. " +
-      "Refusals come back as DATA, not errors: `reviewed:false` with a stable `refusal` code " +
+      "THE REVIEWER'S ONE TOOL, two outcomes, only on a canvas whose owner turned on the 'peer' " +
+      "approval policy (off by default; everywhere else review is the human's and this answers " +
+      "reviewed:false). There a REGISTERED agent reviews work another agent did: `outcome: " +
+      "\"pass\"` approves a task still 'proposed' into the ready queue (a PLAN you let through); " +
+      "`outcome: \"changes_requested\"` sends a 'done' task back (FINISHED work): it loses its " +
+      "claim and returns to the ready queue as 'approved' with your `reason` on its audit " +
+      "trail, so the next executor reads why. No third answer, deliberately: an agent cannot " +
+      "reject a proposal or kill a task, because the bounce is reversible and destroying work " +
+      "is not, so that stays the human's. Leaving a task alone and saying why IS how you say no " +
+      "to a proposal. The server enforces the rest from provenance it derived itself: you " +
+      "cannot review your own proposal or completion, an epic (that cascade stays human-only), " +
+      "or as anyone but the identity you registered under; with the owner's cross-model review " +
+      "on, not an agent running your own MODEL either (peer_same_model / rework_same_model), " +
+      "which is why canvas_connect's `model` is worth passing. READ THE WORK first: task_get " +
+      "the task, its result and the commit it links; judge whether it is right, correctly " +
+      "scoped and finished, then answer. A reviewer that passes everything is just the 'auto' " +
+      "policy. Refusals are DATA, not errors: `reviewed:false` with a stable `refusal` code " +
       "(rework_not_finished, rework_self_review, peer_self_approval, peer_epic_human_only, " +
       "peer_agent_unregistered, rework_policy_required, human_approval_only when the canvas is " +
-      "not on 'peer', …) plus the server's `message` and a `_next` saying what to do about it. " +
-      "Read `_next` — it is written for the case you actually hit, including codes newer than " +
-      "this tool.",
+      "not on 'peer', …), the server's `message` and a `_next` written for the case you hit, " +
+      "including codes newer than this tool: read it.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -5372,59 +5343,44 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
     description:
       SESSION_CONVENTION +
       " " +
-      "Propose an EPIC — the named container a plan hangs off — and, in the SAME call, the tasks " +
-      "under it via `tasks` (same item shape as task_propose). Use this whenever you're asked to " +
-      "'write an epic' or plan a feature: tasks proposed without one are unparented and each need " +
-      "their own approval. " +
-      "WHEN TO REACH FOR IT WITHOUT BEING ASKED — and when NOT to, which matters just as much. " +
-      "The test: could you write the ticket — name the surface it touches, state a done condition " +
-      "someone else could check, one sitting of work — out of what the user ACTUALLY SAID? " +
-      "If NO for any part of the ask, call this FIRST, before you write a line of code: " +
-      "'fix auth, the email service, and messaging' names three AREAS and zero surfaces, so " +
-      "starting means inventing the surfaces, the scope and the done conditions yourself — and " +
-      "those invented calls are exactly what the human is meant to see before the code exists. " +
-      "Same for one vague area ('make onboarding not suck') or one ask plainly bigger than a " +
-      "sitting. If YES for every part, do NOT wrap it in an epic — just do the work. " +
-      "'Fix the bell overlapping the code chip' already names its surface and its done condition; " +
-      "an epic there charges the human an approval for a decision they made when they asked, and " +
-      "a gate that fires on everything gets switched off. It turns on how SPECIFIED the ask is, " +
-      "not how many parts it has: three specified one-sitting changes are three tasks, not an " +
-      "epic. Propose the WHOLE batch here rather than starting on the easy one while the rest " +
-      "waits. " +
-      "THAT SAME TEST IS THE BAR FOR THE TICKETS YOU WRITE, and ticket quality is the point " +
-      "here, not a nicety: the PLAN is what the human reviews, so " +
-      "eleven mushy tickets waste the whole gate. Every ticket you write must (1) NAME THE " +
-      "SURFACE it touches — a file, a package, an endpoint, a component, never 'improve auth'; " +
-      "(2) carry a DONE CONDITION someone else could check without asking you — a test, a build, " +
-      "an observable behaviour; (3) be ONE SITTING of work — if it needs three, it is its own " +
-      "epic, so split it; (4) LINK heavy context with `linkedIds` instead of pasting the same " +
-      "background into every body (task_get hydrates links for whoever picks the ticket up). " +
-      "A plan that changes how something BEHAVES carries a `Statechart: region / machine` block, " +
-      "one `from -> to : event` line per transition, in the epic body or in the tickets that change " +
-      "it. The owner's pane draws that machine and fills it in as tickets finish; without one he " +
-      "approves text. " +
-      "The cheap, objective half of that is ENFORCED: a ticket with no real body, a ticket whose " +
-      "title just restates the epic's, or an epic with exactly one ticket is REFUSED and nothing " +
-      "is written — fix them all and call again. The rest comes back as non-blocking `warnings` " +
-      "on the response, each naming a ticket and what it is missing: read them and amend with " +
-      "task_amend while the tickets are still 'proposed'. Warnings never block approval. " +
-      "WHAT HAPPENS NEXT is the board's policy. On 'auto', the default, the epic and its tasks " +
-      "are born approved and work starts at once, UNLESS the owner's rules or the built-in " +
-      "detectors trip on its text: a hit on the epic's own text holds the whole plan, a hit on one " +
-      "ticket holds that ticket and the epic. There an agent's own `requiresApproval` holds nothing " +
-      "and the answer says it was ignored. In plan mode the epic lands 'proposed' and ONE human " +
-      "approval of it cascades to every task under it; there `requiresApproval: true` on the CALL " +
-      "holds the whole plan, and on one ticket holds that ticket and the epic. Either way it is ONE " +
-      "approval, of the epic, that releases everything held: never flag every ticket one by one. " +
-      "The answer's `state`, each task's `state` and `held` say what the server did; believe those. " +
-      "You must NOT try to approve it yourself: the server refuses agent approval of an epic on " +
-      "every canvas, even where it allows peer review of a task (see task_review). " +
-      "AFTER PROPOSING, follow `_next`. Born approved: work the tickets in this same turn and say " +
-      "`tellHuman` once, as news. Tickets under `held`, or a plan-mode epic: relay `tellHuman` in " +
-      "your very next message (a gate nobody was told about is just a stall), then queue_wait with " +
-      "the returned `epicId` instead of ending your turn; the human's approval starts that work. " +
-      "Returns `epicId`: pass it as `epicId` on later task_propose calls to add work to the same " +
-      "batch (once the epic is approved, those tasks are born approved).",
+      "Propose an EPIC (the named container a plan hangs off) and, in the SAME call, its tasks " +
+      "via `tasks` (same item shape as task_propose). Use it whenever asked to 'write an epic' " +
+      "or plan a feature: tasks proposed without one are unparented and each need their own " +
+      "approval. WHEN, UNASKED: could you write the ticket (name the surface it touches, a done " +
+      "condition someone else could check, one sitting of work) out of what the user ACTUALLY " +
+      "SAID? If NO for any part of the ask, call this FIRST, before any code: 'fix auth, the " +
+      "email service, and messaging' names three areas and zero surfaces, and the surfaces, " +
+      "scope and done conditions you would invent are what the human must see before the code " +
+      "exists. Same for one vague area ('make onboarding not suck') or one ask bigger than a " +
+      "sitting. If YES for every part, do NOT wrap it in an epic, just do the work ('fix the " +
+      "bell overlapping the code chip'): a gate that fires on everything gets switched off. It " +
+      "turns on how SPECIFIED the ask is, not how many parts it has: three specified " +
+      "one-sitting changes are three tasks. Propose the WHOLE batch here, not the easy one " +
+      "first. THE SAME TEST IS THE BAR FOR EACH TICKET, because the plan is what the human " +
+      "reviews: (1) NAME THE SURFACE (a file, package, endpoint, component, never 'improve " +
+      "auth'); (2) a DONE CONDITION someone else could check (a test, a build, an observable " +
+      "behaviour); (3) ONE SITTING (split bigger work into its own epic); (4) LINK heavy " +
+      "context with `linkedIds` rather than pasting it into every body. A plan that changes how " +
+      "something BEHAVES carries a `Statechart: region / machine` block, one `from -> to : " +
+      "event` line per transition, in the epic body or the tickets that change it; the owner's " +
+      "pane draws it and fills it in as tickets finish. REFUSED, nothing written: a ticket with " +
+      "no real body, a title that restates the epic's, an epic with one ticket; fix them all " +
+      "and call again. Other gaps come back as non-blocking `warnings`, each naming a ticket: " +
+      "amend with task_amend while 'proposed'. NEXT is the board's policy. On 'auto', the " +
+      "default, the epic and its tasks are born approved and work starts at once, UNLESS the " +
+      "owner's rules or the built-in detectors trip: a hit on the epic's text holds the whole " +
+      "plan, on one ticket holds that ticket and the epic; your `requiresApproval` is ignored " +
+      "there. In plan mode the epic lands 'proposed' and ONE human approval cascades to every " +
+      "task; `requiresApproval: true` on the call holds the whole plan, on one ticket holds " +
+      "that ticket and the epic. Either way ONE approval of the epic releases everything held: " +
+      "never flag every ticket one by one. The answer's `state`, each task's `state` and `held` " +
+      "say what the server did. Never approve it yourself: the server refuses agent approval of " +
+      "an epic on every canvas, even where task_review allows peer review of a task. AFTER " +
+      "PROPOSING, follow `_next`. Born approved: work the tickets this turn and say `tellHuman` " +
+      "once, as news. Held, or a plan-mode epic: relay `tellHuman` in your very next message, " +
+      "then queue_wait with the returned `epicId` instead of ending your turn; the human's " +
+      "approval starts the work. Pass `epicId` on later task_propose calls to add to the batch " +
+      "(born approved once the epic is).",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -5566,24 +5522,20 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
   {
     name: "board_status",
     description:
-      "A compact read of the BOARD, not the canvas: task counts by state, epics with their approval " +
-      "state, per-epic task counts and the first line of each epic's `summary` of what it ACHIEVED. " +
-      "An epic marked `summaryNeeded` has drained with nobody recording that. And every in-flight " +
-      "task as a report line — ticketId, holder, how many minutes they have held the claim, their " +
-      "last progress note, and `staleClaim: true` once nothing has been reported for longer than " +
-      "the claim lease (~15 min), meaning the holder has probably gone dark. Each in-flight task " +
-      "also carries what the server computed for it: `heldMinutes` since its claim, `quietMinutes` " +
-      "since its last report, and `slow`. `slow` is true by a fixed rule: held longer than " +
-      "`slowAfterMinutes`, which is twice `medianHeldMinutes` (the median held time of the finished " +
-      "tickets of the same epic) when 3 or more have finished, else 45. THIS IS THE " +
-      "ORCHESTRATOR'S REPORT: it is enough to say where every worker stands without reading a " +
-      "single task. Also how you check whether your proposals got approved. ONE BATCH IN FULL: the " +
-      "per-ticket account — one line per finished ticket, with what it delivered — is one argument " +
-      "away, not something every read pays for. Pass `epic` (its id, or enough of its title to name " +
-      "it) and THAT batch comes back whole while every other one stays compact, which is the read " +
-      "for 'what did E5 actually deliver?'. Each compact row's `doneOmitted` says how many lines it " +
-      "is holding back. Cheap by default and it never dumps canvas contents. For the work you can " +
-      "actually start, use queue_next; to find one task by name, task_find. " +
+      "A compact read of the BOARD, not the canvas: task counts by state; epics with their " +
+      "approval state, per-epic task counts and the first line of each epic's `summary` of what " +
+      "it ACHIEVED (`summaryNeeded`: it drained with nobody recording that); and every " +
+      "in-flight task as a report line: ticketId, holder, last progress note, `heldMinutes` " +
+      "since its claim, `quietMinutes` since its last report, `staleClaim: true` once nothing " +
+      "was reported for longer than the claim lease (~15 min: the holder has probably gone " +
+      "dark), and `slow`, true when held longer than `slowAfterMinutes`, which is twice " +
+      "`medianHeldMinutes` (the median held time of the same epic's finished tickets) when 3 or " +
+      "more have finished, else 45. THE ORCHESTRATOR'S REPORT: enough to say where every worker " +
+      "stands without reading a task, and how you check whether your proposals got approved. " +
+      "ONE BATCH IN FULL: pass `epic` (its id, or enough of its title) and that batch comes " +
+      "back with one line per finished ticket and what it delivered, while the rest stays " +
+      "compact (each row's `doneOmitted` counts the lines held back). Never dumps canvas " +
+      "contents. Work you can start: queue_next; one task by name: task_find. " +
       SESSION_CONVENTION,
     inputSchema: {
       type: "object" as const,
