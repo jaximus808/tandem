@@ -288,7 +288,8 @@ test("a plan draws the epic's chart above the decisions and each ticket's chart 
     const at52 = (re: RegExp) => lines52.findIndex((l) => re.test(l));
     assert.match(lines.join("\n"), /3 tickets · 2 carry a chart · 2 chart problems/);
     // HOW IT WILL BEHAVE, after the intro: the machine TDM-51 changes, drawn with its number; then the epic's chart, drawn; both before the decisions.
-    assert.ok(at(/Let a user share/) < at(/HOW IT WILL BEHAVE {2}1 machine it changes/) && at(/HOW IT WILL BEHAVE/) < at(/app \/ the send form {2}\d+\/\d+ built/));
+    // (The NOW block at the top names the same machine in short: the drawing is the one under HOW IT WILL BEHAVE.)
+    assert.ok(at(/Let a user share/) < at(/HOW IT WILL BEHAVE {2}1 machine it changes/) && lines.findIndex((l, n) => n > at(/HOW IT WILL BEHAVE/) && /app \/ the send form {2}\d+\/\d+ built/.test(l)) > 0);
     assert.ok(at(/app \/ the send form/) < at(/click Share/) && at(/click Share/) < at(/\(1\) TDM-51 {2}creates/));
     assert.match(lines.slice(at(/app \/ the send form/), at(/\(1\) TDM-51 {2}creates/)).join("\n"), /┆ closed ├/, "what TDM-51 adds is drawn dashed");
     assert.match(flat(lines), /\(2\) TDM-52's chart has an error, so it is not drawn here/);
@@ -330,8 +331,10 @@ test("before the bodies arrive a charted ticket says one dim line and the header
   assert.equal(early.match(/a statechart, reading it…/g)?.length, 1, "the open ticket's; the folded one is one line");
   assert.doesNotMatch(early, /Statechart:|problem/);
   const plain = renderPane(planState(), { width: 62, section: "board", plan: { epicId: "e-bill", read: planRead(), decisions: { hits: [] } } }).join("\n");
-  // A plan with no chart says so, in the machine's place: before the decisions and the tickets.
-  assert.match(plain, /│ HOW IT WILL BEHAVE\n {2}│ {3}No state machine in this plan: neither the epic nor a\n {2}│ {3}ticket of it carries a Statechart block\.\n {2}│\n {2}│ DECISIONS/);
+  // A plan with no chart says so once, in one line at the top (the NOW block, TDM-71): before the description, the decisions and the tickets.
+  assert.match(plain, /│ 3 tickets\n {2}│ 1 names no surface · 1 no done condition\n {2}│\n {2}│ No state machine in this plan\.\n {2}│ TDM-41 {2}proposed\n/);
+  assert.equal(plain.match(/state machine/gi)?.length, 1);
+  assert.doesNotMatch(plain, /HOW IT WILL BEHAVE/);
 });
 
 test("taller entries still scroll ticket by ticket: the first ticket shows the plan's top, a later one its whole entry, and the hints count the lines left out", () => {
@@ -384,7 +387,7 @@ test("the plan names what each ticket touches and its quality warnings, counts t
     };
     const text = at(0);
     // The heading: how many tickets carry each warning; what the plan touches is its own block.
-    assert.match(text, /4 tickets · no state machine 1 names no surface · 1 no done condition · 1 bigger than one sitting/);
+    assert.match(text, /4 tickets 1 names no surface · 1 no done condition · 1 bigger than one sitting/);
     assert.match(text, /TOUCHES {2}3 packages/);
     // Each ticket open: what it touches (2, then +N), its warnings; the check command is not counted as a surface.
     assert.match(text, /TDM-41 {2}Summarise invoices Done when an invoice shows its summary\. check pnpm --filter billing test touches apps\/billing\n/);
@@ -677,4 +680,120 @@ test("in a FLOW taller than the view, j and k scroll it one line at a time and i
   assert.ok(more > 1, "FLOW goes on below the view");
   const next = draw(press(ui, "j").ui);
   assert.deepEqual([next.plan?.into, next.plan?.block?.more], [1, more - 1]);
+});
+
+// ── the tickets beside the machine, at the top (TDM-71) ──
+
+/** A machine's text in a ticket's body: `name`, its states `a -> b -> c`, the last one this ticket's own. */
+const tdm71Chart = (name: string, own: string) => `Statechart: ${name}\n  idle -> loading : open\n  loading -> shown : loaded\n  loading -> failed : error\n  failed -> loading : retry\n  shown -> ${own} : ${own}`;
+
+/**
+ * "Pane", an approved epic in motion with six tickets: one done, one executing
+ * under a long holder name, one waiting on it by an After: line, one failed, one
+ * ready, one with no chart. Two machines: "the plan view" (TDM-71, TDM-72, the
+ * one in motion) and "the side column" (TDM-74).
+ */
+function tdm71Rows(charts = true): PaneTicketRow[] {
+  const row = (n: number, state: string, body: string, more: Partial<PaneTicketRow> = {}): PaneTicketRow => ({
+    id: `t-${n}`,
+    ticketId: `TDM-${n}`,
+    title: `Ticket ${n} with a title long enough to wrap at eighty columns, which the top block never shows`,
+    state,
+    epicId: "e-bill",
+    hasCheck: false,
+    ...(charts && body ? { chartText: { body }, charts: 1 } : {}),
+    ...more,
+  });
+  return [
+    row(71, "done", tdm71Chart("the plan view", "pinned")),
+    row(72, "executing", tdm71Chart("the plan view", "scrolled"), { holder: "tdm72-worker" }),
+    row(73, "approved", "", { after: ["TDM-72"] }),
+    row(74, "failed", tdm71Chart("the side column", "boxed")),
+    row(75, "approved", ""),
+    row(76, "approved", ""),
+  ];
+}
+
+/** The live screen on that plan, opened from the Board, `width` by `height`, without colour. */
+function tdm71Frame(rows: PaneTicketRow[], width: number, height: number): string[] {
+  const state = planState(rows, "approved");
+  const ui = { ...withState(initialUi(), state), section: "board" as const, plan: { epicId: "e-bill", from: "board" as const, selected: 0 } };
+  const lines = renderFrame(state, ui, { width, height, color: false, frames: true, plan: { epicId: "e-bill", decisions: { hits: [] } } }).map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
+  for (const l of lines) assert.ok(visible(l) <= width, `over ${width}: ${l}`);
+  return lines;
+}
+
+/** Each ticket's row in the top block, by ref: one line, never wrapped, its ref then its state word (and a holder for one in flight). */
+const TDM71_ROWS: [string, RegExp][] = [
+  ["TDM-71", /TDM-71 {2}done\b/],
+  ["TDM-72", /TDM-72 {2}executing +tdm72-worker/],
+  ["TDM-73", /TDM-73 {2}waits on TDM-72/],
+  ["TDM-74", /TDM-74 {2}failed\b/],
+  ["TDM-75", /TDM-75 {2}ready\b/],
+  ["TDM-76", /TDM-76 {2}ready\b/],
+];
+
+test("at 84x50 the first 20 lines of a plan in full hold every ticket's row and the machine's states, side by side, and no ticket row wraps", () => {
+  const lines = tdm71Frame(tdm71Rows(), 84, 50);
+  const top = lines.slice(0, 20);
+  const text = lines.join("\n");
+  for (const [ref, re] of TDM71_ROWS) {
+    const at = top.findIndex((l) => re.test(l));
+    assert.ok(at >= 0, `${ref}'s row in the first 20 lines:\n${top.join("\n")}`);
+    // Never wrapped: its next line is another ticket's row, the machine's, or the blank under the block, never the rest of this one.
+    assert.doesNotMatch(top[at + 1].replace(/^[│ ┌]+/, ""), /^(?:executing|waits|tdm72|done|ready|failed)/, `${ref}'s row goes on to a second line`);
+  }
+  // The machine in motion, beside the tickets: its name on TDM-71's line, then one line per state with its mark.
+  const head = top.findIndex((l) => /TDM-71 {2}done/.test(l));
+  assert.match(top[head], /TDM-71 {2}done +app \/ the plan view/);
+  for (const [i, re] of [/● idle/, /● loading/, /● shown/, /● failed/, /● pinned/, /◐ scrolled/].entries()) assert.match(top[head + 1 + i], re, `the machine's states beside the tickets:\n${top.join("\n")}`);
+  assert.match(top[head + 1], /TDM-72 {2}executing .* ● idle/);
+  assert.ok(top.some((l) => /1 more machine in this plan/.test(l)), "the other machine is counted, not drawn");
+  assert.doesNotMatch(top.join("\n"), /boxed/, "the machine shown is the one in motion");
+  // Before the plan's text.
+  assert.ok(head < lines.findIndex((l) => /DESCRIPTION/.test(l)));
+  assert.match(text, /PLAN {2}Billing · in motion/);
+});
+
+test("under 80 columns the machine's lines come before the ticket rows", () => {
+  const lines = tdm71Frame(tdm71Rows(), 60, 50);
+  const at = (re: RegExp) => lines.findIndex((l) => re.test(l));
+  const name = at(/the plan view {2}\d+\/\d+ built/);
+  assert.ok(name > 0 && name < at(/◐ scrolled/) && at(/◐ scrolled/) < at(/1 more machine in this plan/));
+  assert.ok(at(/1 more machine in this plan/) < at(/TDM-71 {2}done/), `the machine first:\n${lines.join("\n")}`);
+  for (const [ref, re] of TDM71_ROWS) assert.ok(at(re) > at(/1 more machine/), `${ref} under the machine`);
+  // Nothing beside the rows at 60 columns.
+  assert.doesNotMatch(lines[at(/TDM-71 {2}done/)], /[●◐○]/);
+  assert.ok(at(/TDM-76 {2}ready/) < at(/DESCRIPTION/));
+  // The edge is the screen's 80 columns, framed or flat: 80 side by side, 79 stacked.
+  for (const frames of [true, false]) {
+    const draw = (width: number) => {
+      const state = planState(tdm71Rows(), "approved");
+      const ui = { ...withState(initialUi(), state), section: "board" as const, plan: { epicId: "e-bill", from: "board" as const, selected: 0 } };
+      return renderFrame(state, ui, { width, height: 50, color: false, frames, plan: { epicId: "e-bill", decisions: { hits: [] } } });
+    };
+    assert.match(draw(80).find((l) => /TDM-71 {2}done/.test(l)) ?? "", /TDM-71 {2}done +app \/ the plan view/, `80, frames ${frames}`);
+    assert.doesNotMatch(draw(79).find((l) => /TDM-71 {2}done/.test(l)) ?? "", /the plan view/, `79, frames ${frames}`);
+  }
+});
+
+test("a plan with no machine has one line saying so, and its ticket rows take the full width", () => {
+  for (const width of [84, 60]) {
+    const lines = tdm71Frame(tdm71Rows(false), width, 50);
+    const said = lines.filter((l) => /state machine/i.test(l));
+    assert.equal(said.length, 1, `one line at ${width}:\n${lines.join("\n")}`);
+    assert.match(said[0], /│ No state machine in this plan\. +│$/);
+    const at = lines.indexOf(said[0]);
+    for (const [i, [ref, re]] of TDM71_ROWS.entries()) assert.match(lines[at + 1 + i], re, `${ref} right under it at ${width}`);
+    assert.doesNotMatch(lines.join("\n"), /HOW IT WILL BEHAVE|[●◐○] idle/);
+  }
+});
+
+test("the started plan's ticket list keeps one line per ticket at 84 columns", () => {
+  const state = planState(tdm71Rows(), "approved");
+  const { action } = renderPlanView(state, { epicId: "e-bill", started: true }, { width: 84 });
+  const rows = action.slice(1);
+  assert.equal(rows.length, TDM71_ROWS.length, action.join("\n"));
+  for (const [i, [ref]] of TDM71_ROWS.entries()) assert.match(rows[i], new RegExp(`^ {2}${ref} `));
+  assert.match(rows[2], /TDM-73 {2}waits on TDM-72 +released; starts once that ticket is done$/);
 });

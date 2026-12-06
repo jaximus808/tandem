@@ -47,7 +47,7 @@ import {
 } from "./state.js";
 import { POLICY_WORDS, type PolicyOffer } from "./settings.js";
 import { planChartLines, planChartParts, progressWords, type PlanChartTicket } from "./appview.js";
-import { drawStatechart, STAGE_LEGEND } from "./chartdraw.js";
+import { chartStages, drawStatechart, shortChart, STAGE_LEGEND } from "./chartdraw.js";
 import type { StoredAppChart } from "../appchart.js";
 import { flowLines, flowModel, type FlowTask } from "./flow.js";
 import { orderGate, type OrderTask } from "../order.js";
@@ -3206,7 +3206,7 @@ function planReviewLines(review: PlanReview | undefined, wrap: PlanTicketCtx["wr
 }
 
 /** What `A` will do, said before it is pressed; or, once it was, what the server now says for each ticket. */
-function planActionLines(epic: BoardEpic, view: PlanRenderView, opts: RenderOptions, wrap: PlanTicketCtx["wrap"], hang: PlanTicketCtx["lead"], paint: Paint): string[] {
+function planActionLines(epic: BoardEpic, view: PlanRenderView, opts: RenderOptions, wrap: PlanTicketCtx["wrap"], paint: Paint): string[] {
   const tickets = epic.tickets;
   /** One line per ticket: its state as the board has it now, and what that means for the work. */
   const ticketsNow = (): string[] => {
@@ -3221,14 +3221,15 @@ function planActionLines(epic: BoardEpic, view: PlanRenderView, opts: RenderOpti
           ? paint("yellow", "still waits for its own approval")
           : st === "approved"
             ? t.waits
-              ? "released; an agent takes it once that ticket is done"
+              ? "released; starts once that ticket is done"
               : "released to agents"
             : st === "executing"
               ? `taken by ${clean(t.holder) || "an agent"}`
               : st === "done"
                 ? "done"
                 : paintState(paint, st);
-      lines.push(...hang(`${paint("bold", pad(ticketRefOf(t), refWidth))}  ${paintStanding(paint, shown, pad(shown.word, stateWidth))}  `, said, 2, 2));
+      // One line each, never wrapped: the meaning for the work is cut at the edge.
+      lines.push(fit(`  ${paint("bold", pad(ticketRefOf(t), refWidth))}  ${paintStanding(paint, shown, pad(shown.word, stateWidth))}  ${said}`, Math.max(1, (opts.width ?? 80) - 4)));
     }
     if (!tickets.length) lines.push(...wrap("The epic has no tickets.", 2, 1, "dim"));
     return lines;
@@ -3372,11 +3373,10 @@ function planHeadBlock(c: PlanCtx, width: number): string[] {
   });
   const charted = tickets.filter((t, i) => (ticketCharts[i]?.length ?? t.charts ?? 0) > 0).length;
   const problems = chartProblems([...chartsOf(epicRead), ...ticketCharts.flatMap((x) => x ?? [])]);
-  // No chart on any ticket, nor on the epic (its own count is from the board row until it is read): said in the counts.
-  const epicCharts = epicRead ? chartsOf(epicRead).length : (epic.charts ?? 0);
   const counts = [
     plural(tickets.length, "ticket"),
-    charted ? `${charted} ${charted === 1 ? "carries" : "carry"} a chart` : !epicCharts ? paint("dim", "no state machine") : "",
+    // No chart anywhere is said once, by the NOW block under this one.
+    charted ? `${charted} ${charted === 1 ? "carries" : "carry"} a chart` : "",
     problems ? paint("yellow", plural(problems, "chart problem")) : "",
     own ? paint("yellow", `${own} ${own === 1 ? "needs its" : "need their"} own approval`) : "",
   ]
@@ -3473,9 +3473,109 @@ function planBehaveBlock(c: PlanCtx, width: number): string[] {
     const reading = wrap(c.epic.charts === 1 ? "the epic's statechart, reading it…" : `the epic's ${c.epic.charts} statecharts, reading them…`, 2, 1, "dim");
     return out.length ? [...out, "", ...reading] : [behave, ...reading];
   }
-  // Nothing to draw, and nothing still being read that could change that: said, so a plan without a machine is not taken for one whose machine is elsewhere.
-  if (!out.length && !c.tickets.some((t) => t.charts)) return [behave, ...wrap("No state machine in this plan: neither the epic nor a ticket of it carries a Statechart block.", 2, 2, "dim")];
+  // Nothing to draw: the NOW block at the top already says the plan has no state machine, in one line.
   return out;
+}
+
+/** From this many columns (the pane's, the box's edges included) the NOW block draws the tickets and the machine side by side. */
+export const PLAN_NOW_SIDE_BY_SIDE = 80;
+/** Columns the machine keeps beside the tickets at least, and the gap between the two. */
+const PLAN_NOW_MACHINE_MIN = 28;
+const PLAN_NOW_GAP = 3;
+/** States the machine lists at most in the NOW block; more are counted on its last line. */
+const PLAN_NOW_STATES = 12;
+
+/** A ticket's row in the NOW block, uncut: its ref padded to `refWidth`, its state word, and for a ticket in flight its holder after it. */
+function planNowRow(t: PaneTicketRow, refWidth: number, paint: Paint): string {
+  const s = standingOf(t);
+  const holder = t.state === "executing" ? clean(t.holder) : "";
+  return `${paint("bold", pad(ticketRefOf(t), refWidth))}  ${paintStanding(paint, s)}${holder ? `  ${paint("name", holder)}` : ""}`;
+}
+
+/** The NOW block's ticket rows: one line each, never wrapped, cut at `width`. */
+function planNowRows(c: PlanCtx, width: number): string[] {
+  const refWidth = Math.max(0, ...c.tickets.map((t) => visibleWidth(ticketRefOf(t))));
+  return c.tickets.map((t) => fit(planNowRow(t, refWidth, c.paint), width));
+}
+
+/** The natural width of the NOW block's ticket rows: the widest of them, uncut. */
+function planNowRowsWidth(tickets: PaneTicketRow[]): number {
+  const refWidth = Math.max(0, ...tickets.map((t) => visibleWidth(ticketRefOf(t))));
+  return Math.max(0, ...tickets.map((t) => visibleWidth(planNowRow(t, refWidth, painter(false)))));
+}
+
+/**
+ * The plan's machine in short for the NOW block, in `width`: its name and how
+ * far it is, one line per state marked built, being built or planned
+ * (chartdraw `shortChart`), and a line counting the plan's other machines. The
+ * machine is the one in motion: the one its tickets are building most of, else
+ * the first. With no ticket machine, the epic's own statechart, its states
+ * marked by the epic (built once it is finished, planned before). Undefined
+ * when the plan has no machine and none is still being read.
+ */
+function planNowMachine(c: PlanCtx, width: number): string[] | undefined {
+  const { paint } = c;
+  const w = Math.max(1, width);
+  const color = c.color ? (c.opts.color ?? true) : undefined;
+  const parts = planChartParts(c.view.appChart, planChartTickets(c.tickets, c.read), { width: w, ...(color ? { color } : {}) });
+  const machines = parts?.machines ?? [];
+  const epicCharts = chartsOf(c.read?.epic.ok ? c.read.epic : undefined).filter((ch) => !ch.problems.some((p) => p.level === "error"));
+  if (machines.length) {
+    const m = machines.reduce((best, x) => (x.progress.building > best.progress.building ? x : best), machines[0]);
+    const counts = [progressWords(m.progress, true), progressWords(m.progress, true).split(" · ")[0], ""];
+    const facts = counts.find((f) => visibleWidth(m.label) + (f ? 2 + visibleWidth(f) : 0) <= w) ?? "";
+    const others = machines.length - 1 + epicCharts.length;
+    return [
+      fit(`${paint("bold", m.label)}${facts ? `  ${paint("dim", facts)}` : ""}`, w),
+      ...m.short({ width: w, rows: PLAN_NOW_STATES }),
+      ...(others ? [fit(paint("dim", `${plural(others, "more machine")} in this plan`), w)] : []),
+    ];
+  }
+  if (epicCharts.length) {
+    const ch = epicCharts[0];
+    const style = c.epic.drained || clean(c.epic.state) === "done" ? "built" : "planned";
+    const states = Object.fromEntries(chartStages(ch, {}).map((s) => [s.name, { style } as const]));
+    const others = epicCharts.length - 1;
+    return [
+      fit(`${paint("bold", clean(ch.name) || "(unnamed)")}  ${paint("dim", "the epic's statechart")}`, w),
+      ...shortChart(ch, { width: w, rows: PLAN_NOW_STATES, states, ...(color ? { color } : {}) }),
+      ...(others ? [fit(paint("dim", `${plural(others, "more machine")} in this plan`), w)] : []),
+    ];
+  }
+  if (parts?.broken.length) return [fit(paint("yellow", `No machine drawn: ${listJoin(parts.broken.map((b) => b.ref))} ${parts.broken.length === 1 ? "has a chart" : "have charts"} with an error.`), w)];
+  // Still being read: the epic's chart, or a ticket's the board row counts but holds no text of.
+  if (!c.read && (c.epic.charts || c.tickets.some((t) => t.charts))) return [fit(paint("dim", "Reading the plan's statechart…"), w)];
+  return undefined;
+}
+
+/**
+ * NOW, right under the plan's title: its tickets and its state machine at a
+ * glance, before any of its text. From PLAN_NOW_SIDE_BY_SIDE columns the
+ * ticket rows (one line each, never wrapped: ref, state, holder) sit on the
+ * left and the machine in short on the right; under that the machine comes
+ * first, the ticket rows under it. A plan with no machine: one dim line saying
+ * so, and the rows the full width.
+ */
+function planNowBlock(c: PlanCtx, width: number): string[] {
+  const { paint, tickets } = c;
+  if (!tickets.length) return [];
+  // The screen's columns (a frame's inset given back): 80 is the terminal's 80, framed or flat.
+  const side = (c.opts.width ?? 0) + (c.opts.inset ?? 0) >= PLAN_NOW_SIDE_BY_SIDE;
+  const leftWidth = side ? Math.max(1, Math.min(planNowRowsWidth(tickets), width - PLAN_NOW_GAP - PLAN_NOW_MACHINE_MIN)) : width;
+  const rightWidth = side ? Math.max(1, width - PLAN_NOW_GAP - leftWidth) : width;
+  const right = planNowMachine(c, rightWidth);
+  if (!right) return [fit(paint("dim", "No state machine in this plan."), width), ...planNowRows(c, width)];
+  if (!side) return [...right, "", ...planNowRows(c, width)];
+  const left = planNowRows(c, leftWidth);
+  // The marks' legend under the machine, when the ticket rows leave a line beside it.
+  if (right.length < left.length) right.push(fit(paint("dim", STAGE_LEGEND), rightWidth));
+  return joinColumns(
+    [
+      { lines: left, width: leftWidth },
+      { lines: right, width: rightWidth },
+    ],
+    PLAN_NOW_GAP
+  ).map((l) => l.trimEnd());
 }
 
 /**
@@ -3730,6 +3830,7 @@ function planTicketsBlock(c: PlanCtx, width: number): string[] {
 /** The plan's blocks in order. */
 const PLAN_BLOCKS: PlanBlock[] = [
   { name: "PLAN", draw: planHeadBlock },
+  { name: "NOW", draw: planNowBlock },
   { name: "DESCRIPTION", draw: planIntroBlock },
   { name: "HOW IT WILL BEHAVE", draw: planBehaveBlock },
   { name: "DECISIONS", draw: planDecisionsBlock },
@@ -3778,7 +3879,7 @@ export function renderPlanView(
     };
     return { wrap, lead };
   };
-  const { wrap, lead } = text(inner);
+  const { wrap } = text(inner);
   const epic = planEpicOf(boardModel(state), view.epicId);
   if (!epic) return { body: wrap("This epic is no longer on the board.", 0, 2, "dim"), action: opts.keys === false ? [] : wrap("esc goes back.", 0, 1, "dim"), landmarks: [] };
   const tickets = epic.tickets;
@@ -3830,7 +3931,7 @@ export function renderPlanView(
     put(b.name, lines);
     if (b.name === "TICKETS" && c.span) selected = [at + c.span[0], at + c.span[1]];
   }
-  return { body, action: planActionLines(epic, view, opts, wrap, lead, paint), ...(selected ? { selected } : {}), landmarks };
+  return { body, action: planActionLines(epic, view, opts, wrap, paint), ...(selected ? { selected } : {}), landmarks };
 }
 
 /**

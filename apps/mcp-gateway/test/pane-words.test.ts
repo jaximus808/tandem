@@ -347,7 +347,7 @@ for (const width of PANE_WORDS_WIDTHS) {
     }
     for (const part of [
       "DESCRIPTION Export every list on the board as CSV.",
-      "HOW IT WILL BEHAVE",
+      "No state machine in this plan.",
       'DENY rule "Use the Factory SDK, not the Claude API."',
       "No decision found in this plan.",
       "IF APPROVED",
