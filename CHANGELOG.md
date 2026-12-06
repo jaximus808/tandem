@@ -4,6 +4,26 @@ Releases of the `tandem` binary (version: `apps/api/VERSION`, tag `v<version>`).
 The MCP gateway (`tdmcli`) has its own log in
 [`apps/mcp-gateway/CHANGELOG.md`](apps/mcp-gateway/CHANGELOG.md).
 
+## Next (not released)
+
+Pairs with `tdmcli` 0.4.0. No schema change and no migration: replacing the
+binary and restarting is enough.
+
+- **A ticket whose agent went quiet is failed.** Once a minute the server
+  fails every `executing` ticket whose claim is older than the claim lease
+  plus `TANDEM_STALE_GRACE` (a Go duration, default `15m`, so 30 minutes after
+  the last report), with the error `no report from <holder> for <n> min:
+  stopped by Tandem` and an audit entry by `tandem`. It sends the state push,
+  the fleet line and the `task.completed` webhook as any failure does. A
+  ticket a person holds is never failed this way. `TANDEM_STALE_GRACE=0` (or
+  `CLAIM_TTL_MINUTES=0`) turns it off.
+- **The task list says how long each ticket has been held, and which are
+  slow.** Every executing ticket in `GET /api/canvas/actions` carries
+  `heldMinutes`, `quietMinutes`, `slow`, `slowAfterMinutes` and, when it
+  decided, `medianHeldMinutes`. Slow is held longer than twice the median of
+  the epic's finished tickets (with 3 or more finished), else longer than 45
+  minutes. `board_status` passes them through on its `inFlight` rows.
+
 ## v0.2.3 — 2026-12-04
 
 Paired package release: `tdmcli` 0.3.0, the new name of the npm package (see

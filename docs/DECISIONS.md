@@ -22,7 +22,7 @@ never read to decide.
 |---|---|
 | `task_propose` / `epic_propose` | The ticket and epic text is matched against your rules and read by the three detectors (below). Each reason comes back on `decisionWarnings` and in `tellHuman`. A ticket with a deny or ask reason is proposed with `requiresApproval: true`, so no policy births it approved: it waits until you approve it, or approve the epic it is under (the plan lists it with its reasons before you do). The rest are untouched, so under `auto` they start at once. The proposal is never refused. |
 | `task_claim` | The answer carries `_decisions`: your deny and ask rules for this repo, one line each, so the worker knows them before it writes code. |
-| `task_complete` | The landing gate. Your rules and three built-in detectors run over exactly the commit that would land, before the ticket's check. This is the one that holds. |
+| `task_complete` | The landing gate. The rules and three built-in detectors run over exactly the commit that would land, before the ticket's check. This is the one that holds. |
 
 The claim answer looks like this (from the run below):
 
@@ -98,11 +98,11 @@ with `--in 'src/pane/**'` catches the line only in pane files:
 ```bash
 tdmcli rule "Pane text names the thing." --ask --line '"[^"]*\b[Yy]our\b' \
   --in 'src/pane/**' --not-in 'src/pane/gen/**' \
-  --example '  return "Your rules";' --example-file src/pane/render.ts --dry-run
+  --example '  return "Your board";' --example-file src/pane/render.ts --dry-run
 ```
 
 ```text
-Rule: pane-text-names-the-thing  ask  "Pane text names the thing."  in every repo, only in src/pane/**, not in src/pane/gen/**  match: lines "[^"]*\b[Yy]our\b  example: src/pane/render.ts:   return "Your rules";
+Rule: pane-text-names-the-thing  ask  "Pane text names the thing."  in every repo, only in src/pane/**, not in src/pane/gen/**  match: lines "[^"]*\b[Yy]our\b  example: src/pane/render.ts:   return "Your board";
 Example caught in src/pane/render.ts: lines "Your.
 Note: --in and --not-in hold where a diff is read (landing, tdmcli check). A ticket's text at proposal has no file, so this rule is read in every ticket's text there.
 Replay over all 4 commits of app, only in src/pane/**, not in src/pane/gen/**: 1 would have been parked with a question:
@@ -131,7 +131,7 @@ rule outranks an existing one at its example.
 Tandem has no opinion about how an app should be built. It can say what a repo
 already chose and offer to hold that line. For a few kinds of thing where a
 second one is almost always a mistake, a repo (or a package) that has exactly
-one gets an ask rule suggested, in the pane's Your rules and from `tdmcli
+one gets an ask rule suggested, in the pane's Rules and from `tdmcli
 rules suggest`:
 
 ```text

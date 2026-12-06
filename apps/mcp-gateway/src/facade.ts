@@ -2089,7 +2089,7 @@ function approvalAsk(opts: {
  * The board URL stays in either case.
  */
 function approvePlace(url: string, pane?: boolean): string {
-  return pane ? `in the Tandem pane beside this session (A on it under Waiting on you, then y) or on the board: ${url}` : `on the board: ${url}`;
+  return pane ? `in the Tandem pane beside this session (A on it under Waiting, then y) or on the board: ${url}` : `on the board: ${url}`;
 }
 
 /** A pane is showing beside this session (stdio gateway only). Never throws. */

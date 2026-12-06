@@ -61,7 +61,7 @@ const SLIDE_MS = 420;
 const SPLASH_MS = 1_100;
 /** What the owner asks for, typed from TYPE_ASK and sent at SEND_ASK. */
 const ASK = "build refunds with tandem. claude on the app, codex on the webhooks";
-/** Before any work: the owner takes the rules Tandem suggests for this repo, in "Your rules". `a` on one, then `y`, every RULE_GAP. */
+/** Before any work: the owner takes the rules Tandem suggests for this repo, in "Rules". `a` on one, then `y`, every RULE_GAP. */
 const RULES_FROM = OPEN + SPLASH_MS + 1_500;
 const RULE_GAP = 1_900;
 const RULE_YES = 1_000;
@@ -78,7 +78,7 @@ const KEY_CHART = PROPOSE + 400;
 /** The orchestrator dispatches: one worker per interval from here. */
 const DISPATCH = PROPOSE + CHART_HOLD + 900;
 const DISPATCH_GAP = 900;
-/** From here "Your rules" has the focus, and from KEY_TAB the Fleet. The tab presses that move it are all in one frame, so the screen changes once. */
+/** From here "Rules" has the focus, and from KEY_TAB the Fleet. The tab presses that move it are all in one frame, so the screen changes once. */
 const KEY_RULES = OPEN + SPLASH_MS + 300;
 const KEY_TAB = DISPATCH - 300;
 /** The one ticket whose commit trips a rule: how far into its work the landing is tried, and how long the question waits for the owner. */
@@ -236,7 +236,7 @@ function story(): { facts: Fact[]; end: number; firstDone: number; lastDone: num
 
 const STORY = story();
 
-/** From here "Waiting on you" has the focus: the question is the one thing the owner is asked. */
+/** From here "Waiting" has the focus: the question is the one thing the owner is asked. */
 const KEY_WAITING = STORY.askAt + 500;
 /** From here the Board has the focus, to the end. */
 const KEY_BOARD = STORY.landAt + 1_800;
@@ -662,7 +662,7 @@ function framesFor(size: Size): { t: number; rows: Cell[][] }[] {
       }
       previous = state;
       ui = withState(ui, state);
-      // Focus: the Fleet while the workers start, "Waiting on you" while the question is open, then the Board to watch the tickets land.
+      // Focus: the Fleet while the workers start, "Waiting" while the question is open, then the Board to watch the tickets land.
       const focus: PaneSection = t >= KEY_BOARD ? "board" : t >= KEY_WAITING ? "waiting" : t >= KEY_TAB ? "working" : t >= KEY_CHART ? "behave" : "rules";
       for (let n = 0; t >= KEY_RULES && ui.section !== focus && n < 8; n++) {
         notice = undefined;

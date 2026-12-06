@@ -91,7 +91,7 @@ On by default. `TANDEM_VCS=0` on the gateway turns it off. Full reference: [docs
 |---|---|
 | A ticket is proposed | Its text is matched against your rules. A ticket that names something denied or new is held for you before any code exists. |
 | A ticket is claimed | The claim answer carries your rules for that repo, so the worker knows them before it writes code. |
-| A ticket is completed | The landing gate. Your rules and three built-in detectors run over exactly the commit that would land, then the ticket's check runs on it. This is the one that holds. |
+| A ticket is completed | The landing gate. The rules and three built-in detectors run over exactly the commit that would land, then the ticket's check runs on it. This is the one that holds. |
 
 **Rules** live in `~/.tandem/decisions.json`, outside every repo, so a ticket cannot loosen a rule in its own diff. Each is your sentence, a verdict, and what a script looks for in added lines: a dependency, an import, a host, an environment variable, a path, or a line pattern.
 
@@ -335,7 +335,7 @@ The MCP server also starts the backend itself the first time a tool call finds n
 | Path | What it is |
 |------|------------|
 | `~/.tandem/tandem.db` | Every board, ticket, note and webhook, in one SQLite file. Back it up by copying it. |
-| `~/.tandem/decisions.json` | Your rules. Outside every repo on purpose. |
+| `~/.tandem/decisions.json` | The rules. Outside every repo on purpose. |
 | `~/.tandem/harnesses.json` | The harnesses `agent_launch` and `keep` may start, beyond the built-in `claude` and `codex`. |
 | `~/.tandem/repos.json` | Per-repo settings: base branch, check, whether tickets land. |
 | `~/.tandem/secret` | The auto-generated JWT secret (keeps tokens valid across restarts). |

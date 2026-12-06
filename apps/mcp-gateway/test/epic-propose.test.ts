@@ -300,7 +300,7 @@ test("with a Tandem pane showing beside the session, tellHuman names it first an
     })) as Record<string, unknown>;
     assert.match(
       String(res.tellHuman),
-      /^Epic "Dark mode rollout" \(2 tasks, TDM-1\.\.TDM-2\) is waiting for YOUR approval in the Tandem pane beside this session \(A on it under Waiting on you, then y\) or on the board: http:\/\/api\.test\/c\/TESTCODE — I'll wait here/
+      /^Epic "Dark mode rollout" \(2 tasks, TDM-1\.\.TDM-2\) is waiting for YOUR approval in the Tandem pane beside this session \(A on it under Waiting, then y\) or on the board: http:\/\/api\.test\/c\/TESTCODE — I'll wait here/
     );
 
     // No pane showing: the sentence is the one it always was.

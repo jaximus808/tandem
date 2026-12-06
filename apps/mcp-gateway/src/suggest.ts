@@ -373,7 +373,7 @@ export function dismissSuggestion(s: Suggestion, root: string, opts: { env?: Env
 export function describeSuggestion(o: SuggestionOutcome): string {
   const said = `"${o.suggestion.rule.say}"`;
   if (!o.done) return `Not ${o.action === "accept" ? "saved" : "dismissed"}: ${o.refused ?? "unknown"}.`;
-  return o.action === "accept" ? `Saved: ask ${said} x on it in Your rules retires it.` : `Dismissed for good in this repo: ${said}`;
+  return o.action === "accept" ? `Saved: ask ${said} x on it in Rules retires it.` : `Dismissed for good in this repo: ${said}`;
 }
 
 /** What it matches, in a few words: "pg, postgres, mysql2 and 14 more". */
@@ -388,5 +388,5 @@ export function suggestText(root: string, env: Env = process.env): string {
   const name = path.basename(root);
   if (!list.length) return `No suggestions for ${name}: no kind it has exactly one of is left without a rule.\n`;
   const rows = list.map((s) => `${s.rule.id}  ask  "${s.rule.say}"\n    found ${s.found} in ${s.foundIn}; asks on ${suggestionMatches(s, 6)}\n    example ${s.rule.example.file ? `${s.rule.example.file}: ` : ""}${s.rule.example.text.trim()}`);
-  return `${list.length} suggested ${list.length === 1 ? "rule" : "rules"} for ${name} (nothing is saved; take or dismiss them in the pane's Your rules):\n\n${rows.join("\n\n")}\n`;
+  return `${list.length} suggested ${list.length === 1 ? "rule" : "rules"} for ${name} (nothing is saved; take or dismiss them in the pane's Rules):\n\n${rows.join("\n\n")}\n`;
 }
