@@ -391,7 +391,7 @@ async function heldServer() {
   return { seen, opts, writes: () => seen.filter((s) => s.method !== "GET").map((s) => `${s.method} ${s.path}`), close: () => new Promise<void>((r) => server.close(() => r())) };
 }
 
-test("a held-back ticket is a PLAN card naming what tripped and the line it was found in; y approves it alone, at once", async () => {
+test("a held-back ticket is a PLAN card naming what tripped and the line it was found in; y asks, and a second y approves it alone", async () => {
   const { repo, state } = heldEnv();
   const s = withHeldReasons(state(), repo);
   const text = renderPane(s, { width: 80, now: Date.parse(s.readAt) }).join("\n");
@@ -402,8 +402,10 @@ test("a held-back ticket is a PLAN card naming what tripped and the line it was 
   assert.match(text, /Y {2}APPROVE, ALWAYS ALLOW[\s\S]*"Allow the dependency stripe in shop\."/);
 
   const ui = withState(initialUi(), s);
-  // The card is the question: one y answers it. (Y, which saves a rule too, asks first: the next test.)
-  const answered = press(ui, "y");
+  // y asks first, as Y does (the next test): the confirm is what shows the key was taken. A second y sends it.
+  const asked = press(ui, "y");
+  assert.deepEqual([asked.ui.mode, asked.intent], ["approve", undefined]);
+  const answered = press(asked.ui, "y");
   assert.deepEqual([answered.ui.mode, answered.intent], ["browse", { type: "approve", target: HELD_TICKET }]);
 
   const srv = await heldServer();

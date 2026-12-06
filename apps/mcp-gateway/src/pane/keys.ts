@@ -45,7 +45,8 @@
  * `A` sends the `approve` intent, which the screen carries out through
  * pane/approve.ts. An epic, which releases every ticket under it, is asked
  * about first (`approve` mode): `y` sends the intent; any other key cancels.
- * Lowercase `a` is unbound.
+ * A held-back ticket's card asks first too: `y` (or `Y`) on it opens the same
+ * confirm, so the key always changes the screen. Lowercase `a` is unbound.
  *
  * "Board" is the second section: every epic and its tickets. j and k move over
  * epic headings and ticket rows as one list, the selection held by the row's
@@ -1447,7 +1448,7 @@ export function answerIds(ui: PaneUi): string[] {
 }
 
 const answerCard = (answer: Answer): Binding => (ui, key) => {
-  // A held-back ticket's card: y approves the ticket at once; n rejects it once its reason is typed and entered.
+  // A held-back ticket's card: y asks to approve the ticket, and a second y sends it; n opens the prompt for its reason.
   if (heldOnScreen(ui)) return answer.verdict === "allow" ? approveHeld(false)(ui, key) : rejectHeld(false)(ui, key);
   // The card of an epic's held-back tickets: y asks to approve the epic. There is no n: one ticket is rejected in the plan.
   const epic = heldEpicOnScreen(ui);
@@ -1480,11 +1481,16 @@ export function heldEpicOnScreen(ui: PaneUi): ApproveTarget | undefined {
   return card?.heldEpic ? { kind: "epic", id: card.taskId, title: card.heldEpic.title, proposed: card.heldEpic.refs.length, refs: card.heldEpic.refs } : undefined;
 }
 
-/** `y` on a held-back card: the ticket is approved at once, as `A` on one ticket. `Y` (`always`) saves rules too, so it asks first and names them. */
+/**
+ * `y` on a held-back card: the confirm for approving the ticket, in the
+ * footer, and a second `y` sends it. `Y` (`always`) saves rules too: its
+ * confirm counts them. Either way the first key changes the screen, the card
+ * giving up rows to the confirm.
+ */
 const approveHeld = (always: boolean): Binding => (ui) => {
   const target = heldOnScreen(ui);
   if (!target) return { ui };
-  return always ? { ui: { ...ui, mode: "approve", approving: target, approvingAlways: true as const } } : { ui, intent: { type: "approve", target } };
+  return { ui: { ...ui, mode: "approve", approving: target, ...(always ? { approvingAlways: true as const } : {}) } };
 };
 
 /** `n` (or `N`, `always`) on a held-back card: the prompt for the reason, as `X` opens it; with `N` it becomes the deny rule's sentence. */

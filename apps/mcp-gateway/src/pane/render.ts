@@ -775,11 +775,13 @@ function bodyExcerpt(body: string, width: number, max: number): string[] {
  * A held-back ticket's card, in the landing card's form: the heading (PLAN,
  * which of the sequence, the ticket), TRIPPED (each rule sentence or
  * detector finding with the line of ticket text it was found in), what the
- * repo already has, then the choices: y approve, n reject (each sends one
- * owner call, after the existing confirmation), and Y and N, which also save
- * a rule per thing (`heldRules`, so the sentence shown is the one saved).
- * When nothing can be worked out again, it says the ticket asked for approval
- * and shows its body. `level` leaves blocks out to fit, as the landing card.
+ * repo already has, then the choices: y approve (a confirm, then a second
+ * y), n reject (the prompt for a reason), and Y and N, which also save a rule
+ * per thing (`heldRules`, so the sentence shown is the one saved). When
+ * nothing can be worked out again, it says the ticket asked for approval and
+ * shows its body. `level` leaves blocks out to fit, as the landing card; from
+ * level 5 the things that tripped and the rule sentences shrink to a line
+ * each and a count, so a short screen never cuts the choices.
  */
 export function renderHeldCard(t: HeldTicket, opts: CardOptions & { at: number; of: number }): string[] {
   const { width } = opts;
@@ -800,16 +802,19 @@ export function renderHeldCard(t: HeldTicket, opts: CardOptions & { at: number; 
     `held back before any work${repo ? ` · in ${paint("repo", clean(repo))}` : ""} · nothing is written yet`,
   ]);
 
-  // 2. What tripped, with the line of the ticket it was found in.
+  // 2. Each thing that tripped, with the line of the ticket it was found in. On a short screen each is one line, then the
+  // first two and a count: the choices under it stay on screen (i shows every one in full).
   const reasons = t.reasons ?? [];
   if (reasons.length) {
     const lines = [label(reasons.length > 1 ? `TRIPPED  ${reasons.length} things` : "TRIPPED")];
-    for (const r of reasons) {
+    const listed = level < 6 ? reasons : reasons.slice(0, 2);
+    for (const r of listed) {
       const verdict = r.verdict === "deny" ? paint("deny", "deny") : `${paint("ask", "ask")} `;
-      const said = wrapWords(trippedWords(r), Math.max(1, inner - 8), 3);
+      const said = level < 5 ? wrapWords(trippedWords(r), Math.max(1, inner - 8), 3) : [fit(trippedWords(r), Math.max(1, inner - 8))];
       lines.push(`  ${verdict}  ${said[0] ?? ""}`, ...said.slice(1).map((l) => `        ${l}`));
-      if (clean(r.text)) lines.push(...wrap(`in "${clean(r.text)}"`, 8, level < 4 ? 2 : 1, "dim"));
+      if (clean(r.text) && level < 5) lines.push(...wrap(`in "${clean(r.text)}"`, 8, level < 4 ? 2 : 1, "dim"));
     }
+    if (listed.length < reasons.length) lines.push(`  ${paint("dim", `+${reasons.length - listed.length} more`)}`);
     blocks.push(lines);
   } else {
     blocks.push([
@@ -846,15 +851,19 @@ export function renderHeldCard(t: HeldTicket, opts: CardOptions & { at: number; 
     const allow = heldRules(t, "allow", undefined, rules);
     const names = listJoin(allow.names.map(clean));
     if (allow.rules.length && !opts.rulesError) {
+      // On a short screen the sentences go first (one, then none, with a count), then N's account: Y and N keep their line.
+      const sentences = level < 5 ? allow.rules : level < 6 ? allow.rules.slice(0, 1) : [];
+      const unshown = allow.rules.length - sentences.length;
       blocks.push([
         `${key("Y")}${label("APPROVE, ALWAYS ALLOW", "allow")}`,
-        ...wrap(`Approves ${t.ref} and saves ${allow.rules.length === 1 ? "this rule" : `${allow.rules.length} rules`}, in ${paint("repo", clean(repo))} only:`, 2),
-        ...allow.rules.flatMap((r) => wrap(`"${clean(r.say)}"`, 4, 2)),
+        ...wrap(`Approves ${t.ref} and saves ${allow.rules.length === 1 ? "this rule" : `${allow.rules.length} rules`}, in ${paint("repo", clean(repo))} only${sentences.length ? ":" : "."}`, 2),
+        ...sentences.flatMap((r) => wrap(`"${clean(r.say)}"`, 4, 2)),
+        ...(sentences.length && unshown ? [`    ${paint("dim", `+${unshown} more`)}`] : []),
         ...(level < 2 ? wrap(`A later ticket that names ${names} is not held back for it.`, 2) : []),
       ]);
       blocks.push([
         `${key("N")}${label("REJECT, ALWAYS DENY", "deny")}`,
-        ...wrap(`Asks for a reason, rejects ${t.ref}, and saves the reason as a deny rule for ${names} in ${paint("repo", clean(repo))}.`, 2),
+        ...(level < 5 ? wrap(`Asks for a reason, rejects ${t.ref}, and saves the reason as a deny rule for ${names} in ${paint("repo", clean(repo))}.`, 2) : []),
         ...(level < 2 ? wrap("A later ticket that names it is held back, and its landing refused with that reason.", 2) : []),
       ]);
     } else if (reasons.length && level < 4) {

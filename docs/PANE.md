@@ -542,7 +542,7 @@ Compose (after `N`, a title and a body):
 | `h` | Adds it as your own todo. |
 | Any other key | Cancels. Nothing is added. |
 
-Approve (after `A` on an epic, or `Y` on a held-back ticket's card; `A` on one ticket asks nothing):
+Approve (after `A` on an epic, or `y` or `Y` on a held-back ticket's card; `A` on one ticket asks nothing):
 
 | Key | What it does |
 |---|---|

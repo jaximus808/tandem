@@ -165,6 +165,7 @@ import {
 import {
   boardListHint,
   fit,
+  heldEntries,
   heldTickets,
   OUTCOME_WORD,
   questionCards,
@@ -179,8 +180,10 @@ import {
   visibleWidth,
   type BehaveRenderView,
   type BoardEpic,
+  type HeldEntry,
   type PaneLayout,
 } from "./render.js";
+import type { ProposalReason } from "../decisions.js";
 import { findRepo, fromWords } from "../vcs.js";
 import { changeRule, describeRuleChange, ruleAct, ruleActKeys } from "./rules.js";
 import { colorDepth, keyCaps, type Color } from "./theme.js";
@@ -522,11 +525,12 @@ export function paneHelp(): string {
     `last answer.\n` +
     `A ticket the proposal check held back (it trips a rule or names\n` +
     `something new) is a card too, after the landing questions: PLAN on its\n` +
-    `heading in place of a landing question's CODE. There y approves it at once,\n` +
-    `and n rejects it once a reason is typed and enter pressed, each saving no\n` +
-    `rule; Y (capital) approves it and saves an allow rule for each thing that\n` +
-    `tripped, in this repo; N (capital) rejects it and saves the reason as a\n` +
-    `deny rule. Y and N count the rules first and wait for a y.\n` +
+    `heading in place of a landing question's CODE. There y asks to approve it\n` +
+    `and a second y sends it; n rejects it once a reason is typed and enter\n` +
+    `pressed; neither saves a rule. Y (capital) approves it and saves an allow\n` +
+    `rule for each thing that tripped, in this repo; N (capital) rejects it and\n` +
+    `saves the reason as a deny rule. Y and N count the rules first and wait\n` +
+    `for a y. i shows the ticket, each thing that tripped and its text.\n` +
     `Two or more held back under one epic are ONE card, for the epic: y approves\n` +
     `the epic, which releases them all, and i opens its plan; there A or X on a\n` +
     `ticket open in full answers that ticket alone.\n` +
@@ -698,8 +702,10 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number, at?: n
   const i = ui.selected;
   if (ui.section === "waiting") {
     // The card on screen, every question on it in full.
-    const card = questionCards(state.waitingOnYou.questions)[ui.card];
-    if (!card) return [fit("  Nothing selected.", width)];
+    const cards = questionCards(state.waitingOnYou.questions);
+    const card = cards[ui.card];
+    // A held-back ticket's card (after the landing questions, in one sequence): the ticket, each thing that tripped, its text.
+    if (!card) return heldDetail(heldEntries(state)[ui.card - cards.length], width);
     const first = card.questions[0];
     return fields(
       [
@@ -753,6 +759,29 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number, at?: n
     ],
     width
   );
+}
+
+/**
+ * `i` on a held-back card: a ticket's ref and title, its repo, each thing that
+ * tripped and the ticket's text; for the card of an epic's held-back tickets,
+ * the epic and each ticket with the things that tripped on it.
+ */
+function heldDetail(entry: HeldEntry | undefined, width: number): string[] {
+  if (!entry) return [fit("  Nothing selected.", width)];
+  const tripped = (r: ProposalReason): [string, string] => ["Tripped", `${r.verdict} · ${r.source === "rule" ? `rule ${r.ruleId ?? "?"}: ${r.say ?? ""}` : `${r.kind} ${r.name}`} · in: ${r.text}`];
+  if (entry.kind === "epic") {
+    const g = entry.group;
+    return fields(
+      [
+        ["Epic", `${g.title} (${g.state})`],
+        ["About", g.intro],
+        ...g.tickets.flatMap((t): [string, string | undefined][] => [["Ticket", `${t.ref} ${t.title}`], ...(t.reasons ?? []).map(tripped)]),
+      ],
+      width
+    );
+  }
+  const t = entry.ticket;
+  return fields([["Ticket", `${t.ref} ${t.title}`], ["Repo", t.repo], ...(t.reasons ?? []).map(tripped), ["Text", t.body]], width);
 }
 
 /** What an owner call on its way is, in words. */
@@ -962,7 +991,9 @@ function approveLines(ui: PaneUi, width: number, bold: (s: string) => string, st
   const keys = keysLine(width, bold, ["y approve"]);
   if (!t) return [keys];
   if (t.kind === "epic") return [actLine(width, "Approve epic ", t.title || t.id, approveReleases(t)), keys];
-  return [fit(`Approve ${t.ref}${ui.approvingAlways ? alwaysWords(state, t.id, "allow") : ""}`, width), keys];
+  // y on a held-back ticket's card: the ticket by its title, and no rule. Y: the rules it saves, counted.
+  if (!ui.approvingAlways) return [actLine(width, `Approve ${t.ref} `, t.title, " into the ready queue. No rule is saved."), keys];
+  return [fit(`Approve ${t.ref}${alwaysWords(state, t.id, "allow")}`, width), keys];
 }
 
 /**
