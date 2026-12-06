@@ -1,0 +1,43 @@
+{
+  "name": "heavy",
+  "ticket": {
+    "title": "Keep: restart a dead worker on the ticket it left executing",
+    "body": "Surface: apps/mcp-gateway/src/keep/run.ts, apps/mcp-gateway/src/keep/decide.ts, apps/mcp-gateway/src/launch/spawn.ts, and apps/api/internal/api/task_status_handler.go (read only).\n\nToday `tdm keep` starts a worker for each ready ticket and then watches the board until it drains. When a worker process dies (the harness crashed, the machine slept, the model hit a context limit and exited), its ticket stays `executing` under the dead worker's name until the claim's heartbeat lapses, and keep does nothing about it: the run sits there until a human notices in the morning.\n\nWhat changes:\n\n1. keep records, for every worker it starts, the pid, the harness, the ticket id and the claim generation the worker reported on its first task_progress. The record lives in the keep state file next to the run (`.tandem/keep/<run>.json`), never in the board.\n2. On every tick (the existing 30s loop), keep checks each recorded pid. A pid that is gone, whose ticket is still `executing` under the same claim generation, is a dead worker.\n3. For a dead worker, keep asks the API to requeue the ticket (`POST /api/canvas/actions/{id}/requeue`, which already exists for the stale-claim path and bumps the generation so the dead worker's late writes are fenced), then starts a fresh worker on it with the same harness and the same workspace, with a first line in its prompt saying the previous attempt died and pointing it at the worktree's existing commits.\n4. Restarts are bounded: at most 2 per ticket per run. The third death marks the ticket `failed` with error `worker died 3 times; last harness exit: <code>` and keep moves on.\n5. Nothing here kills a process. A worker that is alive but slow is left alone: slowness is the board's `slow` flag and the human's call.\n\nOut of scope: restarting the keeper itself (that is the supervisor question, undecided), restarting child orchestrators started with agent_launch epic, and any change to how a live worker heartbeats.\n\nEdge cases to cover:\n- the pid is reused by an unrelated process: compare the process start time recorded at spawn, not just the pid;\n- the worker finished and exited cleanly between two ticks: the ticket is `done`, so it is not a dead worker;\n- the requeue loses a race with a human who reclaimed the ticket on the board: the API answers 409 and keep logs it and does not start a worker;\n- the workspace was removed by hand: start the fresh worker with `workspace: \"new\"` and say so in the keep log.\n\nDone when:\n- test/keep-run.test.ts has a fake harness that exits mid-ticket; keep requeues the ticket and starts a second worker that completes it; the board shows one `done` with the second worker as completer;\n- a third death in the same test marks the ticket `failed` with the error above;\n- a pid-reuse case does not restart anything;\n- pnpm build && pnpm test pass in apps/mcp-gateway; go test ./... passes in apps/api (read only there, so it should be unchanged).\n\nAfter: TDM-41",
+    "linked": [
+      {
+        "kind": "note",
+        "title": "Keep: how a run is recorded",
+        "body": "A keep run is one JSON file under .tandem/keep/, named by the run id. It holds the board code, the harness table, the started workers (pid, process start time, harness, ticket id, workspace path, claim generation) and the log lines keep printed. The file is rewritten whole on every tick with a temp file and a rename, so a crash mid-write never leaves half a record. Nothing in it is secret: the board code is not a credential on a local server, and session handles are never written."
+      },
+      {
+        "kind": "note",
+        "title": "Claim generations and fencing",
+        "body": "Every claim carries a generation number. A requeue or a reclaim bumps it. Every write a worker makes (task_progress, task_complete) carries the generation it claimed under, and the API refuses a write whose generation is older than the ticket's current one with 409 stale_claim. This is what makes it safe to start a second worker on a ticket while the first might, in principle, still be alive: the first one's writes bounce. A worker that gets stale_claim must stop, not retry."
+      },
+      {
+        "kind": "roadmap_item",
+        "title": "Overnight runs with no agent session alive",
+        "body": "The owner starts a run before bed and reads the result in the morning. The run must survive any single process dying: a worker, the network, the laptop sleeping. What it may not do is make a decision the owner has kept for themselves: rejecting work, changing a rule, merging to main.",
+        "status": "in_progress"
+      }
+    ]
+  },
+  "epic": {
+    "title": "Keep: a run goes on with no agent session alive, and a dead worker is started again",
+    "body": "Today a run needs one orchestrator session alive all night, and a worker that dies leaves its ticket `executing` until a human notices. Keep is a plain process (`tdm keep`, or agent_launch `keep`) that does the orchestrator's mechanical half: start a worker for each ready ticket, notice when one is gone, and start it again, bounded.\n\nContracts every ticket here keeps:\n- keep never claims or completes a ticket: workers do, under their own names, exactly as with a live orchestrator;\n- keep never kills a process and never rejects work;\n- keep's own state is a file next to the run, never a board field;\n- every action keep takes is one log line a human can read in the morning, naming the ticket and what happened.\n\nThe statechart for a ticket under keep:\n\nready -> started (keep spawns a worker)\nstarted -> executing (the worker claims)\nexecuting -> done (the worker completes)\nexecuting -> dead (pid gone, still executing)\ndead -> ready (keep requeues, restarts < 2)\ndead -> failed (third death)",
+    "linked": [
+      {
+        "kind": "note",
+        "title": "Launch: harness table",
+        "body": "agent_launch starts a worker as a separate process in a named harness. Built in: claude (claude -p with the handoff as the prompt, model from the owner's rule), codex (codex exec). The owner can add one in .tandem/harnesses.json with a command template; {prompt}, {workspace} and {model} are substituted. A harness that is not on the list is refused with launch_unknown_harness, never guessed."
+      }
+    ]
+  },
+  "progress": [
+    "Recorded pid, process start time, harness, ticket and claim generation for every started worker in the keep state file.",
+    "Dead-worker check on each tick: pid gone (or start time differs) and ticket still executing under the same generation; requeue then restart with the same harness and workspace, bounded at 2.",
+    "keep-run.test.ts: mid-ticket exit restarts and completes, third death fails the ticket, pid reuse restarts nothing; pnpm build && pnpm test pass, go test ./... unchanged."
+  ],
+  "result": "keep now restarts a dead worker: every started worker is recorded (pid, start time, harness, ticket, generation) in .tandem/keep/<run>.json; each tick a gone pid on a still-executing ticket is requeued (POST .../requeue, fences the dead worker) and restarted with the same harness and workspace, at most twice; the third death marks the ticket failed with the harness exit code. pid reuse is caught by start time; a 409 on requeue is logged and nothing starts. Files: src/keep/run.ts, src/keep/decide.ts, src/launch/spawn.ts, test/keep-run.test.ts. pnpm build && pnpm test pass; go test ./... unchanged. Commit 9c0d1e2.",
+  "links": ["https://github.com/jaximus808/tandem/commit/9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d"]
+}
