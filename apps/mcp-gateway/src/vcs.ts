@@ -2917,8 +2917,9 @@ async function completeAcrossRepos(
 // proposal, before code exists (decisions.ts `proposalReasons`). An early
 // warning only: nothing is refused here, the landing gate holds. A ticket with
 // a deny or ask reason is proposed with requiresApproval true, so no policy
-// can birth it approved: it waits for the owner's approval of it or of its epic. The rest
-// are untouched: under `auto` they are born approved.
+// can birth it approved: it waits for the owner's approval of it or of its epic. A
+// reason on the epic's own text holds the epic and every ticket under it (TDM-96).
+// The rest are untouched: under `auto` they are born approved.
 
 export type ProposalText = { title?: unknown; body?: unknown };
 
@@ -2937,6 +2938,11 @@ export type ProposalCheck = {
   warnings: DecisionWarning[];
   /** Request positions of the tickets held back for the owner: a deny or ask reason. */
   held: Set<number>;
+  /**
+   * The epic's own text carries a deny or ask reason: the epic and every ticket
+   * under it are held, and one approval of the epic releases them.
+   */
+  epicHeld: boolean;
   error?: { file: string; ruleId?: string; error: string };
 };
 
@@ -2946,8 +2952,8 @@ const textOf = (t: ProposalText) =>
 /**
  * Check proposed text against the owner's rules and the built-in detectors.
  * Never throws: a malformed rules file comes back as `error`. Undefined when
- * there is nothing to say, so the propose answer stays exactly as it was. The
- * epic's own text is reported but holds nothing back: its tickets carry the work.
+ * there is nothing to say, so the propose answer stays exactly as it was. A
+ * reason on the epic's own text sets `epicHeld`: the whole plan waits on it.
  */
 export async function vcsProposalCheck(
   input: { tickets: ProposalText[]; epic?: ProposalText },
@@ -2982,10 +2988,12 @@ export async function vcsProposalCheck(
     };
     const warnings: DecisionWarning[] = [];
     const held = new Set<number>();
+    let epicHeld = false;
     if (input.epic) {
       const title = typeof input.epic.title === "string" ? input.epic.title.trim() : "";
       for (const r of proposalReasons(textOf(input.epic), repo, rules)) {
         warnings.push({ epic: true, title, found: r.name, ...r });
+        epicHeld = true;
       }
     }
     input.tickets.forEach((t, index) => {
@@ -2995,12 +3003,13 @@ export async function vcsProposalCheck(
         held.add(index);
       }
     });
-    return warnings.length ? { warnings, held } : undefined;
+    return warnings.length ? { warnings, held, epicHeld } : undefined;
   } catch (err) {
     const e = err instanceof RulesFileError ? err : undefined;
     return {
       warnings: [],
       held: new Set(),
+      epicHeld: false,
       error: {
         file: e?.file ?? decisionsPath(env),
         ...(e?.ruleId ? { ruleId: e.ruleId } : {}),

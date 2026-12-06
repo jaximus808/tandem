@@ -2168,9 +2168,63 @@ async function proposalDecisions(
   return vcsProposalCheck({ tickets, ...(epic ? { epic } : {}) });
 }
 
-/** A deny or ask reason forces the human gate on that one ticket. */
+/**
+ * A deny or ask reason forces the human gate on that one ticket, and a reason on
+ * the epic's own text on every ticket under it.
+ */
 const gateDenied = (check: ProposalCheck | undefined, i: number) =>
-  check?.held.has(i) ? { requiresApproval: true } : {};
+  check?.held.has(i) || check?.epicHeld ? { requiresApproval: true } : {};
+
+// ── An agent's own hold on an 'auto' board (TDM-96) ─────────────────────────
+//
+// On 'auto' the only thing that holds a plan is deterministic: the owner's rules
+// and the built-in detectors over its text, each with a reason the owner can read.
+// An agent's own `requiresApproval` names no such reason, so there it is dropped
+// from the write and the answer says it was ignored and why. Under every other
+// policy, and when the policy cannot be read, the flag holds as it always did.
+
+/** The 'auto' approval policy: what is not held is born approved. */
+const POLICY_AUTO = "auto";
+
+/** Does this call carry an agent's own hold, on the call or on any item? */
+const agentFlagged = (args: Args, items: Args[]) =>
+  args.requiresApproval === true || items.some((t) => t?.requiresApproval === true);
+
+/** True only when an agent flag is present AND the board is known to be on 'auto'. */
+async function agentHoldIgnored(gateway: Gateway, args: Args, items: Args[]): Promise<boolean> {
+  return agentFlagged(args, items) && (await approvalPolicyOf(gateway)) === POLICY_AUTO;
+}
+
+/** The item without the agent's own flag, for an 'auto' board. */
+function withoutAgentFlag<T extends Args>(t: T): T {
+  const { requiresApproval: _dropped, ...rest } = t;
+  return rest as T;
+}
+
+/** What the answer says when an agent's flag was dropped: where it was, and why. */
+function ignoredFlagAnswer(
+  args: Args,
+  items: Args[],
+  rows: Array<{ ticketId?: unknown } | undefined>
+): Record<string, unknown> {
+  const on = [
+    ...(args.requiresApproval === true ? ["the call"] : []),
+    ...items.flatMap((t, i) => {
+      if (t?.requiresApproval !== true) return [];
+      const ref = rows[i]?.ticketId;
+      return [typeof ref === "string" ? ref : `"${String(t.title ?? "").trim()}"`];
+    }),
+  ];
+  return {
+    requiresApprovalIgnored: { policy: POLICY_AUTO, on },
+    _requiresApprovalIgnored:
+      `\`requiresApproval\` (on ${on.join(", ")}) was IGNORED: this board is on the 'auto' policy, ` +
+      "where only the owner's rules and the built-in detectors hold work back, each with a reason " +
+      "the owner can read. Nothing waits on your flag. If the plan rests on a call the owner has " +
+      "not made, ask the human in chat before working it; to make that call hold plans on its " +
+      "own, propose a rule with rule_propose.",
+  };
+}
 
 /**
  * The answer's decision fields, with each warning pointed at the ticket the
@@ -2210,6 +2264,10 @@ function decisionAnswer(
       "dependency, a datastore or service, a secret-shaped env var), matched by a script, not " +
       "judged. Each ticket it names was proposed with requiresApproval true: no policy births it " +
       "approved, and it waits until the owner approves it or the epic it is under. " +
+      (check.epicHeld
+        ? "The epic's own text tripped one, so the epic and EVERY ticket under it wait, and one " +
+          "approval of the epic releases them. "
+        : "") +
       "Landing checks the real diff and refuses a deny, so fix a denied plan now with " +
       "task_amend rather than build it. If the text names the thing only to remove it, say so " +
       "to the human.",
@@ -3851,14 +3909,16 @@ async function dispatchFacadeTool(
           }
         }
         const check = await proposalDecisions(many as Args[]);
+        // On 'auto' an agent's own flag holds nothing (TDM-96): only the check above does.
+        const ignoreFlag = await agentHoldIgnored(gateway, args, many as Args[]);
         const batch = (await handleTool(gateway, "canvas_task_add_batch", {
           tasks: (many as Args[]).map((t, i) => ({
             ...(args.epicId ? { epicId: args.epicId } : {}),
             ...(args.assignee ? { assignee: args.assignee } : {}),
-            ...(args.requiresApproval !== undefined
+            ...(args.requiresApproval !== undefined && !ignoreFlag
               ? { requiresApproval: args.requiresApproval }
               : {}),
-            ...t,
+            ...(ignoreFlag ? withoutAgentFlag(t) : t),
             ...gateDenied(check, i),
           })),
         })) as { actions?: ProposedRow[] };
@@ -3870,6 +3930,7 @@ async function dispatchFacadeTool(
           ...batch,
           ...ask,
           ...decided,
+          ...(ignoreFlag ? ignoredFlagAnswer(args, many as Args[], batch.actions ?? []) : {}),
           ...statechartAnswer((many as Args[]).map((t, i) => ({ who: chartWho(batch.actions?.[i], t.title), body: t.body }))),
           ...(await proposalOrderAnswer(gateway, proposed)),
           ...proposalAgentAnswer(proposed),
@@ -3881,8 +3942,9 @@ async function dispatchFacadeTool(
         throw new Error("Pass `title` (one task) or `tasks` (an array of them)");
       }
       const check = await proposalDecisions([args]);
+      const ignoreFlag = await agentHoldIgnored(gateway, args, []);
       const task = (await handleTool(gateway, "canvas_task_add", {
-        ...args,
+        ...(ignoreFlag ? withoutAgentFlag(args) : args),
         ...gateDenied(check, 0),
       })) as ProposedRow;
       const ask = taskProposalAsk(gateway, [task]);
@@ -3892,6 +3954,7 @@ async function dispatchFacadeTool(
         ...task,
         ...ask,
         ...decided,
+        ...(ignoreFlag ? ignoredFlagAnswer(args, [], []) : {}),
         ...statechartAnswer([{ who: chartWho(task, args.title), body: args.body }]),
         ...(await proposalOrderAnswer(gateway, proposed)),
         ...proposalAgentAnswer(proposed),
@@ -4325,13 +4388,17 @@ async function dispatchFacadeTool(
       const peerCanvas = canvasAllowsPeerApproval(gateway);
       const check = await proposalDecisions(many, { title, body: args.body });
 
-      // What the plan holds back for the owner. `requiresApproval` on the CALL holds the whole
-      // plan: the epic and every ticket carry the flag. Otherwise a ticket is held by its own
-      // flag or by the proposal check, and one held ticket holds the EPIC too, so that on an
-      // 'auto' canvas (where an unheld epic is born approved) there is one thing to approve
-      // and approving it releases what waits.
-      const holdAll = args.requiresApproval === true;
-      const heldAt = (i: number) => holdAll || many[i]?.requiresApproval === true || check?.held.has(i) === true;
+      // What the plan holds back for the owner. A deny or ask reason on the EPIC's own text
+      // holds the whole plan: the epic and every ticket carry the flag (TDM-96). So does
+      // `requiresApproval` on the CALL, except on an 'auto' board, where an agent's own flag
+      // holds nothing and the answer says it was ignored. Otherwise a ticket is held by the
+      // proposal check (or, off 'auto', its own flag), and one held ticket holds the EPIC
+      // too, so that on an 'auto' canvas (where an unheld epic is born approved) there is
+      // one thing to approve and approving it releases what waits.
+      const ignoreFlag = await agentHoldIgnored(gateway, args, many);
+      const agentHold = (t: Args | undefined) => !ignoreFlag && t?.requiresApproval === true;
+      const holdAll = agentHold(args) || check?.epicHeld === true;
+      const heldAt = (i: number) => holdAll || agentHold(many[i]) || check?.held.has(i) === true;
       const holdEpic = holdAll || many.some((_, i) => heldAt(i));
 
       const epic = (await handleTool(gateway, "canvas_epic_add", {
@@ -4347,7 +4414,11 @@ async function dispatchFacadeTool(
       let tasks: Array<Record<string, unknown>> = [];
       if (many.length > 0) {
         const batch = (await handleTool(gateway, "canvas_task_add_batch", {
-          tasks: many.map((t, i) => ({ ...t, epicId: epic.id, ...(heldAt(i) ? { requiresApproval: true } : {}) })),
+          tasks: many.map((t, i) => ({
+            ...(ignoreFlag ? withoutAgentFlag(t) : t),
+            epicId: epic.id,
+            ...(heldAt(i) ? { requiresApproval: true } : {}),
+          })),
         })) as { actions?: Array<{ id: string; ticketId?: string; state: string; payload?: { title?: string } }> };
         // Project: ids and titles are what a session needs to refer back to
         // these; the bodies it just wrote are not.
@@ -4432,6 +4503,7 @@ async function dispatchFacadeTool(
         url,
         ...(tellHuman ? { tellHuman } : {}),
         ...decided,
+        ...(ignoreFlag ? ignoredFlagAnswer(args, many, tasks) : {}),
         ...(await proposalOrderAnswer(gateway, proposed)),
         ...proposalAgentAnswer(proposed),
         ...(await proposalAppChartAnswer(gateway, proposed, (decided.tellHuman as string | undefined) ?? tellHuman)),
@@ -5050,8 +5122,8 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
         requiresApproval: {
           type: "boolean",
           description:
-            "Force the human gate even under an auto-approving policy. Set it when the task " +
-            "deviates from what was agreed.",
+            "Force the human gate. Set it when the task deviates from what was agreed. Ignored " +
+            "on an 'auto' board, where only the owner's rules and the built-in detectors hold work.",
         },
         tasks: {
           type: "array",
@@ -5245,10 +5317,12 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
       "The epic lands as 'proposed'; a HUMAN approves it ONCE on the board " +
       "and that single approval cascades to every task under it. The one board where it does " +
       "not wait is one the owner set to the 'auto' policy: there the epic and its tasks are born " +
-      "approved and work starts at once, UNLESS the plan holds something back. `requiresApproval: " +
-      "true` on the CALL holds the whole plan (the epic and every ticket) for the owner's " +
-      "sign-off: use it when the plan rests on a call the owner has not made. `requiresApproval` " +
-      "on one ticket holds that ticket and the epic, and the rest start. Either way it is ONE " +
+      "approved and work starts at once, UNLESS the owner's rules or the built-in detectors trip " +
+      "on its text: a hit on the epic's own text holds the whole plan, a hit on one ticket holds " +
+      "that ticket and the epic. There an agent's own `requiresApproval` holds nothing and the " +
+      "answer says it was ignored. On every other policy `requiresApproval: true` on the CALL " +
+      "holds the whole plan (the epic and every ticket) for the owner's sign-off, and on one " +
+      "ticket holds that ticket and the epic. Either way it is ONE " +
       "approval, of the epic, that releases everything held: never flag every ticket one by one. " +
       "The answer's `state` and each task's `state` say what the server did; believe those. " +
       "You must NOT try to approve " +
@@ -5278,9 +5352,10 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
         requiresApproval: {
           type: "boolean",
           description:
-            "Hold the WHOLE plan for the owner: the epic and every ticket land 'proposed' under " +
-            "every policy, 'auto' included, and one approval of the epic releases them. Set it " +
-            "when the plan rests on a decision the owner has not made. Leave it out otherwise.",
+            "Hold the WHOLE plan for the owner: the epic and every ticket land 'proposed', and " +
+            "one approval of the epic releases them. Set it when the plan rests on a decision " +
+            "the owner has not made. Leave it out otherwise. Ignored on an 'auto' board, where " +
+            "only the owner's rules and the built-in detectors hold a plan.",
         },
         tasks: {
           type: "array",
@@ -5316,7 +5391,8 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
                 type: "boolean",
                 description:
                   "Hold this ONE ticket (and so the epic) for the owner while the rest start. " +
-                  "To hold every ticket, set `requiresApproval` on the call instead.",
+                  "To hold every ticket, set `requiresApproval` on the call instead. Ignored on " +
+                  "an 'auto' board.",
               },
             },
             required: ["title"],
