@@ -77,9 +77,9 @@ export const DEFAULT_MAX_PROCESSES = 3;
  * claude: `--mcp-config` and `--allowedTools` each take a list of values, so
  * the prompt stands before them (after one of them it would be read as one
  * more value) and each list is ended by the next flag or the end of the line.
- * `--allowedTools mcp__tandem` is there so the agent can call the Tandem tools
- * without a permission prompt, which nobody could answer in a headless run. It
- * allows that one server's tools and nothing else.
+ * `--allowedTools` lists what the agent may do without a permission prompt,
+ * which nobody could answer in a headless run: `mcp__tandem` (that one
+ * server's tools) and CLAUDE_WORKER_TOOLS (below).
  *
  * codex: `-c key=value` sets one config value and reads the value as TOML. The
  * three `-c` flags write the `[mcp_servers.tandem]` table for this run only.
@@ -91,6 +91,43 @@ export const DEFAULT_MAX_PROCESSES = 3;
  * `tandem` entry to one of the same name in the project's own MCP config, and
  * that codex accepts an inline table for `env`.
  */
+/**
+ * What the built-in claude harness lets a worker do in its ticket's worktree
+ * besides calling the Tandem tools: read and edit files, commit, build and
+ * test. Each `Bash(<prefix>:*)` allows the commands that start with that
+ * prefix; claude checks each part of a compound command (`a && b`) on its own.
+ *
+ * Not in the list, so refused in a headless run: `git push`, `git fetch`,
+ * `git pull`, `git reset`, `git checkout`, any other git subcommand, `curl`,
+ * `wget`, `npm publish`, `npx`, `pnpm exec` (it runs any command on the
+ * PATH), `rm`, and every other command. The package runners and `go` are the
+ * only network access, to fetch dependencies. An owner who wants more writes
+ * his own `claude` entry in harnesses.json, which replaces this one.
+ */
+export const CLAUDE_WORKER_TOOLS: readonly string[] = [
+  "Read",
+  "Edit",
+  "Write",
+  "Bash(git add:*)",
+  "Bash(git commit:*)",
+  "Bash(git status:*)",
+  "Bash(git diff:*)",
+  "Bash(git log:*)",
+  "Bash(pnpm install:*)",
+  "Bash(pnpm run:*)",
+  "Bash(pnpm test:*)",
+  "Bash(pnpm build:*)",
+  "Bash(npm install:*)",
+  "Bash(npm ci:*)",
+  "Bash(npm run:*)",
+  "Bash(npm test:*)",
+  "Bash(go build:*)",
+  "Bash(go test:*)",
+  "Bash(ls:*)",
+  "Bash(cat:*)",
+  "Bash(grep:*)",
+];
+
 export const BUILTIN_HARNESSES: Readonly<Record<string, Harness>> = {
   claude: {
     command: "claude",
@@ -102,6 +139,7 @@ export const BUILTIN_HARNESSES: Readonly<Record<string, Harness>> = {
       ["--model", "{model}"],
       "--allowedTools",
       `mcp__${MCP_SERVER_KEY}`,
+      ...CLAUDE_WORKER_TOOLS,
       "--mcp-config",
       "{mcp_json}",
     ],

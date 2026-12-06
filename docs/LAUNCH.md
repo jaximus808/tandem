@@ -328,7 +328,19 @@ harness. None of them can supply a command.
 `claude`:
 
 ```text
-claude -p <prompt> --permission-mode acceptEdits [--model <model>] --allowedTools mcp__tandem --mcp-config <mcp_json>
+claude -p <prompt> --permission-mode acceptEdits [--model <model>] --allowedTools mcp__tandem <worker tools> --mcp-config <mcp_json>
+```
+
+`<worker tools>` is the list `CLAUDE_WORKER_TOOLS` in `harness.ts`, each one
+argument:
+
+```text
+Read Edit Write
+Bash(git add:*) Bash(git commit:*) Bash(git status:*) Bash(git diff:*) Bash(git log:*)
+Bash(pnpm install:*) Bash(pnpm run:*) Bash(pnpm test:*) Bash(pnpm build:*)
+Bash(npm install:*) Bash(npm ci:*) Bash(npm run:*) Bash(npm test:*)
+Bash(go build:*) Bash(go test:*)
+Bash(ls:*) Bash(cat:*) Bash(grep:*)
 ```
 
 `codex`:
@@ -342,8 +354,9 @@ when the launch has a model, and the `env` flag when there is an environment
 to pass. In a launch there always is one, because the depth is always set.
 
 - `claude`: `--permission-mode acceptEdits` accepts file edits.
-  `--allowedTools mcp__tandem` is there so the agent can call the Tandem tools
-  without a permission prompt, which nobody could answer in a headless run.
+  `--allowedTools` lists what the agent may do without a permission prompt,
+  which nobody could answer in a headless run: the Tandem tools
+  (`mcp__tandem`) and the worker tools above.
   `--mcp-config` gives it the Tandem MCP server as JSON. The prompt stands
   before the two flags that take a list of values.
 - `codex`: each `-c key=value` sets one config value, read as TOML. The three
@@ -355,10 +368,19 @@ to pass. In a launch there always is one, because the depth is always set.
 - No built-in passes a flag that starts with `--dangerously`
   (`--dangerously-skip-permissions`,
   `--dangerously-bypass-approvals-and-sandbox`). A test holds this.
-- So a headless Claude worker is refused any shell command the owner's Claude
-  settings do not already allow. The flags it is given allow file edits and
-  the Tandem tools, and nothing else. A ticket whose work needs a build or a
-  test run needs those commands allowed in the owner's settings first.
+- A headless Claude worker may run only the commands the worker tools allow,
+  plus any the owner's Claude settings already allow. Those are what a ticket
+  needs in its own worktree: read and edit files; `git add`, `commit`,
+  `status`, `diff` and `log`; build and test with pnpm, npm or go; and `ls`,
+  `cat` and `grep`. Each `Bash(<prefix>:*)` allows a command that starts with
+  that prefix, and claude checks each part of a compound command (`a && b`)
+  on its own.
+- Everything else is refused: `git push`, `fetch`, `pull`, `reset`,
+  `checkout` and every other git command, `curl`, `wget`, `npx`,
+  `npm publish`, `pnpm exec` (it runs any command on the PATH), `rm`. The
+  package runners and `go` are the only network access, to fetch
+  dependencies. A ticket whose work needs another command needs it allowed in
+  the owner's settings, or an owner's `claude` entry in `harnesses.json`.
 - The Codex built-in passes no sandbox flag, so the owner's own codex config
   decides what the agent may write. With a config that does not allow writes,
   a Codex worker cannot write files.

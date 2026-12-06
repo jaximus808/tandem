@@ -13,6 +13,7 @@ import path from "node:path";
 
 import {
   BUILTIN_HARNESSES,
+  CLAUDE_WORKER_TOOLS,
   DEFAULT_MAX_PROCESSES,
   HARNESS_PLACEHOLDERS,
   PASSED_ENV,
@@ -41,6 +42,31 @@ function harnessFileTdm10(content?: string) {
   return { dir, env, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 
+/** TDM-107: what the built-in claude harness allows besides the Tandem tools, as the ticket states it. */
+const WORKER_TOOLS_TDM107 = [
+  "Read",
+  "Edit",
+  "Write",
+  "Bash(git add:*)",
+  "Bash(git commit:*)",
+  "Bash(git status:*)",
+  "Bash(git diff:*)",
+  "Bash(git log:*)",
+  "Bash(pnpm install:*)",
+  "Bash(pnpm run:*)",
+  "Bash(pnpm test:*)",
+  "Bash(pnpm build:*)",
+  "Bash(npm install:*)",
+  "Bash(npm ci:*)",
+  "Bash(npm run:*)",
+  "Bash(npm test:*)",
+  "Bash(go build:*)",
+  "Bash(go test:*)",
+  "Bash(ls:*)",
+  "Bash(cat:*)",
+  "Bash(grep:*)",
+];
+
 const specTdm10 = (harness: Harness, over: Partial<Parameters<typeof launchSpec>[1]> = {}) =>
   launchSpec(harness, { prompt: SAMPLE_PROMPT_TDM10, cwd: "/work/repo", self: SELF_TDM10, env: {}, ...over });
 
@@ -57,6 +83,7 @@ test("claude: the argv with and without a model", () => {
     "acceptEdits",
     "--allowedTools",
     "mcp__tandem",
+    ...WORKER_TOOLS_TDM107,
     "--mcp-config",
     mcp,
   ]);
@@ -72,6 +99,7 @@ test("claude: the argv with and without a model", () => {
     "sonnet",
     "--allowedTools",
     "mcp__tandem",
+    ...WORKER_TOOLS_TDM107,
     "--mcp-config",
     mcp,
   ]);
@@ -81,8 +109,28 @@ test("claude: the prompt stands before the flags that take a list, and the MCP c
   const { args } = specTdm10(BUILTIN_HARNESSES.claude, { model: "sonnet" });
   // --allowedTools and --mcp-config read every following value up to the next flag.
   assert.equal(args.indexOf("Do TDM-12."), 1);
-  assert.equal(args[args.indexOf("--allowedTools") + 2], "--mcp-config");
+  assert.equal(args[args.indexOf("--allowedTools") + 2 + WORKER_TOOLS_TDM107.length], "--mcp-config");
   assert.equal(args.indexOf("--mcp-config"), args.length - 2);
+});
+
+test("claude: a worker may edit, commit, build and test in its worktree, and nothing more", () => {
+  const { args } = specTdm10(BUILTIN_HARNESSES.claude, { model: "sonnet" });
+  const at = args.indexOf("--allowedTools");
+  const allowed = args.slice(at + 1, args.indexOf("--mcp-config"));
+  assert.deepEqual(allowed, ["mcp__tandem", ...WORKER_TOOLS_TDM107]);
+  assert.deepEqual([...CLAUDE_WORKER_TOOLS], WORKER_TOOLS_TDM107);
+  // Every entry is one argv element, a tool name or Bash(<prefix>:*), never a flag.
+  for (const tool of allowed) assert.match(tool, /^(mcp__tandem|Read|Edit|Write|Bash\([a-z]+( [a-z]+)?:\*\))$/, tool);
+
+  const bash = allowed.filter((t) => t.startsWith("Bash(")).map((t) => t.slice(5, -3));
+  // No way off the machine but the package runners: no push, fetch, pull or HTTP client.
+  for (const prefix of bash) {
+    assert.ok(!/^git (push|fetch|pull|remote|clone|reset|checkout)\b/.test(prefix), prefix);
+    assert.ok(!["git", "npm", "pnpm", "go", "npx", "curl", "wget", "ssh", "rm", "sh", "bash", "env", "node"].includes(prefix), `${prefix} alone allows too much`);
+    assert.ok(!/^(npm|pnpm) (publish|exec|dlx)\b/.test(prefix), prefix);
+  }
+  assert.ok(!allowed.some((t) => t.includes("push")));
+  assert.ok(!allowed.some((t) => t === "Bash" || t === "Bash(*)" || t.startsWith("Bash(*")));
 });
 
 test("codex: the argv with and without a model", () => {
