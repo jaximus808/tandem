@@ -1,0 +1,26 @@
+{
+  "name": "typical",
+  "ticket": {
+    "title": "board_status: say how long each executing ticket has been held",
+    "body": "Surface: apps/mcp-gateway/src/facade.ts (board_status) and apps/api/internal/api/task_status_handler.go.\n\nThe API already stamps `heldSeconds` and `slow` on executing rows (TDM-68). board_status drops both when it projects the in-flight list, so an orchestrator cannot tell a worker that started a minute ago from one that went quiet an hour ago.\n\nCarry `heldSeconds` through as a rounded `held` string (\"4m\", \"1h12m\") and keep `slow: true` only when it is true. No new endpoint, no extra read.\n\nDone: test/facade-board-status.test.ts covers a fresh claim (no `slow`) and a slow one (`slow: true`, `held` set); pnpm build && pnpm test pass.",
+    "linked": [
+      {
+        "kind": "note",
+        "title": "Slow tickets: the rule",
+        "body": "A ticket is slow when it has been executing for more than 3x the median hold of the tickets done in its epic, and at least 20 minutes. The API computes it; clients only display it. A slow ticket is not failed and nothing reclaims it: the human decides."
+      }
+    ]
+  },
+  "epic": {
+    "title": "Board reads an orchestrator can act on",
+    "body": "Every board read answers the question an orchestrator asks next, without a second read. Shapes stay compact: no field that is always empty, no echo of what the caller just sent.",
+    "linked": []
+  },
+  "progress": [
+    "Read the board_status projection; heldSeconds is dropped in boardTaskRow.",
+    "Added `held` (rounded) and kept `slow` only when true; no new request.",
+    "Tests for a fresh claim and a slow one pass; pnpm build passes."
+  ],
+  "result": "board_status now carries `held` (\"4m\", \"1h12m\") on executing rows and `slow: true` only when the API says so (facade.ts boardTaskRow). No extra read. test/facade-board-status.test.ts covers both cases; pnpm build && pnpm test pass. Commit 5e6f7a8.",
+  "links": ["https://github.com/jaximus808/tandem/commit/5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f"]
+}

@@ -1,0 +1,247 @@
+{
+  "recorded": "2026-12-06",
+  "variant": "baseline",
+  "bench": "tokens",
+  "version": "0.4.0",
+  "tokenizer": "chars/4 (est)",
+  "vcs": "off",
+  "fixed": {
+    "instructionsChars": 1585,
+    "toolsChars": 55489,
+    "tools": 20,
+    "chars": 57074,
+    "tokens": 14269
+  },
+  "worker": [
+    {
+      "name": "small",
+      "calls": [
+        {
+          "call": "canvas_connect",
+          "requestChars": 152,
+          "answerChars": 116,
+          "chars": 268,
+          "tokens": 67
+        },
+        {
+          "call": "queue_next",
+          "requestChars": 62,
+          "answerChars": 1694,
+          "chars": 1756,
+          "tokens": 439
+        },
+        {
+          "call": "task_get",
+          "requestChars": 73,
+          "answerChars": 360,
+          "chars": 433,
+          "tokens": 109
+        },
+        {
+          "call": "task_claim",
+          "requestChars": 75,
+          "answerChars": 270,
+          "chars": 345,
+          "tokens": 87
+        },
+        {
+          "call": "task_progress #1",
+          "requestChars": 177,
+          "answerChars": 250,
+          "chars": 427,
+          "tokens": 107
+        },
+        {
+          "call": "task_progress #2",
+          "requestChars": 153,
+          "answerChars": 250,
+          "chars": 403,
+          "tokens": 101
+        },
+        {
+          "call": "task_progress #3",
+          "requestChars": 106,
+          "answerChars": 250,
+          "chars": 356,
+          "tokens": 89
+        },
+        {
+          "call": "task_complete",
+          "requestChars": 306,
+          "answerChars": 149,
+          "chars": 455,
+          "tokens": 114
+        }
+      ],
+      "chars": 4443,
+      "tokens": 1111
+    },
+    {
+      "name": "typical",
+      "calls": [
+        {
+          "call": "canvas_connect",
+          "requestChars": 154,
+          "answerChars": 118,
+          "chars": 272,
+          "tokens": 68
+        },
+        {
+          "call": "queue_next",
+          "requestChars": 62,
+          "answerChars": 2373,
+          "chars": 2435,
+          "tokens": 609
+        },
+        {
+          "call": "task_get",
+          "requestChars": 73,
+          "answerChars": 2889,
+          "chars": 2962,
+          "tokens": 741
+        },
+        {
+          "call": "task_claim",
+          "requestChars": 75,
+          "answerChars": 294,
+          "chars": 369,
+          "tokens": 93
+        },
+        {
+          "call": "task_progress #1",
+          "requestChars": 161,
+          "answerChars": 252,
+          "chars": 413,
+          "tokens": 104
+        },
+        {
+          "call": "task_progress #2",
+          "requestChars": 158,
+          "answerChars": 252,
+          "chars": 410,
+          "tokens": 103
+        },
+        {
+          "call": "task_progress #3",
+          "requestChars": 151,
+          "answerChars": 252,
+          "chars": 403,
+          "tokens": 101
+        },
+        {
+          "call": "task_complete",
+          "requestChars": 438,
+          "answerChars": 928,
+          "chars": 1366,
+          "tokens": 342
+        }
+      ],
+      "chars": 8630,
+      "tokens": 2158
+    },
+    {
+      "name": "heavy",
+      "calls": [
+        {
+          "call": "canvas_connect",
+          "requestChars": 152,
+          "answerChars": 116,
+          "chars": 268,
+          "tokens": 67
+        },
+        {
+          "call": "queue_next",
+          "requestChars": 62,
+          "answerChars": 2454,
+          "chars": 2516,
+          "tokens": 629
+        },
+        {
+          "call": "task_get",
+          "requestChars": 73,
+          "answerChars": 6965,
+          "chars": 7038,
+          "tokens": 1760
+        },
+        {
+          "call": "task_claim",
+          "requestChars": 75,
+          "answerChars": 291,
+          "chars": 366,
+          "tokens": 92
+        },
+        {
+          "call": "task_progress #1",
+          "requestChars": 207,
+          "answerChars": 250,
+          "chars": 457,
+          "tokens": 115
+        },
+        {
+          "call": "task_progress #2",
+          "requestChars": 278,
+          "answerChars": 250,
+          "chars": 528,
+          "tokens": 132
+        },
+        {
+          "call": "task_progress #3",
+          "requestChars": 258,
+          "answerChars": 250,
+          "chars": 508,
+          "tokens": 127
+        },
+        {
+          "call": "task_complete",
+          "requestChars": 806,
+          "answerChars": 1018,
+          "chars": 1824,
+          "tokens": 456
+        }
+      ],
+      "chars": 13505,
+      "tokens": 3377
+    }
+  ],
+  "orchestrator": {
+    "name": "orchestrator",
+    "calls": [
+      {
+        "call": "canvas_connect",
+        "requestChars": 96,
+        "answerChars": 1056,
+        "chars": 1152,
+        "tokens": 288
+      },
+      {
+        "call": "epic_propose",
+        "requestChars": 1193,
+        "answerChars": 2204,
+        "chars": 3397,
+        "tokens": 850
+      },
+      {
+        "call": "queue_wait",
+        "requestChars": 110,
+        "answerChars": 7335,
+        "chars": 7445,
+        "tokens": 1862
+      },
+      {
+        "call": "board_status",
+        "requestChars": 64,
+        "answerChars": 725,
+        "chars": 789,
+        "tokens": 198
+      }
+    ],
+    "chars": 12783,
+    "tokens": 3196
+  },
+  "total": {
+    "chars": 267657,
+    "tokens": 66915,
+    "formula": "4 x fixed + small + typical + heavy + orchestrator"
+  },
+  "unexpected": []
+}

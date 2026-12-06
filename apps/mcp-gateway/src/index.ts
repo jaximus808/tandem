@@ -39,6 +39,7 @@ import { runCheckCli } from "./check-cli.js";
 import { runChartCli } from "./chart-cli.js";
 import { runShippedCli } from "./shipped-cli.js";
 import { runTraceCli } from "./trace-cli.js";
+import { runBenchCli } from "./bench/tokens.js";
 import { runKeepCli } from "./keep/run.js";
 import { runDecisionsCli, runRuleCli, runRulesCli } from "./decisions-cli.js";
 import { ListenUsageError, listenHelp, parseListenArgs, runListen } from "./listen/index.js";
@@ -111,6 +112,9 @@ function printHelp() {
       `                             exits 1 on a stored machine with an error.\n` +
       `                             --html [FILE] writes it, with the open tickets\n` +
       `                             drawn on it, as one HTML file (--open opens it).\n` +
+      `  tdmcli bench tokens        What Tandem costs an agent in characters and\n` +
+      `                             tokens (est): fixed, per ticket, orchestrator.\n` +
+      `                             --json prints one line.\n` +
       `  tdmcli repos               The repos of the workspace here: the repo\n` +
       `                             this folder is in, else every repo directly\n` +
       `                             inside it. (\`tdmcli repos --help\`)\n` +
@@ -186,8 +190,9 @@ const SHIPPED_MODE = cliArgs[0] === "shipped";
 const REPOS_MODE = cliArgs[0] === "repos";
 const KEEP_MODE = cliArgs[0] === "keep";
 const TRACE_MODE = cliArgs[0] === "trace";
+const BENCH_MODE = cliArgs[0] === "bench";
 const LAUNCHER_MODE = UP_MODE || OPEN_MODE || DOWN_MODE;
-const SUBCOMMAND = INIT_MODE || LISTEN_MODE || SETUP_MODE || LAUNCHER_MODE || DECISIONS_MODE || RULE_MODE || RULES_MODE || PANE_MODE || CHECK_MODE || CHART_MODE || SHIPPED_MODE || REPOS_MODE || KEEP_MODE || TRACE_MODE;
+const SUBCOMMAND = INIT_MODE || LISTEN_MODE || SETUP_MODE || LAUNCHER_MODE || DECISIONS_MODE || RULE_MODE || RULES_MODE || PANE_MODE || CHECK_MODE || CHART_MODE || SHIPPED_MODE || REPOS_MODE || KEEP_MODE || TRACE_MODE || BENCH_MODE;
 if (!SUBCOMMAND && (cliArgs.includes("--version") || cliArgs.includes("-v"))) {
   process.stdout.write(`tdmcli ${VERSION}\n`);
   process.exit(0);
@@ -348,6 +353,8 @@ async function main() {
   if (SHIPPED_MODE) process.exit(await runShippedCli(cliArgs.slice(1)));
   // Who made a ticket's commit: one board read and git, no writes.
   if (TRACE_MODE) process.exit(await runTraceCli(cliArgs.slice(1)));
+  // What Tandem costs an agent, over frozen fixtures: no API, no network.
+  if (BENCH_MODE) process.exit(await runBenchCli(cliArgs.slice(1)));
   // The workspace's repos: local files and git only, no API.
   if (REPOS_MODE) process.exit(await runReposCli(cliArgs.slice(1)));
   // The keeper: its own quiet Gateway, registered as a planner. It starts workers and never starts the server.

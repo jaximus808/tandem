@@ -1,0 +1,16 @@
+{
+  "name": "small",
+  "ticket": {
+    "title": "Fix the bell overlapping the code chip",
+    "body": "Surface: apps/web/src/components/TopBar.tsx. The notification bell sits on top of the canvas code chip below 900px. Done when the two never overlap at any width and pnpm build passes.",
+    "linked": []
+  },
+  "epic": null,
+  "progress": [
+    "Found the overlap: the chip is absolutely positioned and the bell is not in the flex row.",
+    "Moved both into one flex row with a gap; checked 320px to 1440px.",
+    "pnpm build passes."
+  ],
+  "result": "TopBar.tsx: bell and code chip share one flex row with gap-2, so they never overlap. pnpm build passes. Commit 1a2b3c4.",
+  "links": ["https://github.com/jaximus808/tandem/commit/1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"]
+}

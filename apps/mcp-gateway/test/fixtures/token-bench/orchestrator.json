@@ -1,0 +1,21 @@
+{
+  "name": "orchestrator",
+  "epic": {
+    "title": "Pane: the board's questions answered from the terminal",
+    "body": "The owner answers the decision gate's questions and approves plans from the pane, without opening the browser. Every key is one act; acts that are hard to put back ask `y` first.",
+    "tasks": [
+      {
+        "title": "Pane: answer a decision question with a key",
+        "body": "Surface: apps/mcp-gateway/src/pane/answer.ts. A selected question takes `a` (allow), `d` (deny) and `u` (use text); the answer is written as a rule. Done when test/pane-answer.test.ts drives all three keys and pnpm test passes."
+      },
+      {
+        "title": "Pane: approve a proposed epic with one key",
+        "body": "Surface: apps/mcp-gateway/src/pane/approve.ts. On a proposed epic, `A` approves it and every ticket under it in one write. Done when test/pane-approve.test.ts shows one POST and the board answers approved."
+      },
+      {
+        "title": "Pane: show `waits on TDM-n` instead of `approved`",
+        "body": "Surface: apps/mcp-gateway/src/pane/render.ts. A ticket held by its After: line reads `waits on TDM-n`; a ready one reads `ready`. Done when test/pane-render.test.ts covers both and no row prints the word `approved`.\n\nAfter: TDM-1"
+      }
+    ]
+  }
+}
