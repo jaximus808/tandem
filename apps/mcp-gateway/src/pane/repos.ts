@@ -996,10 +996,10 @@ export function reposHint(v: ReposView, width = Infinity): string {
 
 /**
  * The footer while a step is open, its last line the keys. A list: the
- * setting now, then each choice numbered with what it means. The base picker:
- * a window of the branches. A prompt: what to type, then the text. The
- * confirmation: `repos set`'s `key: old -> new`, what it means for tickets
- * claimed from now on, that tickets already claimed keep theirs, the file.
+ * setting now, then each choice numbered with its meaning. The base picker:
+ * a window of the branches. A prompt: the text to type, then the text. The
+ * confirmation, two lines: the repo and `repos set`'s `key: old -> new`, for
+ * tickets claimed from now on; then `y`.
  */
 export function reposStepLines(v: ReposView, width: number, color: Color | undefined, env: Env = process.env): string[] {
   const paint = painter(color);
@@ -1053,15 +1053,8 @@ export function reposStepLines(v: ReposView, width: number, color: Color | undef
       return [head, ...(rows.length ? shownRows : [fit(paint("dim", `  no branch matches "${docLine(step.filter)}"`), width)]), keys];
     }
     case "confirm": {
-      const meant = meaning(step.key, step.value, e, env);
-      return [
-        fit(`${bold(name)}  ${shortPath(e.repo.mainRoot)}`, width),
-        fit(`  ${step.key}: ${docLine(step.from)} -> ${docLine(step.to)}`, width),
-        ...wrapped(`For tickets claimed from now on: ${lowerFirst(meant)}`, 3),
-        ...wrapped("Tickets already claimed keep the settings they were claimed under.", 2),
-        fit(`Saves to ${shortPath(v.data?.file ?? repoSettingsPath(env))}.`, width),
-        fit(`${bold("y saves")}  · any other key cancels`, width),
-      ];
+      // Two lines: the repo, the setting from its value now to the new one, the tickets it holds for; then `y`.
+      return [fit(`${bold(name)} · ${step.key}: ${docLine(step.from)} -> ${docLine(step.to)}, for tickets claimed from now on`, width), fit(`${bold("y save")} · any key cancels`, width)];
     }
   }
 }

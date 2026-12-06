@@ -168,20 +168,18 @@ test("M lists the moves and a number sends one at once; n takes a note first; a 
   // With no note: the number goes straight to the question.
   const bare = press(listed, "3");
   assert.deepEqual([bare.ui.mode, bare.intent, bare.ui.moving?.chosen?.label, bare.ui.moving?.note], ["move", undefined, "release", ""], "nothing is sent before the y");
-  assert.match(frame(bare.ui, 80).join("\n"), /Release TDM-14 "Ticket 14"\?\nThe claim is cleared/);
+  assert.match(frame(bare.ui, 80).join("\n"), /Release TDM-14, held by worker-refunds, stalled\ny move · any key cancels$/);
   // With one: n, the number, the note, Enter, then the question.
   const noted = press(listed, "n", "3", ..."lease dead".split(""), "return");
   assert.deepEqual([noted.ui.mode, noted.intent], ["move", undefined], "Enter asks before anything is sent");
   const asked = frame(noted.ui, 80).join("\n");
-  assert.match(asked, /Release TDM-14 "Ticket 14"\?\nNote: "lease dead"\n/);
-  assert.match(asked, /worker-refunds has held it for 47m and is stalled/);
-  assert.match(asked, /y moves it {2}· any other key cancels$/);
+  assert.match(asked, /Release TDM-14, held by worker-refunds, stalled, note "lease dead"\ny move · any key cancels$/);
   const sent = press(noted.ui, "y").intent as Sent;
   assert.deepEqual([sent.type, sent.target, sent.move.label, sent.note], ["move", { ...STALLED, title: "Ticket 14" }, "release", "lease dead"]);
 
   // A live claim says so.
   const live = press(board, "M", "3").ui;
-  assert.match(frame(live, 80).join("\n"), /Still live: worker-receipts has held it for 12m/);
+  assert.match(frame(live, 80).join("\n"), /Release TDM-13, held by worker-receipts, still live\ny move · any key cancels$/);
   // Any other key cancels, at the list and at the question (n too, there); a number past the list cancels too.
   for (const other of ["escape", "return", "q", "M"]) assert.deepEqual([press(listed, other).ui.mode, press(listed, other).intent], ["browse", undefined], other);
   for (const other of ["n", "escape", "return", "q", "M"]) assert.deepEqual([press(noted.ui, other).ui.mode, press(noted.ui, other).intent], ["browse", undefined], other);

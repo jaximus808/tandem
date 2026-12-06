@@ -379,7 +379,7 @@ export const PANE_TICKETS_SHOWN = 8;
  * for loose tickets whose ids could not be read, and cannot.
  */
 export type ApprovalRow =
-  | { kind: "epic"; id: string; title: string; /** Its tickets still proposed. */ proposed: number; /** Their refs, when the asker has them: the question then names them. */ refs?: string[] }
+  | { kind: "epic"; id: string; title: string; /** Its tickets still proposed. */ proposed: number; /** Their refs, when the asker has them: a held-back epic's card, which lists them. */ refs?: string[] }
   | { kind: "ticket"; id: string; /** "TDM-7", or the id's start. */ ref: string; title: string; /** Assigned to the owner: an agent proposed it for him. */ yours?: true }
   | { kind: "count"; count: number };
 

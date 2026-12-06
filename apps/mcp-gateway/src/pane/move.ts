@@ -185,15 +185,6 @@ const oneLine = (s: string | undefined) => (s ?? "").replace(/[\x00-\x1f\x7f-\x9
 export const moveTargetLabel = (t: MoveTarget) =>
   t.kind === "epic" ? `epic "${oneLine(t.title) || t.id}"` : `${t.ref ?? t.id.slice(0, 8)}${t.title ? ` "${oneLine(t.title)}"` : ""}`;
 
-/** "12m", "3h 5m". */
-function heldFor(minutes: number | undefined): string {
-  if (typeof minutes !== "number" || !Number.isFinite(minutes) || minutes < 0) return "";
-  if (minutes < 60) return `${Math.round(minutes)}m`;
-  const h = Math.floor(minutes / 60);
-  const m = Math.round(minutes % 60);
-  return m ? `${h}h ${m}m` : `${h}h`;
-}
-
 type Said = { text: string; state?: string };
 
 /** The server's answer to a refused move, in its own words, and the state it says the thing is in; a lost start names who won it. */
@@ -296,65 +287,32 @@ export async function moveFromPane(target: MoveTarget, move: MoveOption, noteTex
   return { target, move, note, moved: true, state, ...(unapproved ? { unapproved } : {}) };
 }
 
-/** Who holds it, in words, for the moves that take it from an agent: "" when nobody does. */
-export function holderSentence(t: MoveTarget): string {
-  if (t.kind !== "ticket" || t.state !== "executing" || !t.holder) return "";
-  const held = heldFor(t.minutesHeld);
-  const who = `${oneLine(t.holder)} has held it${held ? ` for ${held}` : ""}`;
-  if (t.lease === "stalled") return `${who} and is stalled: no heartbeat within its lease.`;
-  if (t.lease === "live") return `Still live: ${who} and reported within its lease. It may be working on it right now.`;
-  return `${oneLine(t.holder)} holds it.`;
-}
-
-/** The confirm question: what will be moved, and where. */
+/** The move as a question, for the line over the note prompt: the verb, the ticket or epic, the rest of the label. */
 export function moveQuestion(t: MoveTarget, m: MoveOption): string {
   // The verb, what is moved, then the rest of the label: "Send TDM-9 back to proposed?", "Mark TDM-9 done?".
   const [verb, ...rest] = m.label.split(" ");
   return `${verb.charAt(0).toUpperCase()}${verb.slice(1)} ${moveTargetLabel(t)}${rest.length ? ` ${rest.join(" ")}` : ""}?`;
 }
 
-/** What an epic move does to the epic's tickets: those approved with it and not started go back with it. */
-function cascadeSentence(t: MoveTarget): string {
-  const n = t.approved ?? 0;
-  if (!n) return "No ticket of it is waiting in the queue, so none moves with it.";
-  const these = n === 1 ? "Its 1 approved ticket nobody has started goes" : `Its ${n} approved tickets nobody has started go`;
-  return `${these} back to proposed with it, except one you approved on its own. Executing and finished tickets are not touched.`;
-}
-
-/** What the move does, in plain words, from the server code (see the file comment). Who holds it is `holderSentence`. */
-export function moveConsequence(t: MoveTarget, m: MoveOption): string {
-  if (m.door === "epic") {
-    const what =
-      m.label === "send back to proposed"
-        ? "The epic goes back to proposed, to be approved again."
-        : m.label === "reopen"
-          ? "The epic is not finished after all: it goes back to proposed, to be approved and run again."
-          : m.label === "retire"
-            ? "The epic drained and should not have run: it is archived as rejected. It can be re-proposed later."
-            : "The epic goes back to proposed, to be approved or rejected again.";
-    return `${what} ${cascadeSentence(t)}`;
+/**
+ * The confirm's first line for a move that asks (`moveAsks`): the move, then
+ * the thing that makes it one to ask about. An epic's: its approved tickets
+ * (nobody has started them), which go back with it. A ticket taken from an
+ * agent: the agent, and whether its claim is live or stalled. A done ticket:
+ * its result, which is cleared. From the server code (see the file comment).
+ */
+export function moveAct(t: MoveTarget, m: MoveOption): string {
+  const [verb, ...rest] = m.label.split(" ");
+  const title = [...oneLine(t.title)];
+  const name = t.kind === "epic" ? `epic "${title.length > 20 ? `${title.slice(0, 19).join("").trimEnd()}…` : title.join("") || t.id}"` : (t.ref ?? t.id.slice(0, 8));
+  const act = `${verb.charAt(0).toUpperCase()}${verb.slice(1)} ${name}${rest.length ? ` ${rest.join(" ")}` : ""}`;
+  if (t.kind === "epic" || m.door === "epic") {
+    const n = t.approved ?? 0;
+    return n ? `${act}, with its ${n} approved ${n === 1 ? "ticket" : "tickets"}` : act;
   }
-  switch (`${m.door}:${m.label}`) {
-    case "board:start":
-      return "You claim it: it moves to executing, held by human, and no agent can take it while you hold it.";
-    case "board:mark done":
-      return "It moves to done, with any note you gave as its result, and the claim ends.";
-    case "board:mark failed":
-      return "It moves to failed, with any note you gave as the reason, and the claim ends.";
-    case "board:release":
-      return "The claim is cleared and it goes back to the ready queue (approved) for any agent to take.";
-    case "board:re-queue":
-      return "The error is cleared and it goes back to the ready queue (approved) for another attempt.";
-    case "board:reopen to the queue":
-      return "Its result is cleared and it goes back to the ready queue (approved), as it is: the plan was fine, the work was short.";
-    case "board:re-propose":
-      return "It goes back to proposed, to be approved or rejected again. If it was rejected after its approval, the server puts it back to approved.";
-    case "gate:send back to proposed":
-      return "It leaves the ready queue and waits on you at the gate (proposed), so nobody starts it until it is approved again.";
-    case "gate:reopen to proposed":
-      return "Its result and claim are cleared and it goes back to proposed, to be approved again before anyone works it.";
-  }
-  return `It moves to ${m.to}.`;
+  if (t.state === "executing" && t.holder && m.label !== "start") return `${act}, held by ${oneLine(t.holder)}${t.lease === "live" ? ", still live" : t.lease === "stalled" ? ", stalled" : ""}`;
+  if (t.state === "done") return `${act}, clearing its result`;
+  return act;
 }
 
 /** Where the note goes, for the line over its prompt. */

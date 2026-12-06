@@ -134,8 +134,7 @@ test("N on the Board asks for a title, a body, then y for agents or h for a todo
   assert.deepEqual([asked.ui.mode, asked.intent], ["compose", undefined], "an empty body goes on, and nothing is sent yet");
   const frame = (u: PaneUi, w: number) => renderFrame(boardState(), u, { width: w, height: 30, color: false, frames: true }).join("\n");
   for (const w of [80, 140]) for (const l of frame(asked.ui, w).split("\n")) assert.ok([...l].length <= w, l);
-  assert.match(frame(asked.ui, 80), /Add "Refunds" under the epic "Billing"\?\nNo body\.\nIt is born approved\./);
-  assert.match(frame(asked.ui, 80), /y for agents · h your todo {2}· any other key cancels$/);
+  assert.match(frame(asked.ui, 80), /Add "Refunds" under the epic "Billing"\ny add for agents · h add as a todo · any key cancels$/);
   assert.deepEqual(press(asked.ui, "y").intent, { type: "create", draft: { title: "Refunds", body: "", epic: { id: "e-1", title: "Billing" } }, assignee: "agent" });
   assert.deepEqual(press(asked.ui, "h").intent, { type: "create", draft: { title: "Refunds", body: "", epic: { id: "e-1", title: "Billing" } }, assignee: "human" });
 

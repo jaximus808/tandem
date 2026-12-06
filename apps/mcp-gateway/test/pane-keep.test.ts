@@ -471,9 +471,8 @@ test("T on the keeper line asks first and says its workers keep running; only y 
     const lines = paneKeepFrame(state, { width, ui: asked.ui });
     paneKeepAssertFits(lines, width, `the question at ${width}`);
     const text = lines.map(paneKeepStrip).join(" ").replace(/\s+/g, " ");
-    assert.match(text, /Stop the keeper \(pid 4100\), keeping Keep: a run goes on/);
-    assert.match(text, /It is sent SIGTERM, and only it: the workers it started keep running\./);
-    assert.equal(paneKeepStrip(lines.at(-1)!), "y stops it  · any other key cancels");
+    assert.match(text, /Stop the keeper \(pid 4100\)\. The workers it started keep running\./);
+    assert.equal(paneKeepStrip(lines.at(-1)!), "y stop · any key cancels");
   }
   // Esc as Node sends it, and every other key: nothing is stopped.
   for (const key of [PANE_KEEP_ESC, paneKeepKey("n"), paneKeepKey("T"), paneKeepKey("q"), { name: "return" }, paneKeepKey("j")]) {

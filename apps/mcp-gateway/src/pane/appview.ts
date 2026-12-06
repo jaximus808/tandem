@@ -1035,12 +1035,8 @@ export function seedDraft(r: SeedRegion): { title: string; body: string } {
 }
 
 /** What `y` will add, said before it is pressed. */
-export function seedQuestion(regions: SeedRegion[]): string[] {
-  return [
-    `Add ${plural(regions.length, "task")} for agents, one per region, each asking for that region's built charts (no code):`,
-    ...regions.map((r) => `  ${seedDraft(r).title}  (${r.path})`),
-    "They are born approved, in the ready queue now. y adds them; any other key adds nothing.",
-  ];
+export function seedAct(regions: SeedRegion[]): string {
+  return `Add ${plural(regions.length, "task")} for agents, one per region: ${regions.map((r) => r.name).join(", ")}`;
 }
 
 /** Add one task per region through the pane's add-a-task path (compose.ts), one after the other. Never throws. */

@@ -98,10 +98,10 @@ import { Gateway } from "../gateway.js";
 import { DEFAULT_API_URL, VERSION } from "../server.js";
 import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, startedBytes, type PaneMarks } from "./alert.js";
 import { answerHeld, applyAnswer, describeHeld, describeOutcome, describeUndo, heldRules, matchWords, ruleScope, undoAnswer, type AnswerOutcome } from "./answer.js";
-import { acceptSuggestion, describeSuggestion, dismissSuggestion, suggestionMatches, suggestRules, type Suggestion } from "../suggest.js";
+import { acceptSuggestion, describeSuggestion, dismissSuggestion, suggestRules, type Suggestion } from "../suggest.js";
 import { SUGGESTIONS_SHOWN } from "./rules.js";
-import { approveBatchFromPane, approveFromPane, approveQuestion, describeApproval, describeBatch, refsInWords, type BatchTicket } from "./approve.js";
-import { describeRejection, reasonPromptLine, rejectBatchFromPane, rejectConsequence, rejectFromPane, rejectQuestion } from "./reject.js";
+import { approveBatchFromPane, approveFromPane, approveReleases, describeApproval, describeBatch, plain, refsInWords, type BatchTicket } from "./approve.js";
+import { describeRejection, reasonPromptLine, rejectBatchFromPane, rejectFromPane, rejectLeaves } from "./reject.js";
 import {
   correctionCandidates,
   correctionReplay,
@@ -117,7 +117,7 @@ import {
   offerOfRejection,
   type CorrectionSource,
 } from "./correction.js";
-import { describeMove, holderSentence, moveAsks, moveConsequence, moveFromPane, movePickLine, moveQuestion, noMoveSentence, notePromptLine, movesFor } from "./move.js";
+import { describeMove, moveAct, moveAsks, moveFromPane, movePickLine, noMoveSentence, notePromptLine, movesFor } from "./move.js";
 import {
   approveTarget,
   behavePlanOf,
@@ -182,7 +182,7 @@ import {
   type PaneLayout,
 } from "./render.js";
 import { findRepo, fromWords } from "../vcs.js";
-import { changeRule, describeRuleChange, ruleQuestion, ruleQuestionKeys } from "./rules.js";
+import { changeRule, describeRuleChange, ruleAct, ruleActKeys } from "./rules.js";
 import { colorDepth, keyCaps, type Color } from "./theme.js";
 import { cleanLogLines, createFleetLog, fleetEventOfMessage, FLEET_FRAME_MS, FLEET_SETTLE_MS, type FleetRenderView, type LaunchLogData } from "./fleet.js";
 import { launchLogPath, launchStatePath, readLaunches, stopProcess, type Launch, type StopResult } from "../launch/spawn.js";
@@ -212,16 +212,16 @@ import {
   withRepoRefs,
   withReposData,
 } from "./repos.js";
-import { appChartHint, chartTickets, describeSeeded, focusedEntry, loadAppChart, regionsOfText, regionsText, renderAppChart, repoRegions, seedAppChart, seedQuestion } from "./appview.js";
+import { appChartHint, chartTickets, describeSeeded, focusedEntry, loadAppChart, regionsOfText, regionsText, renderAppChart, repoRegions, seedAct, seedAppChart } from "./appview.js";
 import { appView, type StoredAppChart } from "../appchart.js";
 import { openChartFile, writeChartHtml } from "../charthtml.js";
 import { describeNoteEdit, describeSavedNote, docsHint, editNote, keptSentence, loadDocList, loadDocTab, removeEditFile, renderDocs, saveNoteFromPane, shellEditor, type NoteToEdit } from "./docs.js";
-import { composePromptLine, composeQuestion, createTaskFromPane, describeCreated } from "./compose.js";
+import { composePromptLine, createTaskFromPane, describeCreated, draftText } from "./compose.js";
 import {
   CREATE_POLICIES,
-  createBoardQuestion,
   describeForgotten,
-  forgetBoardQuestion,
+  FORGET_BOARD_KEEPS,
+  forgetBoardAct,
   createBoardWithPolicy,
   deleteBoardFromPane,
   deleteBoardQuestion,
@@ -243,6 +243,7 @@ import {
   dismissOffer,
   loadSettings,
   offerFor,
+  policyAct,
   policyConsequence,
   policyLabel,
   policyQuestion,
@@ -525,7 +526,7 @@ export function paneHelp(): string {
     `and n rejects it once a reason is typed and enter pressed, each saving no\n` +
     `rule; Y (capital) approves it and saves an allow rule for each thing that\n` +
     `tripped, in this repo; N (capital) rejects it and saves the reason as a\n` +
-    `deny rule. Y and N name the rules first and wait for a y.\n` +
+    `deny rule. Y and N count the rules first and wait for a y.\n` +
     `Two or more held back under one epic are ONE card, for the epic: y approves\n` +
     `the epic, which releases them all, and i opens its plan; there A or X on a\n` +
     `ticket open in full answers that ticket alone.\n` +
@@ -563,7 +564,7 @@ export function paneHelp(): string {
     `Space under Waiting picks the selected proposed ticket, or un-picks\n` +
     `it (an epic is approved alone). With tickets picked, A approves them all and\n` +
     `X rejects them all with one reason, in one request, after a y that follows\n` +
-    `a list of every one. Esc there drops every pick.\n` +
+    `a line with their refs. Esc there drops every pick.\n` +
     `\n` +
     `In Rules, rules suggested from this repo are listed\n` +
     `under Suggested: a saves the selected one and x dismisses it for good, each\n` +
@@ -784,23 +785,34 @@ const launchLogHint = (ui: PaneUi) => {
   const target = launchTarget(ui);
   return `k/j scroll · G latest${target?.alive && !ui.answerBlocked ? " · T stop" : ""} · esc back · q quit`;
 };
-/** The stop footer: which process and what it is for, what stopping does and does not do, then `y`. The last line is never cut. */
+/**
+ * A confirm's first line: `before`, then `quoted` in quotes, then `after`, on
+ * one line. Past the width the quoted text is cut with an ellipsis, so the
+ * words after it stay.
+ */
+function actLine(width: number, before: string, quoted = "", after = ""): string {
+  const q = oneLine(quoted);
+  if (!q) return fit(`${before}${after}`, width);
+  const room = width - visibleWidth(before) - visibleWidth(after) - 2;
+  const cut = [...q].length > room ? `${[...q].slice(0, Math.max(1, room - 1)).join("").trimEnd()}…` : q;
+  return fit(`${before}"${cut}"${after}`, width);
+}
+/** A confirm's last line: each key with the verb of the act, in bold, then the way out. */
+const keysLine = (width: number, bold: (s: string) => string, keys: string[], out = "any key cancels") => fit(`${keys.map(bold).join(" · ")} · ${out}`, width);
+/** A title in a confirm's first line: cut to `max` characters with an ellipsis. */
+const cutTo = (s: string | undefined, max: number) => {
+  const t = [...oneLine(s)];
+  return t.length > max ? `${t.slice(0, max - 1).join("").trimEnd()}…` : t.join("");
+};
+
+/** The stop footer, two lines: the process and the part of it left running, then `y`. */
 function stopLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
   const t = ui.stopping;
-  const cap = (lines: string[], n: number) => (lines.length > n ? [...lines.slice(0, n - 1), fit(`${lines[n - 1]} …`, width)] : lines);
-  // The keeper: what the signal reaches and what it leaves running.
-  const asked = t?.keeper
-    ? [
-        ...cap(wrap(oneLine(`Stop the keeper (pid ${t.keeper.pid}), keeping ${t.ref}?`), width), 2).map(bold),
-        ...cap(wrap("It is sent SIGTERM, and only it: the workers it started keep running. After that no ready ticket is started and no dead worker's ticket is started again, until a keeper is started with tdmcli keep.", width), 4),
-      ]
-    : t
-    ? [
-        ...cap(wrap(oneLine(`Stop ${t.name}, the process launched for ${t.ref}?`), width), 2).map(bold),
-        ...cap(wrap("It is sent SIGTERM, and so is everything it started. Nothing on the board is closed for it: a ticket it holds stays executing until another agent claims it, which works once its claim has had no heartbeat for about 15 minutes.", width), 4),
-      ]
-    : [];
-  return [...asked, fit(`${bold("y stops it")}  · any other key cancels`, width)];
+  const keys = keysLine(width, bold, ["y stop"]);
+  if (!t) return [keys];
+  // The keeper: the signal reaches it alone. A launched process: its group too, and no ticket is closed for it.
+  const asked = t.keeper ? `Stop the keeper (pid ${t.keeper.pid}). The workers it started keep running.` : `Stop ${oneLine(t.name)} and the processes it started. No ticket is closed.`;
+  return [fit(asked, width), keys];
 }
 /** `M` has a move to offer here: a ticket is selected and its state has one. */
 const movable = (ui: PaneUi) => {
@@ -907,33 +919,23 @@ function promptLine(ui: PaneUi, width: number): string {
   return fit(head + (text.length > room ? `…${text.slice(-(room - 1))}` : text) + tail, width);
 }
 
-/**
- * The ask-once footer: the sentence being confirmed, in quotes (two lines at
- * most, cut with an ellipsis), then the question.
- */
+/** The ask-once footer, two lines: the typed sentence in quotes, cut to the line, then the keys. */
 function confirmLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
-  const said = wrap(`Your answer: "${oneLine(ui.prompt?.text)}"`, width);
-  const shown = said.length > 2 ? [said[0], fit(`${said[1]} …`, width)] : said;
-  return [...shown, fit(`${bold("Allow or refuse? y / n")}  · esc cancels`, width)];
+  return [actLine(width, "Answer: ", ui.prompt?.text), keysLine(width, bold, ["y allow", "n refuse"], "esc cancels")];
 }
 
-/**
- * The new-task footer: what will be added and where, its body in quotes, what
- * each key makes of it, then the keys. Each part is capped and cut with an
- * ellipsis; the last line is never cut.
- */
+/** The new-task footer, two lines: the title typed and the epic it goes under, then a key for each kind of task. */
 function composeLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
-  const keys = fit(`${bold("y for agents")} · ${bold("h your todo")}  · any other key cancels`, width);
-  if (!ui.composing) return [keys];
-  const cap = (lines: string[], n: number) => (lines.length > n ? [...lines.slice(0, n - 1), fit(`${lines[n - 1]} …`, width)] : lines);
-  const [question, body, meaning] = composeQuestion(ui.composing);
-  return [...cap(wrap(oneLine(question), width), 2), ...cap(wrap(oneLine(body), width), 3), ...cap(wrap(oneLine(meaning), width), 3), keys];
+  const keys = keysLine(width, bold, ["y add for agents", "h add as a todo"]);
+  const d = ui.composing;
+  if (!d) return [keys];
+  return [actLine(width, "Add ", draftText(d.title), d.epic ? ` under the epic "${cutTo(d.epic.title, 24)}"` : " outside an epic"), keys];
 }
 
 /**
  * The policy footer. On the list: the policy in force, then the four, numbered,
  * one sentence each (the one in force marked `now`). Once one is picked that a
- * `y` confirms: the question, what changes, then `y`.
+ * `y` confirms, two lines: the change, then `y`.
  */
 function policyLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
   const c = ui.policyChange;
@@ -943,74 +945,66 @@ function policyLines(ui: PaneUi, width: number, bold: (s: string) => string): st
     const list = POLICIES.flatMap((p, i) => wrap(`${bold(String(i + 1))} ${policyLabel(p, gateOn)}${p === c.from ? " (now)" : ""}: ${policySentence(p)}`, width).slice(0, p === "auto" ? 3 : 2));
     return [fit(`Approval policy now: ${c.from}. Change it to:`, width), ...list, fit(`${bold("1-4 pick one")}  · any other key cancels`, width)];
   }
-  return [...wrap(oneLine(policyQuestion(c.from, c.to)), width).slice(0, 2), ...wrap(oneLine(policyConsequence(c.to)), width).slice(0, 4), fit(`${bold("y changes it")}  · any other key cancels`, width)];
+  return [fit(policyAct(c.from, c.to), width), keysLine(width, bold, ["y change"])];
 }
 
-/** The board footer: what `y` would do to which board, then the question. */
+/** The board footer. A forget, three lines: the board and the folder, the part left alone, then `y`. A new board, two: its name, then a key for each policy it can start on. */
 function boardChangeLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
   const c = ui.boardChange;
   if (!c) return [fit("any key closes", width)];
-  if (c.kind === "forget") return [...wrap(oneLine(forgetBoardQuestion(c.code, c.name, c.folder)), width).slice(0, 3), fit(`${bold("y forgets it")}  · any other key cancels`, width)];
-  // A new board: which policy it starts on, approve by exception first (the default).
-  const choices = CREATE_POLICIES.flatMap((p) => wrap(`${bold(p.key)} ${p.words}`, width).slice(0, 2));
-  return [...wrap(oneLine(createBoardQuestion(c.name)), width).slice(0, 3), ...choices, fit(`${bold("y creates it")} · ${bold("e")} on epic  · any other key cancels`, width)];
+  if (c.kind === "forget") return [fit(forgetBoardAct(c.code, c.name, c.folder), width), fit(FORGET_BOARD_KEEPS, width), keysLine(width, bold, ["y forget"])];
+  return [actLine(width, "Create the board ", plain(c.name)), keysLine(width, bold, CREATE_POLICIES.map((p) => `${p.key} ${p.words}`))];
 }
 
-/** The approve footer: what `y` would approve, then the question. */
+/** The approve footer, two lines: the epic and the tickets it releases, or the ticket and the rules saved with it, then `y`. */
 function approveLines(ui: PaneUi, width: number, bold: (s: string) => string, state: PaneState | null): string[] {
-  const asked = ui.approving ? wrap(oneLine(approveQuestion(ui.approving)), width).slice(0, 3) : [];
-  const saves = ui.approvingAlways && ui.approving ? alwaysLines(state, ui.approving.id, "allow", undefined, width) : [];
-  return [...asked, ...saves, fit(`${bold("y approves")}  · any other key cancels`, width)];
+  const t = ui.approving;
+  const keys = keysLine(width, bold, ["y approve"]);
+  if (!t) return [keys];
+  if (t.kind === "epic") return [actLine(width, "Approve epic ", t.title || t.id, approveReleases(t)), keys];
+  return [fit(`Approve ${t.ref}${ui.approvingAlways ? alwaysWords(state, t.id, "allow") : ""}`, width), keys];
 }
 
 /**
- * What Y or N on a held-back card saves besides the approve or reject: each
- * rule's sentence in quotes and where it applies, from `heldRules`, the
- * function `answerHeld` saves with, so the sentence read is the one written.
+ * The rules Y or N on a held-back card saves besides the approve or reject, as
+ * the end of the confirm's first line: how many, of which verdict, in which
+ * repo, and the things no rule can be saved for. Counted from `heldRules`, the
+ * function `answerHeld` saves with. The sentences are on the card.
  */
-function alwaysLines(state: PaneState | null, id: string, verdict: "allow" | "deny", say: string | undefined, width: number): string[] {
+function alwaysWords(state: PaneState | null, id: string, verdict: "allow" | "deny", say?: string): string {
   const t = state ? heldTickets(state).find((x) => x.id === id) : undefined;
-  if (!t || !state) return [];
+  if (!t || !state) return "";
   const plan = heldRules(t, verdict, say, state.rules?.rules ?? []);
-  const where = t.repo ? path.basename(t.repo) : "";
-  const out = plan.rules.length
-    ? [
-        ...wrap(`And saves ${plan.rules.length === 1 ? "this rule" : `${plan.rules.length} rules`}, in ${where} only, checked against its own example first:`, width).slice(0, 2),
-        ...plan.rules.flatMap((r, i) => wrap(`  "${oneLine(r.say)}"${verdict === "deny" ? ` for ${plan.names[i]}` : ""}`, width).slice(0, 2)),
-      ]
-    : wrap("No rule can be saved for it here; only the ticket is answered.", width).slice(0, 2);
-  if (plan.stuck.length) out.push(...wrap(`No rule for ${plan.stuck.join(", ")}: a rule you already have outranks it.`, width).slice(0, 2));
-  return out;
+  const n = plan.rules.length;
+  if (!n) return ". No rule can be saved for it here.";
+  const repo = t.repo ? path.basename(t.repo) : "";
+  const saved = verdict === "allow" ? `save ${n === 1 ? "an allow rule" : `${n} allow rules`}` : `save its reason as ${n === 1 ? "a deny rule" : `${n} deny rules`}`;
+  return ` and ${saved} in ${repo}${plan.stuck.length ? ` (none for ${plan.stuck.join(", ")})` : ""}`;
 }
 
 /**
- * The reject footer: what `y` would reject, the reason in quotes, what
- * rejecting does, then the question. What is rejected keeps 2 lines at most,
- * the reason 3 and the consequence 4, each cut with an ellipsis; the question
- * is never cut.
+ * The reject footer. A ticket, two lines: the ticket and the reason typed (or,
+ * from N on a held-back card, the rules its reason is saved as), then `y`. An
+ * epic, three: a rejected epic leaves its tickets waiting, said on the second.
  */
 function rejectLines(ui: PaneUi, width: number, bold: (s: string) => string, state: PaneState | null): string[] {
   const r = ui.rejecting;
-  if (!r) return [fit(`${bold("y rejects")}  · any other key cancels`, width)];
-  const cap = (lines: string[], n: number) => (lines.length > n ? [...lines.slice(0, n - 1), fit(`${lines[n - 1]} …`, width)] : lines);
-  return [
-    ...cap(wrap(oneLine(rejectQuestion(r.target)), width), 2),
-    ...cap(wrap(`Reason: "${oneLine(r.reason)}"`, width), 3),
-    ...cap(wrap(oneLine(rejectConsequence(r.target)), width), 4),
-    ...(r.always ? alwaysLines(state, r.target.id, "deny", r.reason, width) : []),
-    fit(`${bold("y rejects")}  · any other key cancels`, width),
-  ];
+  const keys = keysLine(width, bold, ["y reject"]);
+  if (!r) return [keys];
+  const t = r.target;
+  if (t.kind === "epic") return [actLine(width, `Reject epic "${cutTo(t.title || t.id, 24)}", reason `, r.reason), fit(rejectLeaves(t), width), keys];
+  if (r.always) return [fit(`Reject ${t.ref}${alwaysWords(state, t.id, "deny", r.reason)}`, width), keys];
+  return [actLine(width, `Reject ${t.ref}, reason `, r.reason), keys];
 }
 
 /**
  * The move footer. On the list: what is being moved and its state, then each
  * move the server allows, numbered, then the keys, which say what a number
  * does here: moves it now, asks first (`then y`, for the moves `moveAsks`
- * names), or after `n` takes a note first; with no move, why. At the question
- * a move that asks puts: the question, the note in quotes, what the move does
- * (who holds the ticket and for how long, when it takes it from them), then
- * `y`. Each part is capped and cut with an ellipsis; the last line is never
- * cut.
+ * names), or after `n` takes a note first; with no move, the reason. Each part
+ * is capped and cut with an ellipsis; the last line is never cut. At the
+ * question a move that asks puts, two lines: the move, the holder it is taken
+ * from or the part it clears, and the note in quotes; then `y`.
  */
 function moveLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
   const m = ui.moving;
@@ -1025,15 +1019,13 @@ function moveLines(ui: PaneUi, width: number, bold: (s: string) => string): stri
       fit(`${bold(`${m.moves.length === 1 ? "1" : `1-${m.moves.length}`} ${m.withNote ? "then type the note" : m.moves.some((x) => moveAsks(m.target, x)) ? "then y" : "moves it now"}`)} · ${bold(m.withNote ? "n no note" : "n add a note")}  · any other key cancels`, width),
     ];
   }
+  // Two lines: the move, the thing that makes it one to ask about, and the note typed for it; then `y`.
+  const act = moveAct(m.target, m.chosen);
+  const asked = m.note ? actLine(width, `${act}, ${m.chosen.door === "board" ? "note" : "reason"} `, m.note) : fit(act, width);
   return [
-    ...cap(wrap(oneLine(moveQuestion(m.target, m.chosen)), width), 2),
-    ...(m.note ? cap(wrap(`${m.chosen.door === "board" ? "Note" : "Reason"}: "${oneLine(m.note)}"`, width), 3) : []),
-    ...cap(wrap(oneLine(moveConsequence(m.target, m.chosen)), width), 3),
-    // Who it is taken from: in bold while the claim is live, since an agent may be working on it now.
-    ...(holderSentence(m.target) && m.chosen.label !== "start"
-      ? cap(wrap(oneLine(holderSentence(m.target)), width), 3).map((l) => (m.target.lease === "live" ? bold(l) : l))
-      : []),
-    fit(`${bold(`y ${m.chosen.label === "start" ? "starts it" : m.chosen.label === "retire" ? "retires it" : "moves it"}`)}  · any other key cancels`, width),
+    // In bold while the claim is live, since an agent may be working on it now.
+    m.target.lease === "live" && m.chosen.label !== "start" ? bold(asked) : asked,
+    keysLine(width, bold, [`y ${m.chosen.label === "start" ? "start" : m.chosen.label === "retire" ? "retire" : "move"}`]),
   ];
 }
 
@@ -1122,83 +1114,35 @@ function batchReasonLine(tickets: BatchTicket[]): string {
   return `Rejecting ${n === 1 ? "1 ticket" : `${n} tickets`}: ${refsInWords(tickets)}. Type one reason for all: the agents that proposed them read it, word for word.`;
 }
 
-/**
- * The batch footer: the question, every picked ticket by ref and title (a
- * title wraps to 2 lines; past the room the footer has, the rest are counted
- * as "and N more"), the reason for a reject, what it does, then `y`. The
- * footer takes half the screen at most; the question and the last line always
- * show.
- */
-function batchLines(ui: PaneUi, width: number, height: number, bold: (s: string) => string): string[] {
+/** The batch footer, two lines: how many tickets, their refs, and for a reject the one reason typed; then `y`. The picked rows are marked on the screen. */
+function batchLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
   const b = ui.batch;
   if (!b) return [fit("any key closes", width)];
   const n = b.tickets.length;
-  const cap = (lines: string[], k: number) => (lines.length > k ? [...lines.slice(0, k - 1), fit(`${lines[k - 1]} …`, width)] : lines);
-  const question = fit(`${b.verb === "approve" ? "Approve" : "Reject"} ${n === 1 ? "1 ticket" : `these ${n} tickets`}?`, width);
-  const reason = b.verb === "reject" && b.reason ? cap(wrap(`Reason: "${oneLine(b.reason)}"`, width), 3) : [];
-  const does =
-    b.verb === "approve"
-      ? "Each goes to the ready queue for an agent to take. One request approves them all."
-      : "The agents that proposed them get them back with your reason, and can change them and send them again. M on one later can re-propose it.";
-  const consequence = cap(wrap(does, width), 3);
-  const last = fit(`${bold(b.verb === "approve" ? `y approves ${n === 1 ? "it" : `all ${n}`}` : `y rejects ${n === 1 ? "it" : `all ${n}`}`)}  · any other key cancels`, width);
-  // What the list may take: half the screen, less the rest.
-  const room = Math.max(1, Math.floor(height / 2) - 2 - reason.length - consequence.length);
-  const refW = Math.max(...b.tickets.map((t) => visibleWidth(t.ref)));
-  const titleW = Math.max(1, width - refW - 4);
-  const entries = b.tickets.map((t) => {
-    const title = wrap(oneLine(t.title) || "(no title)", titleW);
-    const two = title.length > 2 ? [title[0], fit(`${title[1]} …`, titleW)] : title;
-    return two.map((l, i) => fit(`  ${i === 0 ? t.ref.padEnd(refW) : " ".repeat(refW)}  ${l}`, width));
-  });
-  const list: string[] = [];
-  let shown = 0;
-  for (const e of entries) {
-    const left = n - shown - 1;
-    // Keep a line for "and N more" while tickets remain after this one.
-    if (list.length + e.length + (left > 0 ? 1 : 0) > room && shown < n) break;
-    list.push(...e);
-    shown++;
-  }
-  if (shown < n) list.push(fit(`  and ${n - shown} more`, width));
-  return [question, ...list, ...reason, ...consequence, last];
+  const refs = b.tickets.length > 4 ? `${b.tickets.slice(0, 3).map((t) => t.ref).join(", ")} and ${n - 3} more` : refsInWords(b.tickets);
+  const act = `${b.verb === "approve" ? "Approve" : "Reject"} ${n === 1 ? "1 ticket" : `${n} tickets`}: ${refs}`;
+  return [b.verb === "reject" && b.reason ? actLine(width, `${act}, reason `, b.reason) : fit(act, width), keysLine(width, bold, [`y ${b.verb}`])];
 }
 
-/** The retire / bring back footer: the question, one sentence with the rule's own in quotes, then what `y` does. */
-/**
- * The suggest footer: the question, the rule in full (where, what it matches,
- * its example), then `y`. The question keeps 3 lines, the rest 2 each.
- */
-/** `seed` mode: the tasks `y` will add, one per region. */
-function seedLines(ui: PaneUi, width: number, height: number, bold: (s: string) => string): string[] {
-  const regions = ui.seeding?.regions ?? [];
-  const [ask, ...rest] = seedQuestion(regions);
-  const last = rest.pop() ?? "";
-  const room = Math.max(1, Math.floor(height / 2) - 4);
-  const listed = rest.length > room ? [...rest.slice(0, room - 1), `  … ${rest.length - room + 1} more`] : rest;
-  return [...wrap(ask, width).slice(0, 2), ...listed.map((l) => fit(l, width)), ...wrap(last, width).slice(0, 2).map(bold)];
+/** `seed` mode, two lines: how many tasks `y` adds and the regions they are for, then `y`. */
+function seedLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
+  return [fit(seedAct(ui.seeding?.regions ?? []), width), keysLine(width, bold, ["y add"])];
 }
 
+/** The suggest footer, two lines: the act and the repo it holds in, then `y`. The rule is in full above it. */
 function suggestLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
   const t = ui.suggesting;
-  if (!t) return [fit("any other key cancels", width)];
-  const r = t.suggestion.rule;
-  const cap = (lines: string[], n: number) => (lines.length > n ? [...lines.slice(0, n - 1), fit(`${lines[n - 1]} …`, width)] : lines);
-  if (t.action === "dismiss") {
-    return [...cap(wrap(`Dismiss "${oneLine(r.say)}" for good in this repo? It is not suggested again; nothing else changes.`, width), 4), fit(`${bold("y dismisses it")}  · any other key cancels`, width)];
-  }
-  return [
-    ...cap(wrap(`Save "${oneLine(r.say)}" as an ask rule?`, width), 3),
-    ...cap(wrap(`${ruleScope(r) ? `In ${ruleScope(r)} only` : "In every repo"}: a landing that adds ${suggestionMatches(t.suggestion, 3)} stops and asks you.`, width), 2),
-    ...cap(wrap(`Example: ${r.example.file ? `${r.example.file}: ` : ""}+ ${oneLine(r.example.text)}`, width), 2),
-    fit(`${bold("y saves it")}  · any other key cancels`, width),
-  ];
+  if (!t) return [fit("any key cancels", width)];
+  if (t.action === "dismiss") return [fit("Dismiss for good in this repo: it is not suggested again", width), keysLine(width, bold, ["y dismiss"])];
+  const scope = ruleScope(t.suggestion.rule);
+  return [fit(`Save as an ask rule in ${scope || "every repo"}`, width), keysLine(width, bold, ["y save"])];
 }
 
+/** The retire / bring back footer, two lines: the act, then `y`. The rule is in full above it. */
 function ruleChangeLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
   const t = ui.ruleChange;
-  const asked = t ? wrap(oneLine(ruleQuestion(t)), width).slice(0, 4) : [];
-  return [...asked, fit(`${bold(t ? ruleQuestionKeys(t) : "y")}  · any other key cancels`, width)];
+  if (!t) return [fit("any key cancels", width)];
+  return [fit(ruleAct(t), width), keysLine(width, bold, [ruleActKeys(t)])];
 }
 
 /** At most this many footer lines for what the last answer wrote; the rest are counted. */
@@ -1514,10 +1458,13 @@ export function renderFrame(state: PaneState | null, ui: PaneUi, opts: FrameOpti
   return overScreen(frame, startedPopup(state, started, { width: opts.width, height: opts.height - 1, color: opts.color }), { width: opts.width, height: opts.height });
 }
 
-/** The frame with no pop-up over it. */
-function frameUnder(state: PaneState | null, ui: PaneUi, opts: FrameOptions): string[] {
-  const { width, height, color } = opts;
-  if (width <= 0 || height <= 0) return [];
+/**
+ * The footer of the live screen, before the frame caps it at half the screen:
+ * the key hint, the prompt being typed, or the confirm open (two lines; three
+ * for a forget and for an epic's rejection).
+ */
+export function frameFooter(state: PaneState | null, ui: PaneUi, opts: FrameOptions): string[] {
+  const { width, color } = opts;
   const dim = (s: string) => (color ? `\x1b[2m${s}\x1b[0m` : s);
   const bold = (s: string) => (color ? `\x1b[1m${s}\x1b[0m` : s);
   let footer: string[];
@@ -1558,7 +1505,7 @@ function frameUnder(state: PaneState | null, ui: PaneUi, opts: FrameOptions): st
   } else if (ui.mode === "rule") {
     footer = ruleChangeLines(ui, width, bold);
   } else if (ui.mode === "batch") {
-    footer = batchLines(ui, width, height, bold);
+    footer = batchLines(ui, width, bold);
   } else if (ui.mode === "compose") {
     footer = composeLines(ui, width, bold);
   } else if (ui.mode === "policy") {
@@ -1570,7 +1517,7 @@ function frameUnder(state: PaneState | null, ui: PaneUi, opts: FrameOptions): st
   } else if (ui.mode === "suggest") {
     footer = suggestLines(ui, width, bold);
   } else if (ui.mode === "seed") {
-    footer = seedLines(ui, width, height, bold);
+    footer = seedLines(ui, width, bold);
   } else if (ui.mode === "stop") {
     footer = stopLines(ui, width, bold);
   } else if (ui.mode === "move") {
@@ -1597,6 +1544,16 @@ function frameUnder(state: PaneState | null, ui: PaneUi, opts: FrameOptions): st
     const hint = planOpen(ui) ? planHint(ui, width) : ui.section === "board" ? boardHint(ui, width) : ui.section === "behave" ? BEHAVE_HINT : ui.section !== "rules" ? keyHint(width, ui) : selectedRuleRow(ui)?.kind === "suggested" && !ui.answerBlocked ? SUGGESTED_HINT : ui.ruleFilter ? RULES_FILTERED_HINT : RULES_HINT;
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(hint, width, color) : fit(dim(hint), width)];
   }
+  return footer;
+}
+
+/** The frame with no pop-up over it. */
+function frameUnder(state: PaneState | null, ui: PaneUi, opts: FrameOptions): string[] {
+  const { width, height, color } = opts;
+  if (width <= 0 || height <= 0) return [];
+  const dim = (s: string) => (color ? `\x1b[2m${s}\x1b[0m` : s);
+  const bold = (s: string) => (color ? `\x1b[1m${s}\x1b[0m` : s);
+  let footer = frameFooter(state, ui, opts);
   // The footer never takes more than half the screen; its last line (the question it asks) is kept.
   if (footer.length > Math.max(1, Math.floor(height / 2))) footer = [...footer.slice(0, Math.max(0, Math.floor(height / 2) - 1)), footer[footer.length - 1]];
   const plan = planOpen(ui);

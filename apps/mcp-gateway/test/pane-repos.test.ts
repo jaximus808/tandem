@@ -139,11 +139,8 @@ test("changing base: the branches, then the confirmation in plain words, and a s
   // The checked-out branch first, then the repo's line.
   ui = press(ui, k("j"), k("return"));
   assert.equal(ui.repos?.step?.kind, "confirm");
-  const footer = plain(frame(ui, 80, 24)).split("\n").slice(-7).join("\n");
-  assert.match(footer, /base: \(default\) -> main/);
-  assert.match(footer, /For tickets claimed from now on: new epic and ticket branches start from the tip\s+of main\./);
-  assert.match(footer, /Tickets already claimed keep the settings they were claimed under\./);
-  assert.match(footer, /y saves {2}· any other key cancels/);
+  const footer = plain(frame(ui, 80, 24)).split("\n").slice(-2).join("\n");
+  assert.match(footer, /^alpha · base: \(default\) -> main, for tickets claimed from now on\ny save · any key cancels$/);
   // While it is open no other key acts: q does not quit, tab does not move. Each just cancels.
   for (const key of [k("q"), k("tab"), k("v"), k("n")]) {
     const out = reduceKey(ui, key);

@@ -352,6 +352,9 @@ export function settingsHint(view: SettingsView, width = Infinity): string {
 /** Moving to these lets work reach an agent without the owner seeing it first: confirmed by typing the policy's name. */
 export const typedToConfirm = (p: ApprovalPolicy): boolean => p === "auto" || p === "peer";
 
+/** The first line of the `y` confirmation: the change, and that the PATCH touches no ticket. Each policy's sentence is in the list picked from. */
+export const policyAct = (from: ApprovalPolicy, to: ApprovalPolicy) => `Change the approval policy from ${from} to ${to}. No ticket on the board moves.`;
+
 /** The question before the confirmation. */
 export const policyQuestion = (from: ApprovalPolicy, to: ApprovalPolicy) => `Change this board's approval policy from ${from} to ${to}?`;
 

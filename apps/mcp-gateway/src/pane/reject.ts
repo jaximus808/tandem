@@ -94,18 +94,10 @@ export async function rejectFromPane(target: RejectTarget, reasonText: string, o
   return { target, reason, rejected: true };
 }
 
-/** What rejecting does, in plain words, from the server code (see the file comment). */
-export function rejectConsequence(t: RejectTarget): string {
-  const undo = "M on it later can re-propose it.";
-  if (t.kind === "ticket") return `The agent that proposed it gets it back with your reason, and can change it and send it again. ${undo}`;
-  const n = t.proposed;
-  const stay = n ? ` Its ${n} proposed ${n === 1 ? "ticket stays" : "tickets stay"} proposed and each waits on you on its own.` : "";
-  return `Only the epic is rejected: none of its tickets is touched.${stay} ${undo}`;
-}
-
-/** The confirm question for `X`: what will be rejected, before the reason and the `y`. */
-export function rejectQuestion(t: RejectTarget): string {
-  return `Reject ${targetLabel(t)}?`;
+/** The second line of the confirm for `X` on an epic: the part of it a rejection leaves as it is, from the server code (see the file comment). */
+export function rejectLeaves(t: RejectTarget): string {
+  const n = t.kind === "epic" ? t.proposed : 0;
+  return n ? `Only the epic is rejected: its ${n} ${n === 1 ? "ticket stays" : "tickets stay"} proposed.` : "Only the epic is rejected. None of its tickets is touched.";
 }
 
 /** The line over the reason prompt: what is being rejected and who reads the reason. */

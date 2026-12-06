@@ -245,7 +245,7 @@ test("P lists the four policies; strict and epic take a y, auto and peer their n
 
   // strict: a y sends it, with what changes and that the board stays as it is said first.
   const strict = press(listing, "1").ui;
-  assert.match(frame(strict, 240).join("\n"), /Tickets already on the board keep the state they are in now\./);
+  assert.match(frame(strict, 240).join("\n"), /Change the approval policy from epic to strict\. No ticket on the board moves\.\ny change · any key cancels$/);
   assert.deepEqual(press(strict, "y").intent, { type: "policy", from: "epic", to: "strict" });
   assert.equal(press(strict, "n").intent, undefined);
   // The one in force picks nothing.

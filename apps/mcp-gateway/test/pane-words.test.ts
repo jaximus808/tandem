@@ -7,8 +7,8 @@
  * hints), home, and the views of their own: a question card with one line and
  * with several, a held-back ticket's card and an epic's, a plan in full, a
  * ticket in full, a rule in full (active, suggested, retired), the repos, the
- * settings; then the sentences rules.ts, answer.ts, settings.ts and repos.ts
- * hand the footer, and `tdmcli pane --help`.
+ * settings, every confirm the footer can hold; then the sentences rules.ts,
+ * answer.ts, settings.ts and repos.ts hand the footer, and `tdmcli pane --help`.
  *
  * Text that comes from the board is not what is read here: the rule sentences,
  * ticket titles and bodies, reasons and notes are the fixtures' own and hold
@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 
 import { describeHeld, describeOutcome, describeUndo, type AnswerOutcome } from "../src/pane/answer.js";
 import { renderHome, type HomeOptions } from "../src/pane/home.js";
-import { paneHelp, renderFrame } from "../src/pane/index.js";
+import { frameFooter, paneHelp, renderFrame } from "../src/pane/index.js";
 import { initialUi, withState, type PaneUi } from "../src/pane/keys.js";
 import {
   CARD_LEVELS,
@@ -39,7 +39,7 @@ import {
   type RenderOptions,
 } from "../src/pane/render.js";
 import { describeRepoSave, renderRepos, reposHint, reposStepLines, ROW_KEYS, type ReposStep, type ReposView } from "../src/pane/repos.js";
-import { describeRuleChange, ruleConsequence, ruleList, ruleQuestion, ruleQuestionKeys, type RuleTarget } from "../src/pane/rules.js";
+import { describeRuleChange, ruleAct, ruleActKeys, ruleConsequence, ruleList, type RuleTarget } from "../src/pane/rules.js";
 import {
   describePolicyChange,
   EXCEPTION_LIMIT,
@@ -47,6 +47,7 @@ import {
   EXCEPTION_SENTENCE,
   POLICIES,
   POLICY_WORDS,
+  policyAct,
   policyConsequence,
   policyLabel,
   policyQuestion,
@@ -60,6 +61,7 @@ import {
   NOW,
   paneCardQuestions,
   paneCardRules,
+  paneConfirms,
   paneFleetState,
   paneHeld,
   panePlanBoard,
@@ -523,6 +525,16 @@ for (const width of PANE_WORDS_WIDTHS) {
     }
     for (const part of ["Approval policy strict Every agent-proposed task waits for approval.", "Approval policy auto Agents start at once. A ticket waits only when it trips a rule or names something new.", "not only the owner.", "Could not read the approval policy: the server did not answer."]) seen.has(part);
   });
+
+  test(`at ${width} columns every confirm has none of the words: its lines alone, and on the screen under the view it is asked on`, () => {
+    const seen = paneWordsDrawn();
+    for (const c of paneConfirms()) {
+      seen.draw(`confirm, ${c.name}`, frameFooter(c.state, c.ui, { width, height: 30, color: false, ...c.more }));
+      for (const [how, lines] of paneWordsFrames(c.state, c.ui, width, c.more)) seen.draw(`confirm, ${c.name}, ${how}`, lines);
+    }
+    // The acts are read whole at 80 columns and wider; narrower, the line is cut.
+    if (width >= 80) for (const part of ["Stop the keeper (pid 4100). The workers it started keep running.", "y add for agents · h add as a todo · any key cancels", "tdm there stops listing it. The board itself is not touched.", "Approve TDM-91 and save an allow rule in shop", "Save as an ask rule in shop", "y bring back · any key cancels"]) seen.has(part);
+  });
 }
 
 test("the sentences rules.ts, answer.ts, settings.ts and repos.ts hand the footer have none of the words", () => {
@@ -533,7 +545,7 @@ test("the sentences rules.ts, answer.ts, settings.ts and repos.ts hand the foote
       for (const scope of [undefined, "notes-31"]) {
         const t: RuleTarget = { action, id: `${verdict}-rule`, verdict, say: "Use the Factory SDK, not the Claude API.", ...(scope ? { scope } : {}) };
         const name = `${action} ${verdict}${scope ? ` in ${scope}` : ""}`;
-        said.push([`${name}: consequence`, ruleConsequence(t)], [`${name}: question`, ruleQuestion(t)], [`${name}: keys`, ruleQuestionKeys(t)]);
+        said.push([`${name}: consequence`, ruleConsequence(t)], [`${name}: confirm`, ruleAct(t)], [`${name}: keys`, ruleActKeys(t)]);
         said.push([`${name}: done`, describeRuleChange({ target: t, refused: [], done: true })]);
         said.push([`${name}: refused`, describeRuleChange({ target: t, refused: [PANE_WORDS_BLOCKED], done: false })]);
         said.push([`${name}: failed`, describeRuleChange({ target: t, refused: [], done: false, error: "the rule is gone" })]);
@@ -574,7 +586,7 @@ test("the sentences rules.ts, answer.ts, settings.ts and repos.ts hand the foote
     said.push([`${p}: sentence`, policySentence(p)], [`${p}: consequence`, policyConsequence(p)], [`${p}: words`, POLICY_WORDS[p]], [`${p}: label`, policyLabel(p, true)]);
     for (const from of POLICIES) {
       if (from === p) continue;
-      said.push([`${from} to ${p}: question`, policyQuestion(from, p)]);
+      said.push([`${from} to ${p}: question`, policyQuestion(from, p)], [`${from} to ${p}: confirm`, policyAct(from, p)]);
       said.push([`${from} to ${p}: changed`, describePolicyChange({ from, to: p, changed: true })]);
       said.push([`${from} to ${p}: refused`, describePolicyChange({ from, to: p, changed: false, refused: "the server did not answer" })]);
     }
@@ -592,7 +604,9 @@ test("the sentences rules.ts, answer.ts, settings.ts and repos.ts hand the foote
     "The next ticket that adds something it matches in notes-31 will ask again.",
     "Anything it matches will no longer be refused in any repo, and may be asked about instead.",
     "Anything it matches will no longer stop to ask in any repo.",
-    "so anything it matches no longer stops to ask in notes-31?",
+    "Retire the ask rule in notes-31",
+    "Bring back the deny rule in any repo",
+    "Change the approval policy from strict to epic. No ticket on the board moves.",
     "Epics and rejecting stay with the owner",
     "each plan needs approval",
   ])

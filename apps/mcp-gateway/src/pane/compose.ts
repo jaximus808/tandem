@@ -99,16 +99,6 @@ export function composePromptLine(draft: { epic?: TaskDraft["epic"] }, step: "ti
     : `Its body, on one line (${TASK_BODY_MAX} characters at most). Enter with none adds it without a body; Esc cancels.`;
 }
 
-/** The question before the key: what will be created, where, and what each key makes of it. */
-export function composeQuestion(draft: TaskDraft): string[] {
-  const body = draftText(draft.body);
-  return [
-    `Add "${draftText(draft.title)}"${draft.epic ? ` under the epic "${draft.epic.title}"` : ""}?`,
-    ...(body ? [`Body: "${body}"`] : ["No body."]),
-    "It is born approved. y: for agents, in the ready queue now, so an agent waiting on the queue takes it at once. h: your own todo, under Your todos on the Board, which no agent takes.",
-  ];
-}
-
 /** The footer after it: what was added, its ref, and who takes it; or why not. */
 export function describeCreated(o: ComposeOutcome): string {
   const title = `"${draftText(o.draft.title)}"`;

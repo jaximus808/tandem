@@ -509,9 +509,8 @@ test("stop asks first, naming the process and its ticket; only y stops, through 
     const { lines } = paneLaunchFrame(state, { width, ui: asked.ui });
     paneLaunchAssertFits(lines, width, `the question at ${width}`);
     const text = lines.map(paneLaunchStrip).join("\n");
-    assert.match(text, /Stop tdm-12-codex-3f9a, the process launched for TDM-12\?/);
-    assert.match(text, /Nothing\s+on\s+the\s+board\s+is\s+closed\s+for\s+it/);
-    assert.equal(paneLaunchStrip(lines.at(-1)!), "y stops it  · any other key cancels");
+    assert.match(text, width < 80 ? /Stop tdm-12-codex-3f9a and the processes it started\. No tic…\n/ : /Stop tdm-12-codex-3f9a and the processes it started\. No ticket is closed\.\n/);
+    assert.equal(paneLaunchStrip(lines.at(-1)!), "y stop · any key cancels");
   }
   // Esc as Node sends it, and every other key: nothing is stopped.
   for (const key of [PANE_LAUNCH_ESC, paneLaunchKey("n"), paneLaunchKey("T"), paneLaunchKey("q"), { name: "return" }, paneLaunchKey("j")]) {

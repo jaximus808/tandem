@@ -4,13 +4,19 @@
  * board of three epics, and one with a fleet of four agents; then what the
  * views of their own are drawn from (a card's questions and rules, held-back
  * tickets, a plan read whole, a ticket read whole, every kind of rule row, the
- * repos, the settings). No terminal, no files, no clock (`NOW` is passed in).
+ * repos, the settings); then every confirm the footer can hold, each over the
+ * state it is asked on. No terminal, no files, no clock (`NOW` is passed in).
  */
 import type { ProposalReason, Rule } from "../src/decisions.js";
-import type { HeldTicket } from "../src/pane/answer.js";
+import { heldRules, type HeldTicket } from "../src/pane/answer.js";
 import { fleetOf } from "../src/pane/fleet.js";
-import type { HeldGroup } from "../src/pane/render.js";
+import type { FrameOptions } from "../src/pane/index.js";
+import { KEEPER_PICK } from "../src/pane/keep.js";
+import { initialUi, withState, type PaneMode, type PaneUi } from "../src/pane/keys.js";
+import { movesFor, type MoveOption, type MoveTarget } from "../src/pane/move.js";
+import { heldTickets, type HeldGroup } from "../src/pane/render.js";
 import type { ReposData, ReposView } from "../src/pane/repos.js";
+import { ruleList } from "../src/pane/rules.js";
 import type { SettingsRead } from "../src/pane/settings.js";
 import { paneRulesOf, type PaneState, type PaneTicket, type PaneTicketRow, type PaneWorkingRow, type PlanDecisions, type PlanRead } from "../src/pane/state.js";
 import type { Suggestion } from "../src/suggest.js";
@@ -464,4 +470,178 @@ export function paneSettingsRead(policy: "strict" | "epic" | "auto" | "peer" = "
     webhooks: { ok: true, webhooks: 2, dead: 1 },
     gateOn: true,
   };
+}
+
+// ── the confirms ──
+
+/**
+ * One confirm as the footer holds it: the state it is asked over, the ui with
+ * it open, the most lines it may take, the rule sentences on screen above it
+ * (the footer must not say one again), and its two or three lines at 80
+ * columns, word for word.
+ */
+export type PaneConfirm = { name: string; kind: PaneMode | "repos"; state: PaneState | null; ui: PaneUi; max: 2 | 3; sentences?: string[]; more?: Partial<FrameOptions>; says: string[] };
+
+/**
+ * Every confirm: each mode a `y` (or `y`/`n`, `y`/`h`, `y`/`e`) ends, in each
+ * form it has. The rule form's review is not one: it is a step of a form, and
+ * its replay is shown nowhere else.
+ */
+export function paneConfirms(): PaneConfirm[] {
+  const board = paneRenderBoard();
+  const rules = paneRuleRows();
+  const { ticket } = paneHeld();
+  // One held-back ticket with a rule's deny hit (no allow rule outranks it) and three detector findings, and one with a single finding.
+  const held = (id: string, n: number) => ({ id, ticketId: `TDM-${n}`, title: `Export piece ${n}`, held: true as const, body: ticket.body });
+  const heldState: PaneState = {
+    ...board,
+    waitingOnYou: { ...board.waitingOnYou, proposedTickets: [held("t-90", 90), held("t-91", 91)] },
+    heldReasons: { "t-90": ticket.reasons!, "t-91": ticket.reasons!.slice(2, 3) },
+    repoRoot: "/Users/owner/work/shop",
+    rules: { file: "/Users/owner/.tandem/decisions.json", active: [], retired: [], rules: [{ ...paneRenderRule("factory-sdk", "deny", "Use the Factory SDK, not the Claude API.", undefined, { deps: ["@anthropic-ai/sdk"] }, "2026-11-20T09:00:00Z"), scope: { repos: ["/Users/owner/work/shop"], paths: ["package.json"] } }] },
+  };
+  // The sentences Y would save for each, as its card lists them.
+  const allowed = (id: string) => heldRules(heldTickets(heldState).find((t) => t.id === id)!, "allow", undefined, heldState.rules!.rules).rules.map((r) => r.say);
+  const on = (state: PaneState | null, ui: Partial<PaneUi>): PaneUi => ({ ...(state ? withState(initialUi(), state) : initialUi()), plan: undefined, ...ui });
+  const move = (t: Pick<MoveTarget, "kind" | "state">, label: string): MoveOption => movesFor(t).find((m) => m.label === label)!;
+  const reason = "The Board already lists them, and a second list of the same tickets under Waiting would only drift from the first one.";
+  const epic = { kind: "epic" as const, id: "e-plan", title: "Board export", proposed: 3, refs: ["TDM-40", "TDM-41", "TDM-42"] };
+  const longEpic = { kind: "epic" as const, id: "e-deploy", title: "Deployments: scheduled policy runs for every robot a customer has in the console", proposed: 6 };
+  const one = { kind: "ticket" as const, id: "t-90", ref: "TDM-90", title: "Export piece 90" };
+  const picked = [70, 71, 72, 73, 74].map((n) => ({ id: `p-${n}`, ref: `TDM-${n}`, title: `Export piece ${n}` }));
+  const holder: MoveTarget = { kind: "ticket", id: "t-32", ref: "TDM-32", title: "Board view: epics, their tickets, and a ticket opened in full", state: "executing", holder: "board-view-worker", minutesHeld: 12, lease: "live" };
+  const suggestion = rules.suggestions![0];
+  // The row a rule's confirm is asked on: selected, so the rule is drawn in full above the footer.
+  const rows = ruleList(rules.rules, rules.suggestions);
+  const onRule = (kind: string, id: string, ui: Partial<PaneUi>): PaneUi => on(rules, { section: "rules", selected: rows.findIndex((r) => r.kind === kind && r.id === id), ...ui });
+  const sdk = "Use the Factory SDK, not the Claude API.";
+  const beta = "/Users/owner/ws/beta";
+  const keys = (k: string) => `${k} · any key cancels`;
+  return [
+    { name: "stop the keeper", kind: "stop", state: paneFleetState(), ui: on(paneFleetState(), { mode: "stop", stopping: { name: KEEPER_PICK, ref: "the board", keeper: { pid: 4100 } } }), max: 2, says: ["Stop the keeper (pid 4100). The workers it started keep running.", keys("y stop")] },
+    { name: "stop a launched process", kind: "stop", state: paneFleetState(), ui: on(paneFleetState(), { mode: "stop", stopping: { name: "tdm-12-codex-3f9a", ref: "TDM-12" } }), max: 2, says: ["Stop tdm-12-codex-3f9a and the processes it started. No ticket is closed.", keys("y stop")] },
+    {
+      name: "an answer typed in words",
+      kind: "confirm",
+      state: paneRenderState(),
+      ui: on(paneRenderState(), { mode: "confirm", prompt: { label: "Own words", text: "Payments go through the billing service, so no ticket adds a payment library of its own to this repo.", purpose: { kind: "say", ids: ["q-1"] } } }),
+      max: 2,
+      says: ['Answer: "Payments go through the billing service, so no ticket adds a payment…"', "y allow · n refuse · esc cancels"],
+    },
+    { name: "a new task under an epic", kind: "compose", state: board, ui: on(board, { mode: "compose", composing: { title: "Refunds", body: "Refund a charge from the invoice page.", epic: { id: "e-board", title: "The board in the pane" } } }), max: 2, says: ['Add "Refunds" under the epic "The board in the pane"', keys("y add for agents · h add as a todo")] },
+    { name: "a new task outside an epic", kind: "compose", state: board, ui: on(board, { mode: "compose", composing: { title: "Call the bank about the card fees before the next invoice run goes out on the first", body: "" } }), max: 2, says: ['Add "Call the bank about the card fees before the next invoice…" outside an epic', keys("y add for agents · h add as a todo")] },
+    { name: "the policy, epic to strict", kind: "policy", state: board, ui: on(board, { mode: "policy", policyChange: { from: "epic", to: "strict" } }), max: 2, says: ["Change the approval policy from epic to strict. No ticket on the board moves.", keys("y change")] },
+    {
+      name: "forget a board",
+      kind: "board",
+      state: board,
+      ui: on(board, { mode: "board", boardChange: { kind: "forget", code: "BIRD5678", name: "Bird survey", folder: "~/code/shop" } }),
+      max: 3,
+      says: ["Forget Bird survey (BIRD5678) for ~/code/shop", "tdm there stops listing it. The board itself is not touched.", keys("y forget")],
+    },
+    { name: "create a board", kind: "board", state: board, ui: on(board, { mode: "board", boardChange: { kind: "create", name: "Kitchen remodel" } }), max: 2, says: ['Create the board "Kitchen remodel"', keys("y create on approve by exception · e create on epic")] },
+    { name: "approve an epic", kind: "approve", state: board, ui: on(board, { mode: "approve", approving: epic }), max: 2, says: ['Approve epic "Board export" and release its 3 proposed tickets', keys("y approve")] },
+    { name: "approve an epic with a long title", kind: "approve", state: board, ui: on(board, { mode: "approve", approving: longEpic }), max: 2, says: ['Approve epic "Deployments: scheduled policy…" and release its 6 proposed tickets', keys("y approve")] },
+    { name: "approve an epic with no ticket", kind: "approve", state: board, ui: on(board, { mode: "approve", approving: { ...epic, proposed: 0 } }), max: 2, says: ['Approve epic "Board export", which has no proposed tickets', keys("y approve")] },
+    {
+      name: "approve a held-back ticket and save its rules",
+      kind: "approve",
+      state: heldState,
+      ui: on(heldState, { mode: "approve", approving: one, approvingAlways: true }),
+      max: 2,
+      sentences: [sdk, ...allowed("t-90")],
+      says: ["Approve TDM-90 and save 3 allow rules in shop (none for @anthropic-ai/sdk)", keys("y approve")],
+    },
+    {
+      name: "approve a held-back ticket and save its one rule",
+      kind: "approve",
+      state: heldState,
+      ui: on(heldState, { mode: "approve", approving: { ...one, id: "t-91", ref: "TDM-91" }, approvingAlways: true }),
+      max: 2,
+      sentences: allowed("t-91"),
+      says: ["Approve TDM-91 and save an allow rule in shop", keys("y approve")],
+    },
+    {
+      name: "reject an epic",
+      kind: "reject",
+      state: board,
+      ui: on(board, { mode: "reject", rejecting: { target: epic, reason } }),
+      max: 3,
+      says: ['Reject epic "Board export", reason "The Board already lists them, and a second…"', "Only the epic is rejected: its 3 tickets stay proposed.", keys("y reject")],
+    },
+    { name: "reject a ticket", kind: "reject", state: heldState, ui: on(heldState, { mode: "reject", rejecting: { target: one, reason } }), max: 2, says: ['Reject TDM-90, reason "The Board already lists them, and a second list of the…"', keys("y reject")] },
+    {
+      name: "reject a held-back ticket and save its reason as rules",
+      kind: "reject",
+      state: heldState,
+      ui: on(heldState, { mode: "reject", rejecting: { target: one, reason: sdk, always: true } }),
+      max: 2,
+      sentences: [sdk],
+      says: ["Reject TDM-90 and save its reason as 4 deny rules in shop", keys("y reject")],
+    },
+    { name: "retire a rule", kind: "rule", state: rules, ui: onRule("active", "factory-sdk", { mode: "rule", ruleChange: { action: "retire", id: "factory-sdk", verdict: "deny", say: sdk } }), max: 2, sentences: [sdk], says: ["Retire the deny rule in any repo", keys("y retire")] },
+    {
+      name: "bring a rule back",
+      kind: "rule",
+      state: rules,
+      ui: onRule("retired", "allow-old-key", { mode: "rule", ruleChange: { action: "restore", id: "allow-old-key", verdict: "allow", say: "Allow the env var AWS_SECRET_ACCESS_KEY in notes-23.", scope: "notes-23" } }),
+      max: 2,
+      sentences: ["Allow the env var AWS_SECRET_ACCESS_KEY in notes-23."],
+      says: ["Bring back the allow rule in notes-23", keys("y bring back")],
+    },
+    { name: "save a suggested rule", kind: "suggest", state: rules, ui: onRule("suggested", suggestion.key, { mode: "suggest", suggesting: { action: "accept", suggestion } }), max: 2, sentences: [suggestion.rule.say], says: ["Save as an ask rule in every repo", keys("y save")] },
+    {
+      name: "save a suggested rule kept to one repo",
+      kind: "suggest",
+      state: rules,
+      ui: onRule("suggested", suggestion.key, { mode: "suggest", suggesting: { action: "accept", suggestion: { ...suggestion, rule: { ...suggestion.rule, scope: { repos: ["/Users/owner/work/shop"] } } } } }),
+      max: 2,
+      sentences: [suggestion.rule.say],
+      says: ["Save as an ask rule in shop", keys("y save")],
+    },
+    { name: "dismiss a suggested rule", kind: "suggest", state: rules, ui: onRule("suggested", suggestion.key, { mode: "suggest", suggesting: { action: "dismiss", suggestion } }), max: 2, sentences: [suggestion.rule.say], says: ["Dismiss for good in this repo: it is not suggested again", keys("y dismiss")] },
+    { name: "approve the picked tickets", kind: "batch", state: board, ui: on(board, { mode: "batch", batch: { verb: "approve", tickets: picked.slice(0, 3) } }), max: 2, says: ["Approve 3 tickets: TDM-70, TDM-71 and TDM-72", keys("y approve")] },
+    { name: "reject the picked tickets", kind: "batch", state: board, ui: on(board, { mode: "batch", batch: { verb: "reject", tickets: picked, reason } }), max: 2, says: ['Reject 5 tickets: TDM-70, TDM-71, TDM-72 and 2 more, reason "The Board already…"', keys("y reject")] },
+    {
+      name: "a move that takes a ticket from a live agent, with a note",
+      kind: "move",
+      state: board,
+      ui: on(board, { mode: "move", section: "board", moving: { target: holder, moves: movesFor(holder), chosen: move(holder, "release"), note: "It has to wait for the export first." } }),
+      max: 2,
+      says: ['Release TDM-32, held by board-view-worker, still live, note "It has to wait fo…"', keys("y move")],
+    },
+    {
+      name: "a move that sends an epic back",
+      kind: "move",
+      state: board,
+      ui: on(board, { mode: "move", section: "board", moving: { target: { kind: "epic", id: "e-board", title: "The board in the pane", state: "approved", approved: 1 }, moves: movesFor({ kind: "epic", state: "approved" }), chosen: move({ kind: "epic", state: "approved" }, "send back to proposed"), note: "" } }),
+      max: 2,
+      says: ['Send epic "The board in the pa…" back to proposed, with its 1 approved ticket', keys("y move")],
+    },
+    {
+      name: "a move that reopens a done ticket",
+      kind: "move",
+      state: board,
+      ui: on(board, { mode: "move", section: "board", moving: { target: { kind: "ticket", id: "t-31", ref: "TDM-31", title: "The pane's state carries every ticket", state: "done" }, moves: movesFor({ kind: "ticket", state: "done" }), chosen: move({ kind: "ticket", state: "done" }, "reopen to the queue"), note: "" } }),
+      max: 2,
+      says: ["Reopen TDM-31 to the queue, clearing its result", keys("y move")],
+    },
+    {
+      name: "tasks to chart the regions",
+      kind: "seed",
+      state: board,
+      ui: on(board, { mode: "seed", seeding: { regions: [{ name: "api", path: "apps/api" }, { name: "web", path: "apps/web" }, { name: "gateway", path: "apps/mcp-gateway" }, { name: "shared", path: "internal/shared" }] } }),
+      max: 2,
+      says: ["Add 4 tasks for agents, one per region: api, web, gateway, shared", keys("y add")],
+    },
+    {
+      name: "a repo setting",
+      kind: "repos",
+      state: null,
+      ui: { ...initialUi(), repos: paneReposView(beta, { focus: "settings", step: { kind: "confirm", root: beta, key: "land", word: "land=epic", from: "ticket", to: "epic", value: "epic" } }) },
+      max: 2,
+      more: { env: {}, folder: "~/ws" },
+      says: ["beta · land: ticket -> epic, for tickets claimed from now on", keys("y save")],
+    },
+  ];
 }

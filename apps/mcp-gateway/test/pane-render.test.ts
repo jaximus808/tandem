@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import type { Rule } from "../src/decisions.js";
-import { frameRows, parsePaneArgs, renderFrame } from "../src/pane/index.js";
+import { frameFooter, frameRows, parsePaneArgs, renderFrame } from "../src/pane/index.js";
 import { renderHome } from "../src/pane/home.js";
 import { initialUi, reduceKey, withState } from "../src/pane/keys.js";
 import { ACTIVITY_CELL_MS, activityStrip, BAR_CELLS, barSegments, firstSentence, headerBar, questionCards, renderLine, renderPane, renderRuleView, renderTicketView } from "../src/pane/render.js";
@@ -16,7 +16,7 @@ import { box, colorDepth, joinColumns, keyCaps, painter, rule, toneCode } from "
 import { createFleetLog, fleetEventOfMessage, fleetNeedsTick, FLEET_SETTLE_MS } from "../src/pane/fleet.js";
 import { renderSplash, SHADED_ART, SPLASH_REVEAL_MS, splashConnecting, splashHoldMs, splashLineCount, splashRevealed, splashSize, splashWanted, titleArt } from "../src/pane/splash.js";
 import type { DecisionQuestion, RuleFire } from "../src/vcs.js";
-import { NOW, PANE_FLEET_NOW, paneFleetState, paneRenderBoard, paneRenderFire, paneRenderQuestion, paneRenderRule, paneRenderRules, paneRenderState, paneRenderTicket, paneRenderWorking } from "./pane-fixtures.js";
+import { NOW, PANE_FLEET_NOW, paneConfirms, paneFleetState, paneRenderBoard, paneRenderFire, paneRenderQuestion, paneRenderRule, paneRenderRules, paneRenderState, paneRenderTicket, paneRenderWorking } from "./pane-fixtures.js";
 
 // Measured here, not with the module's own helper.
 const visible = (s: string) => [...s.replace(/\x1b\[[0-9;]*m/g, "")].length;
@@ -1227,4 +1227,37 @@ test("a folded finished epic says when it drained and what it delivered, or no s
   // No ticket open: no oldest part.
   const empty = paneRenderBoard({ tickets: { epics: [gate], loose: [] } });
   assert.doesNotMatch(renderPane(empty, { width: 80, section: "board", color: false, now: NOW }).join("\n"), /oldest open/);
+});
+
+test("every confirm is two lines at 80 columns, three for a forget and for an epic's rejection: the act, then the keys; none says a rule's sentence again", () => {
+  const confirms = paneConfirms();
+  // Every mode that ends in a key, and the repos view's own confirmation. The rule form's review is a step of a form, not a confirm.
+  assert.deepEqual([...new Set(confirms.map((c) => c.kind))].sort(), ["approve", "batch", "board", "compose", "confirm", "move", "policy", "reject", "repos", "rule", "seed", "stop", "suggest"]);
+  assert.deepEqual(
+    confirms.filter((c) => c.max === 3).map((c) => c.name),
+    ["forget a board", "reject an epic"],
+    "only an act that cannot be put back has a line for it"
+  );
+  for (const c of confirms) {
+    const opts = { width: 80, height: 30, ...c.more };
+    const lines = frameFooter(c.state, c.ui, { ...opts, color: false });
+    assert.ok(lines.length >= 2 && lines.length <= c.max, `${c.name}: ${lines.length} lines, at most ${c.max}\n${lines.join("\n")}`);
+    assert.deepEqual(lines, c.says, `${c.name}: word for word`);
+    for (const l of lines) assert.ok(visible(l) <= 80, `${c.name}: too wide (${visible(l)}): ${l}`);
+    assert.match(lines.at(-1)!, /^y [a-z ]+( · [a-z] [a-z ]+)? · (any key|esc) cancels$/, `${c.name}: the last line is the keys, each with the verb of the act`);
+    // A sentence cut short is still that sentence: its first words are enough to find it.
+    for (const said of c.sentences ?? []) assert.ok(!lines.join(" ").includes(said.slice(0, 24)), `${c.name}: says the rule's sentence again: ${said}`);
+    assert.ok((c.sentences ?? []).every((said) => said.length >= 24), `${c.name}: sentences long enough to look for`);
+    // On the screen it is the end of the frame, uncut; in colour the same words, the keys in bold.
+    assert.deepEqual(renderFrame(c.state, c.ui, { ...opts, color: false }).slice(-lines.length), lines, `${c.name}: the frame ends with it`);
+    const colored = frameFooter(c.state, c.ui, { ...opts, color: true });
+    assert.deepEqual(colored.map((l) => l.replace(/\x1b\[[0-9;]*m/g, "")), lines, `${c.name}: in colour, the same words`);
+    assert.ok(colored.at(-1)!.startsWith("\x1b[1my "), `${c.name}: its key in bold`);
+  }
+  // A rule's confirm is drawn under the rule in full, so its sentence is on screen above the two lines.
+  for (const c of confirms.filter((x) => x.kind === "rule" || x.kind === "suggest")) {
+    const frame = renderFrame(c.state, c.ui, { width: 80, height: 60, color: false }).join("\n");
+    assert.ok(c.ui.selected >= 0, `${c.name}: asked on its own row`);
+    for (const said of c.sentences ?? []) assert.ok(frame.replace(/[\s│]+/g, " ").includes(said), `${c.name}: the sentence is on screen above it`);
+  }
 });

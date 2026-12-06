@@ -220,9 +220,7 @@ test("X works only on proposed work, only where it is shown; in Rules it is x; b
   const askedEpic = renderFrame(rejectState(), press(ui, X, ...type("Too big."), "return").ui, { width: 62, height: 40, color: false });
   for (const l of askedEpic) assert.ok([...l].length <= 62, l);
   const text = askedEpic.join("\n");
-  assert.match(text, /Reject epic "Search"\?\nReason: "Too big\."\nOnly the epic is rejected: none of its tickets is touched/);
-  assert.match(text, /M on it later can re-propose it\./);
-  assert.match(text, /y rejects {2}· any other key cancels$/);
+  assert.match(text, /Reject epic "Search", reason "Too big\."\nOnly the epic is rejected: its 1 ticket stays proposed\.\ny reject · any key cancels$/);
 });
 
 // ── a rule from the correction ──

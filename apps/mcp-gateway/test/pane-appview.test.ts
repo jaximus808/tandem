@@ -269,12 +269,10 @@ test("S on an empty app chart proposes the repo's top-level units; editing the l
   const text = regionsText(repoRegions(repo));
   const asked = askSeed(empty, regionsOfText(text));
   assert.equal(asked.mode, "seed");
-  assert.match(footer(asked), /Add 4 tasks for agents, one per region/);
-  assert.match(footer(asked), /Chart what is built: web {2}\(apps\/web\)/);
+  assert.match(footer(asked), /Add 4 tasks for agents, one per region: apps-api, web, packages-api, shared\ny add · any key cancels$/);
   const edited = askSeed(empty, regionsOfText(text.replace("web: apps/web\n", "").replace("shared: packages/shared", "billing: apps/api/billing")));
-  assert.match(footer(edited), /Add 3 tasks/);
-  assert.doesNotMatch(footer(edited), /Chart what is built: web/);
-  assert.match(footer(edited), /Chart what is built: billing {2}\(apps\/api\/billing\)/);
+  assert.match(footer(edited), /Add 3 tasks for agents, one per region: [a-z, -]*\bbilling\ny add · any key cancels$/);
+  assert.doesNotMatch(footer(edited).split("\n").at(-2)!, / web\b/);
 
   assert.deepEqual(press(edited, "y").intent, { type: "seed", regions: regionsOfText(text.replace("web: apps/web\n", "").replace("shared: packages/shared", "billing: apps/api/billing")) });
   for (const k of ["n", "escape", "return", "x"]) {

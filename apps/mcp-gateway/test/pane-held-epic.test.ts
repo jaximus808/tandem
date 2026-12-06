@@ -8,7 +8,7 @@ import "./vcs-off.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { approveQuestion } from "../src/pane/approve.js";
+import { approveReleases } from "../src/pane/approve.js";
 import { boardHint } from "../src/pane/index.js";
 import { approveTarget, initialUi, reduceKey, rejectTarget, withState, type KeyResult, type PaneKey, type PaneUi } from "../src/pane/keys.js";
 import { approvalRows, boardRowKey, boardRows, heldEntries, renderPane } from "../src/pane/render.js";
@@ -79,7 +79,7 @@ test("y on the epic's card asks, naming the tickets it releases, and a second y 
   assert.equal(asked.intent, undefined, "nothing is sent on the first y");
   const target = { kind: "epic" as const, id: EPIC, title: "Deployments: scheduled policy runs", proposed: 6, refs: REFS };
   assert.deepEqual(asked.ui.approving, target);
-  assert.match(approveQuestion(target), /It releases its 6 proposed tickets: TDM-29, TDM-30, TDM-31, TDM-32, TDM-33, TDM-34\./);
+  assert.equal(approveReleases(target), " and release its 6 proposed tickets");
   assert.deepEqual(press(asked.ui, "y").intent, { type: "approve", target });
   // Any other key cancels, and n on this card does nothing.
   assert.equal(press(asked.ui, "x").intent, undefined);

@@ -36,7 +36,7 @@
 import { forgetBoardUse, recordBoardUse } from "../folders.js";
 import { ownerDelete, ownerPatch, ownerPost, plain, request, serverReason, type ApproveOptions } from "./approve.js";
 import { boardListGroups, plural, type BoardListView, type BoardStatsRead } from "./render.js";
-import { EXCEPTION_NAME, EXCEPTION_SENTENCE, setPolicyFromPane, type ApprovalPolicy } from "./settings.js";
+import { EXCEPTION_NAME, setPolicyFromPane, type ApprovalPolicy } from "./settings.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -48,15 +48,10 @@ export type BoardCallOptions = Pick<ApproveOptions, "check" | "apiUrl" | "timeou
 
 const CREATE_ON_THE_WEB = "make it on the web page";
 
-/** The question before the `y` or `e`: what will be made, and what happens next. */
-export function createBoardQuestion(name: string): string {
-  return `Create a board named "${plain(name)}"? It starts empty and is yours. The pane switches to it, and tdm started in this folder lists it.`;
-}
-
-/** The two policies a board made from the pane can start on, the default first, each with the key that picks it and what it means. */
+/** The two policies a board made from the pane can start on, the default first, each with the key that picks it and the words beside that key in the confirm. */
 export const CREATE_POLICIES: readonly { key: string; policy: ApprovalPolicy; words: string }[] = [
-  { key: "y", policy: "auto", words: `${EXCEPTION_NAME} (default): ${EXCEPTION_SENTENCE}` },
-  { key: "e", policy: "epic", words: "epic: you approve each plan before its tickets start." },
+  { key: "y", policy: "auto", words: `create on ${EXCEPTION_NAME}` },
+  { key: "e", policy: "epic", words: "create on epic" },
 ];
 
 export type CreateBoardOutcome = {
@@ -164,9 +159,10 @@ export async function recordOpenedBoard(code: string, name: string, cwd: string,
 
 const named = (name: string, code: string) => `${plain(name) || code} (${code})`;
 
-/** The question before the `y` that forgets a board for a folder. */
-export const forgetBoardQuestion = (code: string, name: string, folder: string) =>
-  `Forget ${named(name, code)} for ${folder}? tdm there stops listing it until it is used from there again. The board itself is not touched.`;
+/** The first line of the confirm before the `y` that forgets a board for a folder. */
+export const forgetBoardAct = (code: string, name: string, folder: string) => `Forget ${named(name, code)} for ${folder}`;
+/** Its second line: the part of a forget that is left alone. */
+export const FORGET_BOARD_KEEPS = "tdm there stops listing it. The board itself is not touched.";
 
 /** The footer after a forget. `gone`: how many entries went. */
 export const describeForgotten = (name: string, folder: string, gone: number) =>

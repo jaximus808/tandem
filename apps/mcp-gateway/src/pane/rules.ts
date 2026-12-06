@@ -101,7 +101,7 @@ export function ruleTarget(row: RuleRow): RuleTarget | undefined {
 }
 
 const oneLine = (s: string | undefined) => (s ?? "").replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\s+/g, " ").trim();
-const where = (t: RuleTarget) => (t.scope ? `in ${oneLine(t.scope)}` : "in any repo");
+const inRepo = (t: RuleTarget) => (t.scope ? `in ${oneLine(t.scope)}` : "in any repo");
 
 /**
  * What the change does, as a sentence: for an allow rule, that the next ticket
@@ -111,29 +111,21 @@ const where = (t: RuleTarget) => (t.scope ? `in ${oneLine(t.scope)}` : "in any r
  */
 export function ruleConsequence(t: RuleTarget): string {
   if (t.action === "restore") return "It is enforced again from the next landing.";
-  if (t.verdict === "allow") return `The next ticket that adds something it matches ${where(t)} will ask again.`;
-  if (t.verdict === "deny") return `Anything it matches will no longer be refused ${where(t)}, and may be asked about instead.`;
-  return `Anything it matches will no longer stop to ask ${where(t)}.`;
-}
-
-/** The same, as the end of a question: "so ... ?". */
-function consequenceClause(t: RuleTarget): string {
-  if (t.action === "restore") return "it is enforced again from the next landing";
-  if (t.verdict === "allow") return `the next ticket that adds something it matches ${where(t)} asks again`;
-  if (t.verdict === "deny") return `anything it matches is no longer refused ${where(t)} and may be asked about instead`;
-  return `anything it matches no longer stops to ask ${where(t)}`;
+  if (t.verdict === "allow") return `The next ticket that adds something it matches ${inRepo(t)} will ask again.`;
+  if (t.verdict === "deny") return `Anything it matches will no longer be refused ${inRepo(t)}, and may be asked about instead.`;
+  return `Anything it matches will no longer stop to ask ${inRepo(t)}.`;
 }
 
 const quoted = (t: RuleTarget) => `"${oneLine(t.say) || t.id}"`;
 
-/** The question after `x`, one sentence with the rule's sentence in quotes. */
-export function ruleQuestion(t: RuleTarget): string {
-  return `${t.action === "retire" ? "Retire" : "Bring back"} ${quoted(t)} so ${consequenceClause(t)}?`;
+/** The confirm's first line after `x`: the act, the rule's verdict and its repo. Its sentence and `ruleConsequence` are in the rule's view above. */
+export function ruleAct(t: RuleTarget): string {
+  return `${t.action === "retire" ? "Retire" : "Bring back"} the ${t.verdict ? `${t.verdict} ` : ""}rule ${inRepo(t)}`;
 }
 
-/** The line under the question: what `y` does. */
-export function ruleQuestionKeys(t: RuleTarget): string {
-  return t.action === "retire" ? "y retires it" : "y brings it back";
+/** Its second line's key: `y` with the verb of the act. */
+export function ruleActKeys(t: RuleTarget): string {
+  return t.action === "retire" ? "y retire" : "y bring back";
 }
 
 // ── the write ──

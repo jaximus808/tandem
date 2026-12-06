@@ -285,13 +285,10 @@ export async function approveFromPane(target: ApproveTarget, opts: ApproveOption
 
 export const targetLabel = (t: ApproveTarget) => (t.kind === "epic" ? `epic "${t.title || t.id}"` : `${t.ref}${t.title ? ` "${t.title}"` : ""}`);
 
-/** The confirm question for `A`: what will be approved, before the `y`. */
-export function approveQuestion(t: ApproveTarget): string {
-  if (t.kind === "ticket") return `Approve ${targetLabel(t)}?`;
-  const n = t.proposed;
-  const named = t.refs?.length ? `: ${t.refs.slice(0, 8).join(", ")}${t.refs.length > 8 ? ` and ${t.refs.length - 8} more` : ""}` : "";
-  const under = n ? ` It releases its ${n} proposed ${n === 1 ? "ticket" : "tickets"}${named}.` : " It has no proposed tickets.";
-  return `Approve ${targetLabel(t)}?${under}`;
+/** The end of the confirm line for `A` on an epic: the proposed tickets its approval releases. The tickets are listed in its plan. */
+export function approveReleases(t: ApproveTarget): string {
+  const n = t.kind === "epic" ? t.proposed : 0;
+  return n ? ` and release its ${n} proposed ${n === 1 ? "ticket" : "tickets"}` : ", which has no proposed tickets";
 }
 
 /** One line for the footer after an approval: what the server did, or why nothing was approved. */
