@@ -2,3 +2,4 @@ date	commit	model	completed	landed	tandem_calls	tool_calls	turns	input	cache_wri
 2026-12-06	475e728	claude-sonnet-5-5	yes	no	4	8	9	207570	16167	191387	1635	0.1002	16	tandem/loose 0 ahead, greeting.txt "hello"
 2026-12-06	bd5e4a6	claude-sonnet-5-5	yes	yes	4	7	8	179828	16164	163650	1124	0.0923	11	ok
 2026-12-06	640e756+dirty	claude-sonnet-5-5	yes	yes	4	7	8	179295	15887	163394	1178	0.0917	12	ok
+2026-12-06	46684fa	claude-sonnet-5-5	yes	yes	4	7	8	177732	15819	161899	1112	0.0906	11	ok
