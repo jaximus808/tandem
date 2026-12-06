@@ -498,9 +498,10 @@ test("the reads: the app chart and the epic's own text, for the plan shown only,
   await settle();
   assert.equal(paths.length, 4);
 
-  // Another plan: only what it needs (its tickets carry a chart, the epic itself none), and nothing of the old plan is kept.
+  // Another plan: only what it needs (its tickets carry a chart, the epic itself none), and nothing of the old plan's own text
+  // is kept. The app chart is the board's, not the plan's: it stays on screen until the new answer (TDM-108).
   reads.sync(epicOf(state, "be-share"));
-  assert.deepEqual(reads.data(), { epicId: "be-share" });
+  assert.deepEqual(reads.data(), { epicId: "be-share", appChart: held.appChart });
   await settle();
   assert.deepEqual(paths.slice(4), ["/api/canvas/documents/App%20chart/notes"]);
   assert.equal(reads.data()?.epic, undefined);

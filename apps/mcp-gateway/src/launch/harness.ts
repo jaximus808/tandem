@@ -32,7 +32,7 @@
  * (usage.ts) stops a worker past one; see `WorkerLimits`.
  *
  * `room` is how much of the machine a new process must leave (keep/room.ts):
- *   "room": { "minFreeMb": 2048, "maxLoadPerCore": 1.0 }
+ *   "room": { "minFreeMb": 2048, "maxLoadPerCore": 2.0 }
  * A process is started only while free memory after its expected size stays
  * at or above `minFreeMb` and the 1-minute load per core is at or under
  * `maxLoadPerCore`. Either key may be left out for its default.
@@ -93,7 +93,7 @@ export const DEFAULT_MAX_PROCESSES = 3;
 export type Room = { minFreeMb: number; maxLoadPerCore: number };
 
 /** The room when the owner's file sets no `room`, or leaves a key of it out. */
-export const DEFAULT_ROOM: Readonly<Room> = { minFreeMb: 2048, maxLoadPerCore: 1.0 };
+export const DEFAULT_ROOM: Readonly<Room> = { minFreeMb: 2048, maxLoadPerCore: 2.0 };
 
 /** The owner's `room` on top of DEFAULT_ROOM, and what in it was not used. */
 function ownerRoom(raw: unknown): { room: Room; problems: string[] } {

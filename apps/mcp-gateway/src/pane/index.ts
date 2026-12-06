@@ -202,7 +202,7 @@ import { runPaneOpen, selfCommand, spawnExec } from "./open.js";
 import { allLivePanes, announcePane, besideKey } from "./auto.js";
 import { startWatch, type WatchData, type Watcher } from "./watch.js";
 import { spawn } from "node:child_process";
-import { everyBoardTicket, boardModel } from "./render.js";
+import { everyBoardTicket, boardModel, sideBehaveEpic } from "./render.js";
 import { createReread, planStamp, rereadWanted, ticketStamp } from "./reread.js";
 import {
   describeRepoSave,
@@ -1296,44 +1296,64 @@ export type PlanData = {
 export type BehaveData = NonNullable<BehaveRenderView["read"]>;
 
 /**
- * The reads behind Behaviour (render.ts `behaveSection`). The tickets' charts
- * are already in the board state, so only two things are read, and only for
- * the one plan shown: the app chart, when a ticket of the plan carries a
- * chart (what is built, which the plan is drawn on), and the epic itself,
- * when its own body carries one. Each is read once; again when another plan
- * is shown, or when a charted ticket of this one changes state (the app chart
- * may then hold what it built). A board with no charted plan reads nothing.
- * `onRead` is called when an answer changed what is held. Never throws.
+ * The reads behind Behaviour (render.ts `behaveSection`, and the side column's
+ * and the strip's machine). The tickets' charts are already in the board
+ * state, so only two things are read: the board's app chart (the built
+ * machines, which a machine is drawn on), when a ticket of the plan shown or of `side`
+ * (the epic the side column draws, render.ts `sideBehaveEpic`) carries a
+ * chart; and the epic shown itself, when its own body carries one. Each is
+ * read once; the app chart again when the charted tickets of either epic
+ * change (another plan, a ticket changing state: the app chart may then hold
+ * the chart it built), the epic again when another plan is shown or a charted
+ * ticket of it changes state. The app chart is the board's, so it is kept
+ * across plans until the next answer; the epic's text is not. A board with no
+ * charted plan reads nothing. `onRead` is called when an answer changed the
+ * data held. Never throws.
  */
-export function createBehaveReads(gateway: Gateway, onRead: () => void): { sync(epic: BoardEpic | undefined): void; data(): BehaveData | undefined } {
-  let key: string | undefined;
+export function createBehaveReads(gateway: Gateway, onRead: () => void): { sync(epic: BoardEpic | undefined, side?: BoardEpic): void; data(): BehaveData | undefined } {
+  let epicKey: string | undefined;
+  let chartKey: string | undefined;
   let held: BehaveData | undefined;
+  const chartedOf = (e: BoardEpic | undefined) => (e ? e.tickets.filter((t) => t.charts) : []);
   return {
     data: () => held,
-    sync(epic) {
+    sync(epic, side) {
       if (!epic) {
-        key = undefined;
+        epicKey = undefined;
+        chartKey = undefined;
         held = undefined;
         return;
       }
-      const charted = epic.tickets.filter((t) => t.charts);
-      const next = [epic.id, epic.charts ?? 0, ...charted.map((t) => `${t.id}:${t.state}`)].join("|");
-      if (next === key) return;
-      key = next;
-      // The same plan read again keeps what is on screen until the answer; another plan starts with nothing.
-      if (held?.epicId !== epic.id) held = { epicId: epic.id };
-      if (charted.length) {
-        void loadAppChart(gateway).then((read) => {
-          if (key !== next || !held || !read.ok) return;
-          held = { ...held, appChart: read.chart };
-          onRead();
-        });
+      const charted = chartedOf(epic);
+      const states = (ts: BoardEpic["tickets"]) => ts.map((t) => `${t.id}:${t.state}`);
+      const nextEpic = [epic.id, epic.charts ?? 0, ...states(charted)].join("|");
+      // The app chart serves both machines: the plan shown and the epic the side column draws, when that is another one.
+      const sideCharted = side && side.id !== epic.id ? chartedOf(side) : [];
+      const nextChart = charted.length || sideCharted.length ? [epic.id, ...states(charted), "|", side?.id ?? "", ...states(sideCharted)].join("|") : undefined;
+      // Another plan starts with nothing of the old plan's own text; the board's app chart stays on screen until the answer.
+      if (held?.epicId !== epic.id) held = { epicId: epic.id, ...(nextChart && held?.appChart ? { appChart: held.appChart } : {}) };
+      else if (!nextChart && held.appChart) {
+        const { appChart: _gone, ...rest } = held;
+        held = rest;
       }
+      if (nextChart !== chartKey) {
+        chartKey = nextChart;
+        const asked = nextChart;
+        if (asked) {
+          void loadAppChart(gateway).then((read) => {
+            if (chartKey !== asked || !held || !read.ok) return;
+            held = { ...held, appChart: read.chart };
+            onRead();
+          });
+        }
+      }
+      if (nextEpic === epicKey) return;
+      epicKey = nextEpic;
       if (epic.charts) {
         // The epic alone: no ticket of it is read (state.ts `loadPlan` with no ticket ids).
         void loadPlan(gateway, epic.id, []).then((read) => {
           // A re-read that fails keeps the last good one.
-          if (key !== next || !held || (!read.epic.ok && held.epic?.ok)) return;
+          if (epicKey !== nextEpic || !held || held.epicId !== epic.id || (!read.epic.ok && held.epic?.ok)) return;
           held = { ...held, epic: read.epic };
           onRead();
         });
@@ -2137,7 +2157,7 @@ function runLive(opts: LiveOptions): Promise<number> {
     }
     // Behaviour's plan follows the selection and the board: whatever changed either ends in a draw, so its reads start here.
     behaveReads ??= createBehaveReads(opts.gateway, () => draw());
-    behaveReads.sync(state ? behavePlanOf(ui) : undefined);
+    behaveReads.sync(state ? behavePlanOf(ui) : undefined, state ? sideBehaveEpic(state) : undefined);
     const behaveRead = behaveReads.data();
     const layout: PaneLayout = {};
     const lines = renderFrame(state, ui, {

@@ -22,6 +22,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { decide, failedAsQuiet, type KeepDecision, type KeepEntry, type KeepInFlight, type KeepSnapshot } from "../src/keep/decide.js";
+import { DEFAULT_ROOM } from "../src/launch/harness.js";
 import { DEFAULT_WORKER_MB, parseVmStat, readMachine, roomCheck, workerMbFor, workerSizes, type KeepRoom } from "../src/keep/room.js";
 import type { UsageLine } from "../src/launch/usage.js";
 import type { Launch, LaunchFor } from "../src/launch/spawn.js";
@@ -540,7 +541,7 @@ test("TDM-67 a ticket failed by its own worker is not touched", () => {
 
 // ── TDM-102: room on the machine ─────────────────────────────────────────────
 
-/** The machine with `freeMb` free and `loadPerCore`, the default room (2048 MB kept free, load 1.0 per core), and a 1.5 GB claude worker. */
+/** The machine with `freeMb` free and `loadPerCore`, a room of 2048 MB kept free and load 1.0 per core (tighter than DEFAULT_ROOM's load), and a 1.5 GB claude worker. */
 const roomTdm102 = (freeMb: number, loadPerCore = 0.3, workerMb: Record<string, number> = { claude: 1536 }): KeepRoom => ({
   freeMb,
   loadPerCore,
@@ -577,6 +578,18 @@ test("TDM-102 load past the cap waits, with memory to spare", () => {
   assert.equal(entry.reason, "TDM-1 is waiting for room: load 1.40 per core, and the cap is 1.00.");
   // At the cap is still room.
   assert.equal(whyTdm47(decide(snapshotTdm47({ ready: [readyTdm47(1)], room: roomTdm102(16_384, 1.0) })), 1), "start:ready");
+});
+
+test("TDM-110 the default room allows a load of 2.0 per core: 1.5 per core starts, 2.5 waits", () => {
+  assert.deepEqual(DEFAULT_ROOM, { minFreeMb: 2048, maxLoadPerCore: 2.0 });
+  const room = (loadPerCore: number): KeepRoom => ({ freeMb: 16_384, loadPerCore, room: { ...DEFAULT_ROOM }, workerMb: { claude: 1536 } });
+  assert.equal(whyTdm47(decide(snapshotTdm47({ ready: [readyTdm47(1)], room: room(1.5) })), 1), "start:ready");
+  assert.equal(whyTdm47(decide(snapshotTdm47({ ready: [readyTdm47(1)], room: room(2.0) })), 1), "start:ready", "at the cap is still room");
+  const busy = decide(snapshotTdm47({ ready: [readyTdm47(1)], room: room(2.5) }));
+  const { entry } = whereTdm47(busy, 1);
+  assert.equal(entry.why, "no_room_machine");
+  assert.equal(entry.room?.short, "load");
+  assert.equal(entry.reason, "TDM-1 is waiting for room: load 2.50 per core, and the cap is 2.00.");
 });
 
 test("TDM-102 the count is checked first, a restart waits for room too, and each ticket's harness has its own size", () => {

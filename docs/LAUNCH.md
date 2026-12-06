@@ -19,9 +19,17 @@ untouched. The tool is on the default surface
 ([TOOLS.md](TOOLS.md)). It is on by default on a local stdio gateway and off on
 the HTTP gateway (see "Limits and switches").
 
-No real agent has been run through it yet, by a call or by a keeper. Every
-test uses a fake harness (a small node script). The built-in commands below were written against the
-`--help` output of claude 2.1.334 and codex-cli 0.172.0. See "Known limits".
+Real `claude -p` workers have run on the built-in `claude` command line: on
+2026-12-06, `apps/mcp-gateway/scripts/token-live.ts` (TDM-94) started one per
+run with the prompt, MCP entry and `--allowedTools` an `agent_launch` worker
+gets, on a throwaway server, board and repo. Three runs, all with
+claude-sonnet-5-5, are rows in `apps/mcp-gateway/bench/live.tsv`. Each
+completed its ticket; the last two landed it, the last one (TDM-107) with no
+permission denial. Not run with a real agent yet: the `codex` built-in, a
+child orchestrator (`epic`), and an `agent_launch` call made by a live
+orchestrator. The tests use a fake harness (a small node script). The
+built-in commands below were written against the `--help` output of claude
+2.1.334 and codex-cli 0.172.0. See "Known limits".
 
 ## The two forms
 
@@ -402,13 +410,20 @@ to pass. In a launch there always is one, because the depth is always set.
 - An owner who wants other flags writes a harness of his own in
   `harnesses.json`. An entry named `claude` or `codex` replaces the built-in.
 
-Both built-ins are untested with a real agent. Three things their `--help`
-output does not show, and so are unproven until a real run: that
-`mcp__tandem` allows every tool of the server, that claude prefers this
-`tandem` entry to one of the same name in the project's own MCP config, and
-that codex accepts an inline table for `env`. Each CLI's headless flags change
-between releases, so recheck the templates against `claude --help` and
-`codex exec --help` when a launch stops working.
+The `claude` built-in has run with a real agent (2026-12-06, the runs in
+`bench/live.tsv`); the `codex` built-in has not. Three things their `--help`
+output does not show:
+
+- that `mcp__tandem` allows every tool of the server. In the real runs it
+  allowed every Tandem tool the worker called (connect, claim, complete),
+  with no permission denial; tools a worker did not call are unproven.
+- that claude prefers this `tandem` entry to one of the same name in the
+  project's own MCP config. Unproven: the real runs passed
+  `--strict-mcp-config`, so no other entry was there.
+- that codex accepts an inline table for `env`. Unproven: codex has not run.
+
+Each CLI's headless flags change between releases, so recheck the templates
+against `claude --help` and `codex exec --help` when a launch stops working.
 
 ### The child's Tandem MCP server
 
@@ -553,7 +568,9 @@ the machine has room for it, by two numbers:
   memory yet.
 - **Load.** The 1-minute load average divided by the cores
   (`os.loadavg()[0] / os.availableParallelism()`) must be at or under
-  `room.maxLoadPerCore` (default 1.0).
+  `room.maxLoadPerCore` (default 2.0). A build or a test suite running
+  beside the workers can push the load past 1.0 per core for long stretches
+  while the machine still has room, so the default allows twice the cores.
 
 The expected size of a process is, in order:
 
@@ -1695,10 +1712,13 @@ again, and neither does one that continues from it.
 
 ## Known limits
 
-- **No real agent run has been done yet.** Every test starts a fake harness.
-  The built-in commands for `claude` and `codex` are unproven until the first
-  real run, including the three points under "What the built-ins do not pass".
-- **No keeper has run a real agent.** Every keeper test, and
+- **Real runs cover the `claude` worker only.** Real `claude -p` workers ran
+  on the built-in command line on 2026-12-06 (`scripts/token-live.ts`, rows in
+  `bench/live.tsv`, TDM-94 and TDM-107). The `codex` built-in and a child
+  orchestrator (`epic`) have not run with a real agent, and the open points
+  under "What the built-ins do not pass" stay open. Every test starts a fake
+  harness.
+- **A keeper restarting a real agent is unproven.** Every keeper test, and
   `scripts/keep-run.mjs`, uses a fake harness. What a real agent does when it
   is started a second time on a half-done ticket is not known.
 - **A launched agent runs headless.** It cannot ask the owner a question or

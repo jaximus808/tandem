@@ -543,7 +543,7 @@ export function paneConfirms(): PaneConfirm[] {
       max: 3,
       says: ["Forget Bird survey (BIRD5678) for ~/code/shop", "tdm there stops listing it. The board itself is not touched.", keys("y forget")],
     },
-    { name: "create a board", kind: "board", state: board, ui: on(board, { mode: "board", boardChange: { kind: "create", name: "Kitchen remodel" } }), max: 2, says: ['Create the board "Kitchen remodel"', keys("y create on approve by exception · e create on epic")] },
+    { name: "create a board", kind: "board", state: board, ui: on(board, { mode: "board", boardChange: { kind: "create", name: "Kitchen remodel" } }), max: 2, says: ['Create the board "Kitchen remodel"', keys("y create on auto · e create on plan")] },
     { name: "approve an epic", kind: "approve", state: board, ui: on(board, { mode: "approve", approving: epic }), max: 2, says: ['Approve epic "Board export" and release its 3 proposed tickets', keys("y approve")] },
     { name: "approve an epic with a long title", kind: "approve", state: board, ui: on(board, { mode: "approve", approving: longEpic }), max: 2, says: ['Approve epic "Deployments: scheduled policy…" and release its 6 proposed tickets', keys("y approve")] },
     { name: "approve an epic with no ticket", kind: "approve", state: board, ui: on(board, { mode: "approve", approving: { ...epic, proposed: 0 } }), max: 2, says: ['Approve epic "Board export", which has no proposed tickets', keys("y approve")] },

@@ -341,12 +341,16 @@ tickets on it cost nothing more: the board read's task list already holds
 every body and result, and a row keeps them when either says "statechart"
 (The app chart, below). A plan whose tickets carry a chart reads the tab once
 more when it opens, for HOW IT WILL BEHAVE.
-Behaviour on the main view reads at most two things, and only for the one plan
-it shows: the `App chart` tab (one request) when a ticket of that plan carries
-a chart, and the epic itself (one request, no ticket) when the epic's own body
-carries one. Each is read once, then again when another plan is shown or a
-charted ticket of this one changes state. The tickets' charts are already in
-the board read. A board with no charted plan adds no request.
+Behaviour reads at most two things: the `App chart` tab (one request) when a
+ticket of the plan the main view shows, or of the epic the side column and the
+strip draw, carries a chart; and the epic shown itself (one request, no
+ticket) when the epic's own body carries one. Each is read once, the tab again
+when another plan is shown or a charted ticket of either epic changes state,
+the epic again when another plan is shown or a charted ticket of it changes
+state. The tab is the board's, so both machines are counted on it whichever
+plan the main view picks, and it stays on screen across plans until the next
+answer. The tickets' charts are already in the board read. A board with no
+charted plan adds no request.
 The board list (`b`) is read once when it opens, with the ticket counts of up
 to 8 boards used from a folder, two requests each, and nothing while it is
 closed (Switching boards, below).
@@ -799,7 +803,7 @@ Board (in the board list or on home, after `N` or `n` and a name, or after `F`; 
 | Key | What it does |
 |---|---|
 | `y` | Makes the board on approve by exception (`auto`), then switches to it; forgets it for the folder. |
-| `e` | Makes the board on `epic`, then switches to it. Otherwise it cancels. |
+| `e` | Makes the board on plan (`epic`), then switches to it. Otherwise it cancels. |
 | Any other key | Cancels. Nothing is sent, and the list stays open. |
 
 To move to auto or peer you type the policy's name in the prompt and press
@@ -923,7 +927,7 @@ Home's keys are the only ones while it is open:
 | Enter | Do what the selected row does. |
 | `1` to `5` | Switch to that board; the board on screen just closes home. |
 | `b` | The board list, over home. Esc there comes back to home. |
-| `n` | A new board: its name (prompt mode), Enter, then `y` for approve by exception or `e` for epic (board mode). |
+| `n` | A new board: its name (prompt mode), Enter, then `y` for auto (approve by exception) or `e` for plan (board mode). |
 | `r` | Close home onto Rules. |
 | `v` | The repos, over home. Esc there comes back to home. |
 | `w` | Close home onto Waiting. |
@@ -1066,7 +1070,7 @@ The list's keys are the only ones while it is open:
 | `i` | On a group heading: fold the group, or open it. On a board, nothing. |
 | Enter | On a group heading: fold it or open it. On a board: switch to it, and record it for this folder; the list closes. It asks nothing. On the board already on screen: just close the list. |
 | `F` (capital) | Forget the selected board for the folder it is listed under, after a `y` (board mode). Nothing on a board listed by age. |
-| `N` (capital) | Make a board: its name (prompt mode, 100 characters), Enter, then `y` for approve by exception or `e` for epic (board mode). Only when the list was read. |
+| `N` (capital) | Make a board: its name (prompt mode, 100 characters), Enter, then `y` for auto (approve by exception) or `e` for plan (board mode). Only when the list was read. |
 | `R` (capital) | Rename the selected board: the prompt holds its name, and Enter with a new one renames it. |
 | `D` (capital) | Delete the selected board: the pane reads what it holds, then asks for its code typed out (Deleting a board, below). |
 | Esc, `b` | Close the list. Everything under it is as it was. |
@@ -1124,15 +1128,15 @@ A board opened from the pane is not followed as a new board for this folder
 ### Making a board
 
 `N` in the list (or `n` on home) asks for the new board's name. Enter says
-the board to be made and asks which approval policy it starts on, approve by
-exception first:
+the board to be made and asks which approval policy it starts on, auto first
+(the policy a new board starts on):
 
 ```text
 Create the board "Tax return 2027"
-y create on approve by exception · e create on epic · any key cancels
+y create on auto · e create on plan · any key cancels
 ```
 
-`y` makes it on approve by exception, `e` on epic; any other key sends nothing
+`y` makes it on auto (approve by exception), `e` on plan; any other key sends nothing
 and the list stays as it was. The pane then switches to it, and `tdm` started
 in this folder lists it. It is
 sent as the owner, in this order: the terminal check (inside a Claude Code
@@ -1142,15 +1146,16 @@ session it refuses and sends nothing); a fresh `/api/config` that must say
 no agent marker), as the web's board launcher sends it. The cookie is what
 makes the board yours. A refusal is the footer line and the list stays open.
 
-On `y` the pane then sets the new board's policy to `auto` through the same
-steps as `P` in the settings (Changing the approval policy, below): a fresh
-`/api/config`, the policy read again (a new board is on `epic`), the board page
-for the cookie, then `PATCH /api/canvases/<code>/approval-policy`. So the two
-writes are the `POST` and then the `PATCH`; `e` makes only the `POST`, since a
-board starts on `epic`. When the `PATCH` fails the board is kept and the footer
-says so: `Created Tax return 2027 (TAXE2027). It is still on epic: its policy
-was not changed to approve by exception (the server said: ...). s then P
-changes it.`
+A new board starts on `auto` (server v0.2.5 and later), the policy named in
+the `POST`'s answer, so `y` makes only the `POST`. On `e` the pane then sets
+the new board's policy to plan (`epic` on the wire) through the same steps as
+`P` in the settings (Changing the approval policy, below): a fresh
+`/api/config`, the policy read again, the board page for the cookie, then
+`PATCH /api/canvases/<code>/approval-policy`. So the two writes are the `POST`
+and then the `PATCH`. An older server that answers `epic` gets the `PATCH` on
+`y` instead, and none on `e`. When the `PATCH` fails the board is kept and the
+footer says so: `Created Tax return 2027 (TAXE2027). It is still on auto: its
+policy was not changed to plan (the server said: ...). s then P changes it.`
 
 Once the server answers with the new board's code, the pane switches to it the
 way Enter on its row does, and then records it for this folder in
@@ -3792,8 +3797,9 @@ reads the board (a few local HTTP calls).
   set). A process running as you can open its own terminal pane, type into one
   (`tmux send-keys`), or edit the rules file directly.
 - **Ghostty has no plugin API.** `--open` uses its AppleScript interface, which
-  Ghostty marks as a preview. `--help` says Ghostty 1.3 or later. The script was
-  compiled against Ghostty 1.4's dictionary but, as of this writing, never run.
+  Ghostty marks as a preview. `--help` says Ghostty 1.3 or later. The script
+  ran on Ghostty 1.4.0 on 2026-12-02 with the session's tab in front; with
+  another tab in front it has not been watched.
   Ghostty splits 50/50 (no size is set), and the duplicate check only covers
   the current tab.
 - **A pane started by hand is found only in tmux and Ghostty**, where the
