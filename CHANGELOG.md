@@ -4,7 +4,7 @@ Releases of the `tandem` binary (version: `apps/api/VERSION`, tag `v<version>`).
 The MCP gateway (`tdmcli`) has its own log in
 [`apps/mcp-gateway/CHANGELOG.md`](apps/mcp-gateway/CHANGELOG.md).
 
-## Next (not released)
+## v0.2.4 — 2026-12-06
 
 Pairs with `tdmcli` 0.4.0. No schema change and no migration: replacing the
 binary and restarting is enough.
@@ -23,6 +23,9 @@ binary and restarting is enough.
   decided, `medianHeldMinutes`. Slow is held longer than twice the median of
   the epic's finished tickets (with 3 or more finished), else longer than 45
   minutes. `board_status` passes them through on its `inFlight` rows.
+- **A ticket keeps its claim history.** Each claim is recorded in the
+  ticket's `payload.claims` (holder, time, last report; the newest 50), which
+  `tdmcli trace` reads. Tickets claimed before this release have none.
 
 ## v0.2.3 — 2026-12-04
 

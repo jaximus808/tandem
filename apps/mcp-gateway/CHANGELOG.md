@@ -1,10 +1,11 @@
 # Changelog — tdmcli
 
-## 0.4.0 (not released)
+## 0.4.0 (2026-12-06)
 
 The pane says less and moves more plainly, a wide terminal keeps the fleet on
-screen, and a ticket whose agent went quiet stops showing as in progress. Pairs
-with the next server release, which fails quiet tickets and says which are slow
+screen, and a ticket whose agent went quiet stops showing as in progress. Agents propose
+rules and the owner accepts them in the pane, landed commits name who wrote them,
+and a rule can name the models allowed. Pairs with server v0.2.4, which fails quiet tickets and says which are slow
 (see the server changelog). docs/PANE.md describes all of it.
 
 - **Fewer words.** The pane no longer says you, your, yours, what, where or
@@ -48,6 +49,44 @@ with the next server release, which fails quiet tickets and says which are slow
 - **`tdmcli rule --in <glob>` and `--not-in <glob>`** limit the files a
   rule's patterns look in, so a line rule can hold for one folder (DECISIONS.md).
 - The site's terminal recording is generated again from this pane.
+- **A plan opens with NOW.** A plan in full starts with its tickets beside
+  its state machine in short (the machine first under 80 columns; "No state
+  machine in this plan." when there is none). `j` scrolls the top of a plan
+  taller than the view one line at a time, with the PLAN heading kept first.
+- **A strip under 150 columns.** With a plan, a ticket, the rules list or a
+  question card open in full, up to 5 lines pinned at the bottom keep the
+  Behaviour (one line), the newest Recent entries and the Fleet counts on
+  screen: 2 lines under 30 rows, none under 16.
+- **A landing question names its line.** A card raised by a line pattern lists
+  each caught line as `file:line`, the whole added line and the rule's
+  sentence. `y` lets that one landing through after a confirm and `n` refuses
+  it; neither saves a rule. `Y` / `N` save a rule only where one can be saved.
+  From a terminal: `tdmcli decisions answer <id> allow --once` (or `deny
+  --once`).
+- **Agents propose rules.** The MCP tool `rule_propose` checks a rule the way
+  `tdmcli rule --dry-run` does (its patterns must catch its example) and keeps
+  it in `~/.tandem/proposed-rules.json`, not in force. Proposals head the
+  pane's Rules section: `i` shows one in full, `a` then `y` saves it, `x` then
+  `y` dismisses it. From a terminal: `tdmcli rules proposed`, `take <id>`,
+  `pass <id>`. A rule limited to a folder is read at proposal only in tickets
+  that name a path in it.
+- **Commits name who wrote them.** A landed commit ends with trailers:
+  `Tandem-Ticket`, `Tandem-Agent`, `Tandem-Model` (the model the agent stated),
+  `Tandem-Planner` and `Tandem-Launch`. `tdmcli trace <TDM-n|sha>` prints who
+  made a ticket's commit, the worktree, the claims, the check's exit code and
+  the rules read.
+- **Model rules.** `tdmcli rule ... --model <glob>` names models: a deny
+  refuses `agent_launch`, the claim and the landing for a model it catches
+  (`model_denied`, or `model_unknown` for an agent that stated none); an ask
+  parks a question. Child orchestrator launches are not read.
+- **Merges are checked too.** `tdmcli init --gate` also installs a
+  pre-merge-commit hook that reads the rules over every commit a merge brings
+  in; `tdmcli check <base>..<head>` does the same by hand.
+- **A ticket is never done past an unlanded commit.** A lost worktree record is
+  found again by the ticket's `tandem-wip/<ref>` branch; with no worktree and
+  commits not landed, `task_complete` answers `completed: false` with a
+  `landing` block and the ticket stays in progress.
+- The headline everywhere is "Trust the code agents write."
 
 ## 0.3.0 (2026-12-04)
 
