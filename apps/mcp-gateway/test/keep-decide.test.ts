@@ -14,11 +14,16 @@
  * TDM-67: a ticket the server failed because its agent stopped reporting is
  * requeued and started again inside the same starts count, and a ticket failed
  * for any other reason is never touched.
+ *
+ * TDM-102: a ticket waits for room on the machine as well as under
+ * `maxProcesses`: free memory after its worker's expected size, and load.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { decide, failedAsQuiet, type KeepDecision, type KeepEntry, type KeepInFlight, type KeepSnapshot } from "../src/keep/decide.js";
+import { DEFAULT_WORKER_MB, parseVmStat, readMachine, roomCheck, workerMbFor, workerSizes, type KeepRoom } from "../src/keep/room.js";
+import type { UsageLine } from "../src/launch/usage.js";
 import type { Launch, LaunchFor } from "../src/launch/spawn.js";
 import type { ClaimLease, LaunchTicket } from "../src/launch/tool.js";
 
@@ -531,4 +536,94 @@ test("TDM-67 a ticket failed by its own worker is not touched", () => {
 
   // A snapshot with no failed tickets is decided as before.
   assert.equal(decide(snapshotTdm47({})).stop, "drained");
+});
+
+// ── TDM-102: room on the machine ─────────────────────────────────────────────
+
+/** The machine with `freeMb` free and `loadPerCore`, the default room (2048 MB kept free, load 1.0 per core), and a 1.5 GB claude worker. */
+const roomTdm102 = (freeMb: number, loadPerCore = 0.3, workerMb: Record<string, number> = { claude: 1536 }): KeepRoom => ({
+  freeMb,
+  loadPerCore,
+  room: { minFreeMb: 2048, maxLoadPerCore: 1.0 },
+  workerMb,
+});
+
+test("TDM-102 1 GB free and a 1.5 GB worker: the ticket waits for room, with the numbers", () => {
+  const d = decide(snapshotTdm47({ ready: [readyTdm47(1)], room: roomTdm102(1024) }));
+  assert.deepEqual(d.start, []);
+  const { list, entry } = whereTdm47(d, 1);
+  assert.equal(`${list}:${entry.why}`, "leftAlone:no_room_machine");
+  assert.equal(entry.reason, "TDM-1 is waiting for room: 1.0 GB free, needs 1.5 GB and keeps 2.0 GB free.");
+  assert.deepEqual(entry.room, { freeMb: 1024, needMb: 1536, plannedMb: 0, minFreeMb: 2048, loadPerCore: 0.3, maxLoadPerCore: 1, short: "memory", harness: "claude" });
+  assert.equal(d.stop, undefined, "a ticket waiting for room holds the run open");
+});
+
+test("TDM-102 8 GB free: the ticket starts, and the starts of one tick share the memory", () => {
+  const one = decide(snapshotTdm47({ ready: [readyTdm47(1)], room: roomTdm102(8192) }));
+  assert.equal(whyTdm47(one, 1), "start:ready");
+
+  // 8192 - 2048 kept free leaves 6144: four 1.5 GB workers fit, a fifth does not. maxProcesses is raised out of the way.
+  const many = decide(snapshotTdm47({ ready: [1, 2, 3, 4, 5].map((n) => readyTdm47(n)), maxProcesses: 9, room: roomTdm102(8192) }));
+  assert.deepEqual(refsTdm47(many.start), ["TDM-1", "TDM-2", "TDM-3", "TDM-4"]);
+  assert.equal(whyTdm47(many, 5), "leftAlone:no_room_machine");
+  assert.equal(whereTdm47(many, 5).entry.room?.plannedMb, 6144);
+});
+
+test("TDM-102 load past the cap waits, with memory to spare", () => {
+  const d = decide(snapshotTdm47({ ready: [readyTdm47(1)], room: roomTdm102(16_384, 1.4) }));
+  const { entry } = whereTdm47(d, 1);
+  assert.equal(entry.why, "no_room_machine");
+  assert.equal(entry.room?.short, "load");
+  assert.equal(entry.reason, "TDM-1 is waiting for room: load 1.40 per core, and the cap is 1.00.");
+  // At the cap is still room.
+  assert.equal(whyTdm47(decide(snapshotTdm47({ ready: [readyTdm47(1)], room: roomTdm102(16_384, 1.0) })), 1), "start:ready");
+});
+
+test("TDM-102 the count is checked first, a restart waits for room too, and each ticket's harness has its own size", () => {
+  // At maxProcesses the answer is still `no_room`, whatever the machine has.
+  const full = decide(snapshotTdm47({ ready: [readyTdm47(1)], maxProcesses: 1, launches: [rowTdm47({ kind: "epic", epicId: EPIC_TDM47 }, "running")], room: roomTdm102(512) }));
+  assert.equal(whyTdm47(full, 1), "leftAlone:no_room");
+
+  // A ticket left executing by a dead worker waits for room like a ready one.
+  const restart = decide(snapshotTdm47({ inFlight: [flightTdm47(1, 40)], launches: [rowTdm47(1, "exited")], starts: { [uuidTdm47(1)]: 1 }, room: roomTdm102(1024) }));
+  assert.equal(whyTdm47(restart, 1), "leftAlone:no_room_machine");
+
+  // A codex ticket is sized by codex's lines; a harness with none is DEFAULT_WORKER_MB (1500).
+  const sizes = { claude: 4096, codex: 500 };
+  const mixed = decide(snapshotTdm47({ ready: [readyTdm47(1), readyTdm47(2, { body: "Agent: codex\n\nSurface: x.ts" }), readyTdm47(3, { body: "Agent: opencode" })], room: roomTdm102(4000, 0.1, sizes) }));
+  assert.equal(whyTdm47(mixed, 1), "leftAlone:no_room_machine");
+  assert.equal(whyTdm47(mixed, 2), "start:ready");
+  assert.equal(whereTdm47(mixed, 3).entry.room?.needMb, DEFAULT_WORKER_MB);
+
+  // No `room` in the snapshot: only the count limits, as before.
+  assert.equal(whyTdm47(decide(snapshotTdm47({ ready: [readyTdm47(1)] })), 1), "start:ready");
+});
+
+test("TDM-102 expected sizes, the room check and vm_stat", () => {
+  const line = (harness: string, peakRssMb: number, kind: UsageLine["kind"] = "task", samples = 4) => ({ harness, peakRssMb, kind, samples }) as UsageLine;
+  const sizes = workerSizes([line("claude", 1000), line("claude", 3000), line("claude", 2000), line("Codex", 800), line("codex", 1200), line("claude", 9000, "keeper"), line("codex", 99_999, "task", 0)]);
+  assert.deepEqual(sizes, { claude: 2000, codex: 1000 }, "the median of sampled worker lines, by harness in lower case");
+  assert.equal(workerMbFor("claude", sizes, 700), 2000);
+  assert.equal(workerMbFor("opencode", sizes, 700), 700, "memoryMb when no line is for the harness");
+  assert.equal(workerMbFor("opencode", sizes), DEFAULT_WORKER_MB);
+
+  assert.equal(roomCheck({ freeMb: 3584, loadPerCore: 0 }, { minFreeMb: 2048, maxLoadPerCore: 1 }, 1536).ok, true, "exactly minFreeMb left is room");
+  assert.equal(roomCheck({ freeMb: 3583, loadPerCore: 0 }, { minFreeMb: 2048, maxLoadPerCore: 1 }, 1536).ok, false);
+
+  const vm = [
+    "Mach Virtual Memory Statistics: (page size of 16384 bytes)",
+    "Pages free:                                    37676.",
+    "Pages active:                                 452943.",
+    "Pages inactive:                               431790.",
+    "Pages speculative:                             20585.",
+    "Pages wired down:                             196783.",
+  ].join("\n");
+  assert.equal(parseVmStat(vm), ((37676 + 431790 + 20585) * 16384) / 1048576);
+  assert.equal(parseVmStat("not vm_stat"), undefined);
+  const mac = readMachine({ platform: "darwin", vmStat: () => vm, freemem: () => 1, loadavg: () => [5, 1, 1], cores: () => 10 });
+  assert.equal(mac.source, "vm_stat");
+  assert.equal(mac.loadPerCore, 0.5);
+  const fallback = readMachine({ platform: "darwin", vmStat: () => undefined, freemem: () => 2 * 1048576, loadavg: () => [1], cores: () => 2 });
+  assert.deepEqual([fallback.source, fallback.freeMb], ["os.freemem", 2]);
+  assert.equal(readMachine({ platform: "linux", vmStat: () => vm, freemem: () => 1048576, loadavg: () => [0], cores: () => 1 }).source, "os.freemem");
 });

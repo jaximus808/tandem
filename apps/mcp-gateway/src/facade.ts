@@ -101,6 +101,7 @@ import {
   type ConflictBody,
 } from "./tapout.js";
 import { keptForBoard } from "./keep/status.js";
+import { roomNow } from "./keep/room.js";
 
 // ── Ticket quality ───────────────────────────────────────────────────────────
 
@@ -2851,6 +2852,8 @@ function launchDeps(gateway: Gateway): LaunchDeps {
       const res = (await gateway.get("/api/canvas/actions?type=task")) as { actions?: LaunchTicket[] };
       return (res.actions ?? []).filter((t) => t.payload?.epicId === epicId);
     },
+    // The machine's room for one more process (TDM-102). The keeper reads the same check through these deps.
+    room: (harness, env) => roomNow(harness, env),
   };
 }
 

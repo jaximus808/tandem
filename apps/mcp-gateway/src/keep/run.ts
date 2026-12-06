@@ -99,6 +99,7 @@ import { DEFAULT_API_URL } from "../server.js";
 import { handleTool } from "../tools.js";
 import { DEFAULT_KEEP_INTERVAL_MS, DEFAULT_MAX_STARTS, KeepUsageError, parseKeepArgs, type KeepArgs } from "./args.js";
 import { decide, type KeepEntry, type KeepInFlight, type KeepStop } from "./decide.js";
+import { keepRoomNow, type KeepRoom } from "./room.js";
 import { keepPath, keeperAlive, pidAlive, readKeep, writeKeep, type KeepFile, type KeepStopReason } from "./state.js";
 
 type Env = Record<string, string | undefined>;
@@ -109,6 +110,9 @@ export const KEEP_EXIT = { ok: 0, kept: 1, noEpic: 2, error: 3, usage: 64, sigin
 export { DEFAULT_KEEP_INTERVAL_MS, DEFAULT_MAX_STARTS, KeepUsageError, parseDuration, parseKeepArgs, type KeepArgs } from "./args.js";
 
 export type KeepSignal = "SIGINT" | "SIGTERM";
+
+/** The key of the `waiting for room:` line among the per-ticket lines `sayOnce` keeps: no task id looks like it. */
+const ROOM_KEY = "(room)";
 
 export type KeepOptions = {
   /** Keep only this epic's tickets. Left out: the whole board. `title` is only for the first printed line. */
@@ -147,6 +151,13 @@ export type KeepDeps = {
   pid?: number;
   /** Whether a process with that pid exists (state.ts `pidAlive`). */
   pidAlive?: (pid: number) => boolean;
+  /**
+   * The machine's room on a tick (keep/room.ts `keepRoomNow`). Default: that,
+   * when `board.launch` checks room for agent_launch (`LaunchDeps.room`), so
+   * the keeper plans by the check its starts are made against; else none, and
+   * only `maxProcesses` limits the starts.
+   */
+  room?: () => KeepRoom | undefined;
 };
 
 export type KeepResult = {
@@ -325,6 +336,7 @@ export async function runKeep(gateway: Gateway, opts: KeepOptions = {}, deps: Ke
     wake.abort();
   });
 
+  const roomNow = deps.room ?? (board.launch.room ? () => keepRoomNow(env) : () => undefined);
   /** The last thing printed about a ticket that was not started. The same thing is not printed again on every tick. */
   const said = new Map<string, string>();
   const sayOnce = (taskId: string, what: string, text: string) => {
@@ -391,7 +403,9 @@ export async function runKeep(gateway: Gateway, opts: KeepOptions = {}, deps: Ke
       const r = refused.get(ticket.id);
       return { ticket, lease: board.launch.claimLease(ticket), ...(r ? { refusedAtMinutes: r.ageMinutes } : {}) };
     });
+    const room = roomNow();
     const decision = decide({
+      ...(room ? { room } : {}),
       ready,
       inFlight,
       failed,
@@ -415,6 +429,13 @@ export async function runKeep(gateway: Gateway, opts: KeepOptions = {}, deps: Ke
     for (const e of decision.leftAlone) {
       if (e.why === "not_launched" || e.why === "failed_not_launched") sayOnce(e.taskId, e.why, `left alone: ${e.reason}`);
     }
+    // One line while the machine has no room, said again only when the tickets waiting or what the machine is short of change.
+    const waiting = decision.leftAlone.filter((e) => e.why === "no_room_machine");
+    if (waiting.length) {
+      const first = waiting[0];
+      const names = waiting.map(labelOf).join(", ");
+      sayOnce(ROOM_KEY, `${first.room?.short}:${names}`, `${first.reason.replace(/^.*?is waiting for room: /, "waiting for room: ")} Waiting: ${names}.`);
+    } else said.delete(ROOM_KEY);
 
     // Restarts first, as `decide` gave them room first.
     for (const e of [...decision.startAgain, ...decision.start]) {

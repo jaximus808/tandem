@@ -31,6 +31,12 @@
  * built-in keeps the built-in's command and only adds the limits. The sampler
  * (usage.ts) stops a worker past one; see `WorkerLimits`.
  *
+ * `room` is how much of the machine a new process must leave (keep/room.ts):
+ *   "room": { "minFreeMb": 2048, "maxLoadPerCore": 1.0 }
+ * A process is started only while free memory after its expected size stays
+ * at or above `minFreeMb` and the 1-minute load per core is at or under
+ * `maxLoadPerCore`. Either key may be left out for its default.
+ *
  * The template scheme, the same in the built-ins and in the file:
  *   - `args` is a list. An entry is a string (one argument) or a list of
  *     strings (a segment: several arguments that belong together).
@@ -82,6 +88,29 @@ type Placeholder = (typeof HARNESS_PLACEHOLDERS)[number];
 
 /** Live launched processes allowed per board when the owner's file sets no `maxProcesses`. */
 export const DEFAULT_MAX_PROCESSES = 3;
+
+/** How much of the machine a new launched process must leave: free memory in MB after its expected size, and the 1-minute load per core. */
+export type Room = { minFreeMb: number; maxLoadPerCore: number };
+
+/** The room when the owner's file sets no `room`, or leaves a key of it out. */
+export const DEFAULT_ROOM: Readonly<Room> = { minFreeMb: 2048, maxLoadPerCore: 1.0 };
+
+/** The owner's `room` on top of DEFAULT_ROOM, and what in it was not used. */
+function ownerRoom(raw: unknown): { room: Room; problems: string[] } {
+  const room: Room = { ...DEFAULT_ROOM };
+  const problems: string[] = [];
+  if (raw === undefined) return { room, problems };
+  if (!isObject(raw)) return { room, problems: [`"room" is not an object, so the room is the default`] };
+  if (raw.minFreeMb !== undefined) {
+    if (typeof raw.minFreeMb === "number" && Number.isFinite(raw.minFreeMb) && raw.minFreeMb >= 0) room.minFreeMb = raw.minFreeMb;
+    else problems.push(`"room.minFreeMb" is not a number of 0 or more, so it is ${DEFAULT_ROOM.minFreeMb}`);
+  }
+  if (raw.maxLoadPerCore !== undefined) {
+    if (typeof raw.maxLoadPerCore === "number" && Number.isFinite(raw.maxLoadPerCore) && raw.maxLoadPerCore > 0) room.maxLoadPerCore = raw.maxLoadPerCore;
+    else problems.push(`"room.maxLoadPerCore" is not a number above 0, so it is ${DEFAULT_ROOM.maxLoadPerCore}`);
+  }
+  return { room, problems };
+}
 
 /**
  * The built-in harnesses, written against claude 2.1.334 and codex-cli 0.172.0.
@@ -151,6 +180,8 @@ export type Harnesses = {
   maxProcesses: number;
   /** The owner's top-level `limits`, for every harness (TDM-101). Empty: none. `limitsFor` lays a harness's own on top. */
   limits: WorkerLimits;
+  /** The owner's `room`, else DEFAULT_ROOM. */
+  room: Room;
   /** One line saying what in the owner's file was not used. Absent when the file is fine or missing. */
   problem?: string;
 };
@@ -220,7 +251,7 @@ export function limitsFor(found: Pick<Harnesses, "harnesses" | "limits">, name: 
 export function readHarnesses(env: Env = process.env): Harnesses {
   const harnesses = new Map<string, Harness>();
   for (const [name, h] of Object.entries(BUILTIN_HARNESSES)) harnesses.set(name, copyOf(h));
-  const out: Harnesses = { harnesses, maxProcesses: DEFAULT_MAX_PROCESSES, limits: {} };
+  const out: Harnesses = { harnesses, maxProcesses: DEFAULT_MAX_PROCESSES, limits: {}, room: { ...DEFAULT_ROOM } };
 
   const file = harnessesPath(env);
   const unused = (why: string): Harnesses => ({ ...out, problem: oneLine(`${file} ${why}, so only the built-in harnesses are used.`) });
@@ -257,6 +288,9 @@ export function readHarnesses(env: Env = process.env): Harnesses {
     if (typeof limits === "string") problems.push(`"limits" ${limits}, so no limit is set for every harness`);
     else out.limits = limits;
   }
+  const room = ownerRoom(doc.room);
+  out.room = room.room;
+  problems.push(...room.problems);
   return problems.length ? { ...out, problem: oneLine(`${file}: ${problems.join("; ")}.`) } : out;
 }
 
