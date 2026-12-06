@@ -173,7 +173,7 @@ test("a failed read says so on its own line and leaves the rest; a gate answer w
     const text = frame(ui, 140).join("\n");
     assert.match(text, /Could not read the webhooks: the server said: only the canvas owner can manage webhooks\./);
     assert.match(text, /Approval policy {2}strict/);
-    assert.match(text, /Every agent-proposed task waits for your approval\./);
+    assert.match(text, /Every agent-proposed task waits for approval\./);
     assert.match(text, /23\.5%: 4 of 17/);
     assert.match(text, /This is a diagnostic, not a target\./);
 
@@ -200,7 +200,7 @@ test("changing the policy: one PATCH with the cookie and no canvas token, after 
     assert.equal(patch.headers.authorization, undefined, "the route takes the cookie and nothing else");
     assert.equal(patch.headers["x-tandem-agent"], undefined);
     assert.equal(tokens, 0, "no canvas token is even fetched");
-    assert.match(describePolicyChange(out), /^Approval policy changed from strict to auto\. Agents start at once\. A ticket waits for you only when it trips one of your rules or names something new\.$/);
+    assert.match(describePolicyChange(out), /^Approval policy changed from strict to auto\. Agents start at once\. A ticket waits only when it trips a rule or names something new\.$/);
 
     // The policy moved on the server since the view was read: nothing is sent.
     srv.seen.length = 0;
@@ -254,7 +254,7 @@ test("P lists the four policies; strict and epic take a y, auto and peer their n
   // auto: y does nothing; the name typed out does, and anything else is refused.
   const auto = press(listing, "3").ui;
   assert.equal(auto.mode, "prompt");
-  assert.match(frame(auto, 240).join("\n"), /work can reach an agent without you seeing it first/);
+  assert.match(frame(auto, 240).join("\n"), /work can reach an agent before the owner has seen it/);
   assert.equal(press(auto, "y").intent, undefined);
   const typed = (u: PaneUi, text: string) => [...text].reduce((acc, ch) => press(acc, ch).ui, u);
   assert.deepEqual(press(typed(auto, "Auto"), "return").intent, { type: "policy", from: "epic", to: "auto" });

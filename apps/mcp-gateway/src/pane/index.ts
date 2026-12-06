@@ -354,7 +354,7 @@ const FLAGS: Record<string, FlagSpec> = {
   },
   "--interval": {
     value: "SECONDS",
-    help: "The fallback timer: re-reads what cannot be followed live. Default: 2.",
+    help: "The fallback timer: re-reads anything not followed live. Default: 2.",
     set: (a, v) => {
       const n = Number(v);
       if (!Number.isFinite(n) || n < 0.5) throw new PaneUsageError(`--interval must be a number of seconds, at least 0.5 (got "${v}")`);
@@ -409,7 +409,7 @@ export function paneHelp(): string {
   return (
     `Usage: tdmcli pane [options]        (or: tdm [PATH] [options])\n` +
     `\n` +
-    `The board and your open decision questions, in this terminal. Reads the\n` +
+    `The board and the open decision questions, in this terminal. Reads the\n` +
     `canvas in the nearest .mcp.json (or --code), else this folder's boards,\n` +
     `and the local decision files. tdm PATH (tdm ., tdm ~/code/shop) is\n` +
     `pane --dir PATH: the pane for that folder, as if started there.\n` +
@@ -428,7 +428,7 @@ export function paneHelp(): string {
     `or Ctrl-C quits.\n` +
     `Moving is the same in every list and scrolling view (sections, the Board, a\n` +
     `ticket, a plan, the board list, home, documents, settings, the app chart, the\n` +
-    `repos, a session, your rules):\n` +
+    `repos, a session, the rules):\n` +
     `  j/k, up/down                a row or a line\n` +
     `  gg, Home                    to the first row or the top\n` +
     `  G, End                      to the last row or the end\n` +
@@ -436,45 +436,45 @@ export function paneHelp(): string {
     `  Ctrl-f / Ctrl-b, PgDn/PgUp  a page\n` +
     `In a prompt letters type and these do nothing. Ctrl-d never quits.\n` +
     `A board is this folder's once it was used from here: an agent connected to\n` +
-    `it or made it from this folder, or you opened it in the pane here. A folder\n` +
+    `it or made it from this folder, or it was opened in the pane here. A folder\n` +
     `also has the boards of the folders above it, up to its workspace (the\n` +
     `nearest folder holding git repos), so a pane in ~/ws/repo has those of ~/ws.\n` +
     `Home is the start screen when there is no single board to open (none for\n` +
     `this folder, or several): the Tandem title, then this folder's boards\n` +
-    `(1-5), b all boards, n a new board, r your rules, v the repos, q quit;\n` +
+    `(1-5), b all boards, n a new board, r the rules, v the repos, q quit;\n` +
     `up/down and enter work too. H opens it from the board, esc or H closes it.\n` +
     `--no-splash skips its reveal, not the screen.\n` +
     `b lists the boards on this server (local mode only), grouped: this folder's,\n` +
     `used from each folder above it, used from each other folder, then the rest\n` +
     `by age (Older folded). The boards used from a folder show a bar of their\n` +
-    `tickets, done of total, what waits on you and the agents working (two\n` +
+    `tickets, done of total, how many wait and the agents working (two\n` +
     `requests a board, 8 boards at most, read once\n` +
     `when the list opens). j/k move over boards and headings, enter or i on a\n` +
     `heading folds it, / filters by name, code or folder, enter opens a board\n` +
     `and records it for this folder, esc goes back. F forgets the selected board\n` +
     `for the folder it is listed under, after a y; the board itself is untouched.\n` +
-    `The pane writes folders.json when you open, forget, make or delete a board.\n` +
+    `Opening, forgetting, making or deleting a board writes folders.json.\n` +
     `N there (or n on home) makes a board: its name, Enter, then y for approve\n` +
-    `by exception (agents start at once; a ticket waits for you only when it\n` +
-    `trips one of your rules or names something new) or e for epic. The pane\n` +
+    `by exception (agents start at once; a ticket waits only when it trips a\n` +
+    `rule or names something new) or e for epic. The pane\n` +
     `switches to it and records it for this folder. R renames\n` +
     `the selected board (the new name, then Enter renames it). D deletes it, with\n` +
-    `everything on it: the pane reads what it holds, refuses while a ticket on\n` +
+    `everything on it: the pane reads its contents, refuses while a ticket on\n` +
     `it is executing, and asks for its code typed out. The same checks as A.\n` +
     `d lists the board's documents: j/k move, / filters by name, enter reads\n` +
     `one (j/k scroll, g top, G end), esc goes back. They are read only while open.\n` +
     `e in a tab opens the selected note (its line marked ›) in $VISUAL, $EDITOR\n` +
     `or vi; a changed note is saved when the editor closes, unless it changed\n` +
-    `on the server (your text is then kept in a file the footer names).\n` +
+    `on the server (the edited text is then kept in a file the footer names).\n` +
     `c shows the app chart: the board's state machines by region, the selected\n` +
     `one drawn as boxes and arrows, the open and recently finished tickets that\n` +
     `change it numbered on it and listed under it. j/k move over the machines,\n` +
     `h/l switch machine, tab moves between the machines, the tickets and the\n` +
     `diagram (j/k scroll it), enter opens a ticket in full, esc or c closes it.\n` +
     `A finished ticket that built differently from its plan says so; f flips it\n` +
-    `between what it planned and what it built. M offers a legend ticket's moves.\n` +
+    `between the planned chart and the built one. M offers a legend ticket's moves.\n` +
     `o writes the chart to one HTML file and opens it. On a board with no app\n` +
-    `chart yet, S lists the repo's top-level units in your editor as regions;\n` +
+    `chart yet, S lists the repo's top-level units in the editor as regions;\n` +
     `after a y it adds one task per region asking an agent for its built charts.\n` +
     `It reads the App chart tab when opened and after a board read, nothing else.\n` +
     `s shows the board's settings: its approval policy, the gate record (with\n` +
@@ -485,58 +485,58 @@ export function paneHelp(): string {
     `v shows the workspace's repos (this folder's repo, or the repos in it or in\n` +
     `the nearest folder above that holds some), with or without a board: each\n` +
     `repo's checked-out branch and a warning when work would build on the wrong\n` +
-    `line; the selected repo's settings (defaults dim) and what Tandem has there\n` +
-    `now: its ticket worktrees and the branches not merged into the base, each\n` +
+    `line; the selected repo's settings (defaults dim) and a list of Tandem's work\n` +
+    `there now: ticket worktrees and the branches not merged into the base, each\n` +
     `with its commits and the command that pushes it (shown, never run). tab\n` +
     `moves between the repos, the settings and that list. Enter on a setting\n` +
     `offers its choices (a number, the branches with / to filter, or a prompt),\n` +
-    `then says what changes for tickets claimed from now on: y saves it to\n` +
-    `repos.json, as \`tdmcli repos set\` does: from your own terminal only,\n` +
+    `then says the change for tickets claimed from now on: y saves it to\n` +
+    `repos.json, as \`tdmcli repos set\` does: from the owner's terminal only,\n` +
     `never inside a Claude Code session.\n` +
-    `Git is read when the view opens, when you move to a repo not yet read, and\n` +
+    `Git is read when the view opens, on a move to a repo not yet read, and\n` +
     `after a board read while it is open; never on a timer, never while closed.\n` +
-    `A board on strict or epic shows one row under Waiting on you offering\n` +
-    `approve by exception (auto): P switches to it after you type auto, x hides\n` +
+    `A board on strict or epic shows one row under Waiting offering\n` +
+    `approve by exception (auto): P switches to it after auto is typed, x hides\n` +
     `the offer for that board for good.\n` +
-    `Board lists the epics with a ticket executing first, then your own todos\n` +
-    `(tasks for you, not the agents), then the other epics: proposed, ready\n` +
+    `Board lists the epics with a ticket executing first, then Todos\n` +
+    `(tasks for the owner, not the agents), then the other epics: proposed, ready\n` +
     `(approved, with work left), finished, rejected. An approved ticket reads\n` +
     `ready when an agent can take it now, waits on TDM-n while a ticket its\n` +
     `After: lines name is not done, blocked by TDM-n when that one never will\n` +
-    `be, and todo when it is yours. With no ticket executing your todos\n` +
+    `be, and todo when it is the owner's. With no ticket executing Todos\n` +
     `are first. The selection starts on the first executing ticket. Finished\n` +
-    `epics fold to one line saying when each drained and what it delivered.\n` +
+    `epics fold to one line saying when each drained, with its summary.\n` +
     `The heading names the oldest open ticket.\n` +
     `i on a ticket opens it in full (j/k scroll it, esc goes back to the list);\n` +
     `i on an epic folds or unfolds it. / filters the tickets by ref, title or\n` +
-    `holder as you type (enter keeps it, esc clears it).\n` +
-    `Your rules lists every rule you have, deny first, then ask, then allow, then\n` +
+    `holder while typing (enter keeps it, esc clears it).\n` +
+    `Rules lists every rule, deny first, then ask, then allow, then\n` +
     `the retired ones; tab to it and the selected rule shows in full. / filters\n` +
-    `the list as you type (enter keeps it, esc clears it). x retires the selected\n` +
+    `the list while typing (enter keeps it, esc clears it). x retires the selected\n` +
     `rule, or brings a retired one back, after a y; any other key cancels.\n` +
     `Open questions show as cards, one ticket's questions to a card; questions\n` +
     `from \`tdmcli check\` have no ticket, so one repo and branch's go on a\n` +
     `card. Left/right (or h/l) flip cards; y allows and n denies everything on\n` +
     `the card at once, or press 1-9 first to answer one line alone. u undoes the\n` +
     `last answer.\n` +
-    `A ticket the proposal check held back (it trips one of your rules or names\n` +
+    `A ticket the proposal check held back (it trips a rule or names\n` +
     `something new) is a card too, after the landing questions: PLAN on its\n` +
-    `heading where a landing question says CODE. There y approves it at once,\n` +
-    `and n rejects it once you type a reason and press enter, each saving no\n` +
-    `rule; Y (capital) approves it and saves an allow rule for what tripped, in\n` +
-    `this repo; N (capital) rejects it and saves your reason as a deny rule. Y\n` +
-    `and N name the rules first and wait for a y.\n` +
+    `heading in place of a landing question's CODE. There y approves it at once,\n` +
+    `and n rejects it once a reason is typed and enter pressed, each saving no\n` +
+    `rule; Y (capital) approves it and saves an allow rule for each thing that\n` +
+    `tripped, in this repo; N (capital) rejects it and saves the reason as a\n` +
+    `deny rule. Y and N name the rules first and wait for a y.\n` +
     `Two or more held back under one epic are ONE card, for the epic: y approves\n` +
-    `the epic, which releases them all, and i opens its plan, where A or X on a\n` +
+    `the epic, which releases them all, and i opens its plan; there A or X on a\n` +
     `ticket open in full answers that ticket alone.\n` +
-    `Enter answers in your own words instead: what you type is the sentence an\n` +
+    `Enter answers in own words instead: the typed text is the sentence an\n` +
     `agent reads when the rule refuses it. Start with yes, ok, sure, fine, allow\n` +
     `or go ahead to allow; no, nope, deny, don't, never, stop, use or instead to\n` +
     `refuse. Anything else asks once, y or n. Esc cancels and writes nothing.\n` +
     `\n` +
-    `i on a proposed epic (its Board heading, or its row under Waiting on you)\n` +
+    `i on a proposed epic (its Board heading, or its row under Waiting)\n` +
     `opens its plan; p opens the plan of any epic, from its heading or one of\n` +
-    `its tickets on the Board. A plan reads top-down: what tripped your rules or\n` +
+    `its tickets on the Board. A plan reads top-down: the hits on a rule or on\n` +
     `the repo's detectors (DECISIONS), the packages and files it names with the\n` +
     `ones two tickets share (TOUCHES), the order its After: lines declare as\n` +
     `waves (FLOW), its progress, then the tickets, one line each. j moves from\n` +
@@ -544,37 +544,37 @@ export function paneHelp(): string {
     `selected one open; k goes back up. i opens a ticket, esc goes back. A\n` +
     `approves a proposed epic from there too.\n` +
     `\n` +
-    `A (capital) approves the proposed epic or ticket selected under Waiting on\n` +
-    `you. One ticket is approved at once. An epic is asked about first, since\n` +
+    `A (capital) approves the proposed epic or ticket selected under Waiting.\n` +
+    `One ticket is approved at once. An epic is asked about first, since\n` +
     `it starts every ticket under it: y approves, any other key cancels. Only in local mode\n` +
-    `(checked each time) and only from your own terminal; otherwise approve on\n` +
+    `(checked each time) and only from the owner's terminal; otherwise approve on\n` +
     `the web page. Approving an epic releases every proposed ticket under it,\n` +
     `held-back ones included. In an open plan A approves its epic (again, when\n` +
     `it is approved and tickets under it still wait), or the ticket open in full.\n` +
     `\n` +
-    `X (capital) rejects the proposed epic or ticket selected under Waiting on\n` +
-    `you or on the Board, or the plan (or its ticket open in full). It asks for\n` +
-    `your reason first (the agent reads it, word for word; empty does nothing).\n` +
+    `X (capital) rejects the proposed epic or ticket selected under Waiting\n` +
+    `or on the Board, or the plan (or its ticket open in full). It asks for\n` +
+    `a reason first (the agent reads it, word for word; empty does nothing).\n` +
     `Enter on the reason rejects one ticket at once. For an epic it then says\n` +
-    `what rejecting does: y rejects, any other key cancels. Rejecting an epic\n` +
+    `the effect of rejecting: y rejects, any other key cancels. Rejecting an epic\n` +
     `leaves its tickets as they are. M on it later re-proposes it. The\n` +
     `same local-mode and terminal checks as A.\n` +
     `\n` +
-    `Space under Waiting on you picks the selected proposed ticket, or un-picks\n` +
+    `Space under Waiting picks the selected proposed ticket, or un-picks\n` +
     `it (an epic is approved alone). With tickets picked, A approves them all and\n` +
     `X rejects them all with one reason, in one request, after a y that follows\n` +
     `a list of every one. Esc there drops every pick.\n` +
     `\n` +
-    `In Your rules, rules suggested from what this repo already has are listed\n` +
+    `In Rules, rules suggested from this repo are listed\n` +
     `under Suggested: a saves the selected one and x dismisses it for good, each\n` +
     `after a y. tdmcli rules suggest prints the same list.\n` +
     `\n` +
     `R (capital), right after a rejection or a send-back with a reason, while\n` +
     `the footer offers it: turn the reason into a rule. Edit its sentence, pick\n` +
-    `what it matches (a name or path the ticket names, a file its landing\n` +
-    `changed, or l for a line pattern you type), d deny or a ask, h this repo\n` +
-    `or e every repo; it shows the rule, whether it catches its example and what\n` +
-    `it would have caught in recent commits, and y saves it.\n` +
+    `its match (a name or path the ticket names, a file its landing\n` +
+    `changed, or l for a typed line pattern), d deny or a ask, h this repo\n` +
+    `or e every repo; it shows the rule, whether it catches its example and the\n` +
+    `recent commits it would have caught, and y saves it.\n` +
     `\n` +
     `M (capital) moves the selected ticket (on the Board, in Working or the\n` +
     `Fleet, or open in full) or epic (its Board heading, or an open plan): it\n` +
@@ -591,7 +591,7 @@ export function paneHelp(): string {
     `\n` +
     `N (capital) on the Board adds a task: its title, then its body on one line\n` +
     `(enter with none goes on), then y adds it for agents (born approved, in the\n` +
-    `ready queue at once) or h as your own todo, which no agent takes; any other\n` +
+    `ready queue at once) or h as a todo, which no agent takes; any other\n` +
     `key cancels, and esc cancels at every step. With the selection on or in an\n` +
     `approved epic, it goes under that epic. The same checks as A.\n` +
     `\n` +
@@ -608,14 +608,14 @@ export function paneHelp(): string {
     `asks, then y sends it SIGTERM; any other key cancels. Nothing on the board\n` +
     `is closed for a process that ends. The same checks as A.\n` +
     `\n` +
-    `A new question, a landing or a check one of your rules refused, or a claim\n` +
+    `A new question, a landing or a check a rule refused, or a claim\n` +
     `gone stalled rings the bell and sends a desktop notification (OSC 9), and is\n` +
-    `marked new until you have seen it. --quiet turns the bell and notification\n` +
+    `marked new until it is seen. --quiet turns the bell and notification\n` +
     `off. In tmux the notification needs \`set -g allow-passthrough on\`; the bell\n` +
     `works anyway.\n` +
     `\n` +
     `--open is for a session-start hook. In tmux it splits the agent's pane, 38%\n` +
-    `wide on the right, and keeps the focus where it was; in Ghostty (1.3 or\n` +
+    `wide on the right, and does not move the focus; in Ghostty (1.3 or\n` +
     `later, macOS) it splits the terminal this session runs in (found by its\n` +
     `tty, not by which tab is in front) through AppleScript. Zellij,\n` +
     `WezTerm, kitty (with remote control on) and iTerm2 are split too, focus\n` +

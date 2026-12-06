@@ -471,7 +471,7 @@ export type CardOptions = {
   /**
    * The owner's rules, as the rules file holds them: what the choices preview
    * their rules against (an existing rule can outrank an answer) and what
-   * "Your rules near this" lists. Absent: none.
+   * "Rules near this" lists. Absent: none.
    */
   rules?: Rule[];
   /** Why the rules file cannot be read: then no answer can be saved, and the choices say so. */
@@ -543,7 +543,7 @@ function choiceBlock(
   const stuck = previews.filter((p) => !p.rule).map((p) => clean(p.question.about.name));
   const out: string[] = [];
   const outranked = (names: string[]) =>
-    `A rule you already have outranks any rule this answer can write for ${listJoin(names)}, so ${names.length === 1 ? "it" : "they"} would still wait. Edit the rules file by hand.`;
+    `An existing rule outranks any rule this answer can write for ${listJoin(names)}, so ${names.length === 1 ? "it" : "they"} would still wait. Edit the rules file by hand.`;
   if (!saved.length) return wrap(outranked(stuck), 2);
 
   out.push(...wrap(saved.length === 1 ? "Saves this rule:" : `Saves ${saved.length} rules:`, 2));
@@ -574,7 +574,7 @@ function choiceBlock(
     else if (others.length) {
       const rest = others.map((q) => clean(q.about.name));
       const then = check ? "the next check passes" : "this ticket lands";
-      out.push(...wrap(`${listJoin(rest)} still ${rest.length === 1 ? "waits" : "wait"} on you; ${then} once ${rest.length === 1 ? "it is" : "they are"} answered.`, 2));
+      out.push(...wrap(`${listJoin(rest)} still ${rest.length === 1 ? "waits" : "wait"}; ${then} once ${rest.length === 1 ? "it is" : "they are"} answered.`, 2));
     } else out.push(...wrap(check ? nextCheck : "This ticket lands on its next try.", 2));
   } else {
     const sentence = saved.length === 1 ? "this sentence" : "these sentences";
@@ -648,7 +648,7 @@ export function renderCard(cards: QuestionCard[], opts: CardOptions): string[] {
   const wheres = card.questions.map((q) => clean(q.about.line ? `${q.about.file}:${q.about.line}` : q.about.file));
   // When a file:line does not fit beside its name, every file goes on its own line under the name.
   const below = wheres.some((w) => lead + kindWidth + 2 + nameWidth + 2 + visibleWidth(w) > inner);
-  const what = [label(several ? `WHAT IS NEW  ${card.questions.length} things` : "WHAT IS NEW")];
+  const what = [label(several ? `NEW  ${card.questions.length} things` : "NEW")];
   card.questions.forEach((q, i) => {
     const mark = opts.picked === i ? paint("cyan", "› ") : "  ";
     const num = several ? pad(paint("bold", String(i + 1)), numWidth) : "";
@@ -658,7 +658,7 @@ export function renderCard(cards: QuestionCard[], opts: CardOptions): string[] {
     const added = clean(q.about.text);
     if (added) what.push(...wrap(`+ ${added}`, lead + kindWidth + 2, 2, "green"));
     const say = clean(q.about.say);
-    if (say) what.push(...wrap(`${paint("dim", "asked by your rule")} "${say}"`, lead + kindWidth + 2, 3));
+    if (say) what.push(...wrap(`${paint("dim", "asked by rule")} "${say}"`, lead + kindWidth + 2, 3));
   });
   blocks.push(what);
 
@@ -696,7 +696,7 @@ export function renderCard(cards: QuestionCard[], opts: CardOptions): string[] {
     if (near.length) {
       const RULES_SHOWN = 4;
       const style = (v: string): Style => (v === "deny" ? "red" : v === "allow" ? "green" : "yellow");
-      const lines = [label("YOUR RULES NEAR THIS")];
+      const lines = [label("RULES NEAR THIS")];
       for (const r of near.slice(0, RULES_SHOWN)) {
         const s = ruleScope(r);
         lines.push(...wrap(`${paint(style(r.verdict), r.verdict)} ${s ? `in ${paint("repo", clean(s))}` : "in every repo"}: "${clean(r.say)}"`, 2, 2));
@@ -713,13 +713,13 @@ export function renderCard(cards: QuestionCard[], opts: CardOptions): string[] {
   const key = (k: string) => (keys ? `${paint("bold", k)}  ` : "");
   const only = picked ? paint("dim", `  ${clean(picked.about.name)} only`) : "";
   if (opts.answerBlocked && keys) {
-    blocks.push(wrap(`Answering is off here: ${clean(opts.answerBlocked)}. Answer from your own terminal.`, 0, 3, "yellow"));
+    blocks.push(wrap(`Answering is off here: ${clean(opts.answerBlocked)}. Answer from the owner's terminal.`, 0, 3, "yellow"));
   } else if (opts.rulesError) {
     blocks.push(wrap(`No answer can be saved: the rules file cannot be read. ${clean(opts.rulesError)}`, 0, 4, "yellow"));
   } else {
     blocks.push([`${key("y")}${label("ALLOW", "allow")}${only}`, ...choiceBlock("allow", targets, others, rules, wrap, paint, card)]);
     blocks.push([`${key("n")}${label("DENY", "deny")}${only}`, ...choiceBlock("deny", targets, others, rules, wrap, paint, card)]);
-    blocks.push([`${key("enter")}${label("YOUR WORDS", "bold")}`, ...wrap("What you type becomes the rule's sentence, word for word.", 2)]);
+    blocks.push([`${key("enter")}${label("OWN WORDS", "bold")}`, ...wrap("The typed text becomes the rule's sentence, word for word.", 2)]);
   }
 
   // 7. Navigation, on the card's last line.
@@ -751,7 +751,7 @@ export function renderCard(cards: QuestionCard[], opts: CardOptions): string[] {
 
 /** What tripped, in a few words: the rule's sentence, or the detector's finding by kind. */
 function trippedWords(r: ProposalReason): string {
-  if (r.source === "rule") return `your rule: "${clean(r.say)}"`;
+  if (r.source === "rule") return `rule: "${clean(r.say)}"`;
   const what = r.kind === "dependency" ? "a new dependency" : r.kind === "datastore" ? "a new datastore or service" : r.kind === "env" ? "a new secret" : `a new ${clean(r.kind)}`;
   return `names ${what}: ${clean(r.name)}`;
 }
@@ -773,7 +773,7 @@ function bodyExcerpt(body: string, width: number, max: number): string[] {
 
 /**
  * A held-back ticket's card, in the landing card's form: the heading (PLAN,
- * which of the sequence, the ticket), WHAT TRIPPED (each rule sentence or
+ * which of the sequence, the ticket), TRIPPED (each rule sentence or
  * detector finding with the line of ticket text it was found in), what the
  * repo already has, then the choices: y approve, n reject (each sends one
  * owner call, after the existing confirmation), and Y and N, which also save
@@ -803,7 +803,7 @@ export function renderHeldCard(t: HeldTicket, opts: CardOptions & { at: number; 
   // 2. What tripped, with the line of the ticket it was found in.
   const reasons = t.reasons ?? [];
   if (reasons.length) {
-    const lines = [label(reasons.length > 1 ? `WHAT TRIPPED  ${reasons.length} things` : "WHAT TRIPPED")];
+    const lines = [label(reasons.length > 1 ? `TRIPPED  ${reasons.length} things` : "TRIPPED")];
     for (const r of reasons) {
       const verdict = r.verdict === "deny" ? paint("deny", "deny") : `${paint("ask", "ask")} `;
       const said = wrapWords(trippedWords(r), Math.max(1, inner - 8), 3);
@@ -813,8 +813,8 @@ export function renderHeldCard(t: HeldTicket, opts: CardOptions & { at: number; 
     blocks.push(lines);
   } else {
     blocks.push([
-      label("WHAT TRIPPED"),
-      ...wrap("It asked for your approval, and nothing in your rules or this repo says why now: the rules may have changed since, or this pane is not in its repo.", 2, 4),
+      label("TRIPPED"),
+      ...wrap("It asked for approval, and nothing in the rules or this repo gives the reason now: the rules may have changed since, or this pane is not in its repo.", 2, 4),
     ]);
     const body = bodyExcerpt(t.body, Math.max(1, inner - 2), level < 2 ? 10 : 4);
     if (body.length) blocks.push([label("THE TICKET"), ...body.map((l) => `  ${l}`)]);
@@ -835,13 +835,13 @@ export function renderHeldCard(t: HeldTicket, opts: CardOptions & { at: number; 
   const key = (k: string) => (keys ? `${paint("bold", k)}  ` : "");
   const rules = opts.rules ?? [];
   if (opts.answerBlocked && keys) {
-    blocks.push(wrap(`Answering is off here: ${clean(opts.answerBlocked)}. Answer from your own terminal, or on the board.`, 0, 3, "yellow"));
+    blocks.push(wrap(`Answering is off here: ${clean(opts.answerBlocked)}. Answer from the owner's terminal, or on the board.`, 0, 3, "yellow"));
   } else {
     const choice = (k: string, word: string, style: Style, what: string) =>
       level < 3 ? [`${key(k)}${label(word, style)}`, ...wrap(what, 2)] : [`${key(k)}${label(word, style)}`];
     blocks.push([
       ...choice("y", "APPROVE", "allow", `${t.ref} goes to the ready queue and an agent can start it. No rule is saved.`),
-      ...choice("n", "REJECT", "deny", `Asks your reason; the agent that proposed ${t.ref} gets it back with it. No rule is saved.`),
+      ...choice("n", "REJECT", "deny", `Asks for a reason; the agent that proposed ${t.ref} gets it back with it. No rule is saved.`),
     ]);
     const allow = heldRules(t, "allow", undefined, rules);
     const names = listJoin(allow.names.map(clean));
@@ -854,11 +854,11 @@ export function renderHeldCard(t: HeldTicket, opts: CardOptions & { at: number; 
       ]);
       blocks.push([
         `${key("N")}${label("REJECT, ALWAYS DENY", "deny")}`,
-        ...wrap(`Asks your reason, rejects ${t.ref}, and saves your reason as a deny rule for ${names} in ${paint("repo", clean(repo))}.`, 2),
-        ...(level < 2 ? wrap("A later ticket that names it is held back, and its landing refused with your reason.", 2) : []),
+        ...wrap(`Asks for a reason, rejects ${t.ref}, and saves the reason as a deny rule for ${names} in ${paint("repo", clean(repo))}.`, 2),
+        ...(level < 2 ? wrap("A later ticket that names it is held back, and its landing refused with that reason.", 2) : []),
       ]);
     } else if (reasons.length && level < 4) {
-      const why = opts.rulesError ? "the rules file cannot be read" : !t.repo ? "this pane is not in the ticket's repo" : "a rule you already have outranks any rule the pane can write";
+      const why = opts.rulesError ? "the rules file cannot be read" : !t.repo ? "this pane is not in the ticket's repo" : "an existing rule outranks any rule the pane can write";
       blocks.push(wrap(`No "always" answer here: ${why}.`, 0, 2, "dim"));
     }
   }
@@ -913,7 +913,7 @@ export function renderHeldGroupCard(g: HeldGroup, opts: CardOptions & { at: numb
   // 2. What the epic is for, in its own words.
   if (g.intro && level < 4) {
     const said = bodyExcerpt(g.intro, Math.max(1, inner - 2), level < 2 ? 6 : 2);
-    if (said.length) blocks.push([label("WHAT IT DOES"), ...said.map((l) => `  ${l}`)]);
+    if (said.length) blocks.push([label("DESCRIPTION"), ...said.map((l) => `  ${l}`)]);
   }
 
   // 3. Each ticket and why it waits. A short screen lists fewer and counts the rest.
@@ -931,7 +931,7 @@ export function renderHeldGroupCard(g: HeldGroup, opts: CardOptions & { at: numb
   // 4. The one choice.
   const key = (k: string) => (keys ? `${paint("bold", k)}  ` : "");
   if (opts.answerBlocked && keys) {
-    blocks.push(wrap(`Answering is off here: ${clean(opts.answerBlocked)}. Answer from your own terminal, or on the board.`, 0, 3, "yellow"));
+    blocks.push(wrap(`Answering is off here: ${clean(opts.answerBlocked)}. Answer from the owner's terminal, or on the board.`, 0, 3, "yellow"));
   } else {
     blocks.push([
       `${key("y")}${label("APPROVE THE PLAN", "allow")}`,
@@ -1492,8 +1492,8 @@ const day = (at: string) => (/^\d{4}-\d{2}-\d{2}/.test(at) ? at.slice(0, 10) : a
 /** What each verdict does to a landing, under the rule's sentence. */
 const VERDICT_MEANS: Record<Verdict, string> = {
   deny: "refuses a landing it matches, and the agent is shown this sentence",
-  ask: "parks a landing it matches until you answer",
-  allow: "lets what it matches land without asking you",
+  ask: "parks a landing it matches until it is answered",
+  allow: "lets a landing it matches through without asking",
 };
 const FIRE_DONE: Record<Verdict, string> = { deny: "stopped", ask: "asked about", allow: "let through" };
 
@@ -1546,7 +1546,7 @@ function changeBlock(rule: PaneRule, opts: RuleViewOptions, wrap: (text: string,
   if (keys && opts.blocked) lines.push(...wrap(`x is off here: ${clean(opts.blocked)}.`, 2, 3, "yellow"));
   else if (keys) lines.push(...wrap(`${paint("bold", "x")} ${restoring ? "brings it back" : "retires it"}, after a ${paint("bold", "y")}.`, 2));
   lines.push(...wrap(ruleConsequence(target), 2, 4));
-  lines.push(...wrap(`${keys && !opts.blocked ? "or in a terminal" : "In your own terminal"}: ${command}`, 2, 3, "dim"));
+  lines.push(...wrap(`${keys && !opts.blocked ? "or in a terminal" : "In the owner's terminal"}: ${command}`, 2, 3, "dim"));
   return lines;
 }
 
@@ -1636,14 +1636,14 @@ function suggestionView(s: Suggestion, opts: Omit<RuleViewOptions, "retired">): 
   const label = (text: string) => paint("dim", text);
   const r = s.rule;
   const blocks: string[][] = [
-    [...wrap(`"${clean(r.say)}"`, 0, 6, "bold"), ...wrap(`${paint("ask", "SUGGESTED ASK")}  ${paint("dim", "not saved: it would park a landing that adds what it matches until you answer")}`, 0, 3)],
-    [label("WHY"), ...wrap(`${s.where ? clean(s.where) : "This repo"} has exactly one of this kind: ${paint("name", clean(s.found))}, in ${clean(s.foundIn)}.`, 2, 3)],
+    [...wrap(`"${clean(r.say)}"`, 0, 6, "bold"), ...wrap(`${paint("ask", "SUGGESTED ASK")}  ${paint("dim", "not saved: it would park a landing that adds something it matches until it is answered")}`, 0, 3)],
+    [label("REASON"), ...wrap(`${s.where ? clean(s.where) : "This repo"} has exactly one of this kind: ${paint("name", clean(s.found))}, in ${clean(s.foundIn)}.`, 2, 3)],
     [label("MATCHES"), ...wrap(`${r.match.paths ? "adding any of" : "adding to a manifest any of"} ${clean(suggestionMatches(s, 8))}`, 2, 3)],
     [label("EXAMPLE"), ...(r.example.file ? wrap(clean(r.example.file), 2, 2, "dim") : []), ...wrap(`+ ${clean(r.example.text.trim())}`, 2, 2, "green")],
     [
-      label("TO TAKE IT"),
+      label("KEYS"),
       ...(opts.keys === false
-        ? wrap("Take it or dismiss it in the live pane's Your rules.", 2, 2)
+        ? wrap("Take it or dismiss it under Rules in the live pane.", 2, 2)
         : opts.blocked
           ? wrap(`a and x are off here: ${clean(opts.blocked)}.`, 2, 3, "yellow")
           : wrap("a saves it, after a y. x dismisses it for good in this repo.", 2, 2)),
@@ -1670,7 +1670,7 @@ function retiredEntryView(r: PaneRetiredRule, opts: RuleViewOptions): string[] {
   return body.map((l, i) => fit(`  ${paint("dim", i === 0 ? "┌ " : i === body.length - 1 ? "└ " : "│ ")}${l}`.trimEnd(), opts.width));
 }
 
-/** One row of "Your rules" in full: the rule view, for an active rule or a retired one. */
+/** One row of "Rules" in full: the rule view, for an active rule or a retired one. */
 export function renderRuleRowView(row: RuleRow, opts: Omit<RuleViewOptions, "retired">): string[] {
   if (row.kind === "active") return renderRuleView(row.rule, opts);
   if (row.kind === "suggested") return suggestionView(row.suggestion, opts);
@@ -2734,7 +2734,7 @@ export type TicketViewOptions = {
  * the eye lands on: the ref, the state in its colour, the title in bold, the
  * epic. Then CAME BACK, loudly, when it was rejected or sent back for rework,
  * with the reason; HELD BY while executing, with how long, STALLED, and what
- * the holder last said; WHAT IT ASKS, the body wrapped, its "Done when" line in
+ * the holder last said; ASKS, the body wrapped, its "Done when" line in
  * bold; CHECK, the command; RESULT; PROGRESS, newest first, each with who and
  * how long ago; LINKS; who proposed and approved it. Before the full read
  * returns (`read` absent) it shows what the board row knows and "reading the
@@ -2794,7 +2794,7 @@ export function renderTicketView(row: PaneTicketRow | undefined, read: PaneTicke
   }
 
   // 4. What it asks.
-  const asks = [label("WHAT IT ASKS")];
+  const asks = [label("ASKS")];
   if (full) {
     const body = bodyLines(full.body, !!full.check);
     if (!body.length) asks.push(`  ${paint("dim", "The ticket has no body.")}`);
@@ -3143,9 +3143,9 @@ function planActionLines(epic: BoardEpic, view: PlanRenderView, opts: RenderOpti
     return lines;
   };
   if (view.approved) {
-    const out = [`${paint("allow", "APPROVED")}  ${paint("dim", "what the server says now")}`];
+    const out = [`${paint("allow", "APPROVED")}  ${paint("dim", "as the server has it now")}`];
     // The board on screen is from before the approval until the next board read lands.
-    if (view.approved === "reading") return [...out, ...wrap("Reading what the server now says…", 2, 1, "dim")];
+    if (view.approved === "reading") return [...out, ...wrap("Reading the board again…", 2, 1, "dim")];
     return [...out, ...ticketsNow()];
   }
   if (view.started && epic.state === "approved") {
@@ -3161,11 +3161,11 @@ function planActionLines(epic: BoardEpic, view: PlanRenderView, opts: RenderOpti
   if (epic.state === "rejected") {
     // Rejecting an epic moves the epic alone (the server's RejectAction): its tickets keep their states.
     const still = tickets.filter((t) => t.state === "proposed");
-    const out = [`${paintState(paint, "rejected", "REJECTED")}  ${paint("dim", "what the server says now")}`];
+    const out = [`${paintState(paint, "rejected", "REJECTED")}  ${paint("dim", "as the server has it now")}`];
     out.push(
       ...wrap(
         still.length
-          ? `Its tickets were not touched: ${refList(still)} ${still.length === 1 ? "is" : "are"} still proposed, each waiting on you on its own.`
+          ? `Its tickets were not touched: ${refList(still)} ${still.length === 1 ? "is" : "are"} still proposed, each waiting for its own approval.`
           : "Its tickets were not touched.",
         2,
         4
@@ -3181,7 +3181,7 @@ function planActionLines(epic: BoardEpic, view: PlanRenderView, opts: RenderOpti
   const wait = proposed.filter((t) => t.requiresApproval);
   const denied = new Set((view.decisions?.hits ?? []).filter((h) => h.verdict === "deny" && h.taskId).map((h) => h.taskId));
   const refused = tickets.filter((t) => denied.has(t.id));
-  const out = [paint("bold", "IF YOU APPROVE")];
+  const out = [paint("bold", "IF APPROVED")];
   out.push(...wrap(go.length ? `${plural(go.length, "ticket goes", "tickets go")} to agents now: ${refList(go)}.` : "No ticket goes to agents now.", 2, 3));
   if (wait.length) out.push(...wrap(`${paint("yellow", `${plural(wait.length, "ticket")} still ${wait.length === 1 ? "waits" : "wait"} for ${wait.length === 1 ? "its" : "their"} own approval`)}: ${refList(wait)}.`, 2, 3));
   if (refused.length) {
@@ -3199,7 +3199,7 @@ function planActionLines(epic: BoardEpic, view: PlanRenderView, opts: RenderOpti
   out.push(
     "",
     ...flow(
-      [nav("A", "approves the plan, after a y"), nav("X", "rejects it, with your reason"), nav("j/k", "move"), nav("i", "opens a ticket"), nav("esc", "back")],
+      [nav("A", "approves the plan, after a y"), nav("X", "rejects it, with a reason"), nav("j/k", "move"), nav("i", "opens a ticket"), nav("esc", "back")],
       paint("dim", " · "),
       Math.max(1, (opts.width ?? 80) - 4)
     )
@@ -3255,7 +3255,7 @@ function decisionState(paint: Paint, state: string): string {
 /** One reason in a few words: the rule's sentence, or the detector's finding by kind. */
 function hitWords(h: PlanHit, paint: Paint): string {
   const v = paint(h.verdict === "deny" ? "deny" : "ask", h.verdict.toUpperCase());
-  if (h.source !== "detector" || (h.say && h.ruleId)) return `${v}  your rule ${paint("bold", `"${clean(h.say)}"`)}`;
+  if (h.source !== "detector" || (h.say && h.ruleId)) return `${v}  rule ${paint("bold", `"${clean(h.say)}"`)}`;
   const what = h.kind === "dependency" ? "a new dependency" : h.kind === "datastore" ? "a new datastore or service" : h.kind === "env" ? "a new secret" : `a new ${clean(h.kind)}`;
   return `${v}  names ${what}: ${paint("name", clean(h.found))}`;
 }
@@ -3299,7 +3299,7 @@ function planHeadBlock(c: PlanCtx, width: number): string[] {
 }
 
 /**
- * WHAT IT DOES: the epic's description, which is what the owner approves. The
+ * DESCRIPTION: the epic's description, which is what the owner approves. The
  * whole body once the epic is read (its statecharts aside), its first paragraph
  * from the board's list before that; at most PLAN_INTRO_LINES lines, and a line
  * saying how many were cut. A read of the epic that failed says so.
@@ -3312,7 +3312,7 @@ function planIntroBlock(c: PlanCtx, width: number): string[] {
   const all = paras.flatMap((para, i) => [...(i ? [""] : []), ...wrap(para, 2)]);
   const cut = all.length > PLAN_INTRO_LINES ? all.length - (PLAN_INTRO_LINES - 1) : 0;
   const lines = cut ? [...all.slice(0, PLAN_INTRO_LINES - 1), ...wrap(`… ${plural(cut, "more line")} of the epic's text`, 2, 1, "dim")] : all;
-  const out = [paint("bold", "WHAT IT DOES"), ...(lines.length ? lines : wrap(!c.read ? "…" : "The epic has no description.", 2, 1, "dim"))];
+  const out = [paint("bold", "DESCRIPTION"), ...(lines.length ? lines : wrap(!c.read ? "…" : "The epic has no description.", 2, 1, "dim"))];
   if (c.read && !c.read.epic.ok) out.push(...wrap(`Could not read the epic itself: ${firstSentence(c.read.epic.error)}`, 2, 2, "yellow"));
   return out;
 }
@@ -3387,17 +3387,17 @@ function planBehaveBlock(c: PlanCtx, width: number): string[] {
 
 /**
  * DECISIONS: each ticket in the plan that tripped something, one entry each:
- * what tripped (your rule's sentence, or what a detector found) and what its
+ * what tripped (the rule's sentence, or what a detector found) and what its
  * state means now (waiting, allowed, refused). A ticket held back with nothing
- * worked out again says it asked. None: one line saying nothing needed you.
+ * worked out again says it asked. None: one line saying no decision was found.
  */
 function planDecisionsBlock(c: PlanCtx, width: number): string[] {
   const { paint, view, tickets } = c;
   const { wrap, lead } = c.text(width);
   const d = view.decisions;
   const head = paint("bold", "DECISIONS");
-  if (!d) return [head, ...wrap("Reading the tickets, to check their text against your rules and this repo…", 2, 2, "dim")];
-  if (d.error) return [head, ...wrap(`Your rules file cannot be read, so the plan was not checked: ${clean(d.error)}`, 2, 4, "yellow")];
+  if (!d) return [head, ...wrap("Reading the tickets, to check their text against the rules and this repo…", 2, 2, "dim")];
+  if (d.error) return [head, ...wrap(`The rules file cannot be read, so the plan was not checked: ${clean(d.error)}`, 2, 4, "yellow")];
   const unread = tickets.filter((t) => view.read && !view.read.tickets[t.id]?.ok);
   const missed = unread.length ? wrap(`${refList(unread)} could not be read: ${unread.length === 1 ? "its" : "their"} text is not checked.`, 2, 2, "yellow") : [];
   // One entry per ticket, in plan order, the epic's own text first; a held-back ticket with no reason still listed.
@@ -3412,7 +3412,7 @@ function planDecisionsBlock(c: PlanCtx, width: number): string[] {
   if (!entries.length) {
     return [
       head,
-      ...wrap("No decision in this plan needed you.", 2, 2),
+      ...wrap("No decision found in this plan.", 2, 2),
       ...wrap("This reads the words in the tickets. The gate checks the real change when it lands or is committed.", 2, 3, "dim"),
       ...missed,
     ];
@@ -3425,7 +3425,7 @@ function planDecisionsBlock(c: PlanCtx, width: number): string[] {
   const whoWidth = Math.max(...entries.map((e) => visibleWidth(e.who)));
   for (const e of entries) {
     const strong = e.hits.some((h) => h.verdict === "deny") ? "deny" : "ask";
-    const what = e.hits.length ? e.hits.map((h) => hitWords(h, paint)).join(paint("dim", " · ")) : paint("dim", "asked for its own approval; nothing in your rules or this repo says why now");
+    const what = e.hits.length ? e.hits.map((h) => hitWords(h, paint)).join(paint("dim", " · ")) : paint("dim", "asked for its own approval; nothing in the rules or this repo gives the reason now");
     out.push(...lead(`  ${paint(strong, "◆")} ${pad(e.who, whoWidth)}  ${pad(decisionState(paint, e.state), 7)}  `, what, 0, 3));
   }
   return [...out, ...missed];
@@ -3636,7 +3636,7 @@ function planTicketsBlock(c: PlanCtx, width: number): string[] {
 /** The plan's blocks in order. */
 const PLAN_BLOCKS: PlanBlock[] = [
   { name: "PLAN", draw: planHeadBlock },
-  { name: "WHAT IT DOES", draw: planIntroBlock },
+  { name: "DESCRIPTION", draw: planIntroBlock },
   { name: "HOW IT WILL BEHAVE", draw: planBehaveBlock },
   { name: "DECISIONS", draw: planDecisionsBlock },
   { name: "TOUCHES", draw: planTouchesBlock },

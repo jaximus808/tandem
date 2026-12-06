@@ -1,5 +1,5 @@
 /**
- * Going through your rules in the pane: select one, retire it, bring it back,
+ * Going through the rules in the pane: select one, retire it, bring it back,
  * filter the list. The keys are the pure reducer; the writes go to a rules file
  * in a temp dir (TANDEM_DECISIONS), never ~/.tandem, with the terminal check
  * passed in as a function.
@@ -207,8 +207,8 @@ for (const width of [100, 50]) {
     const state = paneRulesState(env);
     const rows = shownRuleRows(withState(initialUi(), state));
     for (const [id, does] of [
-      ["allow-resend", /x retires it, after a y\. The next ticket that adds what it matches in notes-31 will ask you again\./],
-      ["factory-sdk", /x retires it, after a y\. What it matches will no longer be refused in any repo, and may be asked about instead\./],
+      ["allow-resend", /x retires it, after a y\. The next ticket that adds something it matches in notes-31 will ask again\./],
+      ["factory-sdk", /x retires it, after a y\. Anything it matches will no longer be refused in any repo, and may be asked about instead\./],
       ["allow-resend-key", /RETIRED on 2026-11-28\. Not enforced[^]*x brings it back, after a y\. It is enforced again from the next landing\./],
     ] as const) {
       const row = rows.find((r) => r.id === id)!;

@@ -417,7 +417,7 @@ export async function answerHeld(
   }
   const at = (opts.now ?? new Date()).toISOString().slice(0, 10);
   const plan = heldRules(t, verdict, verdict === "deny" ? opts.reason?.trim() : undefined, rules, { by: opts.by ?? "owner", at });
-  for (const name of plan.stuck) out.notSaved.push(`no rule saved for ${name}: a rule you already have outranks any rule the pane can write`);
+  for (const name of plan.stuck) out.notSaved.push(`no rule saved for ${name}: an existing rule outranks any rule the pane can write`);
   if (!t.repo) out.notSaved.push("no rule saved: the pane is not in a repo, so there is no repo to scope one to");
   for (const rule of plan.rules) {
     try {

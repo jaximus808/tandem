@@ -374,8 +374,8 @@ export function repoWarnings(e: RepoEntry, data: Pick<ReposData, "problem">): Re
   const off = s?.land === "off";
   if (!off && !s?.base) {
     const b = e.repo.branch;
-    if (b === "HEAD") out.push({ short: "detached HEAD, no base set", long: "Checked out: a detached HEAD. Work will build on that commit unless you set the line this repo develops on." });
-    else if (refs?.line && refs.line !== b) out.push({ short: `on ${b}, no base set`, long: `Checked out: ${b}. Work will build on ${b} unless you set the line this repo develops on.` });
+    if (b === "HEAD") out.push({ short: "detached HEAD, no base set", long: "Checked out: a detached HEAD. Work will build on that commit until base names the line this repo develops on." });
+    else if (refs?.line && refs.line !== b) out.push({ short: `on ${b}, no base set`, long: `Checked out: ${b}. Work will build on ${b} until base names the line this repo develops on.` });
   }
   if (!off && s?.base && refs && !refs.baseExists) {
     out.push({ short: `base ${s.base} is missing`, long: `The base branch ${s.base} does not exist here, so a claim in this repo makes no worktree until base names a branch that does.` });
@@ -466,10 +466,10 @@ export function meaning(key: SettingKey, value: string | number | undefined, e: 
     case "checkTimeout":
       return `A check still running after ${eff.checkTimeout ?? defaultTimeout(env)} seconds is stopped, and the landing fails.`;
     case "gate":
-      return eff.gate === "off" ? "No rule or detector runs when work lands here." : "The decision gate checks every landing here against your rules and detectors.";
+      return eff.gate === "off" ? "No rule or detector runs when work lands here." : "The decision gate checks every landing here against the rules and detectors.";
     case "adopt":
       return eff.adopt === "never"
-        ? "Tandem always makes its own worktree for a ticket, and says which worktree of the worker's it declined and why."
+        ? "Tandem always makes its own worktree for a ticket, and says which worktree of the worker's it declined, with the reason."
         : "A worker's own worktree is used when it passes one at claim or was started in one, on its own branch. Tandem never resets or removes it.";
     default:
       return "";
@@ -607,7 +607,7 @@ export function enterRepos(v: ReposView): { view: ReposView; ask?: ReposAsk } {
 export function listChoices(key: ListKey): { value: string; label: string }[] {
   const vals = key === "name" ? ["ticket", "title"] : key === "land" ? ["epic", "ticket", "off"] : key === "gate" ? ["on", "off"] : key === "adopt" ? ["ask", "never"] : ["ticket", "none", "command"];
   const def = DEFAULTS[key];
-  return vals.map((x) => ({ value: x === def ? "" : x, label: x === "command" ? "a command you type" : x }));
+  return vals.map((x) => ({ value: x === def ? "" : x, label: x === "command" ? "a typed command" : x }));
 }
 
 const shown = (s: RepoSettings | undefined, k: SettingKey) => (s?.[k] === undefined ? "(default)" : String(s[k]));
@@ -1017,7 +1017,7 @@ export function reposStepLines(v: ReposView, width: number, color: Color | undef
       const current = e.settings?.[step.key];
       const head = fit(`${name} · ${step.key} now: ${current === undefined ? `${DEFAULTS[step.key]} (default)` : docLine(String(current))}. Change it to:`, width);
       const rows = listChoices(step.key).flatMap((c, i) => {
-        const what = c.value === "command" ? "a command you type runs instead of the ticket's Check: command." : lowerFirst(meaning(step.key, c.value === "" ? undefined : c.value, e, env));
+        const what = c.value === "command" ? "a typed command runs instead of the ticket's Check: command." : lowerFirst(meaning(step.key, c.value === "" ? undefined : c.value, e, env));
         return wrapped(`${bold(String(i + 1))} ${c.label}${c.value === "" ? " (default)" : ""}: ${what}`, 2).map((l, j) => fit(j ? `  ${l}` : l, width));
       });
       return [head, ...rows, fit(`${bold(`1-${listChoices(step.key).length} pick one`)}  · any other key cancels`, width)];

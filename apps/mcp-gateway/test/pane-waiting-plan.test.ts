@@ -59,7 +59,7 @@ const deployRead = (): PlanRead => ({
   tickets: Object.fromEntries(DEPLOY.refs.map((n) => [`t-${n}`, { ok: true, id: `t-${n}`, ticketId: `TDM-${n}`, title: `Ticket ${n}`, state: "proposed", body: `Surface: cloud/deploy${n}.go. Done when the test passes.`, progress: [], links: [] }])),
 }) as unknown as PlanRead;
 
-test("a board read with one proposed epic draws its plan under Waiting with no key pressed: PLAN, WHAT IT DOES, IF YOU APPROVE", () => {
+test("a board read with one proposed epic draws its plan under Waiting with no key pressed: PLAN, DESCRIPTION, IF APPROVED", () => {
   const state = waitingState([DEPLOY]);
   const ui = withState(initialUi(), state);
   assert.deepEqual(ui.plan, { epicId: DEPLOY.id, from: "waiting", selected: 0 });
@@ -68,15 +68,15 @@ test("a board read with one proposed epic draws its plan under Waiting with no k
   const early = renderFrame(state, ui, { width: 100, height: 60, color: false }).join("\n");
   assert.match(early, /▸ Waiting {2}1 epic to approve/);
   assert.match(early, /┌ PLAN {2}Deployments/);
-  assert.match(early, /│ WHAT IT DOES\n {2}│ {3}A customer sets up a deployment in the console: a model, an instruction, robots and a\n {2}│ {3}schedule\.\n/);
-  assert.match(early, /│ IF YOU APPROVE\n {2}│ {3}2 tickets go to agents now: TDM-29 and TDM-30\./);
+  assert.match(early, /│ DESCRIPTION\n {2}│ {3}A customer sets up a deployment in the console: a model, an instruction, robots and a\n {2}│ {3}schedule\.\n/);
+  assert.match(early, /│ IF APPROVED\n {2}│ {3}2 tickets go to agents now: TDM-29 and TDM-30\./);
 
   // Once read: every paragraph of the body, and the statechart block left to HOW IT WILL BEHAVE.
   const read = renderFrame(state, ui, { width: 100, height: 70, color: false, plan: { epicId: DEPLOY.id, read: deployRead(), decisions: { hits: [] } } }).join("\n");
-  assert.match(read, /│ WHAT IT DOES\n {2}│ {3}A customer sets up a deployment[^\n]*\n {2}│ {3}schedule\.\n {2}│\n {2}│ {3}Defaults I chose: runs are capped at 30 minutes, and a robot that is busy is skipped, not\n {2}│ {3}queued\./);
+  assert.match(read, /│ DESCRIPTION\n {2}│ {3}A customer sets up a deployment[^\n]*\n {2}│ {3}schedule\.\n {2}│\n {2}│ {3}Defaults I chose: runs are capped at 30 minutes, and a robot that is busy is skipped, not\n {2}│ {3}queued\./);
   assert.doesNotMatch(read.split("HOW IT WILL BEHAVE")[0], /Statechart:|draft -> scheduled/);
   assert.match(read, /HOW IT WILL BEHAVE/);
-  assert.ok(read.indexOf("WHAT IT DOES") < read.indexOf("HOW IT WILL BEHAVE") && read.indexOf("HOW IT WILL BEHAVE") < read.indexOf("TICKETS"), "the description, then the machine, then the tickets");
+  assert.ok(read.indexOf("DESCRIPTION") < read.indexOf("HOW IT WILL BEHAVE") && read.indexOf("HOW IT WILL BEHAVE") < read.indexOf("TICKETS"), "the description, then the machine, then the tickets");
 
   // A approves from there, as in a plan opened with i.
   const asked = press(ui, SHIFT_A);
@@ -155,5 +155,5 @@ test("the description is the epic's paragraphs without its statechart blocks or 
   assert.doesNotMatch(text, /Paragraph 7 of the plan/);
   // No description at all is said.
   const none = { ...deployRead(), epic: { ok: true, id: DEPLOY.id, title: DEPLOY.title, state: "proposed", body: "" } } as unknown as PlanRead;
-  assert.match(renderPane(state, { width: 100, section: "waiting", plan: { epicId: DEPLOY.id, read: none, decisions: { hits: [] } } }).join("\n"), /│ WHAT IT DOES\n {2}│ {3}The epic has no description\./);
+  assert.match(renderPane(state, { width: 100, section: "waiting", plan: { epicId: DEPLOY.id, read: none, decisions: { hits: [] } } }).join("\n"), /│ DESCRIPTION\n {2}│ {3}The epic has no description\./);
 });

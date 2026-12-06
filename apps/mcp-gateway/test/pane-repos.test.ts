@@ -124,7 +124,7 @@ test("a ticket worktree and an unmerged epic branch show under their repo, with 
 test("a repo checked out off its line with no base set shows the warning, on its row and in full", async () => {
   const text = plain(frame(await opened(ALPHA), 140, 40));
   assert.match(text, /alpha +v1\.2 +! default.*\n +on v1\.2, no base set/);
-  assert.match(text, /! Checked out: v1\.2\. Work will build on v1\.2 unless you set the line this repo develops on\./);
+  assert.match(text, /! Checked out: v1\.2\. Work will build on v1\.2 until base names the line this repo develops on\./);
   // beta is checked out on dev too, but its base is set: no warning.
   assert.doesNotMatch(text, /on dev, no base set/);
 });

@@ -54,10 +54,10 @@ export const isPolicy = (s: unknown): s is ApprovalPolicy => typeof s === "strin
  * on a ticket that trips one of the owner's rules or names something new.
  */
 export const EXCEPTION_NAME = "approve by exception";
-export const EXCEPTION_SENTENCE = "Agents start at once. A ticket waits for you only when it trips one of your rules or names something new.";
+export const EXCEPTION_SENTENCE = "Agents start at once. A ticket waits only when it trips a rule or names something new.";
 /** What approve by exception does not cover, said in its confirmation and in PANE.md. */
 export const EXCEPTION_LIMIT =
-  "Not covered: a ticket proposed through a gateway without that check (an older gateway, or one with TANDEM_VCS=0) is not held back, so work can reach an agent without you seeing it first; the landing gate still checks its diff.";
+  "Not covered: a ticket proposed through a gateway without that check (an older gateway, or one with TANDEM_VCS=0) is not held back, so work can reach an agent before the owner has seen it; the landing gate still checks its diff.";
 
 /**
  * The policy in one sentence, as the web's Settings says it
@@ -67,11 +67,11 @@ export const EXCEPTION_LIMIT =
 export function policySentence(p: ApprovalPolicy): string {
   switch (p) {
     case "strict":
-      return "Every agent-proposed task waits for your approval.";
+      return "Every agent-proposed task waits for approval.";
     case "auto":
       return EXCEPTION_SENTENCE;
     case "peer":
-      return "Agent tasks wait for approval, but another agent can give it, not just you.";
+      return "Agent tasks wait for approval, and another agent can give it, not only the owner.";
     case "epic":
       return "Approve an epic once; its tasks flow without per-task approval.";
   }
@@ -365,13 +365,13 @@ export function policyConsequence(to: ApprovalPolicy): string {
   const kept = "Tickets already on the board keep the state they are in now.";
   switch (to) {
     case "strict":
-      return `From now on every ticket an agent proposes waits for your approval, and approving an epic no longer releases its tickets. ${kept}`;
+      return `From now on every ticket an agent proposes waits for approval, and approving an epic no longer releases its tickets. ${kept}`;
     case "epic":
-      return `From now on a ticket an agent proposes under an epic you approved is born approved, and approving an epic releases its proposed tickets; anything else waits for you. ${kept}`;
+      return `From now on a ticket an agent proposes under an approved epic is born approved, and approving an epic releases its proposed tickets; anything else waits for approval. ${kept}`;
     case "auto":
-      return `From now on agents start at once: each ticket an agent proposes is born approved, unless the proposal check holds it back for tripping one of your rules or naming a new dependency, datastore or secret. ${EXCEPTION_LIMIT} ${kept}`;
+      return `From now on agents start at once: each ticket an agent proposes is born approved, unless the proposal check holds it back for tripping a rule or naming a new dependency, datastore or secret. ${EXCEPTION_LIMIT} ${kept}`;
     case "peer":
-      return `From now on tickets agents propose wait for approval, and a reviewer agent other than the proposer can give it: work can reach an agent without you seeing it first. Epics and rejecting stay yours, and approving an epic no longer releases its tickets. ${kept}`;
+      return `From now on tickets agents propose wait for approval, and a reviewer agent other than the proposer can give it: work can reach an agent before the owner has seen it. Epics and rejecting stay with the owner, and approving an epic no longer releases its tickets. ${kept}`;
   }
 }
 
@@ -409,7 +409,7 @@ export async function setPolicyFromPane(from: ApprovalPolicy, to: ApprovalPolicy
   } catch {
     said = undefined;
   }
-  if (said !== to) return refuse(`the server answered ${isPolicy(said) ? `"${said}"` : "without the policy"}; the view below shows what it has`);
+  if (said !== to) return refuse(`the server answered ${isPolicy(said) ? `"${said}"` : "without the policy"}; the view below shows the policy it has`);
   return { from, to, changed: true };
 }
 
@@ -442,8 +442,8 @@ export const policyLabel = (p: ApprovalPolicy, gateOn = false): string => (p ===
 /** The policy as a few words of who decides, for a line about a board (the board list): `auto` is EXCEPTION_NAME. */
 export const POLICY_WORDS: Readonly<Record<ApprovalPolicy, string>> = {
   auto: EXCEPTION_NAME,
-  epic: "you approve each plan",
-  strict: "you approve each ticket",
+  epic: "each plan needs approval",
+  strict: "each ticket needs approval",
   peer: "agents review",
 };
 

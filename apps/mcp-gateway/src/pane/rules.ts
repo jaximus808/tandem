@@ -1,5 +1,5 @@
 /**
- * Going through the owner's rules in the pane: the one list the "Your rules"
+ * Going through the owner's rules in the pane: the one list the "Rules"
  * section shows (active rules, then retired ones), the filter over it, and
  * retiring or bringing back the selected rule.
  *
@@ -25,7 +25,7 @@ type Env = Record<string, string | undefined>;
 /** Suggested rules listed at most: a handful. */
 export const SUGGESTIONS_SHOWN = 5;
 
-/** One row of "Your rules": an active rule, or a retired one. */
+/** One row of "Rules": an active rule, or a retired one. */
 export type RuleRow =
   | { kind: "active"; id: string; rule: PaneRule }
   /** A rule suggested from what the repo already has: not saved; `a` takes it, `x` dismisses it. */
@@ -111,17 +111,17 @@ const where = (t: RuleTarget) => (t.scope ? `in ${oneLine(t.scope)}` : "in any r
  */
 export function ruleConsequence(t: RuleTarget): string {
   if (t.action === "restore") return "It is enforced again from the next landing.";
-  if (t.verdict === "allow") return `The next ticket that adds what it matches ${where(t)} will ask you again.`;
-  if (t.verdict === "deny") return `What it matches will no longer be refused ${where(t)}, and may be asked about instead.`;
-  return `What it matches will no longer stop to ask you ${where(t)}.`;
+  if (t.verdict === "allow") return `The next ticket that adds something it matches ${where(t)} will ask again.`;
+  if (t.verdict === "deny") return `Anything it matches will no longer be refused ${where(t)}, and may be asked about instead.`;
+  return `Anything it matches will no longer stop to ask ${where(t)}.`;
 }
 
 /** The same, as the end of a question: "so ... ?". */
 function consequenceClause(t: RuleTarget): string {
   if (t.action === "restore") return "it is enforced again from the next landing";
-  if (t.verdict === "allow") return `the next ticket that adds what it matches ${where(t)} asks you again`;
-  if (t.verdict === "deny") return `what it matches is no longer refused ${where(t)} and may be asked about instead`;
-  return `what it matches no longer stops to ask you ${where(t)}`;
+  if (t.verdict === "allow") return `the next ticket that adds something it matches ${where(t)} asks again`;
+  if (t.verdict === "deny") return `anything it matches is no longer refused ${where(t)} and may be asked about instead`;
+  return `anything it matches no longer stops to ask ${where(t)}`;
 }
 
 const quoted = (t: RuleTarget) => `"${oneLine(t.say) || t.id}"`;

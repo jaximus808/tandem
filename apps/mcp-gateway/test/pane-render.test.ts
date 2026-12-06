@@ -152,7 +152,7 @@ for (const width of [100, 50]) {
     const picked = renderPane(paneRenderResend(), { width, picked: 1, color: false, now: NOW });
     const one = paneRenderBlock(picked, /│ y {2}ALLOW {2}RESEND_API_KEY only$/);
     assert.ok(!one.includes('"Allow the dependency resend'), one);
-    assert.match(one, /resend still waits on you/);
+    assert.match(one, /resend still waits; this ticket lands once it is answered/);
   });
 }
 
@@ -196,7 +196,7 @@ test("a short screen keeps the heading, what is new and the choices, and Working
   const lines = renderPane(paneRenderResend(), { width: 62, height: 35, color: false, now: NOW });
   assert.ok(lines.length <= 35, `${lines.length} lines`);
   const text = lines.join("\n");
-  for (const part of ["DECISION 1 of 1", "WHAT IS NEW", "y  ALLOW", "n  DENY", "enter  YOUR WORDS"]) assert.ok(text.includes(part), part);
+  for (const part of ["DECISION 1 of 1", "NEW", "y  ALLOW", "n  DENY", "enter  OWN WORDS"]) assert.ok(text.includes(part), part);
   assert.match(text, /\n {2}Working {2}1 working · 1 stalled\n {2}Recent {2}3 landings\n {2}Rules$/);
   assert.ok(!text.includes("worker-checkout"), "no working rows");
 });
@@ -214,7 +214,7 @@ test("rules near this, an answer an existing rule outranks, an ask rule's senten
   };
   const lines = renderPane(paneRenderResend(), { width: 100, color: false, now: NOW, rules: [near, pinned] });
   const text = lines.join("\n");
-  assert.match(text, /YOUR RULES NEAR THIS\n {2}│ {3}deny in notes-12: "We send mail through Postmark\."/);
+  assert.match(text, /│ RULES NEAR THIS\n {2}│ {3}deny in notes-12: "We send mail through Postmark\."/);
   const allow = paneRenderBlock(lines, /│ y {2}ALLOW$/);
   assert.match(allow, /Saves this rule: "Allow the dependency resend in notes-31\."/);
   assert.match(allow, /outranks any rule this answer can write for RESEND_API_KEY/);
@@ -231,10 +231,10 @@ test("rules near this, an answer an existing rule outranks, an ask rule's senten
       proposedTasks: 0,
     },
   });
-  assert.match(renderPane(asked, { width: 100, color: false, now: NOW }).join("\n"), /host +api\.example\.com +src\/api\.ts:3\n.*asked by your rule "Ask me before calling a new host\."/);
+  assert.match(renderPane(asked, { width: 100, color: false, now: NOW }).join("\n"), /host +api\.example\.com +src\/api\.ts:3\n.*asked by rule "Ask me before calling a new host\."/);
 
   const off = renderPane(paneRenderResend(), { width: 100, answerBlocked: "stdin is not a terminal", color: false, now: NOW }).join("\n");
-  assert.match(off, /Answering is off here: stdin is not a terminal\. Answer from your own terminal\./);
+  assert.match(off, /Answering is off here: stdin is not a terminal\. Answer from the owner's terminal\./);
   assert.ok(!off.includes("ALLOW") && !off.includes("u undo"));
 });
 
@@ -262,7 +262,7 @@ for (const width of [100, 50]) {
     // The selected rule in full under the list, without a key.
     assert.match(text, /┌ "Use the Factory SDK, not the Claude API\."\n {2}│ DENY {2}refuses a landing/);
     // The last block says what x does to this rule, and the command that does the same.
-    assert.match(text, /│ TO RETIRE\n {2}│ {3}x retires it, after a y\.\n {2}│ {3}What it matches will no longer be refused in any repo, and may be asked about instead\.\n {2}└ {3}or in a terminal: tdmcli rules drop factory-sdk/);
+    assert.match(text, /│ TO RETIRE\n {2}│ {3}x retires it, after a y\.\n {2}│ {3}Anything it matches will no longer be refused in any repo, and may be asked about instead\.\n {2}└ {3}or in a terminal: tdmcli rules drop factory-sdk/);
     // The other sections shrink to their headings.
     assert.match(text, /\n {2}Waiting\n {2}Working {2}1 working · 1 stalled\n {2}Recent {2}5 landings\n/);
   });
@@ -488,7 +488,7 @@ test("i on a ticket opens it in full in place of the list, wrapped, with its che
   assert.match(view, /┌ TDM-32 {2}EXECUTING\n {2}│ Board view: epics, their tickets, and a ticket opened in\n {2}│ full/);
   assert.match(view, /│ HELD BY\n {2}│ {3}board-view-worker for 12m/);
   // The body wraps to the width and keeps its Done when line; the Check line moves to CHECK.
-  assert.match(view, /│ WHAT IT ASKS\n(.*\n)*? {2}│ {3}A Board section that tab reaches, where every epic is a\n {2}│ {3}heading with/);
+  assert.match(view, /│ ASKS\n(.*\n)*? {2}│ {3}A Board section that tab reaches, where every epic is a\n {2}│ {3}heading with/);
   assert.match(view, /│ {3}Done when tests show the board renders open and folded/);
   assert.match(view, /│ CHECK\n {2}│ {3}pnpm exec tsx --test test\/pane-render\.test\.ts/);
   assert.equal(view.match(/pnpm exec tsx/g)?.length, 1, "the check is shown once");
@@ -580,7 +580,7 @@ test("a ticket in full shows what it links and its edit history after what it as
     const lines = renderTicketView(undefined, ticket, { width, color: false, now });
     for (const l of lines) assert.ok(visible(l) <= width, `over ${width}: ${l}`);
     const text = lines.map((l) => l.replace(/^ {2}[┌│└] ?/, "")).join("\n");
-    assert.match(text, /WHAT IT ASKS[\s\S]*Done when it exports\.\n\nLINKED {2}2 items\n {2}note\n {4}# Export format\n {4}CSV with a header row\.\n {4}Dates in ISO 8601\.\n {4}…\n {2}roadmap {2}Exports · doing\n {4}Every list can be exported\./);
+    assert.match(text, /ASKS[\s\S]*Done when it exports\.\n\nLINKED {2}2 items\n {2}note\n {4}# Export format\n {4}CSV with a header row\.\n {4}Dates in ISO 8601\.\n {4}…\n {2}roadmap {2}Exports · doing\n {4}Every list can be exported\./);
     assert.match(text, /CHANGED {2}2 edits, newest first\n {2}human · 10m ago\n {4}state: "executing" → "approved"\n {2}agent:planner · 2h ago {2}reverted\n {4}body: "Export rows" → "Export rows and headers"/);
   }
   const bare = renderTicketView(undefined, { ...ticket, linked: undefined, audit: undefined }, { width: 80, color: false, now }).join("\n");

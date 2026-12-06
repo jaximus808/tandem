@@ -93,13 +93,13 @@ test("the plan puts the deny hit, its ticket and the rule's sentence above the t
     const text = flatOf(lines);
     const at = (re: RegExp) => lines.findIndex((l) => re.test(l));
     assert.ok(at(/DECISIONS {2}1 waiting · 1 deny/) > 0 && at(/DECISIONS/) < at(/TICKETS/), `decisions before the tickets at ${width}`);
-    assert.match(text, /◆ TDM-41 +waiting +DENY your rule "Use the Factory SDK, not the Claude API\."/);
-    assert.ok(at(/your rule/) < at(/TICKETS/));
+    assert.match(text, /◆ TDM-41 +waiting +DENY rule "Use the Factory SDK, not the Claude API\."/);
+    assert.ok(at(/DENY rule/) < at(/TICKETS/));
     assert.match(text, /1 {2}TDM-41 {2}Summarise invoices {2}◆ DENY Done when an invoice shows its summary\. check pnpm --filter billing test/);
     assert.match(lines.find((l) => /TDM-42 {2}Invoice list/.test(l)) ?? "", /^ {2}│ {3}2 {2}TDM-42 {2}Invoice list$/, "folded to one line");
     assert.match(flatOf(view(1)), /2 {2}TDM-42 {2}Invoice list Done when the list shows every invoice\. check pnpm --filter web test/);
     assert.match(flatOf(view(2)), /3 {2}TDM-43 {2}Tidy the billing page no done condition no check/);
-    assert.match(text, /IF YOU APPROVE/);
+    assert.match(text, /IF APPROVED/);
     assert.match(text, /with a deny hit is refused when it lands unless it is changed: TDM-41/);
   }
 });
@@ -108,7 +108,7 @@ test("with no rules file the decisions block is the one-line form, and the list 
   const decisions = await decide();
   assert.deepEqual(decisions, { hits: [] });
   const text = renderPane(planState(), { width: 62, section: "board", plan: { epicId: "e-bill", read: planRead(), decisions } }).join("\n");
-  assert.match(text, /DECISIONS\n {2}│ {3}No decision in this plan needed you\./);
+  assert.match(text, /DECISIONS\n {2}│ {3}No decision found in this plan\./);
   assert.doesNotMatch(text, /◆/);
   // Nothing read yet: the rows from the board state, and the decisions say they are being read.
   const early = renderPane(planState(), { width: 62, section: "board", plan: { epicId: "e-bill" } }).join("\n");
@@ -241,11 +241,11 @@ test("after A then y the plan stays open and shows what the server now says for 
   const ui = { ...withState(initialUi(), after), section: "board" as const, plan: { epicId: "e-bill", from: "board" as const, selected: 0 } };
   const lines = renderFrame(after, ui, { width: 62, height: 50, color: false, plan: { epicId: "e-bill", approved: "read" } });
   const text = lines.join("\n");
-  assert.match(text, /APPROVED {2}what the server says now/);
+  assert.match(text, /APPROVED {2}as the server has it now/);
   assert.match(text, /TDM-41 {2}ready +released to agents/);
   assert.match(text, /TDM-44 {2}proposed {2}still waits for its own approval/);
   const reading = renderFrame(after, ui, { width: 62, height: 50, color: false, plan: { epicId: "e-bill", approved: "reading" } }).join("\n");
-  assert.match(reading, /Reading what the server now says/);
+  assert.match(reading, /Reading the board again/);
   assert.equal(lines.length, 50);
 });
 
@@ -345,7 +345,7 @@ test("taller entries still scroll ticket by ticket: the first ticket shows the p
     const up = Number(/↑ (\d+) more line/.exec(box[0])?.[1] ?? 0);
     const downAt = box.findIndex((l) => /↓ \d+ more line/.test(l));
     const down = downAt < 0 ? 0 : Number(/↓ (\d+)/.exec(box[downAt])![1]);
-    const shown = box.slice(up ? 1 : 0, downAt < 0 ? box.findIndex((l) => /^IF YOU APPROVE/.test(l)) - 1 : downAt);
+    const shown = box.slice(up ? 1 : 0, downAt < 0 ? box.findIndex((l) => /^IF APPROVED/.test(l)) - 1 : downAt);
     assert.equal(up + shown.length + down, all.length, `the hints count every line left out, ticket ${selected + 1}`);
     if (selected === 0) assert.match(box[0], /^PLAN {2}Share a note/);
     const text = box.map((l) => l.trim()).join(" ");
@@ -429,7 +429,7 @@ test("p opens the plan of an approved epic and of a finished one; decisions, tou
   }
 });
 
-test("DECISIONS lists a held-back ticket and what tripped, or says nothing needed you; a file two tickets name is marked in TOUCHES", () => {
+test("DECISIONS lists a held-back ticket and what tripped, or says none was found; a file two tickets name is marked in TOUCHES", () => {
   const rows = [
     planRow(41, TICKETS[0].title, TICKETS[0].body),
     { ...planRow(45, "Store invoices", "Add Supabase for the invoices table in apps/api/src/invoices.ts.\nDone when an invoice survives a restart."), requiresApproval: true as const },
@@ -457,7 +457,7 @@ test("DECISIONS lists a held-back ticket and what tripped, or says nothing neede
   }
   // A plan where nothing tripped and nothing waits on its own approval.
   const plain = renderPane(planState(), { width: 80, section: "board", plan: { epicId: "e-bill", read: planRead(), decisions: { hits: [] } } }).join("\n");
-  assert.match(plain, /DECISIONS\n {2}│ {3}No decision in this plan needed you\./);
+  assert.match(plain, /DECISIONS\n {2}│ {3}No decision found in this plan\./);
 });
 
 test("FLOW draws the After: order as waves: a ticket waiting on two others is in the second wave, a blocked one is marked, under 88 columns the waves stack, with no order it is one line; j stops at FLOW only when there is an order", () => {
@@ -561,7 +561,7 @@ test("an open plan takes the whole width from 120 columns: FLOW is the diagram, 
   assert.deepEqual([sectionAt(full, "Board")?.col, sectionAt(full, "Fleet")?.col], [0, 70]);
 });
 
-test("j on a FLOW taller than the view scrolls through it before it moves to the tickets, k scrolls back; the pinned IF YOU APPROVE block is only on a proposed epic", () => {
+test("j on a FLOW taller than the view scrolls through it before it moves to the tickets, k scrolls back; the pinned IF APPROVED block is only on a proposed epic", () => {
   const state = planState(orderedRows(), "approved");
   const plan = { epicId: "e-bill", decisions: { hits: [] } };
   /** Draw, then keep what the screen drew of the block on the plan, as the live pane does. */
@@ -595,9 +595,9 @@ test("j on a FLOW taller than the view scrolls through it before it moves to the
   assert.deepEqual([press(into, "k").ui.plan?.at, press(into, "k").ui.plan?.into], ["FLOW", 0]);
   assert.equal(press(back, "k").ui.plan?.at, "TOUCHES");
 
-  // IF YOU APPROVE: pinned on a proposed epic, absent on an approved one (no "nothing to approve" line either).
+  // IF APPROVED: pinned on a proposed epic, absent on an approved one (no "nothing to approve" line either).
   const approvedText = renderPane(state, { width: 80, height: 40, section: "board", plan: { epicId: "e-bill" } }).join("\n");
-  assert.doesNotMatch(approvedText, /IF YOU APPROVE|nothing to approve/);
+  assert.doesNotMatch(approvedText, /IF APPROVED|nothing to approve/);
   const proposedText = renderPane(planState(), { width: 80, height: 40, section: "board", plan: { epicId: "e-bill" } }).join("\n");
-  assert.match(proposedText, /IF YOU APPROVE/);
+  assert.match(proposedText, /IF APPROVED/);
 });

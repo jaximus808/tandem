@@ -53,7 +53,7 @@ test("six held-back tickets under one epic are one entry and one card; a held-ba
   assert.match(text, /Waiting +1 plan with 6 held back · 1 held back/);
   assert.match(text, /PLAN DECISION 1 of 2 +Deployments: scheduled policy runs/);
   assert.match(text, /6 tickets held back before any work · the epic is approved/);
-  assert.match(text, /WHAT IT DOES\n.*A customer sets up a deployment in the console/);
+  assert.match(text, /DESCRIPTION\n.*A customer sets up a deployment in the console/);
   for (const ref of REFS) assert.match(text, new RegExp(`${ref} +Deployment ticket`), `${ref} has its line`);
   assert.equal((text.match(/its proposer asked/g) ?? []).length, 6, "each ticket says why it waits");
   assert.match(text, /y {2}APPROVE THE PLAN/);

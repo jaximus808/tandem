@@ -390,7 +390,7 @@ test("a decision card is never drawn smaller, and Waiting never moves, because o
   assert.ok(drawn > 0 && headed > 0, `drawn whole on ${drawn} screens, as a heading on ${headed}`);
   // Room for everything: the card at its fullest and the machine whole under it.
   const tall = behaveMainFrame(state, ui, 60, 90).join("\n");
-  assert.match(tall, /enter {2}YOUR WORDS[\s\S]*╭─ Behaviour[\s\S]*app \/ a launched process {2}\d+\/\d+ built/);
+  assert.match(tall, /enter {2}OWN WORDS[\s\S]*╭─ Behaviour[\s\S]*app \/ a launched process {2}\d+\/\d+ built/);
 });
 
 test("a board with no charts gets one heading line saying its plan has no state machine, and nothing else: m does nothing and nothing is read", async () => {

@@ -474,7 +474,7 @@ test("a held-back ticket whose reason cannot be worked out again still shows, wi
   const s = withHeldReasons(state(), undefined);
   const text = renderPane(s, { width: 80 }).join("\n");
   assert.match(text, /PLAN DECISION 1 of 1 +TDM-40 Card payments/);
-  assert.match(text.replace(/\n +│ +/g, " "), /It asked for your approval, and nothing in your rules or this repo says why now/);
+  assert.match(text.replace(/\n +│ +/g, " "), /It asked for approval, and nothing in the rules or this repo gives the reason now/);
   assert.match(text, /Sort the invoice list by date\./);
   assert.doesNotMatch(text, /ALWAYS ALLOW/, "nothing named: no always");
   const ui = withState(initialUi(), s);
