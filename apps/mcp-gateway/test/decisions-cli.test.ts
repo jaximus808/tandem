@@ -216,6 +216,90 @@ test("rule: the replay reports the one commit that added the banned package; onl
   assert.equal(fs.existsSync(env.TANDEM_DECISIONS!), false, "no rule was written");
 });
 
+test("rule --in: the line is caught under the folder and not outside it; --not-in leaves a file out; the example must be inside; the saved rule carries the scope", async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tandem-rule-in-")));
+  const cwd = path.join(root, "app");
+  fs.mkdirSync(cwd);
+  git(cwd, "init", "-q", "-b", "main");
+  git(cwd, "config", "user.email", "t@example.com");
+  git(cwd, "config", "user.name", "T");
+  const LINE = '  return "Your rules";';
+  const commit = (msg: string, file: string, text: string) => {
+    fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+    fs.writeFileSync(path.join(cwd, file), text);
+    git(cwd, "add", "-A");
+    git(cwd, "commit", "-q", "-m", msg);
+    return git(cwd, "rev-parse", "--short", "HEAD");
+  };
+  commit("base", "package.json", manifest({ react: "^18.0.0" }));
+  const pane = commit("Pane heading", "src/pane/render.ts", `export function heading() {\n${LINE}\n}\n`);
+  const readme = commit("Readme names the section", "README.md", `The pane says:\n${LINE}\n`);
+  const generated = commit("Generated strings", "src/pane/gen/strings.ts", `export function g() {\n${LINE}\n}\n`);
+
+  const RULE = ["Pane text names the thing.", "--ask", "--line", '"[^"]*\\b[Yy]our\\b', "--example", LINE];
+  const IN = ["--in", "src/pane/**", "--example-file", "src/pane/render.ts"];
+  const shas = async (args: string[]) => (await replayRule((await parseRuleArgs(args, { cwd })).rule, cwd)).matched.map((m) => m.sha);
+
+  // No scope: every commit that adds the line, the README one included.
+  assert.deepEqual(await shas(RULE), [generated, readme, pane]);
+  // --path is one more match, not a limit: it catches no less.
+  assert.deepEqual(await shas([...RULE, "--path", "src/pane/**"]), [generated, readme, pane]);
+  // --in: only under src/pane.
+  assert.deepEqual(await shas([...RULE, ...IN]), [generated, pane]);
+  // --not-in leaves out a file inside --in.
+  assert.deepEqual(await shas([...RULE, ...IN, "--not-in", "src/pane/gen/**"]), [pane]);
+
+  const scoped = await parseRuleArgs([...RULE, ...IN, "--in", "src/board/", "--not-in=src/pane/gen/**"], { cwd });
+  assert.deepEqual(scoped.rule.scope, { paths: ["src/pane/**", "src/board/"], except: ["src/pane/gen/**"] });
+  assert.deepEqual(scoped.rule.match, { lines: ['"[^"]*\\b[Yy]our\\b'] }, "--in is scope, not a match");
+
+  // The example's file must be where the rule looks.
+  const env: NodeJS.ProcessEnv = { ...process.env, TANDEM_DECISIONS: path.join(root, "tandem", "decisions.json") };
+  delete env.CLAUDECODE;
+  delete env.CLAUDE_CODE_CHILD_SESSION;
+  const outside = await parseRuleArgs([...RULE, "--in", "src/pane/**", "--example-file", "README.md"], { cwd });
+  assert.throws(() => saveRule(outside.rule, env), (e: unknown) => e instanceof RuleNotCaughtError && /the example's file README\.md is outside the rule's scope \(--in src\/pane\/\*\*\)/.test(e.message));
+  const excepted = await parseRuleArgs([...RULE, ...IN, "--not-in", "src/pane/render.ts"], { cwd });
+  assert.throws(() => saveRule(excepted.rule, env), /src\/pane\/render\.ts is left out of the rule by --not-in src\/pane\/render\.ts/);
+  const noFile = await parseRuleArgs([...RULE, "--in", "src/pane/**"], { cwd });
+  assert.throws(() => saveRule(noFile.rule, env), /looks only in src\/pane\/\*\*, so the example line must be in a file there: name one with --example-file/);
+  assert.equal(fs.existsSync(env.TANDEM_DECISIONS!), false, "nothing was written");
+  // Scope with nothing to match is not a rule; an absolute path is not a glob from the repo's root.
+  await assert.rejects(parseRuleArgs(["Pane only.", "--ask", "--in", "src/pane/**", "--example", LINE], { cwd }), /--in and --not-in only limit where those look/);
+  await assert.rejects(parseRuleArgs([...RULE, "--in", path.join(cwd, "src/pane")], { cwd }), /give a path glob from the repo's root/);
+
+  // The dry run names the scope, counts only what the scoped rule catches, and writes nothing.
+  const cli = (args: string[]) =>
+    spawnSync(path.join(PKG_DIR, "node_modules", ".bin", "tsx"), ["src/index.ts", "rule", ...args, "-C", cwd, "--dry-run"], {
+      cwd: PKG_DIR,
+      env,
+      input: "y\n", // piped stdin: not a TTY
+      encoding: "utf8",
+    });
+  const dry = cli([...RULE, ...IN, "--not-in", "src/pane/gen/**"]);
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.match(dry.stdout, /^Rule: pane-text-names-the-thing  ask  "Pane text names the thing\."  in every repo, only in src\/pane\/\*\*, not in src\/pane\/gen\/\*\*  match: lines /m);
+  assert.match(dry.stdout, /^Example caught in src\/pane\/render\.ts: lines "Your\.$/m);
+  assert.match(dry.stdout, new RegExp(`all 4 commits of app, only in src/pane/\\*\\*, not in src/pane/gen/\\*\\*: 1 would have been parked with a question:\\n  ${pane} `));
+  assert.match(dry.stdout, /^Note: --in and --not-in hold where a diff is read .* this rule is read in every ticket's text there\.$/m);
+  const refused = cli([...RULE, "--in", "src/pane/**", "--example-file", "README.md"]);
+  assert.equal(refused.status, 1, refused.stdout);
+  assert.match(refused.stderr, /^tandem rule: not saved: the example's file README\.md is outside the rule's scope \(--in src\/pane\/\*\*\)/m);
+  assert.equal(fs.existsSync(env.TANDEM_DECISIONS!), false, "a dry run wrote nothing");
+
+  // Saved: the file carries scope.paths and scope.except, and the gate reads them back.
+  const kept = await parseRuleArgs([...RULE, ...IN, "--not-in", "src/pane/gen/**"], { cwd });
+  const saved = saveRule(kept.rule, env);
+  assert.deepEqual(JSON.parse(fs.readFileSync(env.TANDEM_DECISIONS!, "utf8")).rules[0].scope, { paths: ["src/pane/**"], except: ["src/pane/gen/**"] });
+  assert.deepEqual(loadRules(env).rules[0].scope, saved.rule.scope);
+  assert.deepEqual((await replayRule(loadRules(env).rules[0], cwd)).matched.map((m) => m.sha), [pane]);
+
+  // An allow rule takes --in too: the diff matcher reads its scope, as an exception at those paths only.
+  const allow = await parseRuleArgs(["Scripts may call the Claude API.", "--allow", "--host", "api.anthropic.com", "--in", "scripts/**", "--example", 'fetch("https://api.anthropic.com/v1")', "--example-file", "scripts/eval.ts"], { cwd });
+  assert.deepEqual(allow.rule.scope, { repos: [cwd], paths: ["scripts/**"] });
+  assert.deepEqual(saveRule(allow.rule, env).rule.scope, { repos: [cwd], paths: ["scripts/**"] });
+});
+
 test("rules lists the retired ones after the active ones; drop then restore gives back the same file; rules drop and restore refuse without a terminal", () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tandem-rules-restore-")));
   const file = path.join(root, "decisions.json");

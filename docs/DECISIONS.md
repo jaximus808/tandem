@@ -60,8 +60,8 @@ does not parse is an error, never an empty rulebook.
 | `say` | Your sentence. It is what agents see when the rule refuses them. |
 | `verdict` | `deny` refuses the landing, `ask` parks it with a question, `allow` lets one thing in. |
 | `scope.repos` | Repo names (the main checkout's folder name, `*` allowed) or full paths. Absent: every repo. |
-| `scope.paths`, `scope.except` | Path globs the rule is limited to, or never applies to. |
-| `match` | What a script looks for in added lines: `deps` (a manifest entry), `imports`, `hosts`, `env` (a variable name), `lines` (a regex), `paths` (a changed file). `commands` is accepted but not matched yet. |
+| `scope.paths`, `scope.except` | Path globs, from the repo's root, that the rule is limited to, or never applies to. They limit where `match` looks; they match nothing themselves. Written by `--in` and `--not-in`. |
+| `match` | What a script looks for in added lines: `deps` (a manifest entry), `imports`, `hosts`, `env` (a variable name), `lines` (a regex), `paths` (a changed file). The patterns are alternatives: one match is enough. `commands` is accepted but not matched yet. |
 | `example` | One line the rule must catch. Checked when the rule is written. |
 | `provenance` | Optional: `by` and `at`, who wrote it and when. An answer to a ticket's question adds `ticket`; an answer to a question from `tdmcli check` adds `branch` and `from` (`staged`, `worktree` or `range`) instead. |
 
@@ -83,6 +83,48 @@ An unscoped rule matches every added line in every file, tests and docs
 included. Replaying the hackathon rule with `--env ANTHROPIC_API_KEY` added over
 this repo's 350 commits hit 6: one docs line naming that variable, and five of
 this branch's own test fixtures. `--repo` limits a rule to one repo.
+
+`--in <glob>` limits a rule to files under a path, and `--not-in <glob>` leaves
+files out, also inside `--in`. Both may repeat. A glob is read from the repo's
+root: `**` crosses folders, `*` does not, `src/pane/` means the whole folder,
+and a glob with no slash (`*.md`) matches that file name in any folder.
+
+`--path` is not a limit. It is one more pattern, matched against each changed
+file, and one matching pattern is enough. So `--path 'src/pane/*.ts' --line
+'<regex>'` catches every change to a pane file and every line the regex
+matches in any file: more than `--line` alone, not less. The same line rule
+with `--in 'src/pane/**'` catches the line only in pane files:
+
+```bash
+tdmcli rule "Pane text names the thing." --ask --line '"[^"]*\b[Yy]our\b' \
+  --in 'src/pane/**' --not-in 'src/pane/gen/**' \
+  --example '  return "Your rules";' --example-file src/pane/render.ts --dry-run
+```
+
+```text
+Rule: pane-text-names-the-thing  ask  "Pane text names the thing."  in every repo, only in src/pane/**, not in src/pane/gen/**  match: lines "[^"]*\b[Yy]our\b  example: src/pane/render.ts:   return "Your rules";
+Example caught in src/pane/render.ts: lines "Your.
+Note: --in and --not-in hold where a diff is read (landing, tdmcli check). A ticket's text at proposal has no file, so this rule is read in every ticket's text there.
+Replay over all 4 commits of app, only in src/pane/**, not in src/pane/gen/**: 1 would have been parked with a question:
+  12a0716 2026-12-05 Pane heading  (lines "Your at src/pane/render.ts:2)
+Dry run: nothing written.
+```
+
+With `--in`, `--example-file` names the file the example line is in, and that
+file must be inside `--in` and outside `--not-in`: a rule whose example is in a
+file it does not look at is refused, with a line naming the file and the scope.
+
+How each verdict reads the path scope:
+
+| Verdict | Where a diff is read (landing, `tdmcli check`) | A ticket's text at proposal |
+|---|---|---|
+| `deny`, `ask` | Only in files inside `--in` and outside `--not-in`. | The text has no file, so the rule is read in every ticket's text in its repo. A `--line` regex can then hold a ticket whose text matches it. |
+| `allow` | An exception in those files only. It outranks a wider `deny` or `ask` there. | A rule with `--in` is not read, so a ticket that names the thing can still be held. |
+
+A rule with `--in` outranks every rule without it at the same place, whatever
+the verdicts: an `ask` limited to `src/pane/**` is applied there in place of an
+unscoped `deny` that matches the same line. `rule` prints a note when the new
+rule outranks an existing one at its example.
 
 ## Suggested rules
 
@@ -189,7 +231,7 @@ for every flag.
 
 | Command | Does |
 |---|---|
-| `tdmcli rule "<sentence>" --deny\|--ask\|--allow <patterns> --example "<line>"` | Writes a rule. Patterns: `--dep`, `--import`, `--host`, `--env`, `--path`, `--line`. Also `--example-file`, `--repo`, `--id`, `--limit`, `-C`, `--dry-run`. |
+| `tdmcli rule "<sentence>" --deny\|--ask\|--allow <patterns> --example "<line>"` | Writes a rule. Patterns, of which one match is enough: `--dep`, `--import`, `--host`, `--env`, `--path` (a changed file), `--line`. Scope, which limits where the patterns look: `--in <glob>`, `--not-in <glob>`, `--repo`. Also `--example-file`, `--id`, `--limit`, `-C`, `--dry-run`. |
 | `tdmcli rules` | Lists the rules, with hit count and when each last fired, then (only when there are some) the retired ones under a `Retired` line, with the day each was retired. |
 | `tdmcli rules drop <id>` | Retires a rule. It moves to a `retired` list in the same file, whole, with the day it was retired. |
 | `tdmcli rules suggest [-C dir]` | Prints the rules suggested for the repo from what it already has (Suggested rules, below). Reads only: saves nothing and needs no terminal. |

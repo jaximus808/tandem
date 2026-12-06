@@ -14,6 +14,7 @@
  *
  *   tdmcli rule "<sentence>" --deny|--ask|--allow --dep X --import X --host X
  *                   --env X --path G --line RE --example "<a line it must catch>"
+ *                   [--in G] [--not-in G]    limit where those patterns look
  *   tdmcli rules                     list the rules, with hit count and last fired
  *   tdmcli rules drop <id>           retire one
  *   tdmcli rules suggest             rules suggested from what the repo has (read only)
@@ -42,6 +43,7 @@ import {
   loadRules,
   matchRules,
   parseRules,
+  pathMatches,
   RulesFileError,
   settleFinding,
   strongestVerdict,
@@ -438,7 +440,18 @@ const PATTERN_FLAGS: Record<string, MatchKind> = {
   "--path": "paths",
   "--line": "lines",
 };
-const VALUE_FLAGS = new Set([...Object.keys(PATTERN_FLAGS), "--example", "--example-file", "--id", "--repo", "--limit", "-C"]);
+/** Scope, not a match: `--in` writes `scope.paths`, `--not-in` writes `scope.except`. */
+const SCOPE_FLAGS = { "--in": "paths", "--not-in": "except" } as const;
+const VALUE_FLAGS = new Set([
+  ...Object.keys(PATTERN_FLAGS),
+  ...Object.keys(SCOPE_FLAGS),
+  "--example",
+  "--example-file",
+  "--id",
+  "--repo",
+  "--limit",
+  "-C",
+]);
 const VERDICT_FLAGS: Record<string, Verdict> = { "--deny": "deny", "--ask": "ask", "--allow": "allow" };
 
 export const REPLAY_LIMIT = 300;
@@ -498,7 +511,11 @@ export async function parseRuleArgs(
     if (list) match[kind] = [...(match[kind] ?? []), ...list.map((s) => s.trim())];
   }
   if (!Object.keys(match).length) {
-    throw new DecisionsUsageError(`name what the rule matches: --dep, --import, --host, --env, --path or --line`);
+    const scoped = Object.keys(SCOPE_FLAGS).some((flag) => values.has(flag));
+    throw new DecisionsUsageError(
+      `name what the rule matches: --dep, --import, --host, --env, --path or --line` +
+        (scoped ? `. --in and --not-in only limit where those look; to match a changed file itself, use --path` : "")
+    );
   }
   if (verdict === "allow") {
     for (const kind of ["deps", "imports", "hosts", "env"] as const) {
@@ -525,7 +542,14 @@ export async function parseRuleArgs(
     if (!root) throw new DecisionsUsageError(`an allow rule is for one repo: give --repo, or run it inside that repo`);
     repos.push(root);
   }
+  // --in and --not-in are globs from the repo's root, as the gate reads `scope.paths` and `scope.except`.
   const scope: RuleScope = repos.length ? { repos } : {};
+  for (const [flag, key] of Object.entries(SCOPE_FLAGS)) {
+    const globs = (values.get(flag) ?? []).map((g) => g.trim());
+    const abs = globs.find((g) => path.isAbsolute(g) || g.startsWith("../"));
+    if (abs) throw new DecisionsUsageError(`${flag} ${abs}: give a path glob from the repo's root, e.g. src/pane/**`);
+    if (globs.length) scope[key] = globs;
+  }
 
   const limitText = one("--limit");
   const limit = limitText === undefined ? REPLAY_LIMIT : Number(limitText);
@@ -584,14 +608,57 @@ export function catchExample(rule: Rule): { hit: Hit; example: Rule["example"]; 
   return undefined;
 }
 
+/**
+ * Why a rule limited to paths cannot catch its example whatever its patterns
+ * are: the example's file is outside `scope.paths` or inside `scope.except`, or
+ * no file is named and the rule looks only in some paths. Undefined otherwise.
+ */
+export function exampleScopeProblem(rule: Rule): string | undefined {
+  const { paths, except } = rule.scope;
+  const file = rule.example.file;
+  if (!file) {
+    return paths
+      ? `the rule looks only in ${paths.join(", ")}, so the example line must be in a file there: name one with --example-file`
+      : undefined;
+  }
+  if (paths && !paths.some((g) => pathMatches(g, file))) {
+    return `the example's file ${file} is outside the rule's scope (--in ${paths.join(", ")}): give --example-file a file inside it, or change --in`;
+  }
+  const out = except?.find((g) => pathMatches(g, file));
+  return out ? `the example's file ${file} is left out of the rule by --not-in ${out}: give --example-file a file the rule looks at` : undefined;
+}
+
 export class RuleNotCaughtError extends Error {
   constructor(readonly rule: Rule) {
+    const scope = exampleScopeProblem(rule);
     super(
-      `not saved: the example ${JSON.stringify(rule.example.text)} is not caught by the rule's own patterns ` +
-        `(${matchSummary(rule)}). Fix the patterns or the example; --example-file says which file the line is in.`
+      scope
+        ? `not saved: ${scope}.`
+        : `not saved: the example ${JSON.stringify(rule.example.text)} is not caught by the rule's own patterns ` +
+            `(${matchSummary(rule)}). Fix the patterns or the example; --example-file says which file the line is in.`
     );
     this.name = "RuleNotCaughtError";
   }
+}
+
+/**
+ * What the owner should know about a rule limited to paths before saving it.
+ * The limit holds wherever a diff is read. A ticket's text at proposal has no
+ * file (decisions.ts, `matchText`): a deny or ask rule is read in every ticket
+ * there, and an allow rule limited by --in is not read there at all.
+ */
+export function scopeNotes(rule: Rule): string[] {
+  const { paths, except } = rule.scope;
+  if (!paths && !except) return [];
+  if (rule.verdict === "allow") {
+    return paths
+      ? [`--in holds where a diff is read (landing, tdmcli check). A ticket's text at proposal has no file, so this allow rule is not read there: a ticket that names the thing can still be held.`]
+      : [];
+  }
+  const readInText = (["deps", "imports", "hosts", "env", "lines"] as const).some((kind) => rule.match[kind]?.length);
+  return readInText
+    ? [`--in and --not-in hold where a diff is read (landing, tdmcli check). A ticket's text at proposal has no file, so this rule is read in every ticket's text there.`]
+    : [];
 }
 
 /**
@@ -708,11 +775,12 @@ export function formatReplay(rule: Rule, r: Replay): string {
   const window = r.scanned < r.total ? `the last ${r.scanned} of ${r.total} commits` : `all ${r.scanned} commits`;
   const lines: string[] = [];
   if (r.outOfScope) lines.push(`(The rule is scoped to ${rule.scope.repos!.join(", ")}; replayed in ${name} as if it were in scope.)`);
+  const where = pathScope(rule).map((s) => `, ${s}`).join("");
   if (!r.matched.length) {
-    lines.push(`Replay over ${window} of ${name}: none would have been ${VERDICT_DONE[rule.verdict]}.`);
+    lines.push(`Replay over ${window} of ${name}${where}: none would have been ${VERDICT_DONE[rule.verdict]}.`);
   } else {
     lines.push(
-      `Replay over ${window} of ${name}: ${r.matched.length} would have been ${VERDICT_DONE[rule.verdict]}` +
+      `Replay over ${window} of ${name}${where}: ${r.matched.length} would have been ${VERDICT_DONE[rule.verdict]}` +
         (r.matched.length > SHOW_SHAS ? ` (newest ${SHOW_SHAS} shown):` : ":")
     );
     for (const m of r.matched.slice(0, SHOW_SHAS)) {
@@ -731,13 +799,17 @@ function matchSummary(rule: Rule): string {
     .join("; ");
 }
 
+/** The paths a rule is limited to, in words: `only in <globs>`, `not in <globs>`. Empty for a rule with no path scope. */
+function pathScope(rule: Rule): string[] {
+  return [
+    ...(rule.scope.paths ? [`only in ${rule.scope.paths.join(", ")}`] : []),
+    ...(rule.scope.except ? [`not in ${rule.scope.except.join(", ")}`] : []),
+  ];
+}
+
 /** The rule on one line: id, verdict, the sentence, where, what it matches, its example. */
 export function formatRule(rule: Rule): string {
-  const where = [
-    rule.scope.repos ? `in ${rule.scope.repos.join(", ")}` : "in every repo",
-    ...(rule.scope.paths ? [`paths ${rule.scope.paths.join(", ")}`] : []),
-    ...(rule.scope.except ? [`except ${rule.scope.except.join(", ")}`] : []),
-  ].join(", ");
+  const where = [rule.scope.repos ? `in ${rule.scope.repos.join(", ")}` : "in every repo", ...pathScope(rule)].join(", ");
   const ex = rule.example.file ? `${rule.example.file}: ${rule.example.text}` : rule.example.text;
   return `${rule.id}  ${rule.verdict}  "${rule.say}"  ${where}  match: ${matchSummary(rule)}  example: ${ex}`;
 }
@@ -899,17 +971,22 @@ export function ruleHelp(): string {
     `Usage:\n` +
     `  tdmcli rule "<your sentence>" --deny|--ask|--allow <patterns> --example "<a line it must catch>"\n` +
     `\n` +
-    `Patterns (each may repeat; * is a wildcard in names):\n` +
+    `Patterns (each may repeat; * is a wildcard in names). One match is enough:\n` +
     `  --dep <name>      a dependency added to a manifest (package.json, go.mod, ...)\n` +
     `  --import <name>   an import of that module or a subpath of it\n` +
     `  --host <host>     a host name in an added line (*.x.com covers subdomains)\n` +
     `  --env <NAME>      an env var name in an added line\n` +
-    `  --path <glob>     a changed file\n` +
+    `  --path <glob>     a changed file. A match of its own: it does not limit the other patterns.\n` +
     `  --line <regex>    an added line\n` +
     `\n` +
+    `Scope (each may repeat). It limits where every pattern above looks:\n` +
+    `  --in <glob>            only in files under this glob, from the repo's root (src/pane/**, or src/pane/ for the folder)\n` +
+    `  --not-in <glob>        never in files under this glob, also inside --in\n` +
+    `  --repo <name|path|.>   only in that repo. An allow rule defaults to this repo.\n` +
+    `\n` +
     `Options:\n` +
-    `  --example-file <file>  the file the example line is in (default: tried as code, then as each manifest)\n` +
-    `  --repo <name|path|.>   only in that repo (repeatable). An allow rule defaults to this repo.\n` +
+    `  --example-file <file>  the file the example line is in (default: tried as code, then as each manifest).\n` +
+    `                         With --in, name it: the file must be inside --in and outside --not-in.\n` +
     `  --id <id>              the rule's id (default: from the sentence)\n` +
     `  --limit <n>            replay at most n commits (default ${REPLAY_LIMIT})\n` +
     `  -C <dir>               replay the history of the repo at <dir> (default: here)\n` +
@@ -954,7 +1031,14 @@ export async function runRuleCli(args: string[], env: Env = process.env): Promis
     const winners = [...new Set(matchRules([...rules, rule], caught.change).map((h) => h.ruleId))];
     if (!winners.includes(rule.id)) {
       out(`Note: at the example, existing rule ${winners.join(", ")} outranks this one, so the gate would apply that instead.\n`);
+    } else {
+      // A rule limited to paths wins over a wider one at the same place, whatever the verdicts.
+      const beaten = [...new Set(matchRules(rules, caught.change).map((h) => h.ruleId))].filter((id) => !winners.includes(id));
+      if (beaten.length) {
+        out(`Note: at the example, this rule outranks existing rule ${beaten.join(", ")}, so the gate would apply this one instead.\n`);
+      }
     }
+    for (const note of scopeNotes(rule)) out(`Note: ${note}\n`);
 
     try {
       out(formatReplay(rule, await replayRule(rule, draft.dir, { limit: draft.limit })));
@@ -977,7 +1061,7 @@ export async function runRuleCli(args: string[], env: Env = process.env): Promis
           ? `A landing that matches it is refused with: "${rule.say}"\n`
           : rule.verdict === "ask"
             ? `A landing that matches it parks with a question for you.\n`
-            : `It lets that one thing in, in ${rule.scope.repos!.join(", ")}.\n`)
+            : `It lets that one thing in, in ${[rule.scope.repos!.join(", "), ...pathScope(rule)].join(", ")}.\n`)
     );
     return 0;
   } catch (e) {
