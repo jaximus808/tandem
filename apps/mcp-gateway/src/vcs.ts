@@ -678,7 +678,8 @@ export type Landing =
       land?: "ticket";
       push?: string;
     }
-  | { status: "no_changes"; branch: string; path: string }
+  /** `check`: the ticket's check, run on the branch's tree because nothing changed it, and passed. */
+  | { status: "no_changes"; branch: string; path: string; check?: CheckRun }
   /**
    * Nothing of this ticket's to land from. `missing`: a worktree was recorded for it at that
    * path and is not there. `unlanded`: Tandem's branch for the ticket holds commits that are not
@@ -686,7 +687,8 @@ export type Landing =
    */
   | { status: "no_workspace"; missing?: string; unlanded?: string }
   | { status: "conflict"; branch: string; path: string; files: string[] }
-  | { status: "check_failed"; branch: string; path: string; check: CheckRun }
+  /** `unchanged`: the worktree had no change, and the check failed on the branch's tree as it is. */
+  | { status: "check_failed"; branch: string; path: string; check: CheckRun; unchanged?: true }
   | { status: "blocked"; branch: string; reason: string }
   /** An owner rule says no. `hits` and `findings` are the deny ones only. */
   | { status: "decision_denied"; branch: string; path: string; hits: Hit[]; findings: Finding[] }
@@ -1507,6 +1509,29 @@ async function checkStaged(ctx: LandingContext, s: Staged): Promise<Landing | un
 }
 
 /**
+ * Nothing to land, and the ticket has a check: it runs on the branch's tree as
+ * it is, since that is what the ticket would be done on. Passes: `no_changes`
+ * with the check. Fails or cannot run: `check_failed`, `unchanged`. No check:
+ * the landing as it was.
+ */
+async function checkUnchanged(ctx: LandingContext, landing: Extract<Landing, { status: "no_changes" }>): Promise<Landing> {
+  const { repo, wt, command, checkTimeoutMs, integration } = ctx;
+  if (!command) return landing;
+  const tip = await gitOut(repo.cwd, ["rev-parse", `refs/heads/${integration}`]);
+  // The worktree is clean here; its files are shown the branch's tree only while the check runs.
+  const putBack = await showLandingTree(wt, tip);
+  let ran: Ran;
+  try {
+    ran = await run(command, [], { cwd: wt, shell: true, timeoutMs: checkTimeoutMs ?? 300_000 });
+  } finally {
+    await putBack?.();
+  }
+  const check: CheckRun = { command, exitCode: ran.code, output: tail(`${ran.stdout}${ran.stderr}`.trim()) };
+  if (ran.code !== 0) return { status: "check_failed", branch: integration, path: wt, check, unchanged: true };
+  return { ...landing, check };
+}
+
+/**
  * Move the branch to the staged commit. `raced`: it moved since it was read,
  * so nothing was changed here. A branch checked out somewhere is moved by
  * fast-forwarding that checkout (`held` says so), never by rewriting the ref
@@ -1571,7 +1596,7 @@ export async function landTicket(input: LandInput): Promise<Landing> {
   const { ctx } = opened;
   for (let attempt = 0; attempt < 5; attempt++) {
     const staged = await stageLanding(ctx, input);
-    if ("landing" in staged) return staged.landing;
+    if ("landing" in staged) return staged.landing.status === "no_changes" ? checkUnchanged(ctx, staged.landing) : staged.landing;
     const failed = await checkStaged(ctx, staged.staged);
     if (failed) return failed;
     const moved = await moveStaged(ctx, staged.staged);
@@ -1662,13 +1687,22 @@ export async function landTicketRepos(
   };
 
   const staged: Array<{ o: Open; s: Staged }> = [];
+  const unchanged: Array<{ o: Open; l: Extract<Landing, { status: "no_changes" }> }> = [];
   for (const o of opened) {
     const st = await stageLanding(o.ctx, o.input, o.name);
-    if ("landing" in st) out.set(o.name, named(o, st.landing));
-    else staged.push({ o, s: st.staged });
+    if ("landing" in st) {
+      out.set(o.name, named(o, st.landing));
+      if (st.landing.status === "no_changes") unchanged.push({ o, l: st.landing });
+    } else staged.push({ o, s: st.staged });
   }
   const stop = refused();
   if (stop) return stop;
+  // A repo with no change and a check: the check runs on its branch as it is.
+  for (const x of unchanged) {
+    const l = await checkUnchanged(x.o.ctx, x.l);
+    out.set(x.o.name, named(x.o, l));
+    if (l.status === "check_failed") return refused()!;
+  }
   for (const x of staged) {
     const failed = await checkStaged(x.o.ctx, x.s);
     if (failed) {
@@ -2227,6 +2261,15 @@ function refusal(l: Landing): string | undefined {
         `task_complete again.`
       );
     case "check_failed":
+      if (l.unchanged) {
+        return (
+          `Not done: ${l.path} has no change over ${l.branch}, and the ticket's check ` +
+          `\`${l.check.command}\` fails there (exit ${l.check.exitCode}), so the work this ticket ` +
+          `asks for was not done. Nothing landed and the ticket is still executing. Do the work in ` +
+          `${l.path}, commit, then call task_complete again; if it cannot be done, call ` +
+          `task_complete with status "failed" and say why.`
+        );
+      }
       return (
         `The check \`${l.check.command}\` failed (exit ${l.check.exitCode}) on the tree that would ` +
         `land. Fix it in ${l.path}, commit, then call task_complete again.`
@@ -2316,10 +2359,7 @@ export async function vcsComplete(
     return { completed: false, landing, _landing: refusal(landing) };
   }
 
-  const note =
-    landing.status === "landed"
-      ? describe(landing)
-      : `No code change landed: the ticket's worktree (${landing.path}) matches ${landing.branch}.`;
+  const note = landing.status === "landed" ? describe(landing) : unchangedLine(landing);
   const result = [typeof args.result === "string" ? args.result.trim() : "", note]
     .filter(Boolean)
     .join("\n\n");
@@ -2336,12 +2376,18 @@ export async function vcsComplete(
   return { ...done, landing, _landing: note };
 }
 
+/** The result's line for a ticket with nothing to land, and its check when it ran. */
+function unchangedLine(l: Extract<Landing, { status: "no_changes" }>): string {
+  const said = `No code change landed: the ticket's worktree (${l.path}) matches ${l.branch}.`;
+  return l.check ? `${said} The check \`${l.check.command}\` passed on ${l.branch} with no change.` : said;
+}
+
 /** One line per repo for the board's result: what landed where, or why nothing did. */
 function describeRepos(m: MultiLanding): string {
   return m.repos
     .map((l) => {
       if (l.status === "landed") return `${l.repo}: ${describe(l)}`;
-      if (l.status === "no_changes") return `${l.repo}: no code change landed: the worktree (${l.path}) matches ${l.branch}.`;
+      if (l.status === "no_changes") return `${l.repo}: ${unchangedLine(l)}`;
       return `${l.repo}: no Tandem worktree for this ticket here, so nothing landed.`;
     })
     .join("\n");
