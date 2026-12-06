@@ -44,6 +44,11 @@
  *   nothing_ready      the epic has no ticket queue_next would hand to an agent now
  * then for both:
  *   unknown_harness  no harness has that name, whether the call or the ticket's `Agent:` line gave it
+ * then, for `task` only, the owner's model rules (decisions.ts `matchModel`, `modelHold`):
+ *   model_denied     a deny model rule catches the launch's `model`
+ *   model_unknown    the launch passes no `model` and a deny model rule exists
+ *   model_parked     an ask model rule catches it: a question waits for the owner
+ * and for both:
  *   and what spawn.ts `startProcess` refuses with (`LaunchRefusal`), unchanged:
  *   already_launched, epic_already_launched, at_limit, bad_model,
  *   bad_board_code, state_unavailable, spawn_failed (and too_deep, outside_epic).
@@ -92,8 +97,10 @@
  * server with a longer one the worker's claim is refused, and the worker stops
  * as its prompt says for a lost claim.
  */
+import { isModelRule, loadRules, matchModel, modelRefusalReason, type Rule } from "../decisions.js";
 import type { Gateway } from "../gateway.js";
 import { folderRoot } from "../folders.js";
+import { findRepo, parkModelQuestion } from "../vcs.js";
 import { DEFAULT_MAX_STARTS, KeepUsageError, parseKeepArgs } from "../keep/args.js";
 import { canRunKeep, keepArgv, startKeeper } from "../keep/start.js";
 import { keeperAlive, readKeep, type KeepFile } from "../keep/state.js";
@@ -249,6 +256,9 @@ export type AgentLaunchRefusal =
   | "bad_keep_args"
   | "already_kept"
   | "keep_failed"
+  | "model_denied"
+  | "model_unknown"
+  | "model_parked"
   | LaunchRefusal;
 
 export type AgentLaunchRefused = {
@@ -441,6 +451,8 @@ type LaunchPlan = {
   ids: { ticketId: string } | { taskId: string } | { epicId: string; epicTitle: string };
   /** For a worker on a ticket left `executing`: what the success answer says about the claim it takes over. */
   takeover?: { takesOverFrom?: string; relaunchOf?: string };
+  /** For a worker: its ticket, for a question an `ask` model rule parks. */
+  ticket?: { taskId: string; ticketId?: string; title: string };
   /** The success answer's `_next`. */
   next: string;
 };
@@ -564,6 +576,7 @@ async function workerPlan(gateway: Gateway, args: Args, code: string, parentAgen
     ...(choice.model ? { model: choice.model } : {}),
     ...(choice.chosenBy ? { chosenBy: choice.chosenBy } : {}),
     ids: ticket.ticketId ? { ticketId: ticket.ticketId } : { taskId: ticket.id },
+    ticket: { taskId: ticket.id, ...(ticket.ticketId ? { ticketId: ticket.ticketId } : {}), title: text(ticket.payload?.title) },
   };
   if (!lease) {
     return {
@@ -706,6 +719,61 @@ async function orchestratorPlan(args: Args, code: string, parentAgentId: string,
   };
 }
 
+// ── The owner's model rules ──────────────────────────────────────────────────
+
+/**
+ * The owner's model rules over a worker's launch (decisions.ts `matchModel`),
+ * read for the model the launch passes its harness: a deny refuses it
+ * (`model_denied`, or `model_unknown` when no model is passed and a deny model
+ * rule exists, since the harness's default is not known here); an ask parks a
+ * question for the owner (`model_parked`). A child orchestrator writes no code
+ * and is not read: the rules are for who writes. Rules scoped to repos are read
+ * for the repo the launch folder is in. A rules file that cannot be used stops
+ * nothing here; the landing refuses on it.
+ */
+async function modelHold(plan: LaunchPlan, cwd: string, env: Env): Promise<AgentLaunchRefused | undefined> {
+  if (plan.target.kind !== "task") return undefined;
+  let rules: Rule[];
+  try {
+    rules = loadRules(env).rules.filter(isModelRule);
+  } catch {
+    return undefined;
+  }
+  if (!rules.length) return undefined;
+  const repo = (await findRepo(cwd))?.mainRoot ?? cwd;
+  const c = matchModel(rules, plan.model, repo);
+  if (!c || c.verdict === "allow") return undefined;
+  const label = plan.ticket?.ticketId ?? "this ticket";
+  if (c.verdict === "deny") {
+    return c.refusal === "model_unknown"
+      ? refuse(
+          "model_unknown",
+          modelRefusalReason(c, "this launch"),
+          `Call agent_launch again with \`model\` set to a model the rule allows: with no \`model\` the harness runs its default, which nothing here can check. Nothing was started for ${label}.`
+        )
+      : refuse(
+          "model_denied",
+          modelRefusalReason(c, "this launch"),
+          `Call agent_launch again with a \`model\` the rule allows, or leave ${label} for the owner. Do not dispatch it another way on the refused model.`
+        );
+  }
+  const ticket = plan.ticket ?? { taskId: (plan.target as { taskId: string }).taskId, title: "" };
+  try {
+    const q = parkModelQuestion(env, { repo, branch: "", ticket }, c, "launch");
+    return refuse(
+      "model_parked",
+      `The owner's rule ${c.rule.id} asks before a worker runs on model ${c.model}: "${c.rule.say}" Question ${q.id} is waiting for the owner.`,
+      `Tell the human question ${q.id} waits on them (\`tdmcli decisions\`, or the pane). Once it is answered, call agent_launch again and the answer decides. Nothing was started for ${label}.`
+    );
+  } catch (err) {
+    return refuse(
+      "model_parked",
+      `The owner's rule ${c.rule.id} asks before a worker runs on model ${c.model}: "${c.rule.say}" The question could not be written: ${err instanceof Error ? err.message : String(err)}.`,
+      `Tell the human: the questions file is theirs to fix. Nothing was started for ${label}.`
+    );
+  }
+}
+
 // ── The call ─────────────────────────────────────────────────────────────────
 
 const REGISTER = 'Call canvas_connect with the board\'s code, role "planner" and a name, then call agent_launch again with the `session` it returns.';
@@ -792,6 +860,11 @@ export async function agentLaunch(gateway: Gateway, args: Args, deps: LaunchDeps
   const plan = wantsEpic ? await orchestratorPlan(args, code, parentAgentId, deps, env) : await workerPlan(gateway, args, code, parentAgentId, deps, env);
   if ("launched" in plan) return plan;
 
+  // The folder this board is used from: the same root folders.ts records the board against.
+  const cwd = await folderRoot(launchDir(env));
+  const byModel = await modelHold(plan, cwd, env);
+  if (byModel) return byModel;
+
   const started = await startProcess({
     code,
     target: plan.target,
@@ -799,8 +872,7 @@ export async function agentLaunch(gateway: Gateway, args: Args, deps: LaunchDeps
     harness: plan.found.harness,
     prompt: plan.prompt,
     ...(plan.model ? { model: plan.model } : {}),
-    // The folder this board is used from: the same root folders.ts records the board against.
-    cwd: await folderRoot(launchDir(env)),
+    cwd,
     self: selfCommand(),
     parentAgentId,
     depth,

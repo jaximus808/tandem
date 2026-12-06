@@ -21,7 +21,8 @@ never read to decide.
 | Point | What happens |
 |---|---|
 | `task_propose` / `epic_propose` | The ticket and epic text is matched against your rules and read by the three detectors (below). Each reason comes back on `decisionWarnings` and in `tellHuman`. A ticket with a deny or ask reason is proposed with `requiresApproval: true`, so no policy births it approved: it waits until you approve it, or approve the epic it is under (the plan lists it with its reasons before you do). The rest are untouched, so under `auto` they start at once. The proposal is never refused. |
-| `task_claim` | The answer carries `_decisions`: your deny and ask rules for this repo, one line each, so the worker knows them before it writes code. |
+| `agent_launch` | A worker's launch is read against the model rules (Model rules, below): a deny refuses it, an ask parks it with a question. |
+| `task_claim` | The answer carries `_decisions`: your deny and ask rules for this repo, one line each, so the worker knows them before it writes code. A deny model rule that catches the claiming agent's stated model refuses the claim before anything is made (Model rules, below). |
 | `task_complete` | The landing gate. Your rules and three built-in detectors run over exactly the commit that would land, before the ticket's check. This is the one that holds. |
 
 The claim answer looks like this (from the run below):
@@ -61,7 +62,7 @@ does not parse is an error, never an empty rulebook.
 | `verdict` | `deny` refuses the landing, `ask` parks it with a question, `allow` lets one thing in. |
 | `scope.repos` | Repo names (the main checkout's folder name, `*` allowed) or full paths. Absent: every repo. |
 | `scope.paths`, `scope.except` | Path globs the rule is limited to, or never applies to. |
-| `match` | What a script looks for in added lines: `deps` (a manifest entry), `imports`, `hosts`, `env` (a variable name), `lines` (a regex), `paths` (a changed file). `commands` is accepted but not matched yet. |
+| `match` | What a script looks for in added lines: `deps` (a manifest entry), `imports`, `hosts`, `env` (a variable name), `lines` (a regex), `paths` (a changed file). `commands` is accepted but not matched yet. `models` globs the model an agent states, not a diff (Model rules, below). |
 | `example` | One line the rule must catch. Checked when the rule is written. |
 | `provenance` | Optional: `by` and `at`, who wrote it and when. An answer to a ticket's question adds `ticket`; an answer to a question from `tdmcli check` adds `branch` and `from` (`staged`, `worktree` or `range`) instead. |
 
@@ -83,6 +84,56 @@ An unscoped rule matches every added line in every file, tests and docs
 included. Replaying the hackathon rule with `--env ANTHROPIC_API_KEY` added over
 this repo's 350 commits hit 6: one docs line naming that variable, and five of
 this branch's own test fixtures. `--repo` limits a rule to one repo.
+
+## Model rules
+
+A rule with `match.models` names models, not code. Its patterns are globs over
+the model string an agent states (`*` is any run of characters, case ignored):
+
+```bash
+tdmcli rule "Code is written by Opus 5.5." --deny --model 'claude-fable-*' --example claude-fable-5-2
+```
+
+```json
+{ "id": "code-is-written-by-opus-5-5", "say": "Code is written by Opus 5.5.", "verdict": "deny",
+  "match": { "models": ["claude-fable-*"] }, "example": "claude-fable-5-2" }
+```
+
+The example is a model name, and it must be caught, as for any rule. A model
+rule names models only (no other match kind in the same rule) and takes no
+`scope.paths` or `scope.except`; `scope.repos` limits it to repos as usual.
+There is no replay: a model rule reads who writes, and a diff does not say that,
+so `tdmcli rule` prints that there is no history to replay it over.
+
+It is read at three points, each a script, by one function
+(`decisions.ts` `matchModel`):
+
+| Point | Model read | Deny | Ask |
+|---|---|---|---|
+| `agent_launch` (a worker, `task`) | The `model` the launch passes its harness | Refused: `model_denied`, with the rule's sentence. No `model` at all: `model_unknown`, because the harness's default is not known to the gateway. | Refused as `model_parked`: a question waits for the owner, and the launch goes ahead once it is answered. |
+| `task_claim` | The model the claiming agent stated on `canvas_connect`, from the board's agent list (the same lookup as the `Tandem-Model` trailer) | Refused before the board is asked: no claim, no worktree. `{ claimed: false, refusal: "model_denied", reason, rule, model, _next }`. An agent that stated no model: `model_unknown`. | Not stopped here: the landing parks it. |
+| `task_complete` | The claim holder's stated model, as the trailer block names it | Refused: `landing.status: "model_denied"` (`refusal` is `model_denied` or `model_unknown`). Read again at every landing, so a claim made before the rule was saved still cannot land. | Parked: `landing.status: "decision"`, the same question as at launch. |
+
+Among the model rules that apply: a deny holds; else an allow lets the model in
+(an allow answers an ask and silences nothing else); else an ask. An agent that
+stated no model is `unknown`: any deny model rule holds it, and no glob is
+matched against the word. A child orchestrator's launch is not read: it writes
+no code. `gate: off` in a repo's settings (WORKSPACES.md) is about the diff and
+does not turn model rules off.
+
+A question a model rule raises reads `TDM-83 "<title>": a worker launched on
+model claude-fable-5-2. Rule <id> says: "<sentence>" Allow it?`. Answering it
+`allow` writes an allow rule for that one model in that repo; `deny` writes a
+deny rule. It is asked once per ticket, model and rule: the launch and the
+landing that follows share it.
+
+Limits, stated as they are. A worker started by `agent_launch` runs the model
+Tandem passed its harness, so the launch check reads the model that runs. A
+worker started any other way (a Claude Code subagent) states its own model on
+`canvas_connect`: a model rule there reads the agent's own statement, not the
+process that ran.
+The glob matches the string as given: a rule on `claude-fable-*` does not catch
+a harness alias such as `fable`.
 
 ## Suggested rules
 
@@ -165,6 +216,7 @@ ticket stays `executing`.
 | `decision_denied` | A deny rule matched. Lists each hit. | Your sentence, where it matched, and to change the worktree so the rule no longer matches, commit, and complete again. |
 | `decision` | Something asks. A question is written for you. | It is parked, to tell the human, and to complete again after you answer. |
 | `decision_error` | The rules file (or the questions file) cannot be used. | Nothing lands until you fix it. Do not edit the file. |
+| `model_denied` | A deny model rule catches the claim holder's stated model, or none was stated (`refusal: "model_unknown"`). Read before the diff. | The rule's sentence, that no change to the work lets it land, and to report it. For `model_unknown`: connect again stating the model, then complete again. |
 
 A deny is checked before asks. When a diff has both a denied thing and a new
 thing no rule covers, the deny is reported first, and the question appears on
@@ -189,7 +241,7 @@ for every flag.
 
 | Command | Does |
 |---|---|
-| `tdmcli rule "<sentence>" --deny\|--ask\|--allow <patterns> --example "<line>"` | Writes a rule. Patterns: `--dep`, `--import`, `--host`, `--env`, `--path`, `--line`. Also `--example-file`, `--repo`, `--id`, `--limit`, `-C`, `--dry-run`. |
+| `tdmcli rule "<sentence>" --deny\|--ask\|--allow <patterns> --example "<line>"` | Writes a rule. Patterns: `--dep`, `--import`, `--host`, `--env`, `--path`, `--line`, `--model` (Model rules). Also `--example-file`, `--repo`, `--id`, `--limit`, `-C`, `--dry-run`. |
 | `tdmcli rules` | Lists the rules, with hit count and when each last fired, then (only when there are some) the retired ones under a `Retired` line, with the day each was retired. |
 | `tdmcli rules drop <id>` | Retires a rule. It moves to a `retired` list in the same file, whole, with the day it was retired. |
 | `tdmcli rules suggest [-C dir]` | Prints the rules suggested for the repo from what it already has (Suggested rules, below). Reads only: saves nothing and needs no terminal. |

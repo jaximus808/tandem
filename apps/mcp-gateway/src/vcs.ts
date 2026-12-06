@@ -32,14 +32,19 @@ import path from "node:path";
 import {
   decisionsPath,
   detectDecisions,
+  isModelRule,
   loadRules,
+  matchModel,
+  modelRefusalReason,
   proposalReasons,
   rulesForRepo,
   RulesFileError,
   type Detection,
   type Finding,
   type Hit,
+  type ModelCatch,
   type ProposalReason,
+  type Rule,
   type Verdict,
 } from "./decisions.js";
 import type { Gateway } from "./gateway.js";
@@ -689,7 +694,9 @@ export type Landing =
   /** Parked: the owner has questions to answer before this can land. */
   | { status: "decision"; branch: string; path: string; questions: DecisionQuestion[] }
   /** The rules file (or the questions file) cannot be used, so nothing lands. */
-  | { status: "decision_error"; branch: string; path: string; file: string; ruleId?: string; error: string };
+  | { status: "decision_error"; branch: string; path: string; file: string; ruleId?: string; error: string }
+  /** An owner model rule refuses the claim holder's stated model (`model_denied`), or it stated none (`model_unknown`). */
+  | { status: "model_denied"; branch: string; path: string; refusal: "model_denied" | "model_unknown"; model: string; ruleId: string; say: string; reason: string };
 
 // ── parked questions ────────────────────────────────────────────────────────
 //
@@ -1005,6 +1012,42 @@ function parkQuestions(env: Env, where: ParkWhere, asks: Ask[], perRepo = false)
   return open;
 }
 
+/**
+ * Park the question an `ask` model rule raises (TDM-83), at agent_launch or at
+ * landing. One per ticket, model and rule: a launch and the landing that
+ * follows it ask the same question once. Other open questions of the ticket
+ * are left as they are. The owner's answer is a rule like any other
+ * (`tdmcli decisions answer`): allow lets that model in, in that repo.
+ * Throws when the questions file cannot be read.
+ */
+export function parkModelQuestion(
+  env: Env,
+  where: { repo: string; branch: string; ticket: TicketRef },
+  c: ModelCatch,
+  at: "launch" | "landing"
+): DecisionQuestion {
+  const { ticket } = where;
+  const key = `${ticket.taskId}|rule:models:${c.model}:${c.rule.id}`;
+  const doc = readQuestions(env);
+  const open = doc.questions.find((q) => q.status === "open" && q.key === key);
+  if (open) return open;
+  const who = `${ticket.ticketId ?? ticket.taskId.slice(0, 8)} "${ticket.title}"`;
+  const q: DecisionQuestion = {
+    id: `q-${randomUUID().slice(0, 8)}`,
+    key,
+    status: "open",
+    question: `${who}: ${at === "launch" ? "a worker launched on" : "a landing by"} model ${c.model}. Rule ${c.rule.id} says: "${c.rule.say}" Allow it?`,
+    about: { source: "rule", kind: "models", name: c.model, file: "", text: c.model, ruleId: c.rule.id, say: c.rule.say },
+    repo: where.repo,
+    branch: where.branch,
+    ticket,
+    askedAt: new Date().toISOString(),
+  };
+  doc.questions.push(q);
+  writeQuestions(doc, env);
+  return q;
+}
+
 // ── notes ───────────────────────────────────────────────────────────────────
 //
 // Seen on a landing and reported, never a block: a new outside host, weakened
@@ -1305,18 +1348,13 @@ export function commitMessage(title: string, result?: string, trailers?: Provena
 type RosterAgent = { id?: string; name?: string; model?: string; parentAgentId?: string; registered?: boolean };
 
 /**
- * Who wrote this ticket's landing, from what the gateway knows at task_complete:
- * the claim holder, its roster row (the model it stated, its parentAgentId and
- * that agent's name) and, for a worker agent_launch started, the launch it was
- * given in `TANDEM_LAUNCH_ID` and `TANDEM_LAUNCH_HARNESS` (launch/spawn.ts).
- * A roster that cannot be read gives `unknown` and no planner; nothing is invented.
+ * The roster and `agent`'s row in it: this session's own row when `agent` is
+ * this session's claimant, else the registered row of that name, else the row
+ * with that id. The one lookup the trailers (landing) and the model rules
+ * (claim and landing) read the stated model with. A roster that cannot be read
+ * is empty.
  */
-export async function landingProvenance(
-  gateway: Gateway,
-  ticket: { ticketId?: string; claimedBy?: string },
-  env: Env = process.env
-): Promise<Provenance> {
-  const agent = ticket.claimedBy || gateway.claimant();
+async function rosterRow(gateway: Gateway, agent: string): Promise<{ me?: RosterAgent; roster: RosterAgent[] }> {
   let selfId: string | undefined;
   try {
     selfId = gateway.getSession().agentId;
@@ -1334,6 +1372,23 @@ export async function landingProvenance(
     (selfId && agent === gateway.claimant() ? roster.find((r) => r.id === selfId) : undefined) ??
     roster.find((r) => r.name === agent && r.registered !== false) ??
     roster.find((r) => r.id === agent);
+  return { me, roster };
+}
+
+/**
+ * Who wrote this ticket's landing, from what the gateway knows at task_complete:
+ * the claim holder, its roster row (the model it stated, its parentAgentId and
+ * that agent's name) and, for a worker agent_launch started, the launch it was
+ * given in `TANDEM_LAUNCH_ID` and `TANDEM_LAUNCH_HARNESS` (launch/spawn.ts).
+ * A roster that cannot be read gives `unknown` and no planner; nothing is invented.
+ */
+export async function landingProvenance(
+  gateway: Gateway,
+  ticket: { ticketId?: string; claimedBy?: string },
+  env: Env = process.env
+): Promise<Provenance> {
+  const agent = ticket.claimedBy || gateway.claimant();
+  const { me, roster } = await rosterRow(gateway, agent);
   const parentId = me?.parentAgentId?.trim();
   const planner = parentId ? (roster.find((r) => r.id === parentId)?.name ?? parentId) : undefined;
   const launchId = env.TANDEM_LAUNCH_ID?.trim();
@@ -1344,6 +1399,87 @@ export async function landingProvenance(
     ...(planner ? { planner } : {}),
     ...(launchId ? { launch: { id: launchId, harness: env.TANDEM_LAUNCH_HARNESS?.trim() ?? "" } } : {}),
   };
+}
+
+// ── model rules at the claim (TDM-83) ───────────────────────────────────────
+
+/** The owner's model rules, or none when there are none or the file cannot be used (landing reports that one). */
+function modelRules(env: Env): Rule[] {
+  try {
+    return loadRules(env).rules.filter(isModelRule);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The model rules over a claim, before the board is asked for it: a deny rule
+ * that catches the claiming agent's stated model (read from the roster, the
+ * same lookup as the trailers) refuses it with `model_denied`; an agent that
+ * stated no model is refused with `model_unknown` when any deny model rule
+ * applies. Undefined: the claim goes ahead. An `ask` does not stop a claim:
+ * the landing parks it. Reads nothing from the board when no model rule exists.
+ */
+export async function claimModelRefusal(
+  gateway: Gateway,
+  args: Record<string, unknown>,
+  env: Env = process.env
+): Promise<Record<string, unknown> | undefined> {
+  const rules = modelRules(env);
+  if (!rules.length) return undefined;
+  // The claimant tools.ts `canvas_task_start` claims as: a registered session always claims under its own name.
+  let named: string | undefined;
+  try {
+    named = gateway.getSession().agentName;
+  } catch {
+    named = undefined;
+  }
+  const agent = named ? gateway.claimant() : typeof args.agentName === "string" && args.agentName.trim() ? args.agentName.trim() : gateway.claimant();
+  const { me } = await rosterRow(gateway, agent);
+  const repo = rules.some((r) => r.scope.repos) ? (await findRepo(repoDir(env)))?.mainRoot : undefined;
+  const c = matchModel(rules, me?.model, repo);
+  if (c?.verdict !== "deny") return undefined;
+  return {
+    claimed: false,
+    refusal: c.refusal,
+    reason: modelRefusalReason(c, "this claim"),
+    rule: c.rule.id,
+    model: c.model,
+    _next:
+      c.refusal === "model_unknown"
+        ? "Nothing was claimed. Call canvas_connect again with `model` set to the model this session runs, then claim again. Never state a model this session does not run."
+        : "Nothing was claimed. Do not work this ticket and do not claim it under another name or model. Report the refusal to the planner: a worker on a model the rule allows takes it.",
+  };
+}
+
+/**
+ * The model rules over a landing in the repo at `mainRoot`: the claim holder's
+ * stated model, as the trailer block names it. A deny refuses; an ask parks a
+ * question (`parkModelQuestion`). Undefined: go on to the diff gate.
+ */
+function landingModelStop(ctx: LandingContext, input: LandInput, wt: string): Landing | undefined {
+  const { repo, integration, env } = ctx;
+  const c = matchModel(modelRules(env), input.trailers?.model, repo.mainRoot);
+  if (!c || c.verdict === "allow") return undefined;
+  if (c.verdict === "deny") {
+    return {
+      status: "model_denied",
+      branch: integration,
+      path: wt,
+      refusal: c.refusal ?? "model_denied",
+      model: c.model,
+      ruleId: c.rule.id,
+      say: c.rule.say,
+      reason: modelRefusalReason(c, "this landing"),
+    };
+  }
+  const ticket = { taskId: input.taskId, ...(input.ticketId ? { ticketId: input.ticketId } : {}), title: input.title };
+  try {
+    const q = parkModelQuestion(env, { repo: repo.mainRoot, branch: integration, ticket }, c, "landing");
+    return { status: "decision", branch: integration, path: wt, questions: [q] };
+  } catch (err) {
+    return { status: "decision_error", branch: integration, path: wt, file: questionsPath(env), error: err instanceof Error ? err.message : String(err) };
+  }
 }
 
 /** A `Check: \`command\`` line in the ticket body is that ticket's done check. */
@@ -1504,6 +1640,10 @@ async function openLanding(input: LandInput): Promise<{ ctx: LandingContext } | 
  */
 async function stageLanding(ctx: LandingContext, input: LandInput, repoName?: string): Promise<{ staged: Staged } | { landing: Landing }> {
   const { repo, wt, adopted, integration, settings, env } = ctx;
+  // Who wrote it, before what it is: a model rule reads the claim holder's stated model, also
+  // for a claim made before the rule was saved. `gate: off` is about the diff and does not skip it.
+  const byModel = landingModelStop(ctx, input, wt);
+  if (byModel) return { landing: byModel };
   const head = await gitOut(wt, ["rev-parse", "HEAD"]);
   const tip = await gitOut(repo.cwd, ["rev-parse", `refs/heads/${integration}`]);
 
@@ -1692,8 +1832,8 @@ export type RepoLanding = Landing & {
 };
 
 /** What stops a landing. Every other status lets it go ahead. */
-type Refusal = "decision_error" | "decision_denied" | "conflict" | "blocked" | "check_failed" | "decision";
-const REFUSALS: readonly Refusal[] = ["decision_error", "decision_denied", "conflict", "blocked", "check_failed", "decision"];
+type Refusal = "decision_error" | "model_denied" | "decision_denied" | "conflict" | "blocked" | "check_failed" | "decision";
+const REFUSALS: readonly Refusal[] = ["decision_error", "model_denied", "decision_denied", "conflict", "blocked", "check_failed", "decision"];
 const isRefusal = (s: string): s is Refusal => (REFUSALS as readonly string[]).includes(s);
 
 /**
@@ -2288,6 +2428,13 @@ function refusal(l: Landing): string | undefined {
   switch (l.status) {
     case "decision_denied":
       return denial(l);
+    case "model_denied":
+      return l.refusal === "model_unknown"
+        ? `Nothing landed. ${l.reason} Call canvas_connect again with the same name and \`model\` set to the ` +
+            `model this session runs, then call task_complete again. Never state a model this session does not run.`
+        : `Nothing landed. ${l.reason} The rule reads the model the claim holder stated on canvas_connect, ` +
+            `not the diff, so no change to the work lets it land. Do not reconnect under another model or ` +
+            `name to get past it. Leave the ticket executing and report the refusal to the planner or the human.`;
     case "decision":
       return (
         `Parked: this ticket adds something the owner has not decided on, so it did not land and ` +

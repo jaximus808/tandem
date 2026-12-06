@@ -13,7 +13,7 @@
  * `tdmcli rule` and `tdmcli rules`: the owner writes a rule directly.
  *
  *   tdmcli rule "<sentence>" --deny|--ask|--allow --dep X --import X --host X
- *                   --env X --path G --line RE --example "<a line it must catch>"
+ *                   --env X --path G --line RE --model G --example "<a line it must catch>"
  *   tdmcli rules                     list the rules, with hit count and last fired
  *   tdmcli rules drop <id>           retire one
  *   tdmcli rules suggest             rules suggested from what the repo has (read only)
@@ -44,6 +44,7 @@ import {
   parseRules,
   RulesFileError,
   settleFinding,
+  matchModel,
   strongestVerdict,
   type Change,
   type Detector,
@@ -204,6 +205,7 @@ function thing(q: DecisionQuestion): string {
     hosts: "the host",
     paths: "changes to",
     lines: "lines matching",
+    models: "the model",
   };
   return words[kind] ? `${words[kind]} ${name}` : name;
 }
@@ -220,6 +222,7 @@ function matchFor(q: DecisionQuestion): RuleMatch {
     return { paths: [dir ? `${name}/**` : file] };
   }
   if (kind === "lines") return { lines: [reEscape(name)] };
+  if (kind === "models") return { models: [name] };
   if (kind === "deps" || kind === "imports" || kind === "hosts" || kind === "env" || kind === "paths") {
     return { [kind]: [name] };
   }
@@ -238,6 +241,7 @@ function exampleFor(q: DecisionQuestion, match: RuleMatch): Rule["example"] {
 /** The verdict the rules give the thing a question is about, as the gate would see it. */
 function verdictFor(rules: Rule[], q: DecisionQuestion): Verdict | undefined {
   const { source, kind, name, file, line, text } = q.about;
+  if (kind === "models") return matchModel(rules, name, q.repo)?.verdict;
   if (source === "detector") {
     return settleFinding(rules, q.repo, { detector: kind as Detector, name, file, reason: "" }).verdict;
   }
@@ -437,11 +441,16 @@ const PATTERN_FLAGS: Record<string, MatchKind> = {
   "--env": "env",
   "--path": "paths",
   "--line": "lines",
+  "--model": "models",
 };
 const VALUE_FLAGS = new Set([...Object.keys(PATTERN_FLAGS), "--example", "--example-file", "--id", "--repo", "--limit", "-C"]);
 const VERDICT_FLAGS: Record<string, Verdict> = { "--deny": "deny", "--ask": "ask", "--allow": "allow" };
 
 export const REPLAY_LIMIT = 300;
+
+/** Said instead of a replay for a model rule: it reads who writes, and a diff does not say that. */
+export const MODEL_NO_REPLAY =
+  "a model rule reads the model an agent states at launch, claim and landing, not a diff, so there is no history to replay it over.";
 
 export type RuleDraft = {
   rule: Rule;
@@ -498,7 +507,7 @@ export async function parseRuleArgs(
     if (list) match[kind] = [...(match[kind] ?? []), ...list.map((s) => s.trim())];
   }
   if (!Object.keys(match).length) {
-    throw new DecisionsUsageError(`name what the rule matches: --dep, --import, --host, --env, --path or --line`);
+    throw new DecisionsUsageError(`name what the rule matches: --dep, --import, --host, --env, --path, --line or --model`);
   }
   if (verdict === "allow") {
     for (const kind of ["deps", "imports", "hosts", "env"] as const) {
@@ -567,6 +576,13 @@ const EXAMPLE_MANIFESTS = ["package.json", "go.mod", "requirements.txt", "pyproj
 export function catchExample(rule: Rule): { hit: Hit; example: Rule["example"]; change: Change } | undefined {
   const repo = rule.scope.repos?.[0];
   const { file, text } = rule.example;
+  // A model rule's example is a model name: caught when one of its globs matches it.
+  if (rule.match.models) {
+    const c = matchModel([{ ...rule, verdict: "deny" }], text, repo);
+    if (!c?.pattern) return undefined;
+    const hit: Hit = { ruleId: rule.id, verdict: rule.verdict, say: rule.say, kind: "models", pattern: c.pattern, found: c.model, file: "" };
+    return { hit, example: { text }, change: { repo, files: [], added: [] } };
+  }
   const tries: { change: Change; example: Rule["example"] }[] = [];
   if (file) {
     tries.push({ change: { repo, files: [file], added: [{ file, line: 1, text }] }, example: { file, text } });
@@ -906,6 +922,7 @@ export function ruleHelp(): string {
     `  --env <NAME>      an env var name in an added line\n` +
     `  --path <glob>     a changed file\n` +
     `  --line <regex>    an added line\n` +
+    `  --model <glob>    the model an agent states (launch, claim, landing); --example is a model name\n` +
     `\n` +
     `Options:\n` +
     `  --example-file <file>  the file the example line is in (default: tried as code, then as each manifest)\n` +
@@ -952,12 +969,12 @@ export async function runRuleCli(args: string[], env: Env = process.env): Promis
     const at = caught.example.file ? ` in ${caught.example.file}` : "";
     out(`Example caught${at}: ${caught.hit.kind} ${caught.hit.found}.\n`);
     const winners = [...new Set(matchRules([...rules, rule], caught.change).map((h) => h.ruleId))];
-    if (!winners.includes(rule.id)) {
+    if (!rule.match.models && !winners.includes(rule.id)) {
       out(`Note: at the example, existing rule ${winners.join(", ")} outranks this one, so the gate would apply that instead.\n`);
     }
 
     try {
-      out(formatReplay(rule, await replayRule(rule, draft.dir, { limit: draft.limit })));
+      out(rule.match.models ? `No replay: ${MODEL_NO_REPLAY}\n` : formatReplay(rule, await replayRule(rule, draft.dir, { limit: draft.limit })));
     } catch (e) {
       out(`No replay: ${e instanceof Error ? e.message : String(e)}\n`);
     }
@@ -973,7 +990,9 @@ export async function runRuleCli(args: string[], env: Env = process.env): Promis
     const saved = saveRule(rule, env);
     out(
       `Saved rule ${saved.rule.id} to ${saved.path}.\n` +
-        (rule.verdict === "deny"
+        (rule.match.models
+          ? `A launch, claim or landing by a model it matches is ${rule.verdict === "deny" ? `refused with: "${rule.say}"` : rule.verdict === "ask" ? "parked with a question for you" : "let in"}.\n`
+          : rule.verdict === "deny"
           ? `A landing that matches it is refused with: "${rule.say}"\n`
           : rule.verdict === "ask"
             ? `A landing that matches it parks with a question for you.\n`
