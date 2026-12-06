@@ -34,7 +34,7 @@ test("up/down and j/k move over a section's rows, then on into the next section 
   assert.deepEqual(at(press(ui, "j").ui), ["waiting", 1]);
   assert.deepEqual(at(press(ui, "down", "up").ui), ["waiting", 0]);
 
-  // The bottom row of Waiting on you: down goes on to the Board (no rows), and down again straight through it.
+  // The bottom row of Waiting: down goes on to the Board (no rows), and down again straight through it.
   const board = press(ui, "j", "j").ui;
   assert.deepEqual(at(board), ["board", 0]);
   assert.deepEqual(at(press(board, "down").ui), ["working", 0], "an empty section passes straight through, landing on the next one's first row");
@@ -44,7 +44,7 @@ test("up/down and j/k move over a section's rows, then on into the next section 
   const working = press(board, "j").ui;
   assert.deepEqual(at(press(working, "j", "j").ui), ["working", 2]);
   assert.deepEqual(at(press(working, "j", "j", "j").ui), ["recent", 0], "past the last of 3 rows: the next section");
-  assert.deepEqual(at(press(working, "j", "j", "j", "j").ui), ["rules", 0], "Recent is empty: straight through to Your rules");
+  assert.deepEqual(at(press(working, "j", "j", "j", "j").ui), ["rules", 0], "Recent is empty: straight through to Rules");
   assert.deepEqual(at(press(working, "j", "j", "j", "j", "up", "up").ui), ["working", 2], "back up lands on Working's last row");
 
   const rules = press(ui, { name: "tab", shift: true }).ui;
@@ -63,7 +63,7 @@ test("inside a ticket open in full, a plan or a card with a picked line, up/down
   const board = press(withState(initialUi(), state), "tab").ui;
   const first = press(board, "k", "k", "k", "k").ui;
   assert.equal(first.boardKey, "epic:e-open", "the Board's first row: the epic in motion, before the finished one");
-  assert.equal(press(first, "k").ui.section, "waiting", "up from the Board's first row goes back to Waiting on you");
+  assert.equal(press(first, "k").ui.section, "waiting", "up from the Board's first row goes back to Waiting");
   // The Board starts on TDM-4, the executing ticket.
   const open = press(board, "i").ui;
   assert.equal(open.boardOpen, "t-4");
@@ -76,7 +76,7 @@ test("inside a ticket open in full, a plan or a card with a picked line, up/down
   assert.deepEqual([press(closed, "j", "j").ui.boardKey, press(closed, "j", "j", "j", "j").ui.boardKey], ["epic:e-done", "ticket:t-2"]);
   assert.equal(press(closed, "j", "j", "j", "j", "j").ui.section, "working");
 
-  // A card with two lines: 2 picks the second; up/down then stay under Waiting on you.
+  // A card with two lines: 2 picks the second; up/down then stay under Waiting.
   const waiting = { ...paneKeysUi(), cards: [{ taskId: "t-a", ids: ["q-a1", "q-a2"] }] };
   const picked = press(waiting, { name: "2", sequence: "2" }).ui;
   assert.equal(picked.picked, 1);
@@ -98,7 +98,7 @@ test("nvim movement in a section list, the board list and an open document: gg a
   /** Keys at times (ms): gg is two g within GG_MS. */
   const keys = (ui: PaneUi, ...ks: [PaneKey, number?][]) => ks.reduce((u, [k, t]) => reduceKey(u, k, t ?? 0).ui, ui);
 
-  // A section list: Your rules, 30 rules, the screen showing 10 rows.
+  // A section list: Rules, 30 rules, the screen showing 10 rows.
   const rules = withViewRows({ ...withRows(initialUi(), { waiting: 2, board: 0, working: 0, recent: 0, rules: 30 }), section: "rules" }, 10);
   const sel = (u: PaneUi) => u.selected;
   assert.equal(sel(keys(rules, [G])), 29, "G: the last row");
@@ -155,7 +155,7 @@ test("tab and shift-tab cycle the five sections, wrapping, and start at the firs
   assert.deepEqual(
     ["tab", "tab", "tab", "tab", "tab"].map((_, i) => press(ui, ...Array(i + 1).fill("tab")).ui.section),
     ["board", "working", "recent", "rules", "waiting"],
-    "tab goes through all five, the Board right after Waiting on you, then wraps"
+    "tab goes through all five, the Board right after Waiting, then wraps"
   );
   assert.equal(press(ui, { name: "tab", shift: true }).ui.section, "rules", "shift-tab goes back, wrapping");
   const rules = press(ui, { name: "tab", shift: true }).ui;
@@ -382,7 +382,7 @@ test("/ on the Board filters the tickets as typed, by ref, title or holder; Esc 
   assert.equal(press(typing, "escape").ui.boardFilter, undefined, "Esc in the prompt clears it too");
 });
 
-test("space picks and un-picks proposed ticket rows under Waiting on you; with picks, A and X act on them all; Esc drops them", () => {
+test("space picks and un-picks proposed ticket rows under Waiting; with picks, A and X act on them all; Esc drops them", () => {
   const state: PaneState = {
     canvas: { name: "Shop", code: "KEYCODE1", url: "" },
     code: "KEYCODE1",
@@ -435,7 +435,7 @@ test("space picks and un-picks proposed ticket rows under Waiting on you; with p
   assert.deepEqual(later.marked, ["t-1"]);
   // The rows show which are picked and how many.
   const lines = renderPane(state, { width: 80, marked: two.marked, selected: 1 }).join("\n");
-  assert.match(lines, /Waiting on you {2}2 picked · 1 epic to approve/);
+  assert.match(lines, /Waiting {2}2 picked · 1 epic to approve/);
   assert.match(lines, /› ● task {2}TDM-1 {2}Ticket 1\n {2}○ task {2}TDM-2 {2}Ticket 2\n {2}● task {2}TDM-3/);
   assert.match(lines, /A approves the 2 picked · X rejects them, with one reason/);
 });

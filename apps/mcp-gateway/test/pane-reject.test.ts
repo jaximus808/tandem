@@ -96,7 +96,7 @@ const type = (s: string) => [...s];
 
 test("the reason typed after X goes to the server as {reason}, with the owner cookie and the canvas token and no agent header; the outcome holds no cookie", async () => {
   const ui = withState(initialUi(), rejectState());
-  // Waiting on you: the epic row, then the ticket row.
+  // Waiting: the epic row, then the ticket row.
   // One ticket: Enter on the typed reason rejects it. (An epic is asked about first: the next test.)
   const entered = press(ui, "j", X, ...type("  Belongs in billing, not here.  "), "return");
   assert.equal(entered.ui.mode, "browse", "no question after the reason");
@@ -188,9 +188,9 @@ test("work no longer proposed is not rejected, and the server's refusal is the f
   }
 });
 
-test("X works only on proposed work, only where it is shown; in Your rules it is x; blocked, it does nothing and no hint offers it", () => {
+test("X works only on proposed work, only where it is shown; in Rules it is x; blocked, it does nothing and no hint offers it", () => {
   const ui = withState(initialUi(), rejectState());
-  // Waiting on you: the epic row, with its proposed tickets counted.
+  // Waiting: the epic row, with its proposed tickets counted.
   assert.deepEqual(press(ui, X).ui.prompt?.purpose, { kind: "reason", target: { kind: "epic", id: "e-1", title: "Search", proposed: 1 } });
   // The Board: the epic heading, a proposed ticket, and an approved one (nothing).
   const board = press(ui, "tab").ui;
@@ -202,7 +202,7 @@ test("X works only on proposed work, only where it is shown; in Your rules it is
   assert.equal((press(plan, "i", X).ui.prompt?.purpose as { target: RejectTarget }).target.id, "t-41");
   // Working and Recent: nothing to reject.
   assert.equal(press(ui, "tab", "tab", X).ui.mode, "browse");
-  // Your rules: X asks to retire the selected rule, as x does.
+  // Rules: X asks to retire the selected rule, as x does.
   const rules: RuleRow[] = [{ kind: "active", id: "r-1", rule: { id: "r-1", verdict: "deny", say: "No Supabase." } } as RuleRow];
   const inRules = { ...ui, section: "rules" as const, ruleRows: rules };
   assert.deepEqual([press(inRules, X).ui.mode, press(inRules, X).ui.ruleChange?.id], ["rule", "r-1"]);
@@ -213,7 +213,7 @@ test("X works only on proposed work, only where it is shown; in Your rules it is
   const frame = (u: PaneUi, s = rejectState()) => renderFrame(s, u, { width: 62, height: 40, color: false }).join("\n");
   assert.doesNotMatch(frame(blocked), /X rejects|X reject/);
   assert.doesNotMatch(frame(press(blocked, "tab", "j").ui), /X reject/);
-  assert.match(frame(ui), /X rejects the selected one, with your reason, after a y/);
+  assert.match(frame(ui), /X rejects the selected one, with a reason, after a y/);
   assert.match(frame(press(board, "j").ui), /X reject/);
   assert.doesNotMatch(frame(press(board, "j", "j").ui), /X reject/, "not on an approved ticket");
   // The confirm states the reason and what rejecting an epic does; every line fits.

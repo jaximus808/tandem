@@ -11,78 +11,15 @@ import { frameRows, parsePaneArgs, renderFrame } from "../src/pane/index.js";
 import { renderHome } from "../src/pane/home.js";
 import { initialUi, reduceKey, withState } from "../src/pane/keys.js";
 import { ACTIVITY_CELL_MS, activityStrip, BAR_CELLS, barSegments, firstSentence, headerBar, questionCards, renderLine, renderPane, renderRuleView, renderTicketView } from "../src/pane/render.js";
-import { builtOf, paneRulesOf, type PaneState, type PaneTicket, type PaneTicketRow, type PaneWorkingRow } from "../src/pane/state.js";
+import { builtOf, paneRulesOf, type PaneState, type PaneTicket, type PaneTicketRow } from "../src/pane/state.js";
 import { box, colorDepth, joinColumns, keyCaps, painter, rule, toneCode } from "../src/pane/theme.js";
-import { createFleetLog, fleetEventOfMessage, fleetNeedsTick, fleetOf, FLEET_SETTLE_MS } from "../src/pane/fleet.js";
+import { createFleetLog, fleetEventOfMessage, fleetNeedsTick, FLEET_SETTLE_MS } from "../src/pane/fleet.js";
 import { renderSplash, SHADED_ART, SPLASH_REVEAL_MS, splashConnecting, splashHoldMs, splashLineCount, splashRevealed, splashSize, splashWanted, titleArt } from "../src/pane/splash.js";
 import type { DecisionQuestion, RuleFire } from "../src/vcs.js";
+import { NOW, PANE_FLEET_NOW, paneFleetState, paneRenderBoard, paneRenderFire, paneRenderQuestion, paneRenderRule, paneRenderRules, paneRenderState, paneRenderTicket, paneRenderWorking } from "./pane-fixtures.js";
 
-const NOW = "2026-11-29T12:00:00Z";
 // Measured here, not with the module's own helper.
 const visible = (s: string) => [...s.replace(/\x1b\[[0-9;]*m/g, "")].length;
-
-function paneRenderQuestion(id: string, ticketId: string, title: string, what: string, extra: Partial<DecisionQuestion> = {}): DecisionQuestion {
-  return {
-    id,
-    key: `k-${id}`,
-    status: "open",
-    question: `${ticketId} "${title}": ${what}. Allow it?`,
-    repo: "/Users/owner/work/shop",
-    branch: "tandem/shop",
-    ticket: { taskId: `task-${ticketId}`, ticketId, title },
-    about: { source: "detector", kind: "dependency", name: "x", file: "package.json" },
-    askedAt: "2026-11-29T11:00:00Z",
-    ...extra,
-  };
-}
-
-function paneRenderWorking(ticketId: string, holder: string, minutesHeld: number, stalled: boolean, lastProgress?: string): PaneWorkingRow {
-  return { taskId: `t-${ticketId}`, ticketId, title: `Work for ${ticketId}`, holder, minutesHeld, stalled, ...(lastProgress ? { lastProgress } : {}) };
-}
-
-function paneRenderState(over: Partial<PaneState> = {}): PaneState {
-  return {
-    canvas: { name: "Shop", code: "SHOPCODE", url: "http://127.0.0.1:7891/c/SHOPCODE" },
-    code: "SHOPCODE",
-    codeSource: { kind: "arg" },
-    offline: false,
-    waitingOnYou: {
-      questions: [
-        // Two from one ticket: one card. One from another ticket: a second card.
-        paneRenderQuestion("q-1a2b3c4d", "TDM-7", "Add billing", "new dependency stripe (package.json)", {
-          reason: "Wired the checkout page to Stripe Checkout. The ticket asks for card payments and the repo has no payment library yet",
-          has: [],
-          about: { source: "detector", kind: "dependency", name: "stripe", file: "package.json" },
-        }),
-        paneRenderQuestion("q-3c4d5e6f", "TDM-7", "Add billing", "new env var STRIPE_SECRET_KEY (.env.example:4)", {
-          reason: "Wired the checkout page to Stripe Checkout. The ticket asks for card payments and the repo has no payment library yet",
-          has: [],
-          about: { source: "detector", kind: "env", name: "STRIPE_SECRET_KEY", file: ".env.example", line: 4 },
-        }),
-        paneRenderQuestion("q-5e6f7a8b", "TDM-9", "Send receipts", "new env var POSTMARK_TOKEN (src/mail.ts:12)", {
-          reason: "Receipts go out through Postmark",
-          has: ["SENDGRID_KEY"],
-          about: { source: "detector", kind: "env", name: "POSTMARK_TOKEN", file: "src/mail.ts", line: 12 },
-        }),
-      ],
-      proposedEpics: 0,
-      proposedTasks: 0,
-    },
-    working: [
-      paneRenderWorking("TDM-11", "worker-checkout", 12, false, "wired the webhook handler, writing tests"),
-      paneRenderWorking("TDM-12", "worker-search", 41, true),
-    ],
-    epics: [],
-    fires: [
-      { at: "2026-11-29T11:20:00Z", ruleId: "factory-sdk", verdict: "deny", repo: "/Users/owner/work/shop", taskId: "t-3", ticketId: "TDM-3" },
-      { at: "2026-11-29T11:48:00Z", ruleId: "no-new-db", verdict: "ask", repo: "/Users/owner/work/shop", taskId: "t-5", ticketId: "TDM-5" },
-      { at: "2026-11-29T11:57:00Z", ruleId: "allow-zod", verdict: "allow", repo: "/Users/owner/work/shop", taskId: "t-7", ticketId: "TDM-7" },
-    ],
-    problems: [],
-    readAt: NOW,
-    ...over,
-  };
-}
 
 for (const width of [100, 50]) {
   test(`at width ${width}: lines fit, one ticket's questions are one card, the stalled claim is marked`, () => {
@@ -254,13 +191,13 @@ for (const width of [100, 50]) {
   });
 }
 
-test("a short screen keeps the heading, what is new and the choices, and Working, Recent and Your rules shrink to their headings", () => {
+test("a short screen keeps the heading, what is new and the choices, and Working, Recent and Rules shrink to their headings", () => {
   // One line more than the tightest card needs with the three headings under it.
   const lines = renderPane(paneRenderResend(), { width: 62, height: 35, color: false, now: NOW });
   assert.ok(lines.length <= 35, `${lines.length} lines`);
   const text = lines.join("\n");
   for (const part of ["DECISION 1 of 1", "WHAT IS NEW", "y  ALLOW", "n  DENY", "enter  YOUR WORDS"]) assert.ok(text.includes(part), part);
-  assert.match(text, /\n {2}Working {2}1 working · 1 stalled\n {2}Recent {2}3 landings\n {2}Your rules$/);
+  assert.match(text, /\n {2}Working {2}1 working · 1 stalled\n {2}Recent {2}3 landings\n {2}Rules$/);
   assert.ok(!text.includes("worker-checkout"), "no working rows");
 });
 
@@ -301,58 +238,10 @@ test("rules near this, an answer an existing rule outranks, an ask rule's senten
   assert.ok(!off.includes("ALLOW") && !off.includes("u undo"));
 });
 
-// ── Your rules, and Recent read as sentences ──
-
-const paneRenderRule = (id: string, verdict: Rule["verdict"], say: string, repos: string[] | undefined, match: Rule["match"], at: string): Rule => ({
-  id,
-  say,
-  verdict,
-  scope: repos ? { repos } : {},
-  match,
-  example: { file: "package.json", text: "x" },
-  provenance: { by: "owner", at, ticket: "TDM-2" },
-});
-
-const paneRenderFire = (at: string, ruleId: string, verdict: RuleFire["verdict"], n: number, repo = "notes-23"): RuleFire => ({
-  at: `2026-11-29T${at}:00Z`,
-  ruleId,
-  verdict,
-  repo: `/Users/owner/work/${repo}`,
-  taskId: `t-${n}`,
-  ticketId: `TDM-${n}`,
-});
-
-/** Two deny rules and two allow rules (the allows listed first in the file), one retired rule, and landings that hit them. */
-function paneRenderRules(): PaneState {
-  const rules = [
-    paneRenderRule("allow-resend", "allow", "Allow the dependency resend in notes-31.", ["/Users/owner/work/notes-31"], { deps: ["resend"] }, "2026-11-29T10:40:00Z"),
-    paneRenderRule("allow-resend-key", "allow", "Allow the env var RESEND_API_KEY in notes-31.", ["/Users/owner/work/notes-31"], { env: ["RESEND_API_KEY"] }, "2026-11-29T10:40:00Z"),
-    paneRenderRule("factory-sdk", "deny", "Use the Factory SDK, not the Claude API.", undefined, { deps: ["@anthropic-ai/sdk"] }, "2026-11-29T07:00:00Z"),
-    paneRenderRule("deny-token", "deny", "Do not add the env var AWS_SESSION_TOKEN in notes-23.", ["/Users/owner/work/notes-23"], { env: ["AWS_SESSION_TOKEN"] }, "2026-11-28T09:00:00Z"),
-  ];
-  const fires = [
-    paneRenderFire("08:10", "allow-old-key", "allow", 22),
-    paneRenderFire("09:30", "factory-sdk", "deny", 23),
-    paneRenderFire("10:05", "ask-new-host", "ask", 27, "notes-27"),
-    paneRenderFire("11:20", "deny-token", "deny", 29),
-    // One landing that two allow rules let through: one row.
-    paneRenderFire("11:52", "allow-resend", "allow", 31, "notes-31"),
-    paneRenderFire("11:52", "allow-resend-key", "allow", 31, "notes-31"),
-  ];
-  return paneRenderState({
-    waitingOnYou: { questions: [], proposedEpics: 0, proposedTasks: 0 },
-    fires,
-    rules: {
-      file: "/Users/owner/.tandem/decisions.json",
-      active: paneRulesOf(rules, fires),
-      retired: [{ id: "allow-old-key", verdict: "allow", say: "Allow the env var AWS_SECRET_ACCESS_KEY in notes-23.", scope: "notes-23", retiredAt: "2026-11-28" }],
-      rules,
-    },
-  });
-}
+// ── Rules, and Recent read as sentences ──
 
 for (const width of [100, 50]) {
-  test(`at width ${width}: Your rules lists deny before allow with each sentence, and every line fits in every section`, () => {
+  test(`at width ${width}: Rules lists deny before allow with each sentence, and every line fits in every section`, () => {
     const state = paneRenderRules();
     for (const section of ["waiting", "working", "recent", "rules"] as const) {
       for (const color of [false, true]) {
@@ -363,7 +252,7 @@ for (const width of [100, 50]) {
     }
     const lines = renderPane(state, { width: 100, section: "rules", color: false, now: NOW });
     const text = lines.join("\n");
-    assert.match(text, /▸ Your rules {2}2 deny · 2 allow · 1 retired/);
+    assert.match(text, /▸ Rules {2}2 deny · 2 allow · 1 retired/);
     const row = (say: string) => lines.findIndex((l) => l.includes(`"${say}"`) && /^. (deny|allow) /.test(l));
     const says = ["Use the Factory SDK, not the Claude API.", "Do not add the env var AWS_SESSION_TOKEN in notes-23.", "Allow the env var RESEND_API_KEY in notes-31.", "Allow the dependency resend in notes-31."];
     assert.deepEqual(says.map(row).map((i) => i >= 0), [true, true, true, true], "a row for each, with its sentence");
@@ -375,17 +264,17 @@ for (const width of [100, 50]) {
     // The last block says what x does to this rule, and the command that does the same.
     assert.match(text, /│ TO RETIRE\n {2}│ {3}x retires it, after a y\.\n {2}│ {3}What it matches will no longer be refused in any repo, and may be asked about instead\.\n {2}└ {3}or in a terminal: tdmcli rules drop factory-sdk/);
     // The other sections shrink to their headings.
-    assert.match(text, /\n {2}Waiting on you\n {2}Working {2}1 working · 1 stalled\n {2}Recent {2}5 landings\n/);
+    assert.match(text, /\n {2}Waiting\n {2}Working {2}1 working · 1 stalled\n {2}Recent {2}5 landings\n/);
   });
 }
 
 test("Recent rows read as what happened: refused, asked, allowed, with the rule's sentence; one row per landing", () => {
   const plain = renderPane(paneRenderRules(), { width: 100, section: "recent", color: false, now: NOW });
-  const recent = plain.slice(plain.findIndex((l) => l.includes("Recent")), plain.findIndex((l) => l.includes("Your rules")));
+  const recent = plain.slice(plain.findIndex((l) => l.includes("Recent")), plain.findIndex((l) => l.includes("Rules")));
   assert.equal(recent.filter((l) => /ago/.test(l)).length, 5, "6 fires, 5 landings");
   assert.match(recent.join("\n"), /40m ago +refused +TDM-29 +notes-23 +"Do not add the env var AWS_SESSION_TOKEN in notes-23\."/);
   assert.ok(!recent.join("\n").includes("deny-token"), "the sentence, not only the id");
-  assert.match(recent.join("\n"), /8m ago +allowed +TDM-31 +notes-31 +by 2 of your rules/);
+  assert.match(recent.join("\n"), /8m ago +allowed +TDM-31 +notes-31 +by 2 rules/);
   assert.match(recent.join("\n"), /asked +TDM-27 +notes-27 +\(gone\) ask-new-host/, "a rule no longer in the file: its id, marked");
   assert.match(recent.join("\n"), /allowed +TDM-22 +notes-23 +\(retired\) "Allow the env var AWS_SECRET_ACCESS_KEY/, "a retired rule: its sentence, marked");
   // Narrow: the sentence goes under the rest, so it is not cut to nothing.
@@ -397,10 +286,10 @@ test("Recent rows read as what happened: refused, asked, allowed, with the rule'
   assert.ok(colored.includes("\x1b[32mallowed"), "allowed in plain green");
 });
 
-test("without the focus, Your rules is its heading and the first three rows; i on a rule shows it with the retire command", () => {
+test("without the focus, Rules is its heading and the first three rows; i on a rule shows it with the retire command", () => {
   const state = paneRenderRules();
   const text = renderPane(state, { width: 100, color: false, now: NOW }).join("\n");
-  assert.match(text, /\n {2}Your rules {2}2 deny · 2 allow · 1 retired\n {2}deny .*\n {2}deny .*\n {2}allow .*\n {2}and 1 more · tab here to see them all$/);
+  assert.match(text, /\n {2}Rules {2}2 deny · 2 allow · 1 retired\n {2}deny .*\n {2}deny .*\n {2}allow .*\n {2}and 1 more · tab: all$/);
 
   let ui = withState(initialUi(), state);
   for (const key of ["tab", "tab", "tab", "tab", "j", "i"]) ui = reduceKey(ui, { name: key }).ui;
@@ -500,41 +389,6 @@ test("a rule written answering a check names the branch and what was checked whe
 
 // ── the Board ──
 
-function paneRenderTicket(n: number, state: string, title: string, epicId: string, extra: Partial<PaneTicketRow> = {}): PaneTicketRow {
-  return { id: `t-${n}`, ticketId: `TDM-${n}`, title, state, epicId, hasCheck: true, ...extra };
-}
-
-/** A finished epic (folded), an approved one with tickets in four states (one executing, one stalled), and a proposed one. */
-function paneRenderBoard(over: Partial<PaneState> = {}): PaneState {
-  const gate = [1, 2, 3].map((n) => paneRenderTicket(n, "done", `Gate step ${n}`, "e-gate", { resultLine: `Shipped step ${n}` }));
-  const board = [
-    paneRenderTicket(31, "done", "The pane's state carries every ticket", "e-board", { resultLine: "commit 6cba4a5" }),
-    paneRenderTicket(32, "executing", "Board view: epics, their tickets, and a ticket opened in full", "e-board", { holder: "board-view-worker", minutesHeld: 12, stalled: false }),
-    paneRenderTicket(33, "executing", "Plan view for a proposed epic", "e-board", { holder: "plan-worker", minutesHeld: 47, stalled: true }),
-    paneRenderTicket(34, "approved", "Reject a ticket with a reason", "e-board"),
-    paneRenderTicket(35, "proposed", "Switch boards from the pane", "e-board", { requiresApproval: true }),
-  ];
-  const plan = [40, 41, 42].map((n) => paneRenderTicket(n, "proposed", `Export piece ${n}`, "e-plan"));
-  return paneRenderState({
-    waitingOnYou: { questions: [], proposedEpics: 1, proposedTasks: 4 },
-    epics: [
-      { id: "e-gate", title: "Decision gate", state: "approved", counts: { done: 3 }, drained: true },
-      { id: "e-board", title: "The board in the pane", state: "approved", counts: {}, drained: false },
-      { id: "e-plan", title: "Board export", state: "proposed", counts: { proposed: 3 }, drained: false },
-    ],
-    tickets: {
-      epics: [
-        { id: "e-gate", title: "Decision gate", state: "approved", tickets: gate },
-        { id: "e-board", title: "The board in the pane", state: "approved", tickets: board },
-        { id: "e-plan", title: "Board export", state: "proposed", tickets: plan },
-      ],
-      loose: [],
-    },
-    fires: [],
-    ...over,
-  });
-}
-
 const paneRenderRead: PaneTicket = {
   ok: true,
   id: "t-32",
@@ -590,13 +444,13 @@ test("the owner's own todos: their own group on the Board under the epic in moti
   }
   const text = renderPane(state, { width: 80, section: "board", color: false, now: NOW }).join("\n");
   assert.match(text, /▸ Board {2}3 epics · 4\/11 tickets done · 1 stalled/, "the agent counts leave the todos out");
-  assert.match(text, /Your todos {2}2 open · 1 finished · yours, not the agents'\n +□ TDM-60 +● todo +Call the bank/);
+  assert.match(text, /Todos {2}2 open · 1 finished · for the owner\n +□ TDM-60 +● todo +Call the bank/);
   assert.match(text, /□ TDM-61 +● executing +Renew the domain/);
   assert.ok(!/TDM-62/.test(text), "a finished todo is counted, not listed");
-  const places = ["The board in the pane", "Your todos", "Board export", "Decision gate"].map((t) => text.indexOf(t));
+  const places = ["The board in the pane", "Todos", "Board export", "Decision gate"].map((t) => text.indexOf(t));
   assert.deepEqual([...places].sort((a, b) => a - b), places, "under the epic in motion, above the proposed and the finished ones");
   // Without the focus, the summary says so in one line.
-  assert.match(renderPane(state, { width: 80, color: false, now: NOW }).join("\n"), /Board {2}3 epics · 4\/11 tickets done[^]*\n {4}Your todos {2}2 open · 1 finished/);
+  assert.match(renderPane(state, { width: 80, color: false, now: NOW }).join("\n"), /Board {2}3 epics · 4\/11 tickets done[^]*\n {4}Todos {2}2 open · 1 finished/);
   // M on a todo lists the server's moves for its state: start, then mark done.
   let ui = withState(initialUi(), state);
   ui = reduceKey(ui, { name: "tab" }).ui;
@@ -609,8 +463,8 @@ test("the owner's own todos: their own group on the Board under the epic in moti
   assert.deepEqual([done.moving?.target.holder, done.moving?.moves.map((m) => m.label)], ["human", ["mark done", "mark failed", "release"]]);
   // None: no group, and the Board is as it was.
   const none = renderPane(paneRenderBoard(), { width: 80, section: "board", color: false, now: NOW }).join("\n");
-  assert.ok(!none.includes("Your todos"));
-  assert.ok(!renderPane(paneRenderBoard({ todos: [] }), { width: 80, color: false, now: NOW }).join("\n").includes("Your todos"));
+  assert.ok(!none.includes("Todos"));
+  assert.ok(!renderPane(paneRenderBoard({ todos: [] }), { width: 80, color: false, now: NOW }).join("\n").includes("Todos"));
 });
 
 test("i on a ticket opens it in full in place of the list, wrapped, with its check and newest progress; Esc returns to the same row", () => {
@@ -683,9 +537,9 @@ test("without the focus the Board is a summary: a line per unfinished epic with 
     assert.match(text.replace(/\n {6}/g, " · "), /\n {4}The board in the pane(  | · )1 proposed · 1 ready · 2 executing · 1 done\n/);
     assert.match(text, /\n {4}Board export {2}3 proposed\n {4}1 finished epic\n/);
     assert.ok(!text.includes("TDM-3"), "no ticket rows");
-    assert.ok(!text.includes("tab here"), "no key hint in a snapshot");
+    assert.ok(!text.includes("tab:"), "no key hint in a snapshot");
   }
-  assert.match(renderPane(state, { width: 100, color: false, now: NOW }).join("\n"), /1 finished epic · tab here for every ticket/);
+  assert.match(renderPane(state, { width: 100, color: false, now: NOW }).join("\n"), /1 finished epic · tab: every ticket/);
   assert.ok(!renderPane(paneRenderState(), { width: 100, color: false, now: NOW }).join("\n").includes("Board"), "a board with no tickets adds nothing");
 });
 
@@ -838,7 +692,7 @@ for (const [width, height] of [
     // The board takes the screen: its box reaches down to the sections shrunk under it.
     const board = renderFrame(state, { ...withState(initialUi(), state), section: "board" }, { width, height, color: false, frames: true, now: Date.parse(NOW) });
     const bottom = board.findIndex((l) => l.startsWith("╰"));
-    assert.deepEqual(board.slice(bottom + 1, bottom + 4).map((l) => l.slice(0, 12)), ["── Fleet  2 ", "── Recent  3", "── Your rule"]);
+    assert.deepEqual(board.slice(bottom + 1, bottom + 4).map((l) => l.slice(0, 12)), ["── Fleet  2 ", "── Recent  3", "── Rules ───"]);
     assert.equal(bottom, height - 5, "the footer line is all that follows them");
   });
 }
@@ -847,10 +701,10 @@ test("framed, a short screen keeps the card first: the other sections shrink to 
   const state = paneRenderState();
   const lines = renderPane(state, { width: 80, height: 40, color: false, frames: true, now: NOW });
   assert.ok(lines.length <= 40);
-  assert.match(lines[1], /^╭─ ▸ Waiting on you {2}3 questions ─/);
+  assert.match(lines[1], /^╭─ ▸ Waiting {2}3 questions ─/);
   assert.ok(lines.some((l) => l.includes("DECISION 1 of 2")));
   const rules = lines.filter((l) => l.startsWith("── "));
-  assert.deepEqual(rules.map((l) => l.replace(/ ─+$/, "")), ["── Fleet  2 agents · 1 working · 1 stalled", "── Recent  3 landings", "── Your rules"]);
+  assert.deepEqual(rules.map((l) => l.replace(/ ─+$/, "")), ["── Fleet  2 agents · 1 working · 1 stalled", "── Recent  3 landings", "── Rules"]);
   // Too short even for the tightest card: the cut closes the box, the count in its bottom border.
   const cut = renderPane(state, { width: 80, height: 16, color: false, frames: true, now: NOW });
   assert.equal(cut.length, 16);
@@ -889,7 +743,7 @@ test("an epic's bar: one run per state in board order, widths in proportion summ
   assert.ok(colored.includes("\x1b[32m█████\x1b[0m\x1b[1;36m▓▓\x1b[0m\x1b[33m░░░\x1b[0m"), "green, teal, amber");
 });
 
-test("two columns from 120: Waiting on you and the Board on the left, the Fleet beside them, Recent and Your rules across; one column at 80", () => {
+test("two columns from 120: Waiting and the Board on the left, the Fleet beside them, Recent and Rules across; one column at 80", () => {
   const state = paneRenderBoard({ fires: paneRenderState().fires });
   const frame = (width: number, height: number, section: "waiting" | "board" | "working" | "recent" | "rules", color: false | "16" | "truecolor" = false) =>
     renderFrame(state, { ...withState(initialUi(), state), section }, { width, height, color, frames: true, feed: "live", now: Date.parse(NOW) });
@@ -915,13 +769,13 @@ test("two columns from 120: Waiting on you and the Board on the left, the Fleet 
     return undefined;
   };
   const wide = frame(140, 40, "waiting");
-  const [waiting, board, fleet, recent, rules] = ["Waiting on you", "Board", "Fleet", "Recent", "Your rules"].map((t) => where(wide, t)!);
-  assert.deepEqual([waiting.col, board.col], [0, 0], "Waiting on you and the Board on the left");
-  assert.ok(board.row > waiting.row, "the Board under Waiting on you");
+  const [waiting, board, fleet, recent, rules] = ["Waiting", "Board", "Fleet", "Recent", "Rules"].map((t) => where(wide, t)!);
+  assert.deepEqual([waiting.col, board.col], [0, 0], "Waiting and the Board on the left");
+  assert.ok(board.row > waiting.row, "the Board under Waiting");
   assert.equal(fleet.row, waiting.row, "the Fleet beside them, from the top");
   assert.equal(fleet.col, 70, "in the right half");
   assert.ok(wide[board.row].includes("╮ │"), "the Board beside the Fleet's column");
-  assert.ok(recent.row > board.row && recent.col === 0 && rules.row > recent.row && rules.col === 0, "Recent and Your rules below, across");
+  assert.ok(recent.row > board.row && recent.col === 0 && rules.row > recent.row && rules.col === 0, "Recent and Rules below, across");
   assert.match(wide[recent.row], /╮$/, "the whole width");
   // The Board without the focus has the room for its tickets, each with its chip.
   assert.ok(wide.some((l) => /^│ {5}TDM-32 {2}● executing/.test(l)));
@@ -929,13 +783,13 @@ test("two columns from 120: Waiting on you and the Board on the left, the Fleet 
   const focused = frame(140, 40, "board");
   assert.equal(where(focused, "Board")!.col, 0);
   assert.equal(where(focused, "Fleet")!.col, 70);
-  assert.match(focused[where(focused, "Waiting on you")!.row], /^── Waiting on you/);
-  // Your rules focused takes the whole screen, as in one column.
+  assert.match(focused[where(focused, "Waiting")!.row], /^── Waiting/);
+  // Rules focused takes the whole screen, as in one column.
   const ruled = frame(140, 40, "rules");
   assert.ok(ruled.every((l) => !/│ │/.test(l)) && where(ruled, "Fleet")!.col === 0);
 
   const narrow = frame(80, 24, "waiting");
-  for (const t of ["Waiting on you", "Board", "Fleet", "Recent"]) assert.equal(where(narrow, t)?.col, 0, `${t} in the one column`);
+  for (const t of ["Waiting", "Board", "Fleet", "Recent"]) assert.equal(where(narrow, t)?.col, 0, `${t} in the one column`);
   // 119 columns is still one column.
   assert.equal(where(frame(119, 40, "waiting"), "Fleet")!.col, 0);
   // A decision card that does not fit its column even at its tightest: one column, where it has the whole width.
@@ -953,7 +807,7 @@ test("--once is as before: no escape codes, the same words, no frame", () => {
   assert.deepEqual(once80, [
     "Tandem  Shop · SHOPCODE",
     "",
-    "▸ Waiting on you  1 epic to approve · 1 task to approve",
+    "▸ Waiting  1 epic to approve · 1 task to approve",
     "› epic  Board export  3 tasks",
     "  task  1 task outside an epic",
     "  Approve on the board.",
@@ -970,8 +824,8 @@ test("--once is as before: no escape codes, the same words, no frame", () => {
     "  Recent",
     "  No rule has fired.",
     "",
-    "  Your rules",
-    "  No rules yet. Each question you answer writes one.",
+    "  Rules",
+    "  No rules yet. Each answered question writes one.",
   ]);
   const once140 = renderPane(paneRenderBoard(), { width: 140, color: false, keys: false, now: NOW });
   assert.deepEqual(once140, once80.map((l) => (l.startsWith("  TDM-11") ? "  TDM-11  worker-checkout  12m  Work for TDM-11 · wired the webhook handler, writing tests" : l)));
@@ -1145,8 +999,8 @@ test("home: the title, what Tandem is, the menu with its keys and the bottom lin
     }
     const text = at(width, height).join("\n");
     assert.match(text, /████████╗ {2}█████╗ {2}███╗ {3}██╗ ██████╗ {2}███████╗ ███╗ {3}███╗/, "the six-row wordmark");
-    assert.match(text, /Trust the code your agents write\./);
-    assert.match(text, /▸ Garden planner {2}GARD1234 +1\n+ +Kitchen remodel {2}KITC3456 +2\n\n +All boards +b\n+ +New board +n\n+ +Your rules +r\n+ +Repos +v\n+ +Quit +q/);
+    assert.match(text, /Trust the code agents write\./);
+    assert.match(text, /▸ Garden planner {2}GARD1234 +1\n+ +Kitchen remodel {2}KITC3456 +2\n\n +All boards +b\n+ +New board +n\n+ +Rules +r\n+ +Repos +v\n+ +Quit +q/);
     assert.match(text, /tdmcli 3\.2\.0 {2}· {2}127\.0\.0\.1:7891 {2}● live {2}· {2}~\/work\/shop/);
     assert.ok(!text.includes("\x1b"), "no colour: no escapes");
   }
@@ -1164,7 +1018,7 @@ test("home: the title, what Tandem is, the menu with its keys and the bottom lin
     for (const key of ["1", "2", "b", "n", "r", "v", "q"]) assert.match(small, new RegExp(` ${key}\\n`), `${w}x${h}: ${key}`);
   }
   // Questions waiting: one line in the accent, and the key that shows them.
-  assert.match(renderHome({ width: 80, height: 24, color: false, boards, selected: 0, info, questions: 2 }).join("\n"), /2 questions wait on you {2}· {2}w shows them/);
+  assert.match(renderHome({ width: 80, height: 24, color: false, boards, selected: 0, info, questions: 2 }).join("\n"), /2 questions wait {2}· {2}w shows them/);
   // The board on screen says so; the selection marks its row.
   assert.match(renderHome({ width: 80, height: 24, color: false, boards, selected: 1, info, current: "KITC3456" }).join("\n"), /▸ Kitchen remodel {2}KITC3456 {2}on screen +2/);
 });
@@ -1178,41 +1032,8 @@ test("the live screen erases the rest of a row only after a line narrower than t
 
 // ── the Fleet ───────────────────────────────────────────────────────────────
 
-const PANE_FLEET_NOW = Date.parse(NOW);
-const paneFleetAgo = (min: number) => new Date(PANE_FLEET_NOW - min * 60_000).toISOString();
 const PANE_FLEET_SPIN = /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/;
 const paneFleetStrip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
-
-/** A planner (holding the queue open unless `waiting` is false) and three executors each holding a claim; `stalled` names the ones past their lease. */
-function paneFleetState(o: { stalled?: string[]; waiting?: boolean } = {}): PaneState {
-  const stalled = new Set(o.stalled ?? []);
-  const roster = {
-    agents: [
-      { id: "p", name: "fleet-planner", role: "planner", model: "claude-opus-5-5", registeredAt: paneFleetAgo(30), lastActivityAt: paneFleetAgo(1), ...(o.waiting === false ? {} : { waiting: { since: paneFleetAgo(1), scope: "epic" } }) },
-      { id: "a", name: "fleet-alpha", role: "executor", model: "claude-sonnet-5-5", parentAgentId: "p", registeredAt: paneFleetAgo(20) },
-      { id: "b", name: "fleet-bravo", role: "executor", model: "claude-sonnet-5-5", parentAgentId: "p", registeredAt: paneFleetAgo(19) },
-      { id: "c", name: "fleet-charlie", role: "executor", model: "claude-haiku-5-5", parentAgentId: "p", registeredAt: paneFleetAgo(18) },
-      // Registered long ago and silent since: no card.
-      { id: "g", name: "fleet-ghost", role: "executor", registeredAt: paneFleetAgo(5000), lastActivityAt: paneFleetAgo(5000) },
-    ],
-  };
-  const holders = ["fleet-alpha", "fleet-bravo", "fleet-charlie"];
-  const tasks = holders.map((holder, i) => ({
-    id: `ft-${i + 1}`,
-    ticketId: `TDM-${i + 1}`,
-    state: "executing",
-    createdAt: paneFleetAgo(25),
-    updatedAt: paneFleetAgo(1),
-    proposedBy: "p",
-    claimedBy: holder,
-    payload: { title: `Fleet ticket ${i + 1}`, claim: { at: paneFleetAgo(10), generation: 1 }, progress: [{ at: paneFleetAgo(5), agent: holder, note: `step for ${i + 1}` }] },
-  }));
-  return paneRenderState({
-    waitingOnYou: { questions: [], proposedEpics: 0, proposedTasks: 0 },
-    working: holders.map((holder, i) => ({ taskId: `ft-${i + 1}`, ticketId: `TDM-${i + 1}`, title: `Fleet ticket ${i + 1}`, holder, minutesHeld: 10, stalled: stalled.has(holder) })),
-    fleet: fleetOf(roster, tasks, []),
-  });
-}
 
 /** The rows and columns of the card whose top border names `name`, in stripped lines. */
 function paneFleetCard(lines: string[], name: string): { top: number; bottom: number; left: number; right: number } {

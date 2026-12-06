@@ -3,7 +3,7 @@
  * to open (none recorded for this folder, or several), and what `H` brings up
  * from the board. The Tandem art large in the middle, one line saying what
  * Tandem is, and a short menu under it: this folder's boards, numbered, then
- * all boards, a new board, your rules, the repos and quit, each with its key on the
+ * all boards, a new board, the rules, the repos and quit, each with its key on the
  * right. With no board used from this folder (or the folders above it, up to
  * its workspace) a dim line says so over the menu, which then leads with all
  * boards and a new board. A line at the bottom says the version, the server
@@ -36,7 +36,7 @@ export function homeItems(boards: readonly HomeBoard[]): HomeItem[] {
     return [
       { kind: "boards", key: "b", label: "All boards" },
       { kind: "new", key: "n", label: "New board" },
-      { kind: "rules", key: "r", label: "Your rules" },
+      { kind: "rules", key: "r", label: "Rules" },
       { kind: "repos", key: "v", label: "Repos" },
       { kind: "quit", key: "q", label: "Quit" },
     ];
@@ -44,7 +44,7 @@ export function homeItems(boards: readonly HomeBoard[]): HomeItem[] {
     ...boards.slice(0, HOME_BOARDS_MAX).map((b, i): HomeItem => ({ kind: "board", key: String(i + 1), code: b.code, name: b.name })),
     { kind: "boards", key: "b", label: "All boards" },
     { kind: "new", key: "n", label: "New board" },
-    { kind: "rules", key: "r", label: "Your rules" },
+    { kind: "rules", key: "r", label: "Rules" },
     { kind: "repos", key: "v", label: "Repos" },
     { kind: "quit", key: "q", label: "Quit" },
   ];
@@ -92,7 +92,7 @@ export type HomeOptions = {
 };
 
 /** One plain sentence: what Tandem is for (the landing page's headline). */
-export const HOME_TAGLINE = "Trust the code your agents write.";
+export const HOME_TAGLINE = "Trust the code agents write.";
 
 /** The keys bar at the very bottom. */
 const HOME_HINT = "↑↓ move · enter open · esc close · q quit";
@@ -186,7 +186,7 @@ export function renderHome(o: HomeOptions): string[] {
   const bottom = o.bottom === false ? [] : [...notice, infoLine(o.info, width, o.color), centred({ text: hint, block: visibleWidth(hint) }, width)];
   const room = Math.max(0, height - bottom.length);
   const asks = o.questions
-    ? [text(paint("accent", `${o.questions === 1 ? "1 question waits" : `${o.questions} questions wait`} on you`) + paint("dim", "  ·  w shows them"))]
+    ? [text(paint("accent", o.questions === 1 ? "1 question waits" : `${o.questions} questions wait`) + paint("dim", "  ·  w shows them"))]
     : [];
   if (o.suggested) asks.push(text(paint("dim", `${o.suggested === 1 ? "1 suggested rule" : `${o.suggested} suggested rules`} for this repo  ·  r`)));
   // No board used from here: one dim line over the menu says so.

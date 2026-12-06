@@ -972,13 +972,13 @@ function approveHint(rows: ApprovalRow[], blocked: string | undefined, keys: boo
   if (approvable && blocked) return paint("dim", `Approve on the board. Approving here is off: ${clean(blocked)}.`);
   if (!approvable) return paint("dim", "Approve on the board.");
   // `A` only works with this section focused: elsewhere the hint says how to get here.
-  if (!focused) return paint("dim", "Tab here to approve one, or approve on the board.");
+  if (!focused) return paint("dim", "tab: approve one, or approve on the board");
   if (selected?.kind === "epic") return `${paint("bold", "A")} ${paint("dim", "approves the selected one, after a y ·")} ${paint("bold", "i")} ${paint("dim", "opens its plan")}`;
   if (selected?.kind === "ticket") return `${paint("bold", "A")} ${paint("dim", "approves the selected one, after a y ·")} ${paint("bold", "space")} ${paint("dim", "picks several")}`;
   return `${paint("bold", "A")} ${paint("dim", "approves the selected one, after a y · or approve on the board")}`;
 }
 
-/** Lines of its description under a proposed epic's row in "Waiting on you". */
+/** Lines of its description under a proposed epic's row in "Waiting". */
 const EPIC_ROW_INTRO_LINES = 2;
 
 /** The held-back count: `3 held back`, and with tickets grouped under their epic, `1 plan with 17 held back`. */
@@ -1005,7 +1005,7 @@ function waitingParts(state: PaneState): string[] {
 
 /** The settings' words for the offer, kept here so render.ts needs settings.ts for types only. */
 const OFFER_TITLE = "Approve by exception";
-const OFFER_SENTENCE = "agents start at once, and a ticket waits for you only when it trips one of your rules or names something new.";
+const OFFER_SENTENCE = "agents start at once, and a ticket waits only when it trips a rule or names something new.";
 
 /**
  * The offer of approve by exception, under Waiting on you: what it does, then
@@ -1019,10 +1019,10 @@ function offerLines(_offer: PolicyOffer, opts: RenderOptions, paint: Paint, focu
     opts.keys === false
       ? paint("dim", "s then P in the live pane changes the policy.")
       : !focused
-        ? paint("dim", "Tab here to switch this board, or hide this.")
+        ? paint("dim", "tab: switch this board, or hide this")
         : opts.answerBlocked
           ? paint("dim", `Switching here is off: ${clean(opts.answerBlocked)}.`)
-          : `${paint("bold", "P")} ${paint("dim", "switches to it, after you type auto ·")} ${paint("bold", "x")} ${paint("dim", "hides this")}`;
+          : `${paint("bold", "P")} ${paint("dim", "switches to it, after auto is typed ·")} ${paint("bold", "x")} ${paint("dim", "hides this")}`;
   return [...lines, fit(`    ${keys}`, opts.width)];
 }
 
@@ -1038,7 +1038,7 @@ function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint, lev
   const marked = new Set((opts.marked ?? []).filter((id) => listedIds.has(id)));
   const picked = marked.size ? paint("ask", `${marked.size} picked`) : "";
   // The picks first: on a narrow column the heading is cut from the end.
-  const lines = [fit(heading("Waiting on you", [picked, ...parts].filter(Boolean).join(" · "), focused, paint), width)];
+  const lines = [fit(heading("Waiting", [picked, ...parts].filter(Boolean).join(" · "), focused, paint), width)];
   if (!parts.length) {
     lines.push(fit(`  ${paint("dim", "Nothing.")}`, width), ...offer);
     return lines;
@@ -1086,7 +1086,7 @@ function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint, lev
       if (intro) lines.push(...wrapWords(intro, Math.max(1, width - 10), EPIC_ROW_INTRO_LINES).map((l) => fit(`        ${paint("dim", l)}`, width)));
     } else if (r.kind === "ticket") {
       // A ticket an agent proposed for the owner himself says so: approving it puts it in his todos, not the agents' queue.
-      lines.push(fit(`${mark}${paint("dim", r.yours ? "todo" : "task")}  ${freshRow(r.id)}${paint("bold", r.ref)}  ${r.title}${r.yours ? paint("dim", "  for you") : ""}`, width));
+      lines.push(fit(`${mark}${paint("dim", r.yours ? "todo" : "task")}  ${freshRow(r.id)}${paint("bold", r.ref)}  ${r.title}${r.yours ? paint("dim", "  for the owner") : ""}`, width));
     } else {
       lines.push(fit(`${mark}${paint("dim", "task")}  ${plural(r.count, "task")} outside an epic`, width));
     }
@@ -1105,7 +1105,7 @@ function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint, lev
   // `X` where it works: focused, keys on, answering not blocked, and an epic or ticket selected.
   const pick = rows[selected];
   if (keysHere && pick && pick.kind !== "count") {
-    lines.push(fit(`  ${paint("bold", "X")} ${paint("dim", "rejects the selected one, with your reason, after a y")}`, width));
+    lines.push(fit(`  ${paint("bold", "X")} ${paint("dim", "rejects the selected one, with a reason, after a y")}`, width));
   }
   return [...lines, ...offer];
 }
@@ -1384,7 +1384,7 @@ function recentSection(state: PaneState, opts: RenderOptions, paint: Paint, maxL
     // One rule: its sentence. Several: an allow says how many; a refusal or an ask quotes the first and counts the rest.
     const n = r.deciding.length;
     const what =
-      n === 1 ? ruleWords(state.rules, r.deciding[0]) : loud ? `${ruleWords(state.rules, r.deciding[0])} and ${n - 1} more` : `by ${n} of your rules`;
+      n === 1 ? ruleWords(state.rules, r.deciding[0]) : loud ? `${ruleWords(state.rules, r.deciding[0])} and ${n - 1} more` : `by ${n} rules`;
     const weaker = r.fires.filter((f) => f.verdict !== r.outcome).map((f) => f.verdict);
     const alsoText = weaker.length ? ` · also ${listJoin([...new Set(weaker)].map((v) => plural(weaker.filter((w) => w === v).length, `${v} rule`)))}` : "";
     /** The rule words in `room` columns, a sentence cut inside its quotes; the "also" note goes first when room is short. */
@@ -1409,7 +1409,7 @@ function recentSection(state: PaneState, opts: RenderOptions, paint: Paint, maxL
   return lines;
 }
 
-// ── Your rules ──────────────────────────────────────────────────────────────
+// ── Rules ───────────────────────────────────────────────────────────────────
 
 /** Rows the rules section shows without the focus; the rest are counted. */
 export const RULES_SUMMARY_ROWS = 3;
@@ -1427,7 +1427,7 @@ const hitsWord = (n: number) => plural(n, "hit");
 function rulesHeading(state: PaneState, focused: boolean, paint: Paint, width: number, filter = ""): string {
   const book = state.rules;
   const mark = focused ? paint("cyan", "▸ ") : "  ";
-  const title = `${mark}${paint("bold", "Your rules")}`;
+  const title = `${mark}${paint("bold", "Rules")}`;
   if (!book) return fit(title, width);
   if (book.error) return fit(`${title}  ${paint("yellow", "cannot be read")}`, width);
   const f = clean(filter);
@@ -1693,28 +1693,28 @@ function rulesSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
   const lines = [rulesHeading(state, focused, paint, width, filter)];
   const book = state.rules;
   if (book?.error) {
-    lines.push(...wrapWords("The rules file cannot be read, so every landing is refused until it is fixed. What is wrong is at the top.", Math.max(1, width - 2), 3).map((l) => fit(`  ${paint("yellow", l)}`, width)));
+    lines.push(...wrapWords("The rules file cannot be read, so every landing is refused until it is fixed. The fault is at the top.", Math.max(1, width - 2), 3).map((l) => fit(`  ${paint("yellow", l)}`, width)));
     return lines;
   }
   const active = book?.active ?? [];
   const everyRow = ruleList(book, state.suggestions);
   const suggested = everyRow.filter((r) => r.kind === "suggested").length;
   if (!everyRow.length) {
-    lines.push(fit(`  ${paint("dim", "No rules yet. Each question you answer writes one.")}`, width));
+    lines.push(fit(`  ${paint("dim", "No rules yet. Each answered question writes one.")}`, width));
     return lines;
   }
   if (!focused) {
     if (!active.length) {
       const retired = everyRow.length - suggested;
       const what = [suggested ? plural(suggested, "suggested rule") : "", retired ? plural(retired, "retired rule") : ""].filter(Boolean).join(", ");
-      lines.push(fit(`  ${paint("dim", `No active rules. ${what}${opts.keys === false ? "" : " · tab here to see them"}`)}`, width));
+      lines.push(fit(`  ${paint("dim", `No active rules. ${what}${opts.keys === false ? "" : " · tab: all"}`)}`, width));
       return lines;
     }
     const all = active.map((r) => listRowOf({ kind: "active", id: r.id, rule: r }));
     lines.push(...ruleRows(all.slice(0, RULES_SUMMARY_ROWS), all, undefined, width, paint));
     const more = active.length - RULES_SUMMARY_ROWS;
-    if (more > 0) lines.push(fit(`  ${paint("dim", `and ${more} more${opts.keys === false ? "" : " · tab here to see them all"}`)}`, width));
-    if (suggested) lines.push(fit(`  ${paint("dim", `${plural(suggested, "suggested rule")} from what this repo has${opts.keys === false ? "" : " · tab here"}`)}`, width));
+    if (more > 0) lines.push(fit(`  ${paint("dim", `and ${more} more${opts.keys === false ? "" : " · tab: all"}`)}`, width));
+    if (suggested) lines.push(fit(`  ${paint("dim", `${plural(suggested, "suggested rule")} from this repo${opts.keys === false ? "" : " · tab: all"}`)}`, width));
     return lines;
   }
 
@@ -1738,7 +1738,7 @@ function rulesSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
   if (firstSuggested >= 0) {
     const end = firstRetired < 0 ? shown.length : firstRetired;
     const how = opts.keys === false || opts.answerBlocked ? "" : " · a takes one, x dismisses it";
-    display.push({ line: fit(`  ${paint("dim", `Suggested  ${end - firstSuggested} · from what this repo already has${how}`)}`, width), row: -1 });
+    display.push({ line: fit(`  ${paint("dim", `Suggested  ${end - firstSuggested} · from this repo${how}`)}`, width), row: -1 });
     ruleRows(list.slice(firstSuggested, end), allRows, list[selected], width, paint).forEach((line, i) => display.push({ line, row: firstSuggested + i }));
   }
   if (firstRetired >= 0) {
@@ -2076,13 +2076,13 @@ export function findBoardTicket(model: BoardModel, id: string): PaneTicketRow | 
   return everyBoardTicket(model).find((t) => t.id === id);
 }
 
-/** The todos group's heading: `Your todos`, how many are open and how many done. */
+/** The todos group's heading: `Todos`, how many are open and how many done. */
 function todosHeading(model: BoardModel, paint: Paint, width: number): string {
   const all = model.todos ?? [];
   const open = openTodos(model).length;
   const finished = all.length - open;
   const counts = [open ? `${open} open` : "none open", ...(finished ? [`${finished} finished`] : [])].join(" · ");
-  return fit(`${" ".repeat(BOARD_LEAD)}${paint("bold", "Your todos")}  ${paint("dim", `${counts} · yours, not the agents'`)}`, width);
+  return fit(`${" ".repeat(BOARD_LEAD)}${paint("bold", "Todos")}  ${paint("dim", `${counts} · for the owner`)}`, width);
 }
 
 /** Tickets per server state, for the bar: the known states in TICKET_STATES order, then any other word, alphabetically. */
@@ -2465,7 +2465,7 @@ function boardSummary(state: PaneState, opts: RenderOptions, paint: Paint): stri
     finished ? plural(finished, "finished epic") : "",
     looseOpen ? `${plural(looseOpen, "open ticket")} outside an epic` : "",
   ].filter(Boolean);
-  if (opts.keys !== false) tail.push("tab here for every ticket");
+  if (opts.keys !== false) tail.push("tab: every ticket");
   lines.push(fit(`${" ".repeat(BOARD_LEAD)}${paint("dim", tail.join(" · "))}`, width));
   return lines;
 }
@@ -2508,7 +2508,7 @@ export function windowBlocks(blocks: { lines: string[]; row: number }[], at: num
 
 /**
  * The Board with the focus: the rows of `boardRows` in its order (the epics in
- * motion, the owner's todos under `Your todos`, every other epic, the tickets
+ * motion, the owner's todos under `Todos`, every other epic, the tickets
  * outside an epic), scrolled to keep the selected row in view.
  * With a ticket open, that ticket in full instead (renderTicketView).
  *
@@ -3152,7 +3152,7 @@ function planActionLines(epic: BoardEpic, view: PlanRenderView, opts: RenderOpti
     // Born approved: nothing was asked. What started is said, and what of it does wait, if anything.
     const waits = tickets.filter((t) => t.state === "proposed");
     const out = [
-      `${paint("allow", "STARTED")}  ${waits.length ? paint("yellow", `${plural(waits.length, "ticket")} here ${waits.length === 1 ? "waits" : "wait"} on you`) : paint("dim", "nothing here waits on you")}`,
+      `${paint("allow", "STARTED")}  ${waits.length ? paint("yellow", `${plural(waits.length, "ticket")} waiting`) : paint("dim", "nothing waiting")}`,
       ...ticketsNow(),
     ];
     if (waits.length && opts.keys !== false && !opts.answerBlocked) out.push(...wrap(`A approves ${waits.length === 1 ? "it" : "them"}, after a y: ${refList(waits)}.${waits.length > 1 ? " i on one, then A, approves that one alone." : ""}`, 2, 3));
@@ -3742,7 +3742,7 @@ function planSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLin
   if (view.open) {
     const row = findBoardTicket(model, view.open.id);
     const ref = row ? ticketRefOf(row) : view.open.read?.ok ? ticketRefOf(view.open.read) : clean(view.open.id).slice(0, 8);
-    const head = onBoard ? boardHeading(model, true, paint, width, "", ref) : fit(heading("Waiting on you", `${ref} in full, from the plan`, true, paint), width);
+    const head = onBoard ? boardHeading(model, true, paint, width, "", ref) : fit(heading("Waiting", `${ref} in full, from the plan`, true, paint), width);
     const now = toMs(opts.now ?? state.readAt);
     const body = renderTicketView(row, view.open.read, {
       width,
@@ -3756,7 +3756,7 @@ function planSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLin
   const waitingPlans = approvalRows(state).flatMap((r) => (r.kind === "epic" ? [r.id] : []));
   const nth = waitingPlans.indexOf(view.epicId);
   const which = !onBoard && waitingPlans.length > 1 && nth >= 0 ? `plan ${nth + 1} of ${waitingPlans.length}${opts.keys === false ? "" : " · ←/→ the others"}` : "";
-  const head = onBoard ? boardHeading(model, true, paint, width, "", "plan") : fit(heading("Waiting on you", [which, ...waitingParts(state)].filter(Boolean).join(" · "), true, paint), width);
+  const head = onBoard ? boardHeading(model, true, paint, width, "", "plan") : fit(heading("Waiting", [which, ...waitingParts(state)].filter(Boolean).join(" · "), true, paint), width);
   const { body, action, selected, landmarks } = renderPlanView(state, view, opts);
   /** The block a line is in: the landmark the scroll hint names. */
   const blockAt = (line: number) => [...landmarks].reverse().find((m) => m.line <= line)?.name;
@@ -4499,7 +4499,7 @@ const newestEpic = (epics: BoardEpic[]): BoardEpic | undefined => epics.reduce<B
 
 /**
  * How the heading names the state of the plan it shows, by `epicRank`: `in
- * motion` with the refs of its executing tickets, `waiting on you`, `ready`
+ * motion` with the refs of its executing tickets, `waiting`, `ready`
  * (approved, work not finished and nobody on it now), `finished`, `rejected`.
  */
 function behaveState(epic: BoardEpic): { word: string; refs: string; tone: Tone; moving: boolean } {
@@ -4509,7 +4509,7 @@ function behaveState(epic: BoardEpic): { word: string; refs: string; tone: Tone;
     const named = refs.slice(0, BEHAVE_REFS).join(", ");
     return { word: "in motion", refs: refs.length > BEHAVE_REFS ? `${named} +${refs.length - BEHAVE_REFS}` : named, tone: "executing", moving: true };
   }
-  if (rank === 1) return { word: "waiting on you", refs: "", tone: "proposed", moving: false };
+  if (rank === 1) return { word: "waiting", refs: "", tone: "proposed", moving: false };
   if (rank === 2) return { word: "ready", refs: "", tone: "approved", moving: false };
   if (rank === 3) return { word: "finished", refs: "", tone: "done", moving: false };
   return { word: "rejected", refs: "", tone: "rejected", moving: false };
@@ -4717,8 +4717,8 @@ function isEmpty(state: PaneState): boolean {
 
 /**
  * The pane's lines, top to bottom: a header, an offline banner and any file
- * problems, then "Waiting on you", "Board" (when the board has tickets),
- * "Working", "Recent" and "Your rules". With `height`, the rules give way to
+ * problems, then "Waiting", "Board" (when the board has tickets),
+ * "Working", "Recent" and "Rules". With `height`, the rules give way to
  * their heading first, then the Board, then the oldest rule fires, then the
  * screen is cut with a count. With "board" or "rules" focused, that section
  * takes the screen and the others shrink to their heading lines.
@@ -4852,10 +4852,10 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
   const fleetFull = framed ? fleetSection(state, o, paint) : undefined;
   if (isEmpty(state) && !fleetFull?.cards && !opts.watch && !opts.launchLog && !opts.offer) {
     say("");
-    say(fit("Nothing waiting on you, nothing in flight.", width));
+    say(fit("Nothing waiting, nothing in flight.", width));
     if (state.canvas) {
-      say(fit(paint("dim", `Watching ${clean(state.canvas.name) || "the board"}${state.canvas.code ? ` (${clean(state.canvas.code)})` : ""} and your decision questions.`), width));
-    } else say(fit(paint("dim", "Watching your decision questions and rule fires."), width));
+      say(fit(paint("dim", `Watching ${clean(state.canvas.name) || "the board"}${state.canvas.code ? ` (${clean(state.canvas.code)})` : ""} and the decision questions.`), width));
+    } else say(fit(paint("dim", "Watching the decision questions and rule fires."), width));
     return cut(lay(pre), opts.height, width, paint);
   }
 
@@ -4867,7 +4867,7 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
     if (f?.animating && opts.layout) opts.layout.fleetTick = true;
   };
   const h = opts.height === undefined ? undefined : Math.floor(opts.height);
-  const waitingHeading = fit(heading("Waiting on you", waitingParts(state).join(" · "), false, paint), o.width);
+  const waitingHeading = fit(heading("Waiting", waitingParts(state).join(" · "), false, paint), o.width);
   const room = (above: Piece[], below: Piece[] = []) => (h === undefined ? Infinity : h - cost(above) - cost(below) - boxRow);
 
   // A plan open takes the whole width, two columns or not: the Fleet gives way to its heading while it is open.
@@ -5147,7 +5147,7 @@ function twoColumns(state: PaneState, opts: RenderOptions, paint: Paint, at: { p
   // A section that takes its column: the bottom shrinks to its heading lines.
   const takes = focus === "board" || focus === "working";
 
-  const waitingHead = asHead(fit(heading("Waiting on you", waitingParts(state).join(" · "), false, paint), lo.width));
+  const waitingHead = asHead(fit(heading("Waiting", waitingParts(state).join(" · "), false, paint), lo.width));
   const summary = boardSummary(state, lo, paint);
   const recentHead = asHead(recentHeading(state, o, paint));
   const rulesHead = asHead(rulesHeading(state, false, paint, o.width));

@@ -59,14 +59,14 @@ const deployRead = (): PlanRead => ({
   tickets: Object.fromEntries(DEPLOY.refs.map((n) => [`t-${n}`, { ok: true, id: `t-${n}`, ticketId: `TDM-${n}`, title: `Ticket ${n}`, state: "proposed", body: `Surface: cloud/deploy${n}.go. Done when the test passes.`, progress: [], links: [] }])),
 }) as unknown as PlanRead;
 
-test("a board read with one proposed epic draws its plan under Waiting on you with no key pressed: PLAN, WHAT IT DOES, IF YOU APPROVE", () => {
+test("a board read with one proposed epic draws its plan under Waiting with no key pressed: PLAN, WHAT IT DOES, IF YOU APPROVE", () => {
   const state = waitingState([DEPLOY]);
   const ui = withState(initialUi(), state);
   assert.deepEqual(ui.plan, { epicId: DEPLOY.id, from: "waiting", selected: 0 });
 
   // As the board read has it, before the epic itself is read: the first paragraph of its description.
   const early = renderFrame(state, ui, { width: 100, height: 60, color: false }).join("\n");
-  assert.match(early, /▸ Waiting on you {2}1 epic to approve/);
+  assert.match(early, /▸ Waiting {2}1 epic to approve/);
   assert.match(early, /┌ PLAN {2}Deployments/);
   assert.match(early, /│ WHAT IT DOES\n {2}│ {3}A customer sets up a deployment in the console: a model, an instruction, robots and a\n {2}│ {3}schedule\.\n/);
   assert.match(early, /│ IF YOU APPROVE\n {2}│ {3}2 tickets go to agents now: TDM-29 and TDM-30\./);
@@ -102,7 +102,7 @@ test("several plans waiting: the heading says which, and left and right move bet
   const state = waitingState([DEPLOY, BILLING]);
   const ui = withState(initialUi(), state);
   assert.equal(ui.plan?.epicId, DEPLOY.id);
-  assert.match(renderFrame(state, ui, { width: 100, height: 50, color: false }).join("\n"), /▸ Waiting on you {2}plan 1 of 2 · ←\/→ the others · 2 epics to approve/);
+  assert.match(renderFrame(state, ui, { width: 100, height: 50, color: false }).join("\n"), /▸ Waiting {2}plan 1 of 2 · ←\/→ the others · 2 epics to approve/);
   const next = press(ui, "right");
   assert.deepEqual(next.intent, { type: "plan", epicId: BILLING.id });
   assert.deepEqual([next.ui.plan?.epicId, next.ui.plan?.from, next.ui.selected], [BILLING.id, "waiting", 1]);
@@ -127,10 +127,10 @@ test("with anything else waiting the rows stay: a ticket row, a card to answer, 
   const state = waitingState([DEPLOY]);
   const base = { ...withState(initialUi(), state), plan: undefined };
   assert.equal(withWaitingPlan({ ...base, cards: [{ taskId: "t-q", ids: ["q-1"] }] }).plan, undefined, "a question comes first");
-  assert.equal(withWaitingPlan({ ...base, section: "board" }).plan, undefined, "only with Waiting on you focused");
+  assert.equal(withWaitingPlan({ ...base, section: "board" }).plan, undefined, "only with Waiting focused");
   assert.equal(withWaitingPlan({ ...base, mode: "prompt" }).plan, undefined, "not under a prompt");
   assert.equal(withWaitingPlan(base).plan?.epicId, DEPLOY.id);
-  // Tabbing back to Waiting on you shows it.
+  // Tabbing back to Waiting shows it.
   const away = press(withState(initialUi(), state), "escape", "tab").ui;
   assert.equal(away.section, "board");
   const fresh = { ...away, planClosed: undefined };

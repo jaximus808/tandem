@@ -77,7 +77,7 @@ function press(ui: PaneUi, ...keys: string[]) {
   for (const k of keys) out = reduceKey(out.ui, key(k));
   return out;
 }
-/** The ui with "Your rules" focused and the rule `id` selected. */
+/** The ui with "Rules" focused and the rule `id` selected. */
 function selectRule(state: PaneState, id: string): PaneUi {
   let ui = press(withState(initialUi(), state), "tab", "tab", "tab", "tab").ui;
   while (shownRuleRows(ui)[ui.selected]?.id !== id) {
@@ -187,7 +187,7 @@ test("typing /resend leaves only the rules that mention resend, active and retir
   assert.equal(kept.mode, "browse");
   assert.equal(shownRuleRows(kept).length, 2);
   const screen = renderPane(state, { width: 62, section: "rules", selected: kept.selected, ruleFilter: kept.ruleFilter, color: false, now: NOW });
-  assert.match(screen.join("\n"), /▸ Your rules {2}filter: Resend · 2 of 5/);
+  assert.match(screen.join("\n"), /▸ Rules {2}filter: Resend · 2 of 5/);
   assert.ok(!screen.some((l) => /factory|zod|AWS_SESSION/.test(l)), "the other rules are not listed");
   assert.equal(press(kept, "j", "j").ui.selected, 1, "j stops at the last row the filter leaves");
 

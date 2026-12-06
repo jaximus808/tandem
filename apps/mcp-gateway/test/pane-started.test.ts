@@ -108,7 +108,7 @@ test("an epic approved somewhere else is announced too, over a board that has so
   assert.deepEqual(startedShown(ui), { epicId: "e-refunds", of: 1 });
   // The frame still has what waits on him, and the pop-up is over it.
   const frame = renderFrame(state, ui, { width: 100, height: 40, color: false, frames: true }).join("\n");
-  assert.match(frame, /Waiting on you/);
+  assert.match(frame, /Waiting/);
   assert.match(frame, /NEW EPIC STARTED/);
   assert.match(frame, /Refunds: a customer gets money back/);
   assert.equal(frame.split("\n").length, 40, "the frame keeps the screen's height");

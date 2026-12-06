@@ -557,7 +557,7 @@ test("home with no board used from this folder says so and leads with all boards
     for (const l of lines) assert.ok(visibleWidth(l) <= width, l);
     const text = lines.join("\n");
     assert.match(text, /No board has been used from ~\/code\/shop yet\./);
-    assert.match(text, /All boards +b\n+ +New board +n\n\n +Your rules +r\n+ +Repos +v\n+ +Quit +q/);
+    assert.match(text, /All boards +b\n+ +New board +n\n\n +Rules +r\n+ +Repos +v\n+ +Quit +q/);
     assert.doesNotMatch(text, /link/i);
   }
   assert.deepEqual(reduceKey(home, k("return")).intent, { type: "boards" }, "Enter on the first row lists every board");
@@ -961,7 +961,7 @@ test("R and D in the list: R asks for the name, and Enter renames; D asks for th
   assert.doesNotMatch(text, /SHOP0001|on screen/);
 });
 
-test("home: its keys are the only ones while it is open; a number or Enter switches to that board, b lists every board, n names a new one, r opens Your rules, Esc and H close it", () => {
+test("home: its keys are the only ones while it is open; a number or Enter switches to that board, b lists every board, n names a new one, r opens Rules, Esc and H close it", () => {
   const state = mergePaneState(local, board("GARD1234", "Garden planner"));
   const boards = [
     { code: "GARD1234", name: "Garden planner" },

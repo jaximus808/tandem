@@ -127,7 +127,7 @@ const press = (ui: PaneUi, ...keys: (string | PaneKey)[]) =>
 const SHIFT_A: PaneKey = { name: "a", sequence: "A", shift: true };
 const EPIC_TARGET = { type: "approve", target: { kind: "epic", id: "e-bill", title: "Billing", proposed: 3 } };
 
-test("i on a proposed epic opens its plan from the Board and from Waiting on you; A then y approves the epic, A then another key does not; esc goes back to the row", () => {
+test("i on a proposed epic opens its plan from the Board and from Waiting; A then y approves the epic, A then another key does not; esc goes back to the row", () => {
   const ui = withState(initialUi(), planState());
   const board = press(ui, "tab").ui;
   assert.equal(board.boardKey, "epic:e-bill");
@@ -151,7 +151,7 @@ test("i on a proposed epic opens its plan from the Board and from Waiting on you
   const closed = press(back, "escape").ui;
   assert.deepEqual([closed.plan, closed.section, closed.boardKey], [undefined, "board", "epic:e-bill"]);
 
-  // Under Waiting on you the plan shows by itself, with no key: nothing but this plan waits there. A approves from it.
+  // Under Waiting the plan shows by itself, with no key: nothing but this plan waits there. A approves from it.
   assert.deepEqual(ui.plan, { epicId: "e-bill", from: "waiting", selected: 0 });
   assert.deepEqual(press(ui, SHIFT_A, "y").intent, EPIC_TARGET);
   // esc gives the rows back, and neither a board read nor a key shows it by itself again; i on its row opens it.
@@ -173,7 +173,7 @@ test("i on a proposed epic opens its plan from the Board and from Waiting on you
   assert.equal(press(fromBoard.ui, { name: "x", sequence: "X", shift: true }).ui.prompt?.purpose.kind, "reason");
 });
 
-test("with a plan open under Waiting on you the answer keys do nothing: the card is not on screen", () => {
+test("with a plan open under Waiting the answer keys do nothing: the card is not on screen", () => {
   const cards = [
     { taskId: "t-a", ids: ["q-a1", "q-a2"] },
     { taskId: "t-b", ids: ["q-b1"] },
@@ -228,7 +228,7 @@ test("the board row carries its check command; A's hint shows only where A works
   for (const section of ["working", "recent"] as const) {
     const text = renderPane(state, { width: 100, section }).join("\n");
     assert.doesNotMatch(text, /A approves/, section);
-    assert.match(text, /Tab here to approve one, or approve on the board\./, section);
+    assert.match(text, /tab: approve one, or approve on the board/, section);
   }
 
   const counted = { ...state, tickets: { ...state.tickets, epics: [{ ...state.tickets.epics[0], decisionHits: { deny: 2, ask: 1 } }] } };

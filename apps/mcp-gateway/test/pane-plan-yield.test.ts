@@ -69,7 +69,7 @@ test("a plan still proposed stays open when another epic arrives: it is being re
   assert.deepEqual(arrivedEpics(ui, next).map((e) => [e.id, e.state]), [["e-new", "proposed"]]);
 });
 
-test("a ticket of the plan open in full keeps the plan, and so does a plan opened under Waiting on you", () => {
+test("a ticket of the plan open in full keeps the plan, and so does a plan opened under Waiting", () => {
   const reading = withBoardPlan(yieldState([OLD_DONE]), "e-old", { open: "t-1" });
   assert.equal(withState(reading, yieldState([OLD_DONE, NEW_PROPOSED])).plan?.epicId, "e-old");
   const waiting: PaneUi = { ...withState(initialUi(), yieldState([OLD_PROPOSED])), section: "waiting", plan: { epicId: "e-old", from: "waiting", selected: 0 } };
@@ -83,7 +83,7 @@ test("with no arrival nothing moves: the same board read again, a ticket changin
   // A first read has nothing to compare with: no epic counts as an arrival.
   const first = withState(initialUi(), yieldState([OLD_DONE, NEW_PROPOSED]));
   assert.deepEqual(arrivedEpics(initialUi(), first), []);
-  // Nothing yields on the Board. Under Waiting on you, which has the focus and nothing but this plan, the plan shows by itself.
+  // Nothing yields on the Board. Under Waiting, which has the focus and nothing but this plan, the plan shows by itself.
   assert.deepEqual(first.plan, { epicId: "e-new", from: "waiting", selected: 0 });
 });
 
@@ -117,7 +117,7 @@ test("a board read that adds an epic already approved announces it; enter opens 
     assert.deepEqual(opened.intent, { type: "plan", epicId: "e-new" }, section);
     const text = renderPane(state, { width: 80, height: 40, section: "board", plan: { epicId: "e-new", selected: 0, started: true } }).join("\n");
     assert.match(text, /Honest progress/);
-    assert.match(text, /STARTED {2}nothing here waits on you/);
+    assert.match(text, /STARTED {2}nothing waiting/);
     assert.match(text, /TDM-10 {2}ready {2}released to agents/);
     assert.doesNotMatch(text, /IF YOU APPROVE|A approves/);
   }
@@ -138,13 +138,13 @@ test("a board read that adds an epic already approved announces it; enter opens 
 test("the STARTED block says what each ticket is doing now, and names a ticket of it that still waits, with A", () => {
   const taken = yieldState([OLD_DONE, { ...NEW_APPROVED, ticketState: "executing" }]);
   taken.tickets!.epics[1].tickets[0].holder = "progress-worker";
-  assert.match(renderPane(taken, { width: 80, height: 40, section: "board", plan: { epicId: "e-new", selected: 0, started: true } }).join("\n"), /STARTED {2}nothing here waits on you\n.*TDM-10 {2}executing {2}taken by progress-worker/);
+  assert.match(renderPane(taken, { width: 80, height: 40, section: "board", plan: { epicId: "e-new", selected: 0, started: true } }).join("\n"), /STARTED {2}nothing waiting\n.*TDM-10 {2}executing {2}taken by progress-worker/);
 
   // The epic started, one ticket of it was held back: that one is said to wait, and A approves it.
   const held = yieldState([OLD_DONE, NEW_APPROVED]);
   held.tickets!.epics[1].tickets.push({ id: "t-11", ticketId: "TDM-11", title: "Charge the card", state: "proposed", epicId: "e-new", requiresApproval: true, hasCheck: false });
   const text = renderPane(held, { width: 80, height: 40, section: "board", plan: { epicId: "e-new", selected: 0, started: true } }).join("\n");
-  assert.match(text, /STARTED {2}1 ticket here waits on you/);
+  assert.match(text, /STARTED {2}1 ticket waiting/);
   assert.match(text, /TDM-11 {2}proposed {2}still waits for its own approval/);
   assert.match(text, /A approves it, after a y: TDM-11\./);
   // And A there does: the epic again, which releases the ticket left proposed under it.

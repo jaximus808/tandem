@@ -277,7 +277,7 @@ test("approve by exception: offered on an epic board, not on an auto one; P asks
     const lines = frame(offered, w, 24);
     for (const l of lines) assert.ok(visibleWidth(l) <= w, `fits ${w}: ${l}`);
     assert.match(lines.join(" "), /Approve by exception: agents start at once/);
-    assert.match(lines.join("\n"), /P switches to it, after you type auto · x hides this/);
+    assert.match(lines.join("\n"), /P switches to it, after auto is typed · x hides this/);
   }
   assert.doesNotMatch(frame(withOffer(withState(initialUi(), state()), offerFor(CODE, "auto", env))).join("\n"), /Approve by exception/);
 

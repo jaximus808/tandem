@@ -130,9 +130,9 @@ test("the owner's todos are listed under the last epic in motion and above every
   ]);
   // On screen their heading is there too, in the focused Board and in its summary.
   const focused = renderPane(s, { width: 90, section: "board", color: false, now: Date.parse(s.readAt) }).join("\n");
-  increasing(focused, ["Motion one", "Motion two", "TDM-30", "Your todos  2 open · 1 finished", "□ TDM-60", "□ TDM-61", "Half done", "Finished work", "Outside an epic", "TDM-40"]);
+  increasing(focused, ["Motion one", "Motion two", "TDM-30", "Todos  2 open · 1 finished", "□ TDM-60", "□ TDM-61", "Half done", "Finished work", "Outside an epic", "TDM-40"]);
   const summary = renderPane(s, { width: 90, section: "waiting", color: false, now: Date.parse(s.readAt) }).join("\n");
-  increasing(summary, ["Motion one", "Motion two", "Your todos  2 open · 1 finished", "Half done"]);
+  increasing(summary, ["Motion one", "Motion two", "Todos  2 open · 1 finished", "Half done"]);
 });
 
 test("with nothing executing the todos are the first rows, and the selection starts on the first unfinished epic, not on a todo", () => {
@@ -140,7 +140,7 @@ test("with nothing executing the todos are the first rows, and the selection sta
   const names = rowNames(s);
   assert.deepEqual(names.slice(0, 3), ["todo TDM-60", "todo TDM-61", "e-half"]);
   for (const section of ["board", "waiting"] as const) {
-    increasing(renderPane(s, { width: 90, section, color: false, now: Date.parse(s.readAt) }).join("\n"), ["Your todos", "Half done", "Motion one", "Motion two"]);
+    increasing(renderPane(s, { width: 90, section, color: false, now: Date.parse(s.readAt) }).join("\n"), ["Todos", "Half done", "Motion one", "Motion two"]);
   }
   assert.equal(defaultBoardKey(boardModel(s)), "epic:e-half");
   const ui = reduceKey(withState(initialUi(), s), { name: "tab", sequence: "\t" }).ui;
@@ -167,6 +167,6 @@ test("a filter still lists only matching tickets, in the Board's order", () => {
   assert.equal(defaultBoardKey(boardModel(s), { filter: "0" }), "ticket:t-20", "with a filter the selection starts on the first ticket listed");
   const text = renderPane(s, { width: 90, section: "board", board: { filter: "bank" }, color: false, now: Date.parse(s.readAt) }).join("\n");
   assert.match(text, /filter: bank/);
-  assert.match(text, /Your todos[^\n]*\n[^\n]*□ TDM-60 +● todo +Call the bank/);
+  assert.match(text, /Todos[^\n]*\n[^\n]*□ TDM-60 +● todo +Call the bank/);
   assert.ok(!/Motion one|Half done|TDM-61|TDM-22/.test(text), text);
 });

@@ -50,7 +50,7 @@ test("six held-back tickets under one epic are one entry and one card; a held-ba
   assert.equal(entries[0].kind === "epic" && entries[0].group.tickets.length, 6);
 
   const text = renderPane(s, { width: 100, now: Date.parse(s.readAt) }).join("\n");
-  assert.match(text, /Waiting on you +1 plan with 6 held back · 1 held back/);
+  assert.match(text, /Waiting +1 plan with 6 held back · 1 held back/);
   assert.match(text, /PLAN DECISION 1 of 2 +Deployments: scheduled policy runs/);
   assert.match(text, /6 tickets held back before any work · the epic is approved/);
   assert.match(text, /WHAT IT DOES\n.*A customer sets up a deployment in the console/);
@@ -176,11 +176,11 @@ test("on the Board, A does nothing on a ticket that is not proposed, or one a pr
   }
 });
 
-test("a proposed ticket assigned to the owner is a row under Waiting on you, said to be for him, and A approves it there", () => {
+test("a proposed ticket assigned to the owner is a row under Waiting, said to be for him, and A approves it there", () => {
   const s = boardState();
   const text = renderPane(s, { width: 100, now: Date.parse(s.readAt) }).join("\n");
-  assert.match(text, /Waiting on you +1 epic to approve · 2 tasks to approve/);
-  assert.match(text, /todo +TDM-9 +Ship the fixes +for you/);
+  assert.match(text, /Waiting +1 epic to approve · 2 tasks to approve/);
+  assert.match(text, /todo +TDM-9 +Ship the fixes +for the owner/);
   const rows = approvalRows(s);
   const at = rows.findIndex((r) => r.kind === "ticket" && r.id === "todo-1");
   const ui = { ...withState(initialUi(), s), selected: at };

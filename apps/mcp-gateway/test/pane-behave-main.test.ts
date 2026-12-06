@@ -155,7 +155,7 @@ test("a main view with a charted plan draws its first machine under the Board, h
   assert.match(head, /Behaviour {2}Launch agents from the board · in motion · TDM-14 · machine 1 of 3(?: · \d+(?:\/| of )\d+(?: transitions?)? built(?: · \d+ being built)?)? · m next/);
   // TDM-14 is executing: what it adds is in the heavy dash of work under way, not the light dash of a plan.
   assert.match(wide.join("\n"), /╏ queued ├/);
-  assert.ok(wide.some((l) => /Waiting on you.*╮ ╭─ Fleet/.test(l)), "the two columns are still above it");
+  assert.ok(wide.some((l) => /Waiting.*╮ ╭─ Fleet/.test(l)), "the two columns are still above it");
   // The footer names the key while a plan is drawn.
   assert.match(wide.at(-1)!, / · m machine · /);
   // Flat (no frames), every line the screen has: the same section, indented under its heading.
@@ -245,7 +245,7 @@ test("which plan: the epic the selection is on, else the newest in motion, else 
   const both = behaveMainState();
   both.tickets!.epics.find((e) => e.id === "be-share")!.tickets[0].state = "executing";
   assert.equal(behavePlan(model(both), { section: "recent" })?.id, "be-launch");
-  // The selection wins: an epic heading or one of its tickets on the focused Board, an epic's row under Waiting on you.
+  // The selection wins: an epic heading or one of its tickets on the focused Board, an epic's row under Waiting.
   assert.equal(behavePlan(model(waiting), { section: "board", boardKey: "epic:be-share" })?.id, "be-share");
   assert.equal(behavePlan(model(waiting), { section: "board", boardKey: "ticket:bm-16" })?.id, "be-launch");
   assert.equal(behavePlan(model(approved), { section: "board", boardKey: "ticket:bm-51" })?.id, "be-share");
@@ -260,7 +260,7 @@ test("which plan: the epic the selection is on, else the newest in motion, else 
   assert.equal(behavePlan(model(done), { section: "board", boardKey: "ticket:bm-15" })?.id, "be-launch");
 
   // On screen: the waiting epic's one machine, with no key to name (there is no next one).
-  // With Waiting on you focused and nothing but this plan waiting, the plan itself is on screen (it draws its machines); Esc gives the rows back, and Behaviour.
+  // With Waiting focused and nothing but this plan waiting, the plan itself is on screen (it draws its machines); Esc gives the rows back, and Behaviour.
   const shown = behaveMainUi(waiting);
   assert.deepEqual(shown.plan, { epicId: "be-share", from: "waiting", selected: 0 });
   assert.equal(behaveMainHead(behaveMainFrame(waiting, shown, 80, 60, {})), undefined, "not drawn over an open plan");
@@ -268,7 +268,7 @@ test("which plan: the epic the selection is on, else the newest in motion, else 
   assert.equal(behavePlanOf(ui)?.id, "be-share");
   const lines = behaveMainFrame(waiting, ui, 80, 60, {});
   // Its heading says it waits on the owner, and names the epic being worked meanwhile.
-  assert.match(behaveMainHead(lines)!, /Behaviour {2}(?:Shar\S* · )?waiting on you · in motion: Launch agents f… · machine 1 of 1(?: · \d+(?:\/| of )\d+(?: transitions?)? built(?: · \d+ being built)?)? ─/);
+  assert.match(behaveMainHead(lines)!, /Behaviour {2}(?:Shar\S* · )?waiting · in motion: Launch agents f… · machine 1 of 1(?: · \d+(?:\/| of )\d+(?: transitions?)? built(?: · \d+ being built)?)? ─/);
   assert.match(lines.join("\n"), /app \/ the send form {2}\d+\/\d+ built/);
   assert.equal(behaveMainPress(ui, "m").behave?.machine, 1, "m still counts; the screen wraps it onto the one machine");
   assert.match(behaveMainHead(behaveMainFrame(waiting, behaveMainPress(ui, "m"), 80, 60, {}))!, /machine 1 of 1/);
@@ -365,7 +365,7 @@ test("a short terminal shows only the heading line, on one column and on two; wi
   assert.match(behaveMainHead(behaveMainFrame(state, opened, 60, 60))!, /^── Behaviour {2}Laun.* · in motion.* · machine 1 of 3/);
 });
 
-test("a decision card is never drawn smaller, and Waiting on you never moves, because of the section", () => {
+test("a decision card is never drawn smaller, and Waiting never moves, because of the section", () => {
   const state = behaveMainState({ question: true });
   const ui = behaveMainUi(state);
   /** The card as drawn: every line of it, in the column it is in. */
@@ -379,8 +379,8 @@ test("a decision card is never drawn smaller, and Waiting on you never moves, be
       assert.equal(lines.length, height);
       for (const l of lines) assert.ok(behaveMainVisible(l) <= width, `over ${width}: ${l}`);
       assert.deepEqual(card(lines), card(without), `the card at ${width}x${height}`);
-      const at = (ls: string[]) => ls.findIndex((l) => /Waiting on you/.test(l));
-      assert.equal(at(lines), at(without), `Waiting on you at ${width}x${height}`);
+      const at = (ls: string[]) => ls.findIndex((l) => /Waiting/.test(l));
+      assert.equal(at(lines), at(without), `Waiting at ${width}x${height}`);
       if (lines.some((l) => /a launched process {2}\d+\/\d+ built/.test(l))) drawn++;
       else if (behaveMainHead(lines)) headed++;
       // With no room to spare the screen is the one it was without the section.
@@ -900,7 +900,7 @@ test("with the selection on the heading row of the epic in motion, unfolded over
   assert.equal(behaveMainHead(behaveMainFrame(state, plan, 100, 45, { read: keepRead() })), undefined);
 });
 
-test("with nothing executing the plan chosen is the one chosen before, and the heading names its state: ready, waiting on you, finished, rejected", () => {
+test("with nothing executing the plan chosen is the one chosen before, and the heading names its state: ready, waiting, finished, rejected", () => {
   const idle = keepState({ idle: true, loose: 15 });
   // No epic in motion and none proposed: the newest with work not finished, whatever row of no charted epic the selection is on.
   assert.equal(behavePlanOf(behaveMainUi(idle))?.id, "ke-keep");
@@ -917,7 +917,7 @@ test("with nothing executing the plan chosen is the one chosen before, and the h
   // Waiting on the owner, with nothing executing: that epic is the one shown, and the heading says whose move it is.
   const waiting = behaveMainState({ share: "proposed", launch: { 14: "approved" } });
   const flat = (s: PaneState, o: Parameters<typeof renderPane>[1] = { width: 110 }) => renderPane(s, { behave: {}, ...o }).find((l) => /Behaviour {2}/.test(l))!;
-  assert.match(flat(waiting), /Behaviour {2}Share a note by email · waiting on you · machine 1 of 1/);
+  assert.match(flat(waiting), /Behaviour {2}Share a note by email · waiting · machine 1 of 1/);
   // A rejected epic is drawn only while the selection is on it, and says so.
   const rejected = behaveMainState();
   rejected.tickets!.epics.find((e) => e.id === "be-share")!.state = "rejected";

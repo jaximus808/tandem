@@ -91,9 +91,9 @@ test("y on a two-line card writes two allow rules through answerQuestion, and th
   const screen = renderPane(state, { width: 100, card: next.card, color: false }).join("\n");
   assert.match(screen, /DECISION 1 of 1 +TDM-5 Pro plan checkout\n {2}│ in notes-21/);
   assert.match(screen, /STRIPE_SECRET_KEY/);
-  // The card and its approval rows end where Working starts; below, Your rules now lists what y saved.
+  // The card and its approval rows end where Working starts; below, Rules now lists what y saved.
   assert.ok(!screen.slice(0, screen.indexOf("\n  Working")).includes("AWS_"), "the answered card is gone");
-  assert.match(screen, /Your rules {2}2 allow\n.*"Allow the env var AWS_/, "and the rules it saved are listed");
+  assert.match(screen, /Rules {2}2 allow\n.*"Allow the env var AWS_/, "and the rules it saved are listed");
 });
 
 test("the sentences under ALLOW on the card are the ones y saves to the rules file and the footer then shows", async () => {
@@ -176,7 +176,7 @@ test("with the terminal check failing, no answer key writes anything and u retir
   for (const k of ["y", "n", "u"]) assert.equal(press(blocked, k).intent, undefined, `${k} does nothing when answering is off`);
 });
 
-/** The ui with `section` focused, reached by tab from "Waiting on you". */
+/** The ui with `section` focused, reached by tab from "Waiting". */
 const paneFocus = (ui: PaneUi, section: PaneUi["section"]) => {
   let at = ui;
   for (let i = 0; i < 5 && at.section !== section; i++) at = press(at, "tab").ui;
@@ -184,7 +184,7 @@ const paneFocus = (ui: PaneUi, section: PaneUi["section"]) => {
   return at;
 };
 
-test("the answer keys act only while Waiting on you has the focus: elsewhere y, n, Enter, numbers and flips do nothing", async () => {
+test("the answer keys act only while Waiting has the focus: elsewhere y, n, Enter, numbers and flips do nothing", async () => {
   const { env, load } = paneCardsEnv();
   const ui = withState(initialUi(), await load());
   for (const section of ["board", "working", "recent", "rules"] as const) {
@@ -202,7 +202,7 @@ test("the answer keys act only while Waiting on you has the focus: elsewhere y, 
   }
   assert.equal(fs.existsSync(env.TANDEM_DECISIONS), false, "no rules file: nothing was answered");
 
-  // Back on Waiting on you, the same keys behave exactly as before.
+  // Back on Waiting, the same keys behave exactly as before.
   const back = paneFocus(paneFocus(ui, "rules"), "waiting");
   assert.deepEqual(press(back, "y").intent, { type: "answer", ids: ["q-cards001", "q-cards002"], answer: { verdict: "allow" } });
   assert.deepEqual(press(back, "n").intent, { type: "answer", ids: ["q-cards001", "q-cards002"], answer: { verdict: "deny" } });
@@ -212,7 +212,7 @@ test("the answer keys act only while Waiting on you has the focus: elsewhere y, 
   assert.equal(press(back, "right").ui.card, 1);
 });
 
-test("in Your rules, y confirms a retire and a second y allows nothing", async () => {
+test("in Rules, y confirms a retire and a second y allows nothing", async () => {
   const { env, load } = paneCardsEnv();
   applyAnswer(["q-cards003"], { verdict: "allow" }, { check: ok, env });
   const before = fs.readFileSync(env.TANDEM_DECISIONS, "utf8");
@@ -479,7 +479,7 @@ test("a held-back ticket whose reason cannot be worked out again still shows, wi
   assert.doesNotMatch(text, /ALWAYS ALLOW/, "nothing named: no always");
   const ui = withState(initialUi(), s);
   assert.deepEqual(press(press(ui, "y").ui, "y").intent, { type: "approve", target: HELD_TICKET });
-  // Its keys are the card's only while Waiting on you has the focus.
+  // Its keys are the card's only while Waiting has the focus.
   assert.equal(press(press(ui, "tab").ui, "y").ui.mode, "browse");
 });
 

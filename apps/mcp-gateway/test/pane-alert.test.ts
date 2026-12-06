@@ -224,7 +224,7 @@ const row = (n: number, state: string, epicId?: string): PaneTicketRow => ({
   id: `t-${n}`, ticketId: `TDM-${n}`, title: `Ticket ${n}`, state, hasCheck: false, ...(epicId ? { epicId } : {}),
 });
 const epic = (id: string, title: string, state: string, tickets: PaneTicketRow[]): PaneEpicTickets => ({ id, title, state, tickets });
-/** A board read: its epics (with their tickets) and loose tickets, and the rows Waiting on you lists, as the read derives them. */
+/** A board read: its epics (with their tickets) and loose tickets, and the rows Waiting lists, as the read derives them. */
 function boardState(epics: PaneEpicTickets[], loose: PaneTicketRow[] = [], code = "SHOPCODE"): PaneState {
   const plans = new Set(epics.filter((e) => e.state === "proposed").map((e) => e.id));
   const all = [...epics.flatMap((e) => e.tickets), ...loose];
