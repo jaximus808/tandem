@@ -75,6 +75,7 @@ import {
 } from "./vcs.js";
 import { folderRepos, proposalRepoWarnings, repoHandoffStep } from "./ticket-repos.js";
 import { AGENT_LAUNCH_TOOL, agentKeep, agentLaunch, keepAsked, launchEnabled, type ClaimLease, type LaunchDeps, type LaunchTicket } from "./launch/tool.js";
+import { RULE_PROPOSE_TOOL, ruleProposeTool } from "./proposals.js";
 import { agentLineWarnings, agentOf, parseAgentLine } from "./launch/agent-line.js";
 import { readHarnesses } from "./launch/harness.js";
 import { launchedForBoard, liveTicketLaunches } from "./launch/status.js";
@@ -3096,6 +3097,7 @@ const FACADE_NAMES = new Set([
   "doc_write",
   "doc_read",
   "board_status",
+  "rule_propose",
   // Routed also with TANDEM_LAUNCH=0, when it is not advertised: the call then answers `launch_off`.
   "agent_launch",
 ]);
@@ -4737,6 +4739,10 @@ async function dispatchFacadeTool(
       };
     }
 
+    case "rule_propose":
+      // A rule for the owner to save or dismiss: checked and kept in the proposals file (proposals.ts). Never the rules file.
+      return ruleProposeTool(gateway, args);
+
     case "agent_launch":
       // `keep` starts the board's keeper and no agent. Both forms borrow the same `launchDeps`.
       return keepAsked(args) ? agentKeep(gateway, args, launchDeps(gateway)) : agentLaunch(gateway, args, launchDeps(gateway));
@@ -5431,6 +5437,7 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
       },
     },
   },
+  RULE_PROPOSE_TOOL,
   // Not advertised with TANDEM_LAUNCH=0, read when this file is imported like TANDEM_VCS above.
   ...(launchEnabled() ? [AGENT_LAUNCH_TOOL] : []),
 ];

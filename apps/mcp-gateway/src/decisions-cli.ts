@@ -732,21 +732,21 @@ export class RuleNotCaughtError extends Error {
 
 /**
  * What the owner should know about a rule limited to paths before saving it.
- * The limit holds wherever a diff is read. A ticket's text at proposal has no
- * file (decisions.ts, `matchText`): a deny or ask rule is read in every ticket
- * there, and an allow rule limited by --in is not read there at all.
+ * The limit holds wherever a diff is read. At proposal a ticket has no diff,
+ * so the paths its text names stand in for its files (decisions.ts,
+ * `pathsNamedIn` / `matchText`, TDM-79).
  */
 export function scopeNotes(rule: Rule): string[] {
   const { paths, except } = rule.scope;
   if (!paths && !except) return [];
   if (rule.verdict === "allow") {
     return paths
-      ? [`--in holds where a diff is read (landing, tdmcli check). A ticket's text at proposal has no file, so this allow rule is not read there: a ticket that names the thing can still be held.`]
+      ? [`--in holds where a diff is read (landing, tdmcli check). At proposal this allow rule is read only in a ticket whose named paths are all inside it.`]
       : [];
   }
   const readInText = (["deps", "imports", "hosts", "env", "lines"] as const).some((kind) => rule.match[kind]?.length);
   return readInText
-    ? [`--in and --not-in hold where a diff is read (landing, tdmcli check). A ticket's text at proposal has no file, so this rule is read in every ticket's text there.`]
+    ? [`--in and --not-in hold where a diff is read (landing, tdmcli check). At proposal they are read against the paths a ticket names; a ticket that names no path is not held by a rule limited with --in.`]
     : [];
 }
 
@@ -1040,7 +1040,10 @@ function refuseWrite(what: string, dryRunHint: boolean): number | undefined {
   process.stderr.write(
     `tandem ${what}: refusing to write: ${refusals.join(", and ")}.\n` +
       `Only the owner changes the rules, by typing this command in their own terminal. An agent ` +
-      `must not write or drop a rule; tell the human what rule you think is needed.\n` +
+      (what === "rule"
+        ? `does not write a rule and does not ask the owner to type this command: it calls the MCP tool ` +
+          `\`rule_propose\`, and the proposal waits for the owner in the pane's Rules.\n`
+        : `must not write or drop a rule; tell the human what rule you think is needed.\n`) +
       (dryRunHint ? `\`--dry-run\` checks the example and replays history without writing, from anywhere.\n` : "")
   );
   return 1;
@@ -1086,6 +1089,9 @@ export function ruleHelp(): string {
     `  tdmcli rules drop <id>        Retire a rule.\n` +
     `  tdmcli rules suggest [-C dir]      Rules suggested from what the repo already has. Saves nothing.\n` +
     `  tdmcli rules restore <id> Bring a retired rule back.\n` +
+    `  tdmcli rules proposed         List the rules agents proposed. None is in force.\n` +
+    `  tdmcli rules take <id>        Save a proposed rule.\n` +
+    `  tdmcli rules pass <id>        Dismiss a proposed rule.\n` +
     `\n` +
     `A rule is saved to ${decisionsPath()} only when its patterns catch the example,\n` +
     `and only after you type y. Writing, dropping and restoring only work from your own terminal.\n`
@@ -1184,6 +1190,13 @@ export async function runRulesCli(args: string[], env: Env = process.env): Promi
       const { suggestText } = await import("./suggest.js");
       process.stdout.write(suggestText(root, env));
       return 0;
+    }
+    if (sub === "proposed" || sub === "take" || sub === "pass") {
+      // Rules an agent proposed (proposals.ts). Listing reads only; taking or passing one is the owner's, at a terminal.
+      const refusedHere = sub === "proposed" ? undefined : refuseWrite(`rules ${sub}`, false);
+      if (refusedHere !== undefined) return refusedHere;
+      const { runProposedCli } = await import("./proposals.js");
+      return await runProposedCli(sub, rest, env, { confirm });
     }
     if (sub !== "drop" && sub !== "restore") throw new DecisionsUsageError(`unknown subcommand "${sub}"`);
     const refused = refuseWrite(`rules ${sub}`, false);

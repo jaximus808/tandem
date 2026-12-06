@@ -28,34 +28,40 @@ export const SERVER_NAME = "tandem";
  * the work existed, approved, on the board) lived in none of them. This is the
  * standard channel every MCP client sees; keep it compact and load-bearing.
  *
- * It carries the four things a session must not get wrong:
+ * It carries the five things a session must not get wrong:
  *   1. connect first, then carry the `session` handle on EVERY later call;
  *   2. the executor loop (queue_next → task_claim → task_progress → task_complete);
  *   3. the human approval gate (proposals wait; never approve your own);
  *   4. orchestrator SEQUENCING — propose, WAIT for the human's approval, and only
  *      then dispatch; dispatch only board handoffs; pass the CODE, never the
  *      session handle. Nothing else binds those three into a sequence.
+ *   5. rules (TDM-78): the owner describes a rule and the agent proposes it with
+ *      `rule_propose`. It never hands the owner a `tdmcli rule` command to type
+ *      and never writes the rules file.
+ *
+ * A test caps the string under 1,600 characters. Why the handle is carried is
+ * left to the tool descriptions, which all say it.
  */
 export const SERVER_INSTRUCTIONS =
   "Tandem checks agent commits by script before they land. " +
-  "START by calling canvas_connect with the canvas code; it returns a `session` handle — pass it " +
-  "back as `session` on EVERY later call (the hosted connection resets between calls; the handle " +
-  "re-binds you). " +
-  "EXECUTOR loop: queue_next (the ready, approved queue) → task_claim ONE task (claimed:false " +
-  "means another session won it: take a different one, never work a task you did not claim) → do " +
+  "START with canvas_connect and the canvas code; it returns a `session` handle: pass it " +
+  "back as `session` on EVERY later call. " +
+  "EXECUTOR loop: queue_next (the ready, approved queue) → task_claim ONE task (claimed:false: " +
+  "another session won it, take another; never work a task you did not claim) → do " +
   "the work, task_progress as you go (it also heartbeats your claim) → task_complete. task_get " +
-  "hydrates a task's full brief. " +
+  "reads a task's full brief. " +
   "APPROVAL GATE: anything you propose (task_propose / epic_propose) lands as 'proposed' and a " +
-  "HUMAN approves it on the board before it can be claimed — never work unapproved work, and " +
-  "never try to approve your own. The one exception, off unless the owner turns it on: on a " +
-  "'peer' canvas a REVIEWER agent uses task_review on a DIFFERENT agent's work — 'pass' approves " +
+  "HUMAN approves it on the board before it can be claimed: never work unapproved work, and " +
+  "never approve your own. The one exception, off by default: on a " +
+  "'peer' canvas a REVIEWER agent uses task_review on a DIFFERENT agent's work: 'pass' approves " +
   "a proposed task, 'changes_requested' sends finished work back with a reason. Read it first; " +
   "epics and rejection stay human-only. " +
-  "WAITING for an approval: never end your turn — call queue_wait, which returns when work is " +
-  "approved ('timeout' means nothing yet, not an error: call it again). " +
+  "RULES: when the owner describes a rule, or corrects the same thing twice, call rule_propose " +
+  "and relay its `tellHuman`. Never ask the owner to type `tdmcli rule` or write decisions.json. " +
+  "WAITING for an approval: never end your turn: call queue_wait, which returns when work is " +
+  "approved ('timeout' means nothing yet: call it again). " +
   "ORCHESTRATOR (dispatching to subagents): propose the epic, then WAIT for the human's approval " +
-  "before dispatching (queue_wait) — the approved board queue is the go signal, not your own " +
-  "plan. Dispatch ONLY tasks queue_next returns " +
+  "before dispatching (queue_wait). Dispatch ONLY tasks queue_next returns " +
   "with a `handoff` block, one subagent per task, and pass the canvas CODE, never your `session` " +
   "handle. You claim nothing; the workers claim their own.";
 

@@ -64,6 +64,7 @@ Never plan work in a markdown file instead.
   \`queue_wait\` for my approval on the board — do not start before it.
 - Working the queue: \`canvas_connect\` → \`queue_next\` → \`task_claim\` →
   \`task_progress\` → \`task_complete\`. Only work a task you claimed.
+- A rule I describe in chat: call \`rule_propose\`, never give me a \`tdmcli rule\` command to type.
 - \`tdmcli init --write\` in a repo pins it to its own canvas.
 `;
 

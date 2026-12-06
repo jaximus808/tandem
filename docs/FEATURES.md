@@ -741,7 +741,7 @@ Published as `tdmcli` with two transports: a stdio CLI
 `https://tandemcanvas.com/api/mcp` (`apps/mcp-gateway/src/http.ts`), which gives
 each MCP session its own Gateway and canvas binding.
 
-**The default manifest is the 19-tool intent facade** — `FACADE_NAMES` in
+**The default manifest is the 20-tool intent facade** — `FACADE_NAMES` in
 `apps/mcp-gateway/src/facade.ts`:
 
 | Tool | What it does |
@@ -765,8 +765,9 @@ each MCP session its own Gateway and canvas binding.
 | `doc_read` | Read one tab back, scoped server-side, paginated |
 | `board_status` | The orchestrator's report: counts by state, epics and their summaries, every in-flight task with holder, hold time, last progress note and `staleClaim` |
 | `agent_launch` | Start one agent process in a named harness: a worker on one ready ticket (`task`) or a child orchestrator on one approved epic (`epic`). See `docs/LAUNCH.md` |
+| `rule_propose` | Propose a rule the owner described: checked against its example and replayed over history, then kept for the owner to save in the pane. Never writes `decisions.json` |
 
-- **All 19 are advertised by default on a local stdio gateway.** `agent_launch`
+- **All 20 are advertised by default on a local stdio gateway.** `agent_launch`
   is left out with `TANDEM_LAUNCH=0`, and on the HTTP gateway unless its owner
   sets `TANDEM_LAUNCH=1`. A call there answers `launch_off`
   (`docs/LAUNCH.md`). The `~80-tool` CRUD surface (81 tool

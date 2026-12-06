@@ -63,7 +63,7 @@ What goes wrong when agents write faster than anyone reads:
   <img src="assets/readme/loop.svg" width="100%" alt="Four steps. One: set the rules once, suggested from what the repo already uses. Two: understand the build fast: a state machine shows how it will behave, at a glance, and work starts without you. Three: a rule trips, so that one ticket waits on you while the rest keep going. Four: answer once; your answer becomes a rule and the ticket lands. The answer is saved as a rule, so it is asked once." />
 </p>
 
-1. **Set the rules once.** `tdm` opens the pane in your terminal. It suggests rules from what the repo already uses, for example "This repo uses SQLite for storage. Ask before adding another datastore." You can also write one yourself:
+1. **Set the rules once.** `tdm` opens the pane in your terminal. It suggests rules from what the repo already uses, for example "This repo uses SQLite for storage. Ask before adding another datastore." Any other rule is described in chat: the agent calls `rule_propose` with the sentence, the narrowest patterns that catch it and an example line from the repo. The proposal waits in the pane's Rules, and nothing an agent proposes is in force until the owner saves it there, or with `tdmcli rules take <id>`. A rule can also be written by hand:
 
    ```bash
    tdmcli rule "Use the Factory SDK, not the Claude API." --deny \
@@ -150,6 +150,7 @@ Tandem is where the work you are given is recorded and where what you finish is 
 - The claim answer may carry a `workspace` (a git worktree for that ticket) and `_decisions` (the owner's rules for the repo). Work in that worktree and build to those rules from the start.
 - `task_complete` is the landing. If it answers `completed: false`, read its `landing` block and do what it says: change the code so the rule no longer matches, fix the failing check, or tell the human a question is waiting. The ticket's check is the whole bar: add no gate above it.
 - The rules are the owner's and live outside the repo. Do not edit them, do not work around them, and do not use `--no-verify`.
+- When the owner describes a rule, or corrects the same thing twice, call `rule_propose` and relay its `tellHuman` line. Never hand the owner a `tdmcli rule` command to type.
 - You cannot approve work, and you never carry a human's yes.
 
 The full loop, written to paste into `AGENTS.md` or `CLAUDE.md`, is under [Teach your sessions the loop](#teach-your-sessions-the-loop).
@@ -163,7 +164,7 @@ The full loop, written to paste into `AGENTS.md` or `CLAUDE.md`, is under [Teach
 | **Checks** | The ticket's own command, run on the commit. |
 | **Rules** | `deny`, `ask`, `allow`. |
 | **Pane** | `tdm`: the board in your terminal. |
-| **MCP** | 19 tools for any MCP client: Claude Code, Codex, Cursor. |
+| **MCP** | 20 tools for any MCP client: Claude Code, Codex, Cursor. |
 
 ```mermaid
 flowchart LR
@@ -198,7 +199,7 @@ stateDiagram-v2
   done --> approved: reviewer requests changes
 ```
 
-Roles: the browser and the pane are the human, the owner of every board in local mode. Anything that connects with a board code over MCP is an agent. Agents can propose and claim. Only the human can approve, reject, delete, or write a rule.
+Roles: the browser and the pane are the human, the owner of every board in local mode. Anything that connects with a board code over MCP is an agent. Agents can propose work and rules, and claim. Only the human can approve, reject, delete, or save a rule.
 
 ## The queue underneath
 
@@ -298,6 +299,12 @@ If a task needs to deviate from the approved plan, don't silently do it —
 propose the deviation with `task_propose` and `requiresApproval: true` so a
 human gates it.
 
+When the owner describes a rule, or corrects the same thing twice, call
+`rule_propose` with the sentence in the owner's words, the narrowest patterns
+that catch it and an example line from the repo, and relay its `tellHuman`
+line. Never hand the owner a `tdmcli rule` command to type, and never write
+decisions.json.
+
 Dispatching subagents instead of working tasks yourself? Connect with
 `role: "planner"` and paste each ready task's `handoff` block from
 `queue_next` into one subagent per task — you dispatch, they claim. Never
@@ -315,7 +322,7 @@ All from `npx -y tdmcli <command>`, or `tdmcli <command>` and `tdm <command>` af
 | `setup` | First-run onboarding: register the MCP server with Claude Code, teach it the phrases, download and start the server, open the board. |
 | `init` | Set up the current repo: create a board, write `.mcp.json`, print the agent snippet. `--write` appends it; `--pane` and `--gate` add the pane and the gate's hooks. |
 | `rule "<sentence>" --deny\|--ask\|--allow …` | Write a rule. Checked against its example and replayed over git history before it is saved. |
-| `rules` | List the rules. `rules suggest` prints rules suggested from what the repo already uses; `rules drop <id>` retires one. |
+| `rules` | List the rules. `rules suggest` prints rules suggested from what the repo already uses; `rules drop <id>` retires one. `rules proposed` lists the rules agents proposed with `rule_propose`; `rules take <id>` saves one and `rules pass <id>` dismisses one. |
 | `decisions` | List the gate's open questions. `decisions answer <id> allow\|deny\|use <text>` answers one as a rule. |
 | `check` | Run the gate over a diff with no ticket: `--staged`, `--worktree`, or `<base>..<head>`. Exit 0 clean, 1 refused, 2 asked. |
 | `keep` | Keep a board's run going with no agent session alive, until the board drains. |
@@ -326,7 +333,7 @@ All from `npx -y tdmcli <command>`, or `tdmcli <command>` and `tdm <command>` af
 | `listen --exec '…'` | Run a command when work is approved (local webhook listener). |
 | *(no command)* | Run as the stdio MCP server, which is what your MCP client spawns. |
 
-Writing a rule and answering a question only work from your own terminal, and refuse inside an agent's session. There is no MCP tool for either.
+Writing a rule and answering a question only work from your own terminal, and refuse inside an agent's session. There is no MCP tool for either. An agent proposes a rule with `rule_propose` instead, and it is not in force until the owner saves it.
 
 The MCP server also starts the backend itself the first time a tool call finds nothing listening locally. `TANDEM_AUTOSTART=0` turns that off.
 
@@ -336,6 +343,7 @@ The MCP server also starts the backend itself the first time a tool call finds n
 |------|------------|
 | `~/.tandem/tandem.db` | Every board, ticket, note and webhook, in one SQLite file. Back it up by copying it. |
 | `~/.tandem/decisions.json` | The rules. Outside every repo on purpose. |
+| `~/.tandem/proposed-rules.json` | Rules agents proposed with `rule_propose`, waiting for the owner. Not in force. |
 | `~/.tandem/harnesses.json` | The harnesses `agent_launch` and `keep` may start, beyond the built-in `claude` and `codex`. |
 | `~/.tandem/repos.json` | Per-repo settings: base branch, check, whether tickets land. |
 | `~/.tandem/secret` | The auto-generated JWT secret (keeps tokens valid across restarts). |
@@ -390,7 +398,7 @@ git tag v0.2.3 && git push origin v0.2.3
 
 ## MCP tool surface
 
-The default surface is a **19-tool intent facade** shaped like the work loop: `canvas_connect`, `canvas_create`, `agent_register`, `context_get`, `queue_next`, `queue_wait`, `task_find`, `task_get`, `task_claim`, `task_progress`, `task_complete`, `task_propose`, `task_amend`, `task_review`, `epic_propose`, `doc_write`, `doc_read`, `board_status`, `agent_launch`. The raw CRUD surface (documents, notes, roadmap items, raw actions) is one opt-in away: `TANDEM_FULL_TOOLS=1` or `--full-tools`. Per-tool reference: [apps/mcp-gateway/README.md](apps/mcp-gateway/README.md#tools).
+The default surface is a **20-tool intent facade** shaped like the work loop: `canvas_connect`, `canvas_create`, `agent_register`, `context_get`, `queue_next`, `queue_wait`, `task_find`, `task_get`, `task_claim`, `task_progress`, `task_complete`, `task_propose`, `task_amend`, `task_review`, `epic_propose`, `doc_write`, `doc_read`, `board_status`, `agent_launch`, `rule_propose`. The raw CRUD surface (documents, notes, roadmap items, raw actions) is one opt-in away: `TANDEM_FULL_TOOLS=1` or `--full-tools`. Per-tool reference: [apps/mcp-gateway/README.md](apps/mcp-gateway/README.md#tools).
 
 ## Sharing one instance with a team
 

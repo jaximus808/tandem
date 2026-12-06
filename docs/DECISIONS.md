@@ -61,7 +61,7 @@ does not parse is an error, never an empty rulebook.
 | `say` | Your sentence. It is what agents see when the rule refuses them. |
 | `verdict` | `deny` refuses the landing, `ask` parks it with a question, `allow` lets one thing in. |
 | `scope.repos` | Repo names (the main checkout's folder name, `*` allowed) or full paths. Absent: every repo. |
-| `scope.paths`, `scope.except` | Path globs, from the repo's root, that the rule is limited to, or never applies to. They limit where `match` looks; they match nothing themselves. Written by `--in` and `--not-in`. |
+| `scope.paths`, `scope.except` | Path globs, from the repo's root, that the rule is limited to, or never applies to. They limit where `match` looks; they match nothing themselves. Written by `--in` and `--not-in`. At landing they are read against each changed file; at proposal, against the paths the ticket names (Proposal-time matching, below). |
 | `match` | What a script looks for in added lines: `deps` (a manifest entry), `imports`, `hosts`, `env` (a variable name), `lines` (a regex), `paths` (a changed file). The patterns are alternatives: one match is enough. `commands` is accepted but not matched yet. `models` globs the model an agent states, not a diff (Model rules, below). |
 | `example` | One line the rule must catch. Checked when the rule is written. |
 | `provenance` | Optional: `by` and `at`, who wrote it and when. An answer to a ticket's question adds `ticket`; an answer to a question from `tdmcli check` adds `branch` and `from` (`staged`, `worktree` or `range`) instead. |
@@ -105,7 +105,7 @@ tdmcli rule "Pane text names the thing." --ask --line '"[^"]*\b[Yy]our\b' \
 ```text
 Rule: pane-text-names-the-thing  ask  "Pane text names the thing."  in every repo, only in src/pane/**, not in src/pane/gen/**  match: lines "[^"]*\b[Yy]our\b  example: src/pane/render.ts:   return "Your board";
 Example caught in src/pane/render.ts: lines "Your.
-Note: --in and --not-in hold where a diff is read (landing, tdmcli check). A ticket's text at proposal has no file, so this rule is read in every ticket's text there.
+Note: --in and --not-in hold where a diff is read (landing, tdmcli check). At proposal they are read against the paths a ticket names; a ticket that names no path is not held by a rule limited with --in.
 Replay over all 4 commits of app, only in src/pane/**, not in src/pane/gen/**: 1 would have been parked with a question:
   12a0716 2026-12-05 Pane heading  (lines "Your at src/pane/render.ts:2)
 Dry run: nothing written.
@@ -119,8 +119,8 @@ How each verdict reads the path scope:
 
 | Verdict | Where a diff is read (landing, `tdmcli check`) | A ticket's text at proposal |
 |---|---|---|
-| `deny`, `ask` | Only in files inside `--in` and outside `--not-in`. | The text has no file, so the rule is read in every ticket's text in its repo. A `--line` regex can then hold a ticket whose text matches it. |
-| `allow` | An exception in those files only. It outranks a wider `deny` or `ask` there. | A rule with `--in` is not read, so a ticket that names the thing can still be held. |
+| `deny`, `ask` | Only in files inside `--in` and outside `--not-in`. | Only in a ticket that names a path inside `--in` and outside `--not-in` (Proposal-time matching, below). A ticket that names no path is not held by a rule with `--in`. |
+| `allow` | An exception in those files only. It outranks a wider `deny` or `ask` there. | Only in a ticket whose named paths are all inside it. |
 
 A rule with `--in` outranks every rule without it at the same place, whatever
 the verdicts: an `ask` limited to `src/pane/**` is applied there in place of an
@@ -224,6 +224,49 @@ The whole list is the `KINDS` table at the top of
   the terminal check; dismissing one records it in `suggestions.json` in the
   data dir, for that repo, for good.
 
+## A rule an agent proposes
+
+The owner describes a rule in chat, or corrects the same thing twice, and the
+agent calls the MCP tool `rule_propose`. The agent works out the patterns, a
+folder scope when the rule is about one part of the repo, and one example line
+from the repo. The owner is never handed a `tdmcli rule` command to type.
+
+The proposal goes through the check `tdmcli rule --dry-run` runs: the patterns
+must be valid, they must catch the example, and the rule is replayed over the
+last 300 non-merge commits of the gateway's project folder. One that passes is
+kept in `proposed-rules.json`, beside the rules file, and waits in the pane's
+Rules. One that does not pass writes nothing, and the agent gets a refusal code
+and the reason. Any connected agent may propose. A proposal with the id of one
+already waiting replaces it. An id a rule in force already has is refused.
+
+A proposal is not in force. It is not read at proposal, at claim or at landing
+until the owner saves it: `a` then `y` in the pane, or `tdmcli rules take <id>`
+from a terminal. `x` then `y` in the pane, or `tdmcli rules pass <id>`,
+dismisses it. A save goes through `saveRule`, as `tdmcli rule` does, and the
+rule's provenance is the owner and the day of the save. The agent's name stays
+in the proposal. No tool writes `decisions.json`.
+
+| Input | Meaning |
+|---|---|
+| `say` | The sentence, in the owner's words. Required. |
+| `verdict` | `deny`, `ask` or `allow`. Required. |
+| `example` | One line the rule must catch; a file path for a `path` rule. Required. |
+| `reason` | One line, at most 300 characters: the owner's words, or the event that led to the rule. Shown beside the proposal. Required. |
+| `dep`, `import`, `host`, `env`, `path`, `line` | The patterns, as for `tdmcli rule`. Nothing is derived from the sentence. |
+| `in`, `notIn` | Folder globs the rule is limited to, or never reads (`scope.paths`, `scope.except`). With `in`, `exampleFile` must be inside one of them. |
+| `repo` | The repos the rule is limited to. The replay still runs in the gateway's project folder. |
+| `exampleFile` | The file the example line is in. Left out: the example is tried as code, then as each manifest. |
+| `id` | The rule's id. Left out: made from the sentence. |
+
+| Refusal | Cause |
+|---|---|
+| `example_not_caught` | The patterns do not catch the example. |
+| `invalid_pattern` | A pattern does not parse, a bad regex included. |
+| `invalid_input` | A required input is missing or malformed, or the id is a rule's already. |
+| `example_outside_scope` | `exampleFile` is outside the `in` folders, or inside `notIn`. |
+| `no_project` | The gateway has no project folder (the HTTP gateway), so there is no history to replay. |
+| `rules_file_invalid`, `proposals_file_invalid` | `decisions.json` or `proposed-rules.json` does not parse. |
+
 ## Built-in asks and notes
 
 Three things ask even when no rule names them. "New" means absent at the
@@ -287,6 +330,9 @@ for every flag.
 | `tdmcli rules` | Lists the rules, with hit count and when each last fired, then (only when there are some) the retired ones under a `Retired` line, with the day each was retired. |
 | `tdmcli rules drop <id>` | Retires a rule. It moves to a `retired` list in the same file, whole, with the day it was retired. |
 | `tdmcli rules suggest [-C dir]` | Prints the rules suggested for the repo from what it already has (Suggested rules, below). Reads only: saves nothing and needs no terminal. |
+| `tdmcli rules proposed` | Lists the rules agents proposed with `rule_propose` (A rule an agent proposes, above). Reads only. |
+| `tdmcli rules take <id>` | Saves a proposed rule, after `y`, through the same check as `rule`, and removes the proposal. |
+| `tdmcli rules pass <id>` | Dismisses a proposed rule, after `y`. |
 | `tdmcli rules restore <id>` | Brings a retired rule back. Its newest `retired` entry moves to the end of `rules`, without the day, and the gate reads it again from the next landing. Refuses when an active rule already has that id. |
 | `tdmcli decisions` | Lists open questions, one line each, with the repo, what it already has, and what the agent said. A question from `tdmcli check` opens with its repo and branch and what was checked where a ticket's names the ticket. |
 | `tdmcli decisions answer <id> allow` | Lets that one thing in, in that repo. |
@@ -299,9 +345,9 @@ would have stopped, and you type `y`. `--dry-run` checks and replays without
 writing. An `allow` rule is for one named thing in one repo: no wildcards, and
 it defaults to the repo you run it in.
 
-Answering, writing, dropping and restoring refuse unless stdin is a terminal, and refuse
+Answering, writing, dropping, restoring, taking and passing refuse unless stdin is a terminal, and refuse
 inside a Claude Code session, so run them in a separate terminal. There is no
-MCP tool for any of them. This is an honesty rail, not a guarantee: a process
+MCP tool for any of them; `rule_propose` only proposes. This is an honesty rail, not a guarantee: a process
 running as you can fake a terminal or edit the JSON files directly.
 
 ### The hackathon rule
@@ -625,13 +671,70 @@ holds; everything else gets no flag.
 
 | Reason | Held back when |
 |---|---|
-| Rule | A deny or ask rule matches the text. `deps` and `imports` match whole names, `hosts` and `env` anywhere, `lines` per line. `paths` and `commands` are not read. |
+| Rule | A deny or ask rule matches the text. `deps` and `imports` match whole names, `hosts` and `env` anywhere, `lines` per line. `paths` and `commands` are not read. A rule limited to a folder is read only in a ticket that names a path in it (A rule limited to a folder, below). |
 | Dependency | The text adds a package that no manifest at HEAD lists, read with the landing detector's manifest readers. |
 | Datastore or service | The text names a datastore or service the repo has no file or dependency for: the landing detector's infra kinds (docker, vercel, supabase, fly, terraform) found by the same file patterns, plus postgres, mysql, sqlite, mongodb, redis, dynamodb, firebase, elasticsearch, kafka, rabbitmq, s3, cloudflare, netlify, heroku, kubernetes, clickhouse, pinecone, qdrant, weaviate and planetscale, found by a dependency or a tracked path naming them. |
 | Secret-shaped env var | The text names a variable matching the landing detector's pattern that appears nowhere in the repo. |
 
 An allow rule that names the thing silences it, as at landing. A deny or ask
 rule that names it gives its own verdict and sentence.
+
+### A rule limited to a folder
+
+A ticket has no diff, so the paths its text names stand in for the files it
+will change. Each line of the text is settled once for each path the ticket
+names, as if it were a line added to that file: `scope.paths` and
+`scope.except` are read against the path, and the most specific scope wins,
+then deny over ask over allow, as at landing. A ticket that names no path is
+settled once with no file, and a rule that has `scope.paths` is not in force
+there.
+
+| Rule | Read at proposal in |
+|---|---|
+| `scope.paths` (with or without `scope.except`) | A ticket that names a path inside `paths` and outside `except`. Not a ticket that names only other paths, and not a ticket that names no path. |
+| `scope.except` only | Every ticket, except one where every named path is inside `except`. |
+| Neither | Every ticket. |
+
+An allow rule limited to a folder wins over a broader deny or ask only at the
+named paths inside the folder. So it silences the broader rule, or a detector,
+only when every path the ticket names is inside it, and never in a ticket that
+names no path. A ticket that names one file in the folder and one outside is
+still held by the broader rule.
+
+What counts as a path a ticket names, anywhere in its title and body (the
+`Surface:` line, prose, backticks, a `Check:` line), read by `pathsNamedIn` in
+`decisions.ts`:
+
+- a run of letters, digits and `_ . - / @` with a `/` in it: `apps/api/internal/api/task_status_handler.go`, `apps/web/src/`;
+- a file name with no folder that ends in a known extension (`.ts`, `.go`, `.md`, `.json`, `.sql`, `.py` and the like) or is a manifest: `decisions.ts`, `schema.sql`, `go.mod`.
+
+Backticks, quotes, brackets and a `:41` line number end the run. A leading `./`
+and a trailing full stop are dropped. A glob keeps the folder before its first
+`*`: `test/pane*.test.ts` is `test/`. A folder named without a file is inside
+the globs under it: `apps/mcp-gateway/src/pane` is inside
+`apps/mcp-gateway/src/pane/**`. A folder above the scope is not inside it:
+`cd apps/mcp-gateway` does not bring a rule about `apps/mcp-gateway/src/pane/**`
+into force.
+
+Not a path: a run that starts with `/`, `~`, `$` or `@` (the rest of a URL, a
+route such as `/api/config`, a file outside the repo, a scoped package), and a
+run with no letter (`1/8`).
+
+Paths are read as written, from the repo root. In a plain folder holding repos,
+a path that starts with the repo's folder name, or an absolute path inside the
+repo, is also read from that repo's root. No model reads the text and nothing
+checks that a path exists: the same text gives the same answer.
+
+Limits:
+
+- A path written from a package folder (`src/pane/view.ts` for `apps/mcp-gateway/src/pane/view.ts`) is not inside a scope written from the repo root, so the rule is not read in that ticket.
+- A path in an example counts like any other. A ticket about the API that writes `apps/mcp-gateway/src/pane` in a sentence is read by a rule limited to that folder.
+- Two words joined by a slash (`deny/ask`) are a path that sits in no folder. A file name with no folder (`view.ts`) is inside a scope only when the glob matches the bare name (`*.ts`, `**/*.ts`).
+- A ticket that names no path is not held by a rule limited to a folder, whatever it goes on to change.
+
+The landing check reads the diff and not the ticket, so none of this changes
+it: a commit that adds a matching line in the folder is caught there, whatever
+the ticket named.
 
 What counts as adding a dependency:
 

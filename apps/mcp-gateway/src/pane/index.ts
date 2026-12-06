@@ -100,6 +100,7 @@ import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, startedBytes, t
 import { answerHeld, applyAnswer, describeHeld, describeOutcome, describeUndo, heldRules, matchWords, ruleScope, undoAnswer, type AnswerOutcome } from "./answer.js";
 import { acceptSuggestion, describeSuggestion, dismissSuggestion, suggestRules, type Suggestion } from "../suggest.js";
 import { SUGGESTIONS_SHOWN } from "./rules.js";
+import { applyProposal, PROPOSED_HINT, proposalConfirmLines } from "./proposed.js";
 import { approveBatchFromPane, approveFromPane, approveReleases, describeApproval, describeBatch, plain, refsInWords, type BatchTicket } from "./approve.js";
 import { describeRejection, reasonPromptLine, rejectBatchFromPane, rejectFromPane, rejectLeaves } from "./reject.js";
 import {
@@ -583,6 +584,10 @@ export function paneHelp(): string {
     `In Rules, rules suggested from this repo are listed\n` +
     `under Suggested: a saves the selected one and x dismisses it for good, each\n` +
     `after a y. tdmcli rules suggest prints the same list.\n` +
+    `\n` +
+    `Rules agents proposed (rule_propose) are the first rows of the Rules\n` +
+    `section, not in force: a then y saves the selected one, x then y\n` +
+    `dismisses it.\n` +
     `\n` +
     `R (capital), right after a rejection or a send-back with a reason, while\n` +
     `the footer offers it: turn the reason into a rule. Edit its sentence, pick\n` +
@@ -1587,6 +1592,8 @@ export function frameFooter(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     footer = ruleFormLines(ui, width, bold);
   } else if (ui.mode === "suggest") {
     footer = suggestLines(ui, width, bold);
+  } else if (ui.mode === "proposal") {
+    footer = proposalConfirmLines(ui.proposing, width, bold);
   } else if (ui.mode === "seed") {
     footer = seedLines(ui, width, bold);
   } else if (ui.mode === "stop") {
@@ -1612,7 +1619,7 @@ export function frameFooter(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     const hint = boardListHint(ui.boards, width);
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(hint, width, color) : fit(dim(hint), width)];
   } else {
-    const hint = planOpen(ui) ? planHint(ui, width) : ui.section === "board" ? boardHint(ui, width) : ui.section === "behave" ? BEHAVE_HINT : ui.section !== "rules" ? keyHint(width, ui) : selectedRuleRow(ui)?.kind === "suggested" && !ui.answerBlocked ? SUGGESTED_HINT : ui.ruleFilter ? RULES_FILTERED_HINT : RULES_HINT;
+    const hint = planOpen(ui) ? planHint(ui, width) : ui.section === "board" ? boardHint(ui, width) : ui.section === "behave" ? BEHAVE_HINT : ui.section !== "rules" ? keyHint(width, ui) : selectedRuleRow(ui)?.kind === "proposed" && !ui.answerBlocked ? PROPOSED_HINT : selectedRuleRow(ui)?.kind === "suggested" && !ui.answerBlocked ? SUGGESTED_HINT : ui.ruleFilter ? RULES_FILTERED_HINT : RULES_HINT;
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(hint, width, color) : fit(dim(hint), width)];
   }
   return footer;
@@ -3217,6 +3224,12 @@ function runLive(opts: LiveOptions): Promise<number> {
             state = withSuggestions(state);
             ui = withState(ui, state);
           }
+          feed.reloadLocal();
+          return;
+        }
+        case "proposal": {
+          // Saved through takeProposal (saveRule, after the terminal check) or dismissed; the reload lists the rule or drops the row.
+          notice = applyProposal(intent, { check: answerRefusals, env: opts.env }).notice;
           feed.reloadLocal();
           return;
         }

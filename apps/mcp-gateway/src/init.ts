@@ -312,6 +312,8 @@ export function agentSnippet(opts: { code: string; url: string; canvasName?: str
     "5. `task_complete` with what you did and where (files / commit) when it's done.",
     "",
     "New work goes through `task_propose`; it lands as `proposed` for a human to approve.",
+    "When the owner describes a rule, or corrects the same thing twice, call `rule_propose` and relay",
+    "its `tellHuman` line. Never hand the owner a `tdmcli rule` command to type, and never write decisions.json.",
     "",
   ].join("\n");
 }

@@ -213,6 +213,7 @@ test("rule: the replay reports the one commit that added the banned package; onl
   const write = cli(args);
   assert.equal(write.status, 1, write.stderr);
   assert.match(write.stderr, /refusing to write: stdin is not a terminal/);
+  assert.match(write.stderr, /calls the MCP tool `rule_propose`/, "the refusal an agent reads names rule_propose");
   assert.equal(fs.existsSync(env.TANDEM_DECISIONS!), false, "no rule was written");
 });
 
@@ -281,7 +282,7 @@ test("rule --in: the line is caught under the folder and not outside it; --not-i
   assert.match(dry.stdout, /^Rule: pane-text-names-the-thing  ask  "Pane text names the thing\."  in every repo, only in src\/pane\/\*\*, not in src\/pane\/gen\/\*\*  match: lines /m);
   assert.match(dry.stdout, /^Example caught in src\/pane\/render\.ts: lines "Your\.$/m);
   assert.match(dry.stdout, new RegExp(`all 4 commits of app, only in src/pane/\\*\\*, not in src/pane/gen/\\*\\*: 1 would have been parked with a question:\\n  ${pane} `));
-  assert.match(dry.stdout, /^Note: --in and --not-in hold where a diff is read .* this rule is read in every ticket's text there\.$/m);
+  assert.match(dry.stdout, /^Note: --in and --not-in hold where a diff is read .* a ticket that names no path is not held by a rule limited with --in\.$/m);
   const refused = cli([...RULE, "--in", "src/pane/**", "--example-file", "README.md"]);
   assert.equal(refused.status, 1, refused.stdout);
   assert.match(refused.stderr, /^tandem rule: not saved: the example's file README\.md is outside the rule's scope \(--in src\/pane\/\*\*\)/m);

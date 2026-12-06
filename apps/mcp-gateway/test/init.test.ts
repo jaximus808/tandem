@@ -204,6 +204,7 @@ test("agentSnippet teaches the facade queue loop with this canvas's code", () =>
     cursor = at;
   }
   assert.doesNotMatch(snippet, /canvas_task_list|canvas_task_start/, "no legacy CRUD names");
+  assert.match(snippet, /call `rule_propose`/, "a rule the owner describes is proposed, not typed");
   assert.ok(snippet.split("\n").filter((l) => l.trim()).length <= 14, "stays short");
 });
 

@@ -1,13 +1,13 @@
 # Tandem MCP tools — per-tool reference
 
-The **intent facade** is Tandem's default MCP surface: 19 tools shaped like the
+The **intent facade** is Tandem's default MCP surface: 20 tools shaped like the
 things an agent session actually does, in the order it does them. It is defined
 in `apps/mcp-gateway/src/facade.ts` (`FACADE_RAW_TOOLS`, gated by
 `FACADE_NAMES`); several tools borrow their schema and/or handler from the ~80-tool
 CRUD surface in `apps/mcp-gateway/src/tools.ts`, so the two can never drift.
 
 The CRUD surface is still callable but only *advertised* behind
-`TANDEM_FULL_TOOLS=1` (or `tdmcli --full-tools`). Write against the 19 names
+`TANDEM_FULL_TOOLS=1` (or `tdmcli --full-tools`). Write against the 20 names
 below.
 
 The happy path:
@@ -27,7 +27,7 @@ the four approval policies, and the full refusal tables), `docs/LAUNCH.md`
 (`agent_launch`: harnesses, limits, every refusal code, where its state is) and
 the `tandem-watch` skill in `.claude/skills/tandem-watch/`.
 
-## The 19 tools
+## The 20 tools
 
 | Tool | One line |
 |---|---|
@@ -50,6 +50,7 @@ the `tandem-watch` skill in `.claude/skills/tandem-watch/`.
 | [`doc_read`](#doc_read) | Read one document tab back, budgeted and paged. |
 | [`board_status`](#board_status) | Where the project stands: counts, epics, who holds what. |
 | [`agent_launch`](#agent_launch) | Start one agent process: a worker on one ticket, or a child orchestrator on one epic. With `keep`: start the board's keeper, which starts the workers itself. |
+| [`rule_propose`](#rule_propose) | Propose a rule the owner described. It waits in the pane until the owner saves it. |
 
 `agent_launch` is the one tool that can be missing from the manifest: it is not
 advertised with `TANDEM_LAUNCH=0` or on the HTTP gateway (`docs/LAUNCH.md`). It
@@ -756,7 +757,7 @@ refuse, also `agentWarnings` and `_agentWarnings` (below).
 ```json
 { "epicId": "d18eac2d-…", "tasks": [
   { "title": "docs/TOOLS.md — per-tool facade reference",
-    "body": "Surface: NEW file docs/TOOLS.md. DONE: 19/19 tools covered.",
+    "body": "Surface: NEW file docs/TOOLS.md. DONE: 20/20 tools covered.",
     "linkedIds": ["note-uuid"] }
 ] }
 ```
@@ -923,8 +924,8 @@ Pass `epicId` to later `task_propose` calls to add work to the same batch.
 { "title": "MCP docs pass",
   "body": "Repo-side reference docs for the facade. Markdown only, no code changes.",
   "tasks": [
-    { "title": "docs/TOOLS.md — per-tool reference for the 19-tool facade",
-      "body": "Surface: NEW docs/TOOLS.md. DONE: 19/19 tools, each with params, returns, refusals, example." },
+    { "title": "docs/TOOLS.md — per-tool reference for the 20-tool facade",
+      "body": "Surface: NEW docs/TOOLS.md. DONE: 20/20 tools, each with params, returns, refusals, example." },
     { "title": "docs/FEATURES.md — what Tandem does, by surface",
       "body": "Surface: NEW docs/FEATURES.md. DONE: board, queue, docs and fleet view each documented." }
   ] }
@@ -964,7 +965,7 @@ noteId, documentId?, url }`. **Keep the `noteId`** if you will revise the note.
 
 ```json
 { "document": "Findings", "title": "Facade audit",
-  "body": "FACADE_NAMES is exactly 19; agent_launch is the newest name." }
+  "body": "FACADE_NAMES is exactly 20; rule_propose is the newest name." }
 ```
 
 ---
@@ -1211,13 +1212,54 @@ may end its turn: the keeper runs detached, with no agent session.
 
 ---
 
+<a id="rule_propose"></a>
+## `rule_propose`
+
+**Purpose**: propose a rule for the owner's rules file. Call it when the owner
+describes a rule in chat, or corrects the same thing twice. Never hand the owner
+a `tdmcli rule` command to type, and never write `decisions.json`.
+
+**Key parameters**
+
+| Param | Notes |
+|---|---|
+| `say` | **Required.** The rule's sentence, in the owner's words. |
+| `verdict` | **Required.** `deny` \| `ask` \| `allow`. |
+| `example` | **Required.** One line the rule must catch, from the repo when it has one. A file path for a `path` rule. |
+| `reason` | **Required.** One line, at most 300 characters: the owner's words, or the event that led to the rule. |
+| `dep`, `import`, `host`, `env`, `path`, `line` | The patterns, as for `tdmcli rule`. Give the narrowest that catch it. |
+| `in`, `notIn` | Folder globs the rule is limited to, or never reads. With `in`, `exampleFile` must be inside one. |
+| `repo` | Repos the rule is limited to. |
+| `exampleFile` | The file the example is in. |
+| `id` | The rule's id. The id of a proposal already waiting replaces it. |
+
+**Returns**: `{ proposed: true, replaced, id, rule, caught, replay, file,
+tellHuman, _next }`. Relay `tellHuman` to the owner. The rule is not in force
+until the owner saves it in the pane or with `tdmcli rules take <id>`; no tool
+saves it.
+
+**Refusals / edges**: `{ proposed: false, refusal, reason, _next }`, as data.
+Codes: `example_not_caught`, `invalid_pattern`, `invalid_input`,
+`example_outside_scope`, `no_project` (the HTTP gateway has no repo to replay
+in), `rules_file_invalid`, `proposals_file_invalid`. Nothing is written. The
+check and the files are in `docs/DECISIONS.md`, "A rule an agent proposes".
+
+```json
+{ "say": "Use the Factory SDK, not the Claude API.", "verdict": "deny",
+  "import": "@anthropic-ai/sdk", "example": "import Anthropic from \"@anthropic-ai/sdk\";",
+  "reason": "The owner: we use the Factory SDK here." }
+```
+
+---
+
 ## Coverage
 
-19/19 of `FACADE_NAMES` (`apps/mcp-gateway/src/facade.ts`) documented above, in
+20/20 of `FACADE_NAMES` (`apps/mcp-gateway/src/facade.ts`) documented above, in
 manifest order: `canvas_connect`, `canvas_create`, `agent_register`,
 `context_get`, `queue_next`, `queue_wait`, `task_find`, `task_get`, `task_claim`,
 `task_progress`, `task_complete`, `task_propose`, `task_amend`, `task_review`,
-`epic_propose`, `doc_write`, `doc_read`, `board_status`, `agent_launch`.
+`epic_propose`, `doc_write`, `doc_read`, `board_status`, `agent_launch`,
+`rule_propose`.
 
 Not documented, on purpose:
 
