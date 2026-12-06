@@ -176,7 +176,7 @@ import {
   PLAN_LANDMARKS,
   planDeclaresOrder,
   type PlanStop,
-  recentRows,
+  recentEntries,
   waitingRows,
   type ApprovalRow,
   type BoardModel,
@@ -597,7 +597,7 @@ export function rowsOf(state: PaneState): PaneRows {
     // The Fleet's cards when the read has them (the live screen), else Working's rows.
     working: state.fleet ? fleetPicks(state).length : state.working.length,
     // One row per landing, as Recent groups the fires.
-    recent: recentRows(state.fires).length,
+    recent: recentEntries(state).length,
     // The active rules, then the retired ones, as the section lists them (unfiltered).
     rules: ruleList(state.rules, state.suggestions).length,
   };

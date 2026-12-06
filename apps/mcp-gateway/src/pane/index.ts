@@ -171,7 +171,7 @@ import {
   heldTickets,
   OUTCOME_WORD,
   questionCards,
-  recentRows,
+  recentEntries,
   renderBoardList,
   renderLine,
   renderPane,
@@ -741,7 +741,7 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number, at?: n
     return fields(
       [
         ["Ticket", `${r.ticketId ?? r.taskId} ${r.title}`],
-        ["Held by", `${r.holder}${typeof r.minutesHeld === "number" ? `, ${r.minutesHeld}m` : ""}${r.stalled ? ", stalled: no heartbeat" : ""}`],
+        ["Held by", `${r.holder}${typeof r.minutesHeld === "number" ? `, ${r.minutesHeld}m` : ""}${typeof r.quietMinutes === "number" ? `, quiet ${r.quietMinutes}m` : ""}${r.slow ? ", slow" : ""}${r.stalled ? ", stalled: no heartbeat" : ""}`],
         ["Last said", r.lastProgress],
       ],
       width
@@ -756,9 +756,20 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number, at?: n
     const now = at ?? Date.parse(state.readAt);
     return renderRuleRowView(row, { width, ...(ui.answerBlocked ? { blocked: ui.answerBlocked } : {}), ...(Number.isFinite(now) ? { now } : {}) });
   }
-  // One landing, as Recent lists them (newest first): every rule that fired on it.
-  const row = recentRows(state.fires)[i];
-  if (!row) return [fit("  Nothing selected.", width)];
+  // One landing, as Recent lists them (newest first): every rule that fired on it. Or a ticket stopped for going quiet.
+  const entry = recentEntries(state)[i];
+  if (!entry) return [fit("  Nothing selected.", width)];
+  if (entry.kind === "stopped") {
+    const s = entry.stop;
+    return fields(
+      [
+        ["Ticket", `${s.ticketId ?? s.taskId} ${s.title}`],
+        ["Stopped", `by Tandem, ${s.at}: no report${s.holder ? ` from ${s.holder}` : ""} for ${s.minutes}m`],
+      ],
+      width
+    );
+  }
+  const row = entry.row;
   return fields(
     [
       // A landing names its ticket; a check what it compared, on which branch.

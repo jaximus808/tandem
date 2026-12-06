@@ -226,13 +226,32 @@ export type PaneWorkingRow = {
   ticketId?: string;
   title: string;
   holder: string;
-  /** Whole minutes since the claim; absent when the board did not say. */
+  /** Whole minutes since the claim (the server's `heldMinutes`, else the claim's age); absent when the board did not say. */
   minutesHeld?: number;
+  /** Whole minutes since the holder's last report (the server's `quietMinutes`, TDM-68); absent from an older server. */
+  quietMinutes?: number;
+  /** The server's rule marks it slow (held past twice its epic's median, else past 45 minutes). */
+  slow?: true;
   /** The holder's newest progress note, as board_status trims it. */
   lastProgress?: string;
   /** The claim outlived its lease with no heartbeat (board_status `staleClaim`). */
   stalled: boolean;
 };
+
+/** The error the server writes on a ticket it failed for going quiet (TDM-66, store.QuietError). */
+const QUIET_ERROR = /^no report from (.*) for (\d+) min: stopped by Tandem$/;
+
+/** A ticket the server failed for going quiet: who held it and how many minutes it went without a report. */
+export type QuietStop = { minutes: number; holder?: string };
+
+/** The quiet stop an error line says, else undefined: any other failure is a plain one. */
+export function quietStopOf(error: unknown): QuietStop | undefined {
+  if (typeof error !== "string") return undefined;
+  const m = QUIET_ERROR.exec(error.trim());
+  if (!m) return undefined;
+  const holder = m[1].trim();
+  return { minutes: Number(m[2]), ...(holder && holder !== "agent" ? { holder } : {}) };
+}
 
 export type PaneEpicRow = {
   id: string;
@@ -293,6 +312,8 @@ export type PaneTicketRow = {
   charts?: number;
   /** When done: the first line of its result. */
   resultLine?: string;
+  /** When failed by the server for going quiet (`quietStopOf` on its error): Recent lists it as stopped, not as a plain failure. */
+  stopped?: QuietStop;
   /** When done and its body plans a chart: the chart its result states is the plan, differs, or is not stated (`builtOf`). */
   built?: "same" | "differs" | "not_stated";
   /** No check, though the body has a backticked `Check:` after other text on its line, which the gate does not read (`checkNotOnOwnLine`). */
@@ -562,6 +583,10 @@ type BoardInFlight = {
   claimAgeMinutes?: number;
   staleClaim?: boolean;
   lastProgress?: { note?: string };
+  // The server's held fields (TDM-68), absent from an older server.
+  heldMinutes?: number;
+  quietMinutes?: number;
+  slow?: boolean;
 };
 type BoardEpic = {
   id: string;
@@ -596,15 +621,23 @@ export function mapBoardAnswer(board: unknown): {
   proposedTasks: number;
 } {
   const b = (board ?? {}) as BoardAnswer;
-  const working = (b.inFlight ?? []).map((t) => ({
-    taskId: t.id,
-    ...(t.ticketId ? { ticketId: t.ticketId } : {}),
-    title: t.title ?? "",
-    holder: t.claimedBy ?? "agent",
-    ...(typeof t.claimAgeMinutes === "number" ? { minutesHeld: t.claimAgeMinutes } : {}),
-    ...(t.lastProgress?.note ? { lastProgress: t.lastProgress.note } : {}),
-    stalled: t.staleClaim === true,
-  }));
+  const count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
+  const working = (b.inFlight ?? []).map((t) => {
+    // The server's minutes since the claim; an older server sends only the claim's age.
+    const held = count(t.heldMinutes) ?? count(t.claimAgeMinutes);
+    const quiet = count(t.quietMinutes);
+    return {
+      taskId: t.id,
+      ...(t.ticketId ? { ticketId: t.ticketId } : {}),
+      title: t.title ?? "",
+      holder: t.claimedBy ?? "agent",
+      ...(held !== undefined ? { minutesHeld: held } : {}),
+      ...(quiet !== undefined ? { quietMinutes: quiet } : {}),
+      ...(t.slow === true ? { slow: true as const } : {}),
+      ...(t.lastProgress?.note ? { lastProgress: t.lastProgress.note } : {}),
+      stalled: t.staleClaim === true,
+    };
+  });
   const epics = (b.epics ?? []).map((e) => ({
     id: e.id,
     title: e.title ?? "",
@@ -744,6 +777,7 @@ type TaskListRow = {
   ticket?: number;
   state?: string;
   result?: string;
+  error?: string;
   createdAt?: string;
   updatedAt?: string;
   claimedBy?: string;
@@ -898,6 +932,7 @@ function ticketRowOf(t: TaskListRow & { id: string }, working: Map<string, PaneW
   const doneWhen = doneWhenOf(t.payload?.body);
   const check = checkFromBody(t.payload?.body);
   const resultLine = state === "done" ? firstLine(t.result) : undefined;
+  const stopped = state === "failed" ? quietStopOf(t.error) : undefined;
   const charts = chartCount(t.payload?.body);
   const built = state === "done" && charts ? builtOf(t.payload?.body, t.result) : undefined;
   const after = parseAfter(t.payload?.body)?.refs;
@@ -925,6 +960,7 @@ function ticketRowOf(t: TaskListRow & { id: string }, working: Map<string, PaneW
     ...(doneWhen ? { doneWhen } : {}),
     ...(charts ? { charts } : {}),
     ...(resultLine ? { resultLine } : {}),
+    ...(stopped ? { stopped } : {}),
     ...(built ? { built } : {}),
     ...(check === undefined && checkNotOnOwnLine(t.payload?.body) ? { checkNotOwnLine: true as const } : {}),
     ...(text(t.createdAt) ? { createdAt: t.createdAt } : {}),

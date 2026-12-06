@@ -18,7 +18,7 @@ import { strongestVerdict, type ProposalReason, type Rule, type Verdict } from "
 import { pairStatecharts, parseStatecharts, renderStatechart, renderStatechartDiff, type Statechart, type StatechartPairing } from "../statechart.js";
 import { checkSubject, fromWords, gateSubject, type DecisionQuestion, type GateFrom, type RuleFire } from "../vcs.js";
 import type { PaneMarks } from "./alert.js";
-import { FLEET_SETTLE_MS, launchLogDetail, launchLogLines, launchViews, renderFleet, type FleetEvent, type FleetRenderView, type LaunchLogData } from "./fleet.js";
+import { FLEET_SETTLE_MS, heldWords, launchLogDetail, launchLogLines, launchViews, renderFleet, type FleetEvent, type FleetRenderView, type LaunchLogData } from "./fleet.js";
 import type { BoardFlash } from "./live.js";
 import { watchDetail, watchLines, type WatchData } from "./watch.js";
 import { heldRules, matchWords, previewAnswer, ruleScope, rulesNear, type AnswerPreview, type HeldTicket } from "./answer.js";
@@ -1161,7 +1161,9 @@ function workingSection(state: PaneState, opts: RenderOptions, paint: Paint): st
   const selected = focused ? clamp(opts.selected ?? 0, 0, rows.length - 1) : -1;
   const refWidth = Math.max(...rows.map((r) => visibleWidth(clean(workingRef(r)))));
   const holderWidth = Math.min(18, Math.max(...rows.map((r) => visibleWidth(clean(r.holder)))));
-  const minWidth = Math.max(...rows.map((r) => minutes(r).length));
+  // Held minutes, quiet minutes from 5 and `slow` (fleet.ts `heldWords`); an older server's board: the minutes alone.
+  const held = rows.map((r) => heldWords(r, paint));
+  const minWidth = Math.max(...held.map(visibleWidth));
   rows.forEach((r, i) => {
     const note = clean(r.lastProgress);
     const isNew = opts.fresh?.working.includes(r.taskId) ? paint("magenta", "new") + "  " : "";
@@ -1171,7 +1173,7 @@ function workingSection(state: PaneState, opts: RenderOptions, paint: Paint): st
       rowMark(i === selected, paint) +
       `${paint("bold", pad(clean(workingRef(r)), refWidth))}  ` +
       `${pad(fit(clean(r.holder), holderWidth), holderWidth)}  ` +
-      `${pad(minutes(r), minWidth)}  ` +
+      `${pad(held[i], minWidth)}  ` +
       mark +
       what;
     lines.push(fit(row, width));
@@ -1216,7 +1218,6 @@ function fleetSection(state: PaneState, opts: RenderOptions, paint: Paint, maxRo
   if (!draw.lines.length) return { lines: [head], cards: draw.cards + rows, animating: false };
   return { lines: [head, ...draw.lines], ...(draw.more ? { footer: paint("dim", `and ${draw.more} more`) } : {}), cards: draw.cards + rows, animating: draw.animating };
 }
-const minutes = (r: PaneWorkingRow) => (typeof r.minutesHeld === "number" ? `${r.minutesHeld}m` : "");
 
 /**
  * An agent's session open over the Fleet, as a section in `maxRows` rows
@@ -1330,11 +1331,54 @@ export function fireSubject(x: { taskId?: string; ticketId?: string; branch?: st
   return x.from === "range" && x.range ? what : x.branch ? `${what} on ${x.branch}` : what;
 }
 
-/** What Recent counts: "3 landings", "2 checks", "1 landing · 2 checks". */
-function recentCount(rows: RecentRow[]): string {
+/** A ticket the server failed for going quiet (TDM-66), as Recent lists it: `TDM-7 stopped: no report for 30m`. */
+export type RecentStop = { taskId: string; ticketId?: string; title: string; at: string; minutes: number; holder?: string };
+
+/** One Recent row: a landing or a check (its rule fires), or a ticket stopped for going quiet. */
+export type RecentEntry = { kind: "landing"; row: RecentRow } | { kind: "stopped"; stop: RecentStop };
+
+/** The tickets on the board the server failed for going quiet, newest first: when it last wrote one is when it stopped it. */
+function recentStops(state: Pick<PaneState, "tickets">): RecentStop[] {
+  const all = [...(state.tickets?.epics ?? []).flatMap((e) => e.tickets), ...(state.tickets?.loose ?? [])];
+  return all
+    .filter((t) => t.state === "failed" && t.stopped)
+    .map((t) => ({
+      taskId: t.id,
+      ...(t.ticketId ? { ticketId: t.ticketId } : {}),
+      title: t.title,
+      at: t.updatedAt ?? "",
+      minutes: t.stopped!.minutes,
+      ...(t.stopped!.holder ? { holder: t.stopped!.holder } : {}),
+    }))
+    .sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
+}
+
+/**
+ * Recent's rows, newest first: the landings and checks the rules fired on
+ * (`recentRows`) and the tickets stopped for going quiet, by time. A board with
+ * no stopped ticket lists exactly `recentRows`.
+ */
+export function recentEntries(state: Pick<PaneState, "fires" | "tickets">): RecentEntry[] {
+  const landings = recentRows(state.fires);
+  const stops = recentStops(state);
+  if (!stops.length) return landings.map((row) => ({ kind: "landing", row }));
+  const out: RecentEntry[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < landings.length || j < stops.length) {
+    const takeStop = j < stops.length && (i >= landings.length || (Date.parse(stops[j].at) || 0) >= (Date.parse(landings[i].at) || 0));
+    out.push(takeStop ? { kind: "stopped", stop: stops[j++] } : { kind: "landing", row: landings[i++] });
+  }
+  return out;
+}
+
+/** Recent's counts: "3 landings", "2 checks", "1 landing · 2 checks", "1 stopped". */
+function recentCount(entries: RecentEntry[]): string {
+  const rows = entries.flatMap((e) => (e.kind === "landing" ? [e.row] : []));
+  const stopped = entries.length - rows.length;
   const checks = rows.filter((r) => !r.taskId).length;
   const landings = rows.length - checks;
-  return [landings ? plural(landings, "landing") : "", checks ? plural(checks, "check") : ""].filter(Boolean).join(" · ");
+  return [landings ? plural(landings, "landing") : "", checks ? plural(checks, "check") : "", stopped ? `${stopped} stopped` : ""].filter(Boolean).join(" · ");
 }
 
 /** What the pane knows of a rule id: its sentence while active, its sentence or nothing once retired, nothing once gone. */
@@ -1386,37 +1430,48 @@ const outcomeStyle = (v: Verdict): Style => (v === "deny" ? "deny" : v === "ask"
 
 /** The heading line of Recent, alone: what a section without the focus shrinks to. */
 function recentHeading(state: PaneState, opts: RenderOptions, paint: Paint): string {
-  return fit(heading("Recent", recentCount(recentRows(state.fires)), opts.section === "recent", paint, sectionNum(opts, "recent")), opts.width);
+  return fit(heading("Recent", recentCount(recentEntries(state)), opts.section === "recent", paint, sectionNum(opts, "recent")), opts.width);
 }
 
 function recentSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLines: number): string[] {
   const { width } = opts;
   const focused = opts.section === "recent";
   const now = toMs(opts.now ?? state.readAt);
-  const all = recentRows(state.fires);
+  const all = recentEntries(state);
   // The screen's width decides it, not the frame's inside.
   const twoLines = width + (opts.inset ?? 0) < RECENT_ONE_LINE;
   // Newest first, and only as many as there is room for.
-  const rows = all.slice(0, Math.max(1, Math.floor(maxLines / (twoLines ? 2 : 1))));
-  const hidden = all.length - rows.length;
+  const entries = all.slice(0, Math.max(1, Math.floor(maxLines / (twoLines ? 2 : 1))));
+  const hidden = all.length - entries.length;
   const lines = [fit(heading("Recent", hidden > 0 ? `${hidden} older not shown` : "", focused, paint, sectionNum(opts, "recent")), width)];
   if (!all.length) {
     lines.push(fit(`  ${paint("dim", "No rule has fired.")}`, width));
     return lines;
   }
-  const selected = focused ? clamp(opts.selected ?? 0, 0, rows.length - 1) : -1;
-  const ages = rows.map((r) => ago(r.at, now));
+  const selected = focused ? clamp(opts.selected ?? 0, 0, entries.length - 1) : -1;
+  const ages = entries.map((e) => ago(e.kind === "landing" ? e.row.at : e.stop.at, now));
   const ageWidth = Math.max(0, ...ages.map((a) => a.length));
-  const refs = rows.map((r) => clean(fireSubject(r)));
-  const refWidth = Math.max(0, ...refs.map(visibleWidth));
-  const repos = rows.map((r) => (r.repo ? clean(path.basename(r.repo)) : ""));
-  const repoWidth = Math.min(16, Math.max(0, ...repos.map(visibleWidth)));
+  const rows = entries.flatMap((e) => (e.kind === "landing" ? [e.row] : []));
+  const refWidth = Math.max(0, ...rows.map((r) => visibleWidth(clean(fireSubject(r)))));
+  const repoWidth = Math.min(16, Math.max(0, ...rows.map((r) => visibleWidth(r.repo ? clean(path.basename(r.repo)) : ""))));
   // A column for "new" only while a row on screen has the mark; a row is new when any of its fires is.
   const fresh = new Set(opts.fresh?.fires ?? []);
-  const isNew = rows.map((r) => r.fires.some((f) => fresh.has(fireKey(f))));
+  const isNew = entries.map((e) => e.kind === "landing" && e.row.fires.some((f) => fresh.has(fireKey(f))));
   const newCol = isNew.some(Boolean);
-  const wordWidth = Math.max(...rows.map((r) => OUTCOME_WORD[r.outcome].length));
-  rows.forEach((r, i) => {
+  const wordWidth = Math.max(0, ...rows.map((r) => OUTCOME_WORD[r.outcome].length));
+  entries.forEach((entry, i) => {
+    const lead = rowMark(i === selected, paint) + `${paint("dim", pad(ages[i], ageWidth))}  ` + (newCol ? "     " : "");
+    if (entry.kind === "stopped") {
+      // A ticket the server failed for going quiet: one line, in plain words, its title after when there is room.
+      const s = entry.stop;
+      const said = `${paint("bold", clean(s.ticketId ?? s.taskId.slice(0, 8)))} ${paint("failed", "stopped")}: no report for ${s.minutes}m`;
+      const title = clean(s.title);
+      lines.push(fit(`${lead}${said}${title ? paint("dim", `  ${title}`) : ""}`, width));
+      return;
+    }
+    const r = entry.row;
+    const ref = clean(fireSubject(r));
+    const repo = r.repo ? clean(path.basename(r.repo)) : "";
     const loud = r.outcome !== "allow";
     // One rule: its sentence. Several: an allow says how many; a refusal or an ask quotes the first and counts the rest.
     const n = r.deciding.length;
@@ -1435,8 +1490,8 @@ function recentSection(state: PaneState, opts: RenderOptions, paint: Paint, maxL
       `${paint("dim", pad(ages[i], ageWidth))}  ` +
       (newCol ? (isNew[i] ? `${paint("magenta", "new")}  ` : "     ") : "") +
       `${paint(outcomeStyle(r.outcome), pad(OUTCOME_WORD[r.outcome], wordWidth))}  ` +
-      `${loud ? paint("bold", pad(refs[i], refWidth)) : pad(refs[i], refWidth)}` +
-      (repoWidth ? `  ${paint("repo", pad(fit(repos[i], repoWidth), repoWidth))}` : "");
+      `${loud ? paint("bold", pad(ref, refWidth)) : pad(ref, refWidth)}` +
+      (repoWidth ? `  ${paint("repo", pad(fit(repo, repoWidth), repoWidth))}` : "");
     if (!twoLines) lines.push(fit(`${head}  ${tail(width - visibleWidth(head) - 2)}`, width));
     else {
       lines.push(fit(head.trimEnd(), width));
@@ -4342,9 +4397,10 @@ function stripText(cells: number[], paint: Paint): string {
  * and where it came from on the left; on the right the activity strip (the
  * board's last minute, activityStrip), a dot for the feed (green live, amber
  * polling, red offline) and the counts: what waits on the owner, the claims
- * working and stalled, the tickets done out of all of them. On a narrow screen
- * the parts least needed go first: the strip, where the board came from, the
- * done count, the working count, the stalled count, the feed's word.
+ * working and stalled, the failed tickets, the tickets done out of all of them.
+ * On a narrow screen the parts least needed go first: the strip, the
+ * board's source, the done count, the working count, the stalled count, the
+ * failed count, the feed's word.
  */
 export function headerBar(state: PaneState, opts: { width: number; feed?: "live" | "polling"; color?: Color; activity?: number[] }): string {
   const width = Math.floor(opts.width);
@@ -4370,12 +4426,15 @@ export function headerBar(state: PaneState, opts: { width: number; feed?: "live"
   const waiting = waitingCount(state);
   const stalled = state.working.filter((r) => r.stalled).length;
   const live = state.working.length - stalled;
+  // Failed tickets, one the server stopped for going quiet among them: failed, not working.
+  const failed = tickets.filter((t) => t.state === "failed").length;
   const parts = {
     strip: !!code && !!opts.activity?.length,
     from: !!from,
     word: !!word,
     waiting: waiting > 0,
     stalled: stalled > 0,
+    failed: failed > 0,
     working: live > 0,
     done: tickets.length > 0,
   };
@@ -4385,6 +4444,7 @@ export function headerBar(state: PaneState, opts: { width: number; feed?: "live"
       parts.waiting ? paint("accent", `${waiting} waiting`) : "",
       parts.working ? paint("mid", `${live} working`) : "",
       parts.stalled ? paint("accent", `${stalled} stalled`) : "",
+      parts.failed ? paint("failed", `${failed} failed`) : "",
       parts.done ? paint("dim", `${done} of ${tickets.length} done`) : "",
     ].filter(Boolean);
     const status = tone ? `${dot(tone, paint)}${parts.word ? ` ${paint("dim", word)}` : ""}` : "";
@@ -4392,7 +4452,7 @@ export function headerBar(state: PaneState, opts: { width: number; feed?: "live"
     const right = [strip, status, counts.join(paint("dim", " · "))].filter(Boolean).join("  ");
     return { left, right: right ? `${right} ` : "" };
   };
-  for (const drop of ["strip", "from", "done", "working", "stalled", "word"] as const) {
+  for (const drop of ["strip", "from", "done", "working", "stalled", "failed", "word"] as const) {
     const { left, right } = draw();
     // The board's name keeps at least 12 columns before anything on the right is given up.
     if (visibleWidth(left) + 2 + visibleWidth(right) <= width) break;

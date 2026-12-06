@@ -40,7 +40,7 @@
 import type { Launch } from "../launch/spawn.js";
 import { agentNamer, launchStandings, type LaunchBoard } from "../launch/status.js";
 import { keepPicks, renderKeep, type FleetPickKeeper } from "./keep.js";
-import type { PaneState, PaneTicketRow, PaneWorkingRow } from "./state.js";
+import { quietStopOf, type PaneState, type PaneTicketRow, type PaneWorkingRow } from "./state.js";
 import { agentTone, box, dot, fit, joinColumns, padTo, visibleWidth, type Paint, type Tone } from "./theme.js";
 
 /** An agent counts as active for this long after its newest fact (the web Fleet view's window). */
@@ -686,9 +686,13 @@ function shapeOf(e: FleetEvent, card: FleetCard, now: number, holderOf: (actionI
     }
     case "progress":
       return { call: "task_progress", arg: `"${e.note ?? ""}"` };
-    case "completed":
+    case "completed": {
+      // Failed by the server for going quiet (TDM-66): no task_complete was made, so it reads as that.
+      const quiet = e.state === "failed" ? quietStopOf(e.error) : undefined;
+      if (quiet) return { call: "stopped", arg: ref, result: `no report for ${quiet.minutes}m`, bad: true };
       if (e.state === "failed") return { call: "task_complete", arg: ref, result: `failed${e.error ? `: ${e.error}` : ""}`, bad: true };
       return { call: "task_complete", arg: ref, result: shaIn(e.result) ?? (oneLine(e.result?.split("\n")[0]) || "done") };
+    }
     case "claim_expired":
       return { call: "lease lapsed", arg: ref, tone: "accent" };
     case "released":
@@ -754,15 +758,46 @@ function cardRows(card: FleetCard, events: FleetEvent[], width: number, ctx: Car
   return { rows, fresh, spinner: card.live && shapes.length > 0 };
 }
 
-/** What a card's top border says on the right: the ticket it holds, `stalled`, `planner`, `queue` or `idle`. */
-function holdsWord(card: FleetCard, paint: Paint): string {
+/** The time since the last report shows from this many minutes (TDM-69): under it a claim is reporting as it should. */
+export const QUIET_SHOWN_MINUTES = 5;
+
+/**
+ * How long a claim has been held, how long since its last report (from
+ * QUIET_SHOWN_MINUTES) and `slow` in the warning colour, as the server sent
+ * them: `42m · quiet 11m · slow`. Empty when the board said none of it.
+ * `tone`: the minutes' tone (plain when absent). `held: false` or `quiet:
+ * false` leaves those minutes out, for a short line.
+ */
+export function heldWords(r: PaneWorkingRow, paint: Paint, o: { tone?: Tone; held?: boolean; quiet?: boolean } = {}): string {
+  const ink = (text: string) => (o.tone ? paint(o.tone, text) : text);
+  const parts = [
+    o.held !== false && typeof r.minutesHeld === "number" ? ink(`${r.minutesHeld}m`) : "",
+    o.quiet !== false && typeof r.quietMinutes === "number" && r.quietMinutes >= QUIET_SHOWN_MINUTES ? paint("dim", `quiet ${r.quietMinutes}m`) : "",
+    r.slow ? paint("yellow", "slow") : "",
+  ].filter(Boolean);
+  return parts.join(paint("dim", " · "));
+}
+
+/**
+ * A card's top border on the right, fullest first: the ticket it
+ * holds with its held minutes, quiet minutes and `slow` when the server sent
+ * them, then shorter (the quiet minutes outlast the held ones: they are the
+ * alarm), then the ticket alone (`stalled` beside it); else
+ * `planner`, `queue` or `idle`. An older server's board draws the ticket alone.
+ */
+function holdsWords(card: FleetCard, paint: Paint): string[] {
   if (card.holds.length) {
     const ref = (h: PaneWorkingRow) => oneLine(h.ticketId) || h.taskId.slice(0, 8);
     const first = card.holds.find((h) => !h.stalled) ?? card.holds[0];
     const more = card.holds.length > 1 ? ` +${card.holds.length - 1}` : "";
-    return card.stalled ? paint("accent", `${ref(first)}${more} stalled`) : paint("dim", `${ref(first)}${more}`);
+    const alone = card.stalled ? paint("accent", `${ref(first)}${more} stalled`) : paint("dim", `${ref(first)}${more}`);
+    // Only from a server that sends the held fields: an older one draws as before.
+    if (first.quietMinutes === undefined && !first.slow) return [alone];
+    const said = (held: string) => (card.stalled ? `${paint("accent", `${ref(first)}${more}`)} ${held} ${paint("accent", "stalled")}` : `${paint("dim", `${ref(first)}${more}`)} ${held}`);
+    const shorter = [heldWords(first, paint, { tone: "dim" }), heldWords(first, paint, { tone: "dim", held: false }), heldWords(first, paint, { tone: "dim", quiet: false }), first.slow ? paint("yellow", "slow") : ""];
+    return [...new Set([...shorter.map((w) => (w ? said(w) : alone)), alone])];
   }
-  return paint("dim", card.planner ? "planner" : card.waiting ? "queue" : "idle");
+  return [paint("dim", card.planner ? "planner" : card.waiting ? "queue" : "idle")];
 }
 
 function drawCard(card: FleetCard, events: FleetEvent[], o: { width: number; body: number; selected: boolean; launch?: LaunchView } & CardCtx): { lines: string[]; fresh: number[]; spinner: boolean } {
@@ -773,16 +808,18 @@ function drawCard(card: FleetCard, events: FleetEvent[], o: { width: number; bod
   if (!rows.length) rows.push(paint("dim", Number.isFinite(card.lastAt) ? `seen ${spanOf(o.now - card.lastAt)} ago` : "nothing on the board yet"));
   // The newest at the bottom; when the card is full, the oldest scroll off the top.
   const body = rows.slice(-Math.max(1, o.body));
-  // The name keeps its room: the model goes first, then the ticket's ref beside `stalled`.
+  // The name keeps its room: the model goes first, then the held minutes shorten, then the ticket's ref beside `stalled`.
   const model = modelLabel(card.model);
   const ink: Tone = card.stalled ? "dim" : "mid";
   const mark = paint(card.stalled ? "dim" : card.tone, card.planner ? "■" : "●");
   // The selection: the accent border, and the row cursor `›` for a screen without colour.
   const name = `${o.selected ? paint("cyan", "› ") : ""}${mark} ${paint(ink, card.name)}`;
   const room = (right: string) => o.width - 6 - (right ? visibleWidth(right) + 3 : 0);
-  let right = holdsWord(card, o.paint);
+  const rights = holdsWords(card, o.paint);
+  let right = rights[0];
   let title = model ? `${name}${paint("dim", ` · ${model}`)}` : name;
   if (visibleWidth(title) > room(right)) title = name;
+  right = rights.find((r) => visibleWidth(title) <= room(r)) ?? rights[rights.length - 1];
   if (visibleWidth(title) > room(right) && card.stalled) right = paint("accent", "stalled");
   // The process launched for this agent, in the bottom border: it costs the card no row.
   const footer = o.launch ? launchFooter(o.launch, o.width - 6, paint) : undefined;
