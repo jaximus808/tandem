@@ -31,6 +31,8 @@ import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
+import { readLaunches } from "../launch/spawn.js";
+import { trackUsage, type UsageHandle } from "../launch/usage.js";
 import { keeperAlive, readKeep, type KeepFile } from "./state.js";
 import { keepLogPath } from "./status.js";
 
@@ -224,8 +226,17 @@ export async function startKeeper(input: KeeperStartInput): Promise<KeeperStart>
   let ended: { exitCode: number | null; signal: NodeJS.Signals | null } | undefined;
   child.once("error", (err) => (spawnError = err));
   child.on("error", () => {}); // a later error event must not end the gateway
-  child.once("exit", (exitCode, signal) => (ended = { exitCode, signal }));
+  // What the keeper itself uses (launch/usage.ts), without the workers it launches: each is a launch row, sampled by the keeper.
+  let usage: UsageHandle | undefined;
+  child.once("exit", (exitCode, signal) => {
+    ended = { exitCode, signal };
+    usage?.end(exitCode, signal);
+  });
   child.unref();
+  if (isPid(child.pid)) {
+    const workers = () => readLaunches(code, env).flatMap((l) => (l.alive && l.pid !== null ? [l.pid] : []));
+    usage = trackUsage(child.pid, { kind: "keeper", board: code.trim().toUpperCase(), launch: "keep", harness: "keeper" }, { env, live: path.join(path.dirname(log), "keep.usage.json"), exclude: workers });
+  }
 
   const deadline = Date.now() + (input.waitMs ?? KEEP_START_WAIT_MS);
   for (;;) {

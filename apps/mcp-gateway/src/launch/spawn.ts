@@ -67,6 +67,7 @@ import path from "node:path";
 
 import { defaultDataDir } from "../up.js";
 import { isModelName, launchSpec, type Harness, type LaunchSpec } from "./harness.js";
+import { liveUsagePath, trackUsage, type UsageHandle } from "./usage.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -747,8 +748,11 @@ export async function startProcess(input: StartInput): Promise<StartResult> {
     child.once("error", (err) => resolve(err));
   });
   child.on("error", () => {}); // a later error event must not end the gateway
+  // What it uses, sampled while this gateway runs (usage.ts). Registered once the pid is known.
+  let usage: UsageHandle | undefined;
   // Seen only while this gateway is running. That is the one way an exit code is ever known.
   child.once("exit", (exitCode, signal) => {
+    usage?.end(exitCode, signal);
     record((r) => ({
       ...r,
       pid: r.pid ?? child.pid ?? null,
@@ -765,6 +769,21 @@ export async function startProcess(input: StartInput): Promise<StartResult> {
   const pid = child.pid;
   // A process that has already ended keeps what its exit recorded.
   record((r) => (r.status === "exited" ? { ...r, pid } : { ...r, pid, status: "running" }));
+  if (latest.status !== "exited") {
+    usage = trackUsage(
+      pid,
+      {
+        kind: target.kind,
+        ...(target.kind === "task" ? { taskId: target.taskId, ...(target.ticketId ? { ticketId: target.ticketId } : {}) } : {}),
+        ...(target.epicId ? { epicId: target.epicId } : {}),
+        board: code.trim().toUpperCase(),
+        launch: name,
+        harness: input.harnessName,
+        ...(model ? { model } : {}),
+      },
+      { env, live: liveUsagePath(dir, name), startedAt: Date.parse(latest.startedAt) },
+    );
+  }
   return { started: true, launch: toLaunch(latest), log };
 }
 

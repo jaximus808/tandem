@@ -579,7 +579,8 @@ test("no board code and no name can leave the launches folder", async (t) => {
   assert.match(hostile.launch.name, /^etc-passwd-evil-harness-sh-[0-9a-f]{4}$/);
   assert.equal(path.dirname(hostile.log), path.join(root, CODE_TDM11));
   await exitedTdm11(board, hostile.launch.name);
-  assert.deepEqual(fs.readdirSync(board.dir), ["launches"]);
+  // usage.jsonl: the ended worker's line (launch/usage.ts, TDM-100), in the data dir and not under the board.
+  assert.deepEqual(fs.readdirSync(board.dir).sort(), ["launches", "usage.jsonl"]);
   assert.deepEqual(fs.readdirSync(root), [CODE_TDM11]);
   assert.deepEqual(fs.readdirSync(path.join(root, CODE_TDM11)).sort(), [`${hostile.launch.name}.log`, "state.json"]);
 });
