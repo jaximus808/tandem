@@ -813,11 +813,14 @@ test("N asks for a name, Enter shows what will be made, y sends it and any other
   for (const width of [80, 140]) {
     const lines = renderFrame(state, asking, { width, height: 24, color: false, frames: true });
     for (const l of lines) assert.ok(visibleWidth(l) <= width, l);
-    assert.match(lines.join("\n"), /Create the board "Kitchen"\ny create on approve by exception · e create on epic · any key cancels/);
+    assert.match(lines.join("\n"), /Create the board "Kitchen"\ny create on auto · e create on plan · any key cancels/);
     assert.match(lines.join("\n"), /Garden planner/, "the list stays drawn behind the question");
   }
-  // y: approve by exception, the default; e: epic.
-  assert.match(renderFrame(state, asking, { width: 80, height: 24, color: false, frames: true }).join(" "), /y create on approve by exception/);
+  // y: auto, the policy a new board starts on; e: plan (`epic` on the wire). Never "on epic".
+  const createLine = renderFrame(state, asking, { width: 80, height: 24, color: false, frames: true }).join(" ");
+  assert.match(createLine, /y create on auto · /);
+  assert.match(createLine, /e create on plan/);
+  assert.doesNotMatch(createLine, /on epic/);
   assert.deepEqual(reduceKey(asking, k("y")).intent, { type: "createBoard", name: "Kitchen", policy: "auto" });
   assert.deepEqual(reduceKey(asking, k("e")).intent, { type: "createBoard", name: "Kitchen", policy: "epic" });
   const no = reduceKey(asking, k("n"));

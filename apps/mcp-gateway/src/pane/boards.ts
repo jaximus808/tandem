@@ -36,7 +36,7 @@
 import { forgetBoardUse, recordBoardUse } from "../folders.js";
 import { ownerDelete, ownerPatch, ownerPost, plain, request, serverReason, type ApproveOptions } from "./approve.js";
 import { boardListGroups, plural, type BoardListView, type BoardStatsRead } from "./render.js";
-import { EXCEPTION_NAME, setPolicyFromPane, type ApprovalPolicy } from "./settings.js";
+import { isPolicy, policyName, setPolicyFromPane, type ApprovalPolicy } from "./settings.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -48,11 +48,18 @@ export type BoardCallOptions = Pick<ApproveOptions, "check" | "apiUrl" | "timeou
 
 const CREATE_ON_THE_WEB = "make it on the web page";
 
-/** The two policies a board made from the pane can start on, the default first, each with the key that picks it and the words beside that key in the confirm. */
+/**
+ * The two policies a board made from the pane can start on, each with the key
+ * that picks it and the words beside that key in the confirm: auto first, the
+ * policy a new board starts on (server v0.2.5), then plan (`epic` on the wire).
+ */
 export const CREATE_POLICIES: readonly { key: string; policy: ApprovalPolicy; words: string }[] = [
-  { key: "y", policy: "auto", words: `create on ${EXCEPTION_NAME}` },
-  { key: "e", policy: "epic", words: "create on epic" },
+  { key: "y", policy: "auto", words: `create on ${policyName("auto")}` },
+  { key: "e", policy: "epic", words: `create on ${policyName("epic")}` },
 ];
+
+/** The policy a new board starts on when the server's answer does not name one: auto, since server v0.2.5. */
+export const NEW_BOARD_POLICY: ApprovalPolicy = "auto";
 
 export type CreateBoardOutcome = {
   name: string;
@@ -61,7 +68,9 @@ export type CreateBoardOutcome = {
   refused?: string;
   /** The policy asked for. */
   policy?: ApprovalPolicy;
-  /** The board was made but its policy could not be set: why. It is still on `epic`, the server's default. */
+  /** The policy the server made the board on: its answer's `approvalPolicy`, else NEW_BOARD_POLICY. */
+  startedOn?: ApprovalPolicy;
+  /** The board was made but its policy could not be set: the reason. It is still on `startedOn`. */
   policyRefused?: string;
 };
 
@@ -83,7 +92,7 @@ export async function createBoardFromPane(name: string, opts: BoardCallOptions):
   });
   if (!call.ok) return refuse(call.refused);
   if (!call.res.ok) return refuse(`the server said: ${await serverReason(call.res)}`);
-  let body: { code?: unknown; name?: unknown } = {};
+  let body: { code?: unknown; name?: unknown; approvalPolicy?: unknown } = {};
   try {
     body = (await call.res.json()) as typeof body;
   } catch {
@@ -91,21 +100,24 @@ export async function createBoardFromPane(name: string, opts: BoardCallOptions):
   }
   const code = typeof body.code === "string" ? plain(body.code) : "";
   if (!code) return refuse("the server answered without the new board's code");
-  return { name: typeof body.name === "string" && body.name ? plain(body.name) : clean, created: true, code };
+  const startedOn = isPolicy(body.approvalPolicy) ? body.approvalPolicy : NEW_BOARD_POLICY;
+  return { name: typeof body.name === "string" && body.name ? plain(body.name) : clean, created: true, code, startedOn };
 }
 
 /**
  * Make a board, then put it on `policy` through the same owner path as `P` in
  * the settings (settings.ts `setPolicyFromPane`: a fresh read of the policy,
- * the board page for the cookie, the PATCH). A board starts on `epic`, the
- * server's default, so `epic` needs no second call. When the second call
- * fails the board is kept, and the outcome says why it is still on `epic`.
+ * the board page for the cookie, the PATCH). A board starts on the policy the
+ * server answers with (auto on server v0.2.5 and later; an older server says
+ * `epic`), so asking for that one needs no second call. When the second call
+ * fails the board is kept, and the outcome gives the reason it is still on the first.
  * Never throws.
  */
 export async function createBoardWithPolicy(name: string, policy: ApprovalPolicy, opts: BoardCallOptions): Promise<CreateBoardOutcome> {
   const made = await createBoardFromPane(name, opts);
-  if (!made.created || !made.code || policy === "epic") return { ...made, policy };
-  const set = await setPolicyFromPane("epic", policy, {
+  const from = made.startedOn ?? NEW_BOARD_POLICY;
+  if (!made.created || !made.code || policy === from) return { ...made, policy };
+  const set = await setPolicyFromPane(from, policy, {
     ...opts,
     code: made.code,
     canvasToken: () => Promise.reject(new Error("no canvas token is sent")),
@@ -113,14 +125,12 @@ export async function createBoardWithPolicy(name: string, policy: ApprovalPolicy
   return set.changed ? { ...made, policy } : { ...made, policy, policyRefused: set.refused ?? "unknown" };
 }
 
-/** The policy as the footer names it. */
-const policyWords = (p: ApprovalPolicy) => (p === "auto" ? EXCEPTION_NAME : p);
 
 /** The footer after `y` or `e`: refused, or what was made and on which policy (the switch says the rest). */
 export function describeCreatedBoard(o: CreateBoardOutcome): string {
   if (!o.created) return `Not created: ${o.refused ?? "unknown"}.`;
-  if (o.policyRefused) return `Created ${o.name} (${o.code}). It is still on epic: its policy was not changed to ${policyWords(o.policy ?? "auto")} (${o.policyRefused}). s then P changes it.`;
-  return o.policy ? `Created ${o.name} (${o.code}) on ${policyWords(o.policy)}.` : `Created ${o.name} (${o.code}).`;
+  if (o.policyRefused) return `Created ${o.name} (${o.code}). It is still on ${policyName(o.startedOn ?? NEW_BOARD_POLICY)}: its policy was not changed to ${policyName(o.policy ?? NEW_BOARD_POLICY)} (${o.policyRefused}). s then P changes it.`;
+  return o.policy ? `Created ${o.name} (${o.code}) on ${policyName(o.policy)}.` : `Created ${o.name} (${o.code}).`;
 }
 
 /** What the screen does once a board is made: switch to it, as Enter on its row would. */

@@ -317,42 +317,55 @@ test("approve by exception: offered on an epic board, not on an auto one; P asks
   assert.deepEqual(offerFor("OTHER123", "epic", env), { code: "OTHER123", from: "epic" }, "per board");
 });
 
-test("a board made from the pane ends on approve by exception: the POST, then the policy PATCH; a failed PATCH says it is still on epic", async () => {
+test("a board made from the pane starts on auto, the server's answer: plan PATCHes from auto, auto sends one write; a failed PATCH says it is still on auto", async () => {
   const NEW = "NEWB0001";
-  const routes = (patch: Reply): Record<string, Reply> => ({
+  const routes = (patch: Reply, made: Record<string, unknown> = { approvalPolicy: "auto" }, now = "auto"): Record<string, Reply> => ({
     "GET /api/config": ROUTES["GET /api/config"],
     "GET /": { status: 200, body: "<!doctype html>", headers: { "content-type": "text/html", "set-cookie": `tandem_session=${COOKIE}; Path=/; HttpOnly` } },
     [`GET /c/${NEW}`]: { status: 200, body: "<!doctype html>", headers: { "content-type": "text/html", "set-cookie": `tandem_session=${COOKIE}; Path=/; HttpOnly` } },
-    "POST /api/canvases": json({ id: "c-9", code: NEW, name: "Kitchen" }, 201),
-    [`GET /api/canvases/${NEW}`]: json({ code: NEW, name: "Kitchen", approvalPolicy: "epic" }),
+    "POST /api/canvases": json({ id: "c-9", code: NEW, name: "Kitchen", ...made }, 201),
+    [`GET /api/canvases/${NEW}`]: json({ code: NEW, name: "Kitchen", approvalPolicy: now }),
     [`PATCH /api/canvases/${NEW}/approval-policy`]: patch,
   });
-  const srv = await fakeServer(routes(json({ approvalPolicy: "auto" })));
+  const srv = await fakeServer(routes(json({ approvalPolicy: "epic" })));
   try {
-    const out = await createBoardWithPolicy("Kitchen", "auto", { check: () => [], apiUrl: srv.apiUrl });
+    const out = await createBoardWithPolicy("Kitchen", "epic", { check: () => [], apiUrl: srv.apiUrl });
     assert.equal(out.created, true);
     const writes = srv.seen.filter((x) => x.method !== "GET");
     assert.deepEqual(writes.map((x) => `${x.method} ${x.path}`), ["POST /api/canvases", `PATCH /api/canvases/${NEW}/approval-policy`]);
-    assert.deepEqual(JSON.parse(writes[1].body), { approvalPolicy: "auto" });
+    assert.deepEqual(JSON.parse(writes[1].body), { approvalPolicy: "epic" });
     for (const w of writes) assert.equal(w.headers.cookie, `tandem_session=${COOKIE}`);
-    assert.equal(describeCreatedBoard(out), `Created Kitchen (${NEW}) on approve by exception.`);
+    assert.equal(describeCreatedBoard(out), `Created Kitchen (${NEW}) on plan.`);
   } finally {
     await srv.close();
   }
   const failing = await fakeServer(routes(json({ error: "boom" }, 500)));
   try {
-    const out = await createBoardWithPolicy("Kitchen", "auto", { check: () => [], apiUrl: failing.apiUrl });
+    const out = await createBoardWithPolicy("Kitchen", "epic", { check: () => [], apiUrl: failing.apiUrl });
     assert.equal(out.created, true, "the board is kept");
-    assert.match(describeCreatedBoard(out), /^Created Kitchen \(NEWB0001\)\. It is still on epic: its policy was not changed to approve by exception \(the server said: boom\)\./);
+    assert.match(describeCreatedBoard(out), /^Created Kitchen \(NEWB0001\)\. It is still on auto: its policy was not changed to plan \(the server said: boom\)\./);
+    assert.doesNotMatch(describeCreatedBoard(out), /on epic/);
   } finally {
     await failing.close();
   }
-  // Epic is the server's default: one write only.
-  const plain = await fakeServer(routes(json({ approvalPolicy: "auto" })));
+  // Auto is what a new board starts on: one write only, and an answer without the policy is read as auto.
+  for (const made of [{ approvalPolicy: "auto" }, {}]) {
+    const plain = await fakeServer(routes(json({ approvalPolicy: "auto" }), made));
+    try {
+      const out = await createBoardWithPolicy("Kitchen", "auto", { check: () => [], apiUrl: plain.apiUrl });
+      assert.deepEqual(plain.seen.filter((x) => x.method !== "GET").map((x) => x.method), ["POST"]);
+      assert.equal(describeCreatedBoard(out), `Created Kitchen (${NEW}) on auto.`);
+    } finally {
+      await plain.close();
+    }
+  }
+  // An older server makes the board on epic: auto then takes the PATCH from epic.
+  const older = await fakeServer(routes(json({ approvalPolicy: "auto" }), { approvalPolicy: "epic" }, "epic"));
   try {
-    await createBoardWithPolicy("Kitchen", "epic", { check: () => [], apiUrl: plain.apiUrl });
-    assert.deepEqual(plain.seen.filter((x) => x.method !== "GET").map((x) => x.method), ["POST"]);
+    const out = await createBoardWithPolicy("Kitchen", "auto", { check: () => [], apiUrl: older.apiUrl });
+    assert.deepEqual(older.seen.filter((x) => x.method !== "GET").map((x) => x.method), ["POST", "PATCH"]);
+    assert.equal(describeCreatedBoard(out), `Created Kitchen (${NEW}) on auto.`);
   } finally {
-    await plain.close();
+    await older.close();
   }
 });
