@@ -316,7 +316,7 @@ test("under auto, tellHuman asks only about the held ticket, and says nothing wh
     const res = await propose([plain, { title: "Charge cards", body: "Add `stripe` to package.json and charge in src/db.ts." }]);
     assert.deepEqual(res.tasks.map((t: any) => t.state), ["approved", "proposed"]);
     assert.equal(res.state, "proposed", "one held ticket holds the epic: it is the one thing to approve");
-    assert.match(res.tellHuman, /^Epic "Billing": 1 task started without you, and 1 is held back for YOUR approval \(TDM-2\)\. Approving the epic on the board: \S+ releases it in one go/);
+    assert.match(res.tellHuman, /^Epic "Billing": 1 task started, and 1 waits for approval \(TDM-2\)\. One approval of the epic releases it\. .* Approve the epic on the board: \S+ Tripped: /);
     assert.match(res.tellHuman, /Tripped: TDM-2 waits on the dependency detector \(ask\): New dependency stripe: no manifest in .* lists it\. Line: "Add `stripe` to package\.json and charge in src\/db\.ts\."$/);
     // TDM-97: `held` carries the trip; the ticket that tripped nothing is not in it.
     assert.deepEqual(res.held, [
@@ -328,7 +328,7 @@ test("under auto, tellHuman asks only about the held ticket, and says nothing wh
     const quiet = await propose([plain, { ...plain, title: "Price badge" }]);
     assert.equal(quiet.state, "approved", "nothing held: the epic is born approved");
     assert.match(quiet.tellHuman, /^Epic "Billing" started under this board's policy: 2 tasks \(TDM-1\.\.TDM-2\) are in the ready queue\. Nothing waits on you\. Watch it on the board: /);
-    assert.doesNotMatch(quiet.tellHuman, /YOUR approval/);
+    assert.doesNotMatch(quiet.tellHuman, /waits for approval/);
     assert.match(quiet._next, /born APPROVED/);
     assert.match(quiet._next, /work them now, in this turn/);
     assert.doesNotMatch(quiet._next, /wait/i);

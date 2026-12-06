@@ -223,7 +223,7 @@ test("epic_propose hands back a paste-ready tellHuman: title, ticket range, boar
     assert.match(tell, /2 tasks/, "says how much work it is");
     assert.match(tell, /TDM-1\.\.TDM-2/, "carries the ticket range");
     assert.match(tell, /TESTCODE/, "carries the board URL to click");
-    assert.match(tell, /waiting for YOUR approval/);
+    assert.match(tell, /waits for approval/);
 
     // Ask FIRST, wait second — the whole point of the ticket.
     const next = String(res._next);
@@ -254,7 +254,7 @@ test("task_propose answers with the same ask — one task and a batch", async ()
     assert.equal((batch.actions as unknown[]).length, 2);
     assert.match(String(batch.tellHuman), /2 proposed tasks/);
     assert.match(String(batch.tellHuman), /TDM-1\.\.TDM-2/);
-    assert.match(String(batch.tellHuman), /are waiting/, "plural subject takes a plural verb");
+    assert.match(String(batch.tellHuman), /\) wait for approval\. .* Approve them /, "plural subject takes a plural verb");
   });
 });
 
@@ -300,12 +300,12 @@ test("with a Tandem pane showing beside the session, tellHuman names it first an
     })) as Record<string, unknown>;
     assert.match(
       String(res.tellHuman),
-      /^Epic "Dark mode rollout" \(2 tasks, TDM-1\.\.TDM-2\) is waiting for YOUR approval in the Tandem pane beside this session \(A on it under Waiting, then y\) or on the board: http:\/\/api\.test\/c\/TESTCODE — I'll wait here/
+      /^Epic "Dark mode rollout" \(2 tasks, TDM-1\.\.TDM-2\) waits for approval\. I'll wait here; .* Approve it in the Tandem pane beside this session \(A on it under Waiting, then y\) or on the board: http:\/\/api\.test\/c\/TESTCODE$/
     );
 
     // No pane showing: the sentence is the one it always was.
     const plain = (await handleFacadeTool(connectedGateway(), "task_propose", { title: "Fix the bell overlap", body: "apps/web/src/components/Header.tsx" })) as Record<string, unknown>;
-    assert.match(String(plain.tellHuman), /is waiting for YOUR approval on the board: http:\/\/api\.test\/c\/TESTCODE — /);
+    assert.match(String(plain.tellHuman), /waits for approval\. .* Approve it on the board: http:\/\/api\.test\/c\/TESTCODE$/);
   });
 });
 
@@ -356,7 +356,7 @@ test("one held ticket makes the epic proposed: tellHuman counts what started and
       assert.deepEqual(res.tasks.map((t: any) => t.state), ["approved", "proposed", "approved"]);
       assert.equal(
         res.tellHuman,
-        'Epic "Dark mode rollout": 2 tasks started without you, and 1 is held back for YOUR approval (TDM-2). Approving the epic on the board: http://api.test/c/TESTCODE releases it in one go — I\'ll wait here; the moment you approve, it gets picked up and worked automatically, no second prompt needed.'
+        'Epic "Dark mode rollout": 2 tasks started, and 1 waits for approval (TDM-2). One approval of the epic releases it. I\'ll wait here; once approved, it is picked up and worked automatically, no second prompt needed. Approve the epic on the board: http://api.test/c/TESTCODE'
       );
       assert.match(String(res._next), /^RELAY `tellHuman`/);
       assert.match(String(res._next), /queue_next/);
@@ -380,7 +380,7 @@ test("requiresApproval on the call holds the whole plan: the epic and every tick
       assert.equal(res.state, "proposed");
       assert.deepEqual(res.tasks.map((t: any) => t.state), ["proposed", "proposed", "proposed"]);
       // Nothing started: the plain approval ask, for the epic.
-      assert.match(String(res.tellHuman), /^Epic "Dark mode rollout" \(3 tasks, TDM-1\.\.TDM-3\) is waiting for YOUR approval on the board: /);
+      assert.match(String(res.tellHuman), /^Epic "Dark mode rollout" \(3 tasks, TDM-1\.\.TDM-3\) waits for approval\. .* Approve it on the board: /);
       assert.match(String(res._next), /queue_wait/);
     },
     { auto: true }
@@ -391,7 +391,7 @@ test("off an 'auto' board nothing changed: the epic is proposed and the ask is t
   await withRecordedFetch(async (calls) => {
     const res = (await handleFacadeTool(connectedGateway(), "epic_propose", { title: "Dark mode rollout", tasks: PLAN })) as Record<string, any>;
     assert.equal(res.state, "proposed");
-    assert.match(String(res.tellHuman), /is waiting for YOUR approval/);
+    assert.match(String(res.tellHuman), /waits for approval/);
     assert.equal("requiresApproval" in calls.find((c) => c.body?.type === "epic")!.body.payload, false);
   });
 });

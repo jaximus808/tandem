@@ -30,9 +30,11 @@ const BASELINE = join(GATEWAY, "bench", "baseline.json");
 const RESULTS = join(GATEWAY, "bench", "results.tsv");
 const HEADER = ["date", "commit", "hypothesis", "fixed", "per-ticket", "orchestrator", "total", "delta", "result", "note"];
 
-function git(args: string[]): string {
+/** `raw`: keep the leading space of `git status --porcelain`'s first line, whose path starts at column 3. */
+function git(args: string[], raw = false): string {
   const r = spawnSync("git", args, { cwd: GATEWAY, encoding: "utf8" });
-  return r.status === 0 ? r.stdout.trim() : "";
+  if (r.status !== 0) return "";
+  return raw ? r.stdout : r.stdout.trim();
 }
 
 function pnpm(script: string): boolean {
@@ -87,7 +89,7 @@ async function main(): Promise<number> {
 
   const date = new Date().toISOString().slice(0, 10);
   const head = git(["rev-parse", "--short", "HEAD"]) || "unknown";
-  const changed = git(["status", "--porcelain", "--untracked-files=all"])
+  const changed = git(["status", "--porcelain", "--untracked-files=all"], true)
     .split("\n")
     .filter(Boolean)
     .map((l) => ({ code: l.slice(0, 2), path: l.slice(3) }))

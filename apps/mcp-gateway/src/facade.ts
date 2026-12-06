@@ -2082,10 +2082,9 @@ function approvalAsk(opts: {
 }): string {
   const detail = opts.detail ? ` (${opts.detail})` : "";
   return (
-    `${opts.subject}${detail} ${opts.plural ? "are" : "is"} waiting for YOUR approval ` +
-    `${approvePlace(opts.url, opts.pane)} — I'll wait here; the moment you approve, ` +
-    `${opts.plural ? "they get" : "it gets"} picked up and worked automatically, ` +
-    `no second prompt needed.`
+    `${opts.subject}${detail} ${opts.plural ? "wait" : "waits"} for approval. I'll wait here; once ` +
+    `approved, ${opts.plural ? "they are" : "it is"} picked up and worked automatically, no second ` +
+    `prompt needed. Approve ${opts.plural ? "them" : "it"} ${approvePlace(opts.url, opts.pane)}`
   );
 }
 
@@ -2380,10 +2379,10 @@ function heldAsk(title: string, born: BornSplit, url: string, pane?: boolean): s
   const refs = born.waiting.map((t) => (typeof t.ticketId === "string" ? t.ticketId : `"${t.title}"`)).join(", ");
   const n = born.waiting.length;
   return (
-    `Epic "${title}": ${born.ready.length} task${born.ready.length === 1 ? "" : "s"} started without you, and ` +
-    `${n} ${n === 1 ? "is" : "are"} held back for YOUR approval (${refs}). Approving the epic ` +
-    `${approvePlace(url, pane)} releases ${n === 1 ? "it" : "all of them"} in one go — I'll wait here; the moment you ` +
-    `approve, ${n === 1 ? "it gets" : "they get"} picked up and worked automatically, no second prompt needed.`
+    `Epic "${title}": ${born.ready.length} task${born.ready.length === 1 ? "" : "s"} started, and ` +
+    `${n} ${n === 1 ? "waits" : "wait"} for approval (${refs}). One approval of the epic releases ` +
+    `${n === 1 ? "it" : "all of them"}. I'll wait here; once approved, ${n === 1 ? "it is" : "they are"} picked up ` +
+    `and worked automatically, no second prompt needed. Approve the epic ${approvePlace(url, pane)}`
   );
 }
 
@@ -4972,12 +4971,12 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
       "HAVE SUBAGENTS, DISPATCH, do NOT claim these yourself: spawn one subagent per ready task " +
       "and paste that task's `handoff` block into it VERBATIM. It carries the canvas CODE, the " +
       "task, and the steps its worker follows (connect+register under you, claim ITS task, " +
-      "work, task_complete), so there is nothing to compose. An orchestrator never claims, " +
-      "never completes on a worker's behalf, and never passes on its `session` handle: the CODE " +
-      "is what travels. WORKING ALONE: pick ONE, task_get it for the brief, task_claim it, then " +
-      "work. Empty means nothing is approved: proposals sit at 'proposed' until approved on the " +
-      "board. A task marked `lostByYou: true` carries NO handoff: you raced for it and lost, so " +
-      "neither claim nor dispatch it; take another.",
+      "work, task_complete). An orchestrator never claims, never completes on a worker's " +
+      "behalf, and never passes on its `session` handle: the CODE is what travels. WORKING " +
+      "ALONE: pick ONE, task_get it for the brief, task_claim it, then work. Empty means " +
+      "nothing is approved: on auto a plan is born approved unless held; held or plan-mode " +
+      "work waits for approval on the board. A task marked `lostByYou: true` carries NO " +
+      "handoff: you lost the race for it, so neither claim nor dispatch it.",
     inputSchema: {
       type: "object" as const,
       properties: {
