@@ -511,6 +511,55 @@ missing file is the only added step. With settings a claim makes about 5 more
 git calls than without (the base lookup, reading and writing the ticket's
 record, and the name checks).
 
+## Cleanup and shared caches
+
+**After a landing.** Once `task_complete` lands a ticket, Tandem removes the
+worktree it made for that ticket with `git worktree remove` and deletes the
+ticket's `tandem-wip/` branch. Only that ticket's: other tickets' worktrees in
+the same folder are never touched, and `git worktree prune` is never run (it
+also drops the entry of a worktree another claim is in the middle of making).
+A ticket that did not land (a failed check, a refusal, a parked question)
+keeps its worktree and branch. An adopted worktree is never removed.
+`TANDEM_KEEP_WORKTREES=1` keeps landed ones too (`TANDEM_VCS_KEEP=1` is the
+older name and still works).
+
+**`tdmcli gc`.** Worktrees left from before, or kept, are listed by `tdmcli gc`:
+each Tandem worktree (one on a `tandem-wip/` branch) whose ticket is `done`
+on the board, or no longer on the board, with the disk it holds. After `y` it
+removes each with `git worktree remove`, deletes its branch and Tandem's record
+of it, and prints the disk reclaimed. A worktree with uncommitted changes is
+kept and named. A ticket in any other state keeps its worktree, and so does a
+worktree whose branch names no ticket. When the board cannot be read nothing
+is listed or removed.
+
+```bash
+tdmcli gc --dry-run   # list only
+tdmcli gc             # list, ask, remove
+tdmcli gc -C ~/code/shop --code ABCD1234
+```
+
+It reads the board of the folder it runs in (or `--code`). A repo whose
+tickets come from two boards has its tickets matched against that one board.
+Only the owner at a terminal removes; elsewhere it lists and stops.
+
+**Shared caches.** A worker started by `agent_launch` (or `tdmcli keep`) gets
+one build cache shared by every worktree, under `~/.tandem/cache`
+(`TANDEM_DATA_DIR/cache`), instead of one per worktree:
+
+| Variable | Folder |
+|---|---|
+| `PNPM_STORE_DIR`, `npm_config_store_dir` | `cache/pnpm-store` |
+| `GOCACHE` | `cache/go-build` |
+| `GOMODCACHE` | `cache/go-mod` |
+| `PIP_CACHE_DIR` | `cache/pip` |
+
+Each is set only when the owner has not set it; for pnpm the two names count
+as one. `CARGO_TARGET_DIR` is not shared: two worktrees building into one
+target folder collide. pnpm links packages from its store by hard link, which
+only works on the same disk, so with the store and the worktrees on different
+disks pnpm copies instead. A worker started some other way (a subagent, a
+session typed by hand) gets no cache variables from Tandem.
+
 ## Settings
 
 | Variable | Default | Purpose |
@@ -520,7 +569,7 @@ record, and the name checks).
 | `TANDEM_VCS_WORKTREES` | `<repo>-tandem` beside the repo | Where worktrees go. |
 | `TANDEM_VCS_CHECK` | none | Check for tickets with no `Check:` line. |
 | `TANDEM_VCS_CHECK_TIMEOUT_MS` | `300000` | Check time limit. |
-| `TANDEM_VCS_KEEP` | off | `1` keeps the worktree and branch after landing. |
+| `TANDEM_KEEP_WORKTREES` | off | `1` keeps the worktree and branch after landing. `TANDEM_VCS_KEEP=1` is the older name. |
 | `TANDEM_ORDER_POLL_MS` | `2000` | How often `queue_wait` re-reads the queue while everything approved is held. |
 
 ## Try it
@@ -533,8 +582,7 @@ git push -u origin tandem/<epic-slug>        # then open the PR
 ```
 
 To turn it off, set `TANDEM_VCS=0` in the gateway's environment. Leftover
-worktrees are listed by `git worktree list` and removed with
-`git worktree remove`.
+worktrees of finished tickets are listed and removed by `tdmcli gc`.
 
 ## Known limits
 
@@ -549,7 +597,7 @@ worktrees are listed by `git worktree list` and removed with
   test files and returns them. Nothing fails on them.
 - **The worktree is gone after `task_complete`, and the answer does not say
   so.** A completed landing removes the worktree Tandem made for the ticket
-  and deletes its private branch (`TANDEM_VCS_KEEP=1` keeps both; an adopted
+  and deletes its private branch (`TANDEM_KEEP_WORKTREES=1` keeps both; an adopted
   worktree is never removed). The answer's `_landing` gives the commit and
   the branch and nothing about the folder. A command a worker runs there
   afterwards runs in a folder that no longer exists, and what happens then is

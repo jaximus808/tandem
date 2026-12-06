@@ -39,6 +39,7 @@ import { runCheckCli } from "./check-cli.js";
 import { runChartCli } from "./chart-cli.js";
 import { runShippedCli } from "./shipped-cli.js";
 import { runTraceCli } from "./trace-cli.js";
+import { runGcCli } from "./gc-cli.js";
 import { runKeepCli } from "./keep/run.js";
 import { runDecisionsCli, runRuleCli, runRulesCli } from "./decisions-cli.js";
 import { ListenUsageError, listenHelp, parseListenArgs, runListen } from "./listen/index.js";
@@ -106,6 +107,9 @@ function printHelp() {
       `  tdmcli trace TICKET|SHA    Who made a ticket's commit and how it got there:\n` +
       `                             planner, worker, stated model, launch, claims,\n` +
       `                             landing, rules and check. (\`tdmcli trace --help\`)\n` +
+      `  tdmcli gc                  Remove ticket worktrees whose ticket is done or\n` +
+      `                             gone, and their branches, after y; prints the\n` +
+      `                             disk reclaimed. --dry-run lists only.\n` +
       `  tdmcli chart               Print the board's app chart: regions, then\n` +
       `                             machines. --code CODE picks the board, --check\n` +
       `                             exits 1 on a stored machine with an error.\n` +
@@ -186,8 +190,9 @@ const SHIPPED_MODE = cliArgs[0] === "shipped";
 const REPOS_MODE = cliArgs[0] === "repos";
 const KEEP_MODE = cliArgs[0] === "keep";
 const TRACE_MODE = cliArgs[0] === "trace";
+const GC_MODE = cliArgs[0] === "gc";
 const LAUNCHER_MODE = UP_MODE || OPEN_MODE || DOWN_MODE;
-const SUBCOMMAND = INIT_MODE || LISTEN_MODE || SETUP_MODE || LAUNCHER_MODE || DECISIONS_MODE || RULE_MODE || RULES_MODE || PANE_MODE || CHECK_MODE || CHART_MODE || SHIPPED_MODE || REPOS_MODE || KEEP_MODE || TRACE_MODE;
+const SUBCOMMAND = INIT_MODE || LISTEN_MODE || SETUP_MODE || LAUNCHER_MODE || DECISIONS_MODE || RULE_MODE || RULES_MODE || PANE_MODE || CHECK_MODE || CHART_MODE || SHIPPED_MODE || REPOS_MODE || KEEP_MODE || TRACE_MODE || GC_MODE;
 if (!SUBCOMMAND && (cliArgs.includes("--version") || cliArgs.includes("-v"))) {
   process.stdout.write(`tdmcli ${VERSION}\n`);
   process.exit(0);
@@ -348,6 +353,8 @@ async function main() {
   if (SHIPPED_MODE) process.exit(await runShippedCli(cliArgs.slice(1)));
   // Who made a ticket's commit: one board read and git, no writes.
   if (TRACE_MODE) process.exit(await runTraceCli(cliArgs.slice(1)));
+  // Ticket worktrees whose ticket is done or gone: one board read per ticket and git; removes after y.
+  if (GC_MODE) process.exit(await runGcCli(cliArgs.slice(1)));
   // The workspace's repos: local files and git only, no API.
   if (REPOS_MODE) process.exit(await runReposCli(cliArgs.slice(1)));
   // The keeper: its own quiet Gateway, registered as a planner. It starts workers and never starts the server.

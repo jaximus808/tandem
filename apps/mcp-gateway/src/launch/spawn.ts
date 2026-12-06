@@ -191,6 +191,28 @@ export function launchesDir(code: string, env: Env = process.env): string | unde
   return path.join(defaultDataDir(env as NodeJS.ProcessEnv), "launches", clean.toUpperCase());
 }
 
+/**
+ * Build caches every worker shares, under `<data dir>/cache` (`~/.tandem/cache`):
+ * one pnpm store, one Go build and module cache, one pip cache for every
+ * worktree, instead of one per worktree. Each variable is set only when the
+ * owner has not set it; for pnpm, `PNPM_STORE_DIR` and `npm_config_store_dir`
+ * count as one setting. `CARGO_TARGET_DIR` is never set: one target folder
+ * for several worktrees makes their builds collide.
+ */
+export function sharedCacheEnv(env: Env = process.env): Env {
+  const root = path.join(defaultDataDir(env as NodeJS.ProcessEnv), "cache");
+  const unset = (...names: string[]) => names.every((n) => !env[n]?.trim());
+  const out: Env = {};
+  if (unset("PNPM_STORE_DIR", "npm_config_store_dir")) {
+    out.PNPM_STORE_DIR = path.join(root, "pnpm-store");
+    out.npm_config_store_dir = out.PNPM_STORE_DIR;
+  }
+  if (unset("GOCACHE")) out.GOCACHE = path.join(root, "go-build");
+  if (unset("GOMODCACHE")) out.GOMODCACHE = path.join(root, "go-mod");
+  if (unset("PIP_CACHE_DIR")) out.PIP_CACHE_DIR = path.join(root, "pip");
+  return out;
+}
+
 /** The board's state.json, or undefined when `code` is not a board code. */
 export function launchStatePath(code: string, env: Env = process.env): string | undefined {
   const dir = launchesDir(code, env);
@@ -564,7 +586,8 @@ const message = (err: unknown) => (err instanceof Error ? err.message : String(e
  * `TANDEM_LAUNCH_EPIC` (its epic's id), or, when it is a worker,
  * `TANDEM_LAUNCH_ID` (the launch's name) and `TANDEM_LAUNCH_HARNESS`, which its
  * gateway writes into the `Tandem-Launch` trailer of the commit it lands, all
- * in its Tandem MCP entry and in its own environment.
+ * in its Tandem MCP entry and in its own environment. Its own environment
+ * also gets the shared build caches the owner has not set (`sharedCacheEnv`).
  *
  * The exit code is recorded only if this gateway is still running when the
  * process ends. Otherwise a later read finds the pid gone and marks the row
@@ -688,7 +711,8 @@ export async function startProcess(input: StartInput): Promise<StartResult> {
       return failed(err);
     }
   }
-  const childEnv: Env = { ...env, ...spec.env };
+  // The shared build caches fill only what the owner left unset; the harness's own env still wins.
+  const childEnv: Env = { ...env, ...sharedCacheEnv(env), ...spec.env };
   // Without a parent of its own, the child must not inherit the one this process was launched under.
   if (!parentAgentId) delete childEnv.TANDEM_PARENT_AGENT_ID;
   // A worker orchestrates nothing, also when the orchestrator that launches it has an epic of its own.

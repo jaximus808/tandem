@@ -2229,6 +2229,82 @@ async function removeRecorded(repo: Repo, key: string, rec: TicketRecord): Promi
   }
 }
 
+/**
+ * A landed ticket's worktree and private branch stay: TANDEM_KEEP_WORKTREES=1,
+ * or the older name TANDEM_VCS_KEEP=1. A ticket that did not land keeps both
+ * either way.
+ */
+export function keepWorktrees(env: Env = process.env): boolean {
+  return env.TANDEM_KEEP_WORKTREES?.trim() === "1" || env.TANDEM_VCS_KEEP?.trim() === "1";
+}
+
+/** A worktree Tandem made for a ticket, as `tdmcli gc` reads it. */
+export type TandemWorktree = {
+  /** The repo's main checkout. */
+  mainRoot: string;
+  /** The ticket's key in git config (`tandem.<key>.*`): `tdm-5`. */
+  key: string;
+  path: string;
+  /** Its private branch, `tandem-wip/<name>`. */
+  branch: string;
+  /** Git lists it and the folder is not there. */
+  missing: boolean;
+};
+
+/**
+ * The linked worktrees of a repo that are on a Tandem private branch
+ * (`tandem-wip/...`), each with its ticket key: the ticket whose record names
+ * that branch, else the branch's own name. A worktree on any other branch
+ * (the main checkout, an adopted one, the owner's) is never listed. Two git
+ * calls.
+ */
+export async function tandemWorktrees(cwd: string): Promise<TandemWorktree[]> {
+  const repo = await findRepo(cwd);
+  if (!repo) return [];
+  const records = await git(repo.cwd, ["config", "--local", "--get-regexp", "^tandem\\..*\\.wip$"]);
+  const keyOf = new Map<string, string>();
+  for (const line of records.stdout.split("\n")) {
+    const m = /^tandem\.(.+)\.wip\s+(\S+)$/.exec(line.trim());
+    if (m) keyOf.set(m[2], m[1]);
+  }
+  const listed = await gitOut(repo.cwd, ["worktree", "list", "--porcelain"]);
+  const out: TandemWorktree[] = [];
+  let at: { path: string; branch?: string; prunable?: boolean } | undefined;
+  const flush = () => {
+    if (!at?.branch?.startsWith(WIP_PREFIX) || real(at.path) === real(repo.mainRoot)) return;
+    const key = keyOf.get(at.branch) ?? at.branch.slice(WIP_PREFIX.length);
+    out.push({ mainRoot: repo.mainRoot, key, path: at.path, branch: at.branch, missing: !!at.prunable || !fs.existsSync(at.path) });
+  };
+  for (const line of listed.split("\n")) {
+    if (line.startsWith("worktree ")) {
+      flush();
+      at = { path: line.slice("worktree ".length).trim() };
+    } else if (at && line.startsWith("branch refs/heads/")) at.branch = line.slice("branch refs/heads/".length).trim();
+    else if (at && line.startsWith("prunable")) at.prunable = true;
+  }
+  flush();
+  return out;
+}
+
+/**
+ * Remove one Tandem worktree `tdmcli gc` chose, then its private branch and
+ * the ticket's record. `git worktree remove` without `--force`, so a worktree
+ * with uncommitted changes is refused and kept; `--force` only when its folder
+ * is already gone. Never `git worktree prune`. A `land: ticket` record keeps
+ * its name and branch, as after a landing.
+ */
+export async function removeTandemWorktree(w: TandemWorktree): Promise<{ removed: true } | { removed: false; error: string }> {
+  const gone = await git(w.mainRoot, ["worktree", "remove", ...(w.missing ? ["--force"] : []), w.path]);
+  if (gone.code !== 0) return { removed: false, error: (gone.stderr || gone.stdout).trim() };
+  await git(w.mainRoot, ["branch", "-D", w.branch]);
+  const rec = await ticketRecord(w.mainRoot, w.key);
+  const keep = new Set(rec.target ? ["name", "target"] : []);
+  for (const k of ["integration", "workspace", "settings", "name", "worktree", "wip", "target"]) {
+    if (!keep.has(k) && (rec as Record<string, unknown>)[k] !== undefined) await unsetConfig(w.mainRoot, `tandem.${w.key}.${k}`);
+  }
+  return { removed: true };
+}
+
 // ── the two seams the facade calls ──────────────────────────────────────────
 
 type TaskRead = {
@@ -2791,7 +2867,7 @@ export async function vcsComplete(
     }
     return done;
   }
-  if (process.env.TANDEM_VCS_KEEP !== "1") await removeWorkspace(repoDir(), ticket);
+  if (!keepWorktrees()) await removeWorkspace(repoDir(), ticket);
   return { ...done, landing, _landing: note };
 }
 
@@ -2903,7 +2979,7 @@ async function completeAcrossRepos(
     }
     return { ...done, landing: { ...landing, repos } };
   }
-  if (process.env.TANDEM_VCS_KEEP !== "1") {
+  if (!keepWorktrees()) {
     for (const l of landing.repos) {
       if (l.status === "landed" || l.status === "no_changes") await removeWorkspace(l.mainRoot, ticket, repoEnv(process.env, l.repo));
     }
