@@ -341,12 +341,16 @@ tickets on it cost nothing more: the board read's task list already holds
 every body and result, and a row keeps them when either says "statechart"
 (The app chart, below). A plan whose tickets carry a chart reads the tab once
 more when it opens, for HOW IT WILL BEHAVE.
-Behaviour on the main view reads at most two things, and only for the one plan
-it shows: the `App chart` tab (one request) when a ticket of that plan carries
-a chart, and the epic itself (one request, no ticket) when the epic's own body
-carries one. Each is read once, then again when another plan is shown or a
-charted ticket of this one changes state. The tickets' charts are already in
-the board read. A board with no charted plan adds no request.
+Behaviour reads at most two things: the `App chart` tab (one request) when a
+ticket of the plan the main view shows, or of the epic the side column and the
+strip draw, carries a chart; and the epic shown itself (one request, no
+ticket) when the epic's own body carries one. Each is read once, the tab again
+when another plan is shown or a charted ticket of either epic changes state,
+the epic again when another plan is shown or a charted ticket of it changes
+state. The tab is the board's, so both machines are counted on it whichever
+plan the main view picks, and it stays on screen across plans until the next
+answer. The tickets' charts are already in the board read. A board with no
+charted plan adds no request.
 The board list (`b`) is read once when it opens, with the ticket counts of up
 to 8 boards used from a folder, two requests each, and nothing while it is
 closed (Switching boards, below).

@@ -4821,7 +4821,11 @@ export type BehaveSelection = {
 export type BehaveRenderView = {
   /** The cycle position (keys.ts PaneUi `behave`): the plan it was set on, and how many times `m` moved on from its first machine. */
   at?: { epicId: string; machine: number };
-  /** What was read for the plan shown: the epic's own text (when its body carries a chart) and the board's app chart (when a ticket of it does). */
+  /**
+   * The reads for the plan shown: the epic's own text (when its body carries a chart), and the board's app chart
+   * (when a ticket of it, or of the epic the side column draws, does). The app chart is the board's, not the plan's:
+   * the side column and the strip draw on it whichever plan `epicId` names.
+   */
   read?: { epicId: string; epic?: PlanEpicRead; appChart?: StoredAppChart };
   /** With Behaviour focused: lines of the machine scrolled off the top (j/k). Default 0. */
   scroll?: number;
@@ -5589,6 +5593,19 @@ function epicInFlight(state: PaneState): { epic: BoardEpic; charted: boolean } |
   if (!moving.length) return undefined;
   const epic = newestEpic(moving.filter((e) => e.tickets.some((t) => !!t.charts)));
   return epic ? { epic, charted: true } : { epic: newestEpic(moving)!, charted: false };
+}
+
+/**
+ * The epic whose machine the side column and the strip draw, when its tickets
+ * carry a chart (`epicInFlight`). The live screen reads the board's app chart
+ * for it as well as for the plan the main view picks (index.ts
+ * `createBehaveReads`): the two are often different epics, and a machine drawn
+ * without the app chart counts a ticket that built a chart other than its plan
+ * as not built.
+ */
+export function sideBehaveEpic(state: PaneState): BoardEpic | undefined {
+  const flight = epicInFlight(state);
+  return flight?.charted ? flight.epic : undefined;
 }
 
 type MachineParts = NonNullable<ReturnType<typeof planChartParts>>["machines"][number];
