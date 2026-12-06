@@ -19,7 +19,7 @@
  * `tdmcli rule` and `tdmcli rules`: the owner writes a rule directly.
  *
  *   tdmcli rule "<sentence>" --deny|--ask|--allow --dep X --import X --host X
- *                   --env X --path G --line RE --model G --example "<a line it must catch>"
+ *                   --env X --path G --line RE --model G --usage wall>30m --example "<a line it must catch>"
  *                   [--in G] [--not-in G]    limit where those patterns look
  *   tdmcli rules                     list the rules, with hit count and last fired
  *   tdmcli rules drop <id>           retire one
@@ -53,7 +53,12 @@ import {
   RulesFileError,
   settleFinding,
   matchModel,
+  parseUsageLimit,
+  readUsageRuns,
+  replayUsage,
   strongestVerdict,
+  usageExampleCaught,
+  usageLimitText,
   type Change,
   type Detector,
   type Hit,
@@ -61,6 +66,7 @@ import {
   type Rule,
   type RuleMatch,
   type RuleScope,
+  type UsageLimits,
   type Verdict,
 } from "./decisions.js";
 import { checkSubject, questionsPath, readFires, readQuestions, writeQuestions, type DecisionQuestion } from "./vcs.js";
@@ -279,6 +285,7 @@ export function ruleForAnswer(
   rules: Rule[],
   provenance: { by: string; at: string }
 ): Rule | undefined {
+  if (caughtUsage(q)) return undefined;
   const match = matchFor(q);
   // The owner's own words, when he typed some, are what an agent the rule refuses reads.
   const generated = answer.use
@@ -312,6 +319,9 @@ export function ruleForAnswer(
 
 /** A question a line pattern raised: its name is a fragment of one line, so no answer saves a rule from it. */
 export const caughtLine = (q: DecisionQuestion) => q.about.source === "rule" && q.about.kind === "lines";
+
+/** A question a usage rule raised: its reading is one ticket's, so no answer saves a rule from it. */
+export const caughtUsage = (q: DecisionQuestion) => q.about.source === "rule" && q.about.kind === "usage";
 
 function openQuestion(doc: { questions: DecisionQuestion[] }, id: string, env: Env): DecisionQuestion {
   const wanted = id.startsWith("q-") ? id : `q-${id}`;
@@ -368,6 +378,12 @@ export function answerQuestion(
   if (answer.once) throw new Error(`a once-answer saves no rule: answerOnce writes it`);
   const doc = readQuestions(env);
   const q = openQuestion(doc, id, env);
+  if (caughtUsage(q)) {
+    throw new Error(
+      `${q.id} was raised by the usage rule ${q.about.ruleId}; a reading is one ticket's, so no rule is saved from it. ` +
+        `Answer it once: tdmcli decisions answer ${q.id} allow --once (or deny --once).`
+    );
+  }
   if (caughtLine(q)) {
     throw new Error(
       `${q.id} was caught by the line pattern of rule ${q.about.ruleId}; a rule built from a fragment of one line is not saved. ` +
@@ -522,6 +538,7 @@ const PATTERN_FLAGS: Record<string, MatchKind> = {
 const SCOPE_FLAGS = { "--in": "paths", "--not-in": "except" } as const;
 const VALUE_FLAGS = new Set([
   ...Object.keys(PATTERN_FLAGS),
+  "--usage",
   ...Object.keys(SCOPE_FLAGS),
   "--example",
   "--example-file",
@@ -537,6 +554,32 @@ export const REPLAY_LIMIT = 300;
 /** Said instead of a replay for a model rule: it reads who writes, and a diff does not say that. */
 export const MODEL_NO_REPLAY =
   "a model rule reads the model an agent states at launch, claim and landing, not a diff, so there is no history to replay it over.";
+
+/** Said in place of a git replay for a usage rule: it is replayed over usage.jsonl instead (`usageReplayText`). */
+export const USAGE_NO_REPLAY = "a usage rule reads what a ticket's workers used, not a diff, so it is replayed over usage.jsonl, not the git history";
+
+/** A usage rule's replay: the tickets usage.jsonl records that it would have held. One line, or a few. */
+export function usageReplayText(rule: Rule, env: Env = process.env): string {
+  const r = replayUsage(rule, readUsageRuns(env));
+  if (!r.tickets) return `No replay: usage.jsonl records no ticket yet.`;
+  const done = VERDICT_DONE[rule.verdict];
+  const of = `${r.tickets} ticket${r.tickets === 1 ? "" : "s"} in usage.jsonl`;
+  if (!r.caught.length) return `Replay over the ${of}: none would have been ${done}.`;
+  const shown = r.caught.slice(0, SHOW_SHAS).map((t) => `  ${t}`);
+  return [`Replay over the ${of}: ${r.caught.length} would have been ${done}${r.caught.length > SHOW_SHAS ? ` (newest ${SHOW_SHAS} shown)` : ""}:`, ...shown].join("\n");
+}
+
+/** `--usage wall>30m`, given once per limit, as the rule's `match.usage`. */
+function usageLimitsOf(list: string[]): UsageLimits {
+  const limits: UsageLimits = {};
+  for (const text of list) {
+    const l = parseUsageLimit(text);
+    if (!l) throw new DecisionsUsageError(`--usage ${text}: give a limit like wall>30m, cpu>20m or memory>4g (wall and CPU in s, m or h; memory in mb or g)`);
+    if (limits[l.measure] !== undefined) throw new DecisionsUsageError(`--usage names ${l.measure} more than once`);
+    limits[l.measure] = l.limit;
+  }
+  return limits;
+}
 
 export type RuleDraft = {
   rule: Rule;
@@ -592,10 +635,12 @@ export async function parseRuleArgs(
     const list = values.get(flag);
     if (list) match[kind] = [...(match[kind] ?? []), ...list.map((s) => s.trim())];
   }
+  const usage = values.get("--usage");
+  if (usage) match.usage = usageLimitsOf(usage);
   if (!Object.keys(match).length) {
     const scoped = Object.keys(SCOPE_FLAGS).some((flag) => values.has(flag));
     throw new DecisionsUsageError(
-      `name what the rule matches: --dep, --import, --host, --env, --path, --line or --model` +
+      `name what the rule matches: --dep, --import, --host, --env, --path, --line, --model or --usage` +
         (scoped ? `. --in and --not-in only limit where those look; to match a changed file itself, use --path` : "")
     );
   }
@@ -673,6 +718,14 @@ const EXAMPLE_MANIFESTS = ["package.json", "go.mod", "requirements.txt", "pyproj
 export function catchExample(rule: Rule): { hit: Hit; example: Rule["example"]; change: Change } | undefined {
   const repo = rule.scope.repos?.[0];
   const { file, text } = rule.example;
+  // A usage rule's example is a reading, `wall 47m`: caught when it is past one of the rule's limits.
+  if (rule.match.usage) {
+    const ex = usageExampleCaught(rule);
+    if (!ex) return undefined;
+    const pattern = usageLimitText(ex.measure, rule.match.usage[ex.measure]!);
+    const hit: Hit = { ruleId: rule.id, verdict: rule.verdict, say: rule.say, kind: "usage", pattern, found: text.trim(), file: "" };
+    return { hit, example: { text }, change: { repo, files: [], added: [] } };
+  }
   // A model rule's example is a model name: caught when one of its globs matches it.
   if (rule.match.models) {
     const c = matchModel([{ ...rule, verdict: "deny" }], text, repo);
@@ -884,7 +937,11 @@ export function formatReplay(rule: Rule, r: Replay): string {
 
 function matchSummary(rule: Rule): string {
   return Object.entries(rule.match)
-    .map(([kind, list]) => `${kind} ${(list ?? []).join(", ")}`)
+    .map(([kind, list]) =>
+      kind === "usage"
+        ? `usage ${Object.entries(list as UsageLimits).map(([m, n]) => usageLimitText(m as keyof UsageLimits, n as number)).join(", ")}`
+        : `${kind} ${((list as string[] | undefined) ?? []).join(", ")}`
+    )
     .join("; ");
 }
 
@@ -1071,6 +1128,8 @@ export function ruleHelp(): string {
     `  --path <glob>     a changed file. A match of its own: it does not limit the other patterns.\n` +
     `  --line <regex>    an added line\n` +
     `  --model <glob>    the model an agent states (launch, claim, landing); --example is a model name\n` +
+    `  --usage <limit>   what a ticket's workers used, read at landing: wall>30m, cpu>20m, memory>4g;\n` +
+    `                    --example is a reading past it, like "wall 47m"\n` +
     `\n` +
     `Scope (each may repeat). It limits where every pattern above looks:\n` +
     `  --in <glob>            only in files under this glob, from the repo's root (src/pane/**, or src/pane/ for the folder)\n` +
@@ -1125,7 +1184,7 @@ export async function runRuleCli(args: string[], env: Env = process.env): Promis
     const at = caught.example.file ? ` in ${caught.example.file}` : "";
     out(`Example caught${at}: ${caught.hit.kind} ${caught.hit.found}.\n`);
     const winners = [...new Set(matchRules([...rules, rule], caught.change).map((h) => h.ruleId))];
-    if (!rule.match.models && !winners.includes(rule.id)) {
+    if (!rule.match.models && !rule.match.usage && !winners.includes(rule.id)) {
       out(`Note: at the example, existing rule ${winners.join(", ")} outranks this one, so the gate would apply that instead.\n`);
     } else {
       // A rule limited to paths wins over a wider one at the same place, whatever the verdicts.
@@ -1137,7 +1196,13 @@ export async function runRuleCli(args: string[], env: Env = process.env): Promis
     for (const note of scopeNotes(rule)) out(`Note: ${note}\n`);
 
     try {
-      out(rule.match.models ? `No replay: ${MODEL_NO_REPLAY}\n` : formatReplay(rule, await replayRule(rule, draft.dir, { limit: draft.limit })));
+      out(
+        rule.match.models
+          ? `No replay: ${MODEL_NO_REPLAY}\n`
+          : rule.match.usage
+            ? `${usageReplayText(rule, env)}\n`
+            : formatReplay(rule, await replayRule(rule, draft.dir, { limit: draft.limit }))
+      );
     } catch (e) {
       out(`No replay: ${e instanceof Error ? e.message : String(e)}\n`);
     }
@@ -1155,6 +1220,8 @@ export async function runRuleCli(args: string[], env: Env = process.env): Promis
       `Saved rule ${saved.rule.id} to ${saved.path}.\n` +
         (rule.match.models
           ? `A launch, claim or landing by a model it matches is ${rule.verdict === "deny" ? `refused with: "${rule.say}"` : rule.verdict === "ask" ? "parked with a question for you" : "let in"}.\n`
+          : rule.match.usage
+          ? `A landing whose ticket's workers used more than it allows is ${rule.verdict === "deny" ? `refused with: "${rule.say}"` : rule.verdict === "ask" ? "parked with a question for you" : "let through"}.\n`
           : rule.verdict === "deny"
           ? `A landing that matches it is refused with: "${rule.say}"\n`
           : rule.verdict === "ask"

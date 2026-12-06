@@ -33,8 +33,14 @@ import {
   decisionsPath,
   detectDecisions,
   isModelRule,
+  isUsageRule,
   loadRules,
   matchModel,
+  matchUsage,
+  readUsageRuns,
+  ticketUsage,
+  usageLimitText,
+  usageReadingText,
   modelRefusalReason,
   proposalReasons,
   rulesForRepo,
@@ -47,9 +53,15 @@ import {
   type ModelCatch,
   type ProposalReason,
   type Rule,
+  type UsageCatch,
+  type UsageMeasure,
+  type UsageReading,
+  type UsageRun,
   type Verdict,
 } from "./decisions.js";
 import type { Gateway } from "./gateway.js";
+import { liveUsagePath, readLiveUsage } from "./launch/usage.js";
+import { defaultDataDir } from "./up.js";
 import { pairStatecharts, parseStatecharts, type Statechart, type StatechartTransition } from "./statechart.js";
 import { RepoSettingsError, settingsFor, type RepoSettings } from "./reposettings.js";
 import { ticketCheck, ticketRepos } from "./ticket-repos.js";
@@ -711,7 +723,12 @@ export type Landing =
   /** The rules file (or the questions file) cannot be used, so nothing lands. */
   | { status: "decision_error"; branch: string; path: string; file: string; ruleId?: string; error: string }
   /** An owner model rule refuses the claim holder's stated model (`model_denied`), or it stated none (`model_unknown`). */
-  | { status: "model_denied"; branch: string; path: string; refusal: "model_denied" | "model_unknown"; model: string; ruleId: string; say: string; reason: string };
+  | { status: "model_denied"; branch: string; path: string; refusal: "model_denied" | "model_unknown"; model: string; ruleId: string; say: string; reason: string }
+  /**
+   * An owner usage rule refuses what the ticket's workers used (TDM-104), or the owner answered its
+   * question no, once (`question`). `reading` is the line: `TDM-41 ran 47 min, rule slow-ticket refuses past 30 min`.
+   */
+  | { status: "usage_denied"; branch: string; path: string; ruleId: string; say: string; reading: string; reason: string; question?: string };
 
 // ── parked questions ────────────────────────────────────────────────────────
 //
@@ -1648,6 +1665,156 @@ function landingModelStop(ctx: LandingContext, input: LandInput, wt: string): La
   }
 }
 
+// ── usage rules at landing (TDM-104) ────────────────────────────────────────
+
+/** The owner's usage rules, or none when there are none or the file cannot be used (the diff gate reports that one). */
+function usageRules(env: Env): Rule[] {
+  try {
+    return loadRules(env).rules.filter(isUsageRule);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The live numbers of this task's launches that still run, from every board's
+ * launches folder: a state.json row for the task that has not exited, and its
+ * `<name>.usage.json` written for the same pid. The start that is landing has
+ * no usage.jsonl line yet (it is written when the process ends), so this is
+ * where its numbers come from. Read only; never throws.
+ */
+function liveRuns(env: Env, taskId: string): UsageRun[] {
+  const root = path.join(defaultDataDir(env as NodeJS.ProcessEnv), "launches");
+  let boards: string[];
+  try {
+    boards = fs.readdirSync(root);
+  } catch {
+    return [];
+  }
+  const out: UsageRun[] = [];
+  for (const board of boards) {
+    const dir = path.join(root, board);
+    let rows: unknown;
+    try {
+      rows = (JSON.parse(fs.readFileSync(path.join(dir, "state.json"), "utf8")) as { launches?: unknown }).launches;
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(rows)) continue;
+    for (const row of rows as Array<Record<string, unknown>>) {
+      const target = row?.for as { kind?: unknown; taskId?: unknown; ticketId?: unknown } | undefined;
+      if (target?.kind !== "task" || target.taskId !== taskId || row.status === "exited" || typeof row.pid !== "number") continue;
+      if (typeof row.name !== "string" || !/^[a-z0-9][a-z0-9-]{0,79}$/.test(row.name)) continue;
+      const live = readLiveUsage(liveUsagePath(dir, row.name));
+      if (!live || live.pid !== row.pid) continue;
+      out.push({
+        kind: "task",
+        taskId,
+        ...(typeof target.ticketId === "string" ? { ticketId: target.ticketId } : {}),
+        wallSec: live.wallSec,
+        cpuSec: live.cpuSec,
+        peakRssMb: live.peakRssMb,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * A ticket's usage reading (decisions.ts `ticketUsage`): its lines of
+ * usage.jsonl, one per ended start, and the starts still running. Undefined
+ * when there is no record at all: such a ticket is not held by a usage rule.
+ */
+export function ticketUsageReading(env: Env, ticket: { taskId: string; ticketId?: string }): UsageReading | undefined {
+  return ticketUsage([...readUsageRuns(env), ...liveRuns(env, ticket.taskId)], ticket);
+}
+
+/** The key of a usage rule's question: one per ticket and rule, however the reading grows. */
+const usageQuestionKey = (taskId: string, ruleId: string) => `${taskId}|rule:usage:${ruleId}`;
+
+/**
+ * Park the question an `ask` usage rule raises at landing. One per ticket and
+ * rule; an open one is brought up to the newest reading. The owner answers it
+ * once (`tdmcli decisions answer <id> allow --once`): a reading is one
+ * ticket's, so no rule is saved from it. Throws when the questions file cannot be read.
+ */
+export function parkUsageQuestion(env: Env, where: { repo: string; branch: string; ticket: TicketRef }, c: UsageCatch): DecisionQuestion {
+  const { ticket } = where;
+  const key = usageQuestionKey(ticket.taskId, c.rule.id);
+  const doc = readQuestions(env);
+  const who = `${ticket.ticketId ?? ticket.taskId.slice(0, 8)} "${ticket.title}"`;
+  const question = `${who}: ${c.text}. Rule ${c.rule.id} says: "${c.rule.say}" Let it land?`;
+  const about: DecisionQuestion["about"] = {
+    source: "rule",
+    kind: "usage",
+    name: usageReadingText(c.measure, c.value),
+    file: "",
+    text: c.text,
+    ruleId: c.rule.id,
+    say: c.rule.say,
+  };
+  const open = doc.questions.find((q) => q.status === "open" && q.key === key);
+  if (open) {
+    if (open.question !== question) {
+      Object.assign(open, { question, about });
+      writeQuestions(doc, env);
+    }
+    return open;
+  }
+  const q: DecisionQuestion = {
+    id: `q-${randomUUID().slice(0, 8)}`,
+    key,
+    status: "open",
+    question,
+    about,
+    repo: where.repo,
+    branch: where.branch,
+    ticket,
+    askedAt: new Date().toISOString(),
+  };
+  doc.questions.push(q);
+  writeQuestions(doc, env);
+  return q;
+}
+
+/**
+ * The usage rules over a landing (TDM-104): the ticket's reading against the
+ * owner's usage rules for the repo at `mainRoot`. A deny refuses
+ * (`usage_denied`); an ask parks a question, and the owner's once-answer to
+ * it decides every later landing of the ticket under that rule: allow lets it
+ * through, deny refuses. Undefined: no usage rule holds it, or there is no
+ * usage record for the ticket. Reads nothing when there is no usage rule.
+ */
+function landingUsageStop(ctx: LandingContext, input: LandInput, wt: string): Landing | undefined {
+  const { repo, integration, env } = ctx;
+  const rules = usageRules(env);
+  if (!rules.length) return undefined;
+  const c = matchUsage(rules, ticketUsageReading(env, { taskId: input.taskId, ...(input.ticketId ? { ticketId: input.ticketId } : {}) }), repo.mainRoot);
+  if (!c || c.verdict === "allow") return undefined;
+  const refuse = (reason: string, question?: string): Landing => ({
+    status: "usage_denied",
+    branch: integration,
+    path: wt,
+    ruleId: c.rule.id,
+    say: c.rule.say,
+    reading: c.text,
+    reason,
+    ...(question ? { question } : {}),
+  });
+  if (c.verdict === "deny") return refuse(`The owner's rule ${c.rule.id} refuses this landing: ${c.text}. "${c.rule.say}"`);
+  const ticket = { taskId: input.taskId, ...(input.ticketId ? { ticketId: input.ticketId } : {}), title: input.title };
+  try {
+    const key = usageQuestionKey(input.taskId, c.rule.id);
+    const once = [...readQuestions(env).questions].reverse().find((q) => q.key === key && q.status === "answered" && q.answer?.once);
+    if (once?.answer?.verdict === "allow") return undefined;
+    if (once?.answer?.verdict === "deny") return refuse(`${c.text}. "${c.rule.say}" The owner refused this landing (${once.id}).`, once.id);
+    const q = parkUsageQuestion(env, { repo: repo.mainRoot, branch: integration, ticket }, c);
+    return { status: "decision", branch: integration, path: wt, questions: [q] };
+  } catch (err) {
+    return { status: "decision_error", branch: integration, path: wt, file: questionsPath(env), error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 /** A `Check: \`command\`` line in the ticket body is that ticket's done check. */
 export function checkFromBody(body: string | undefined): string | undefined {
   const m = /^\s*check:\s*`([^`\n]+)`/im.exec(body ?? "");
@@ -1859,6 +2026,9 @@ async function stageLanding(ctx: LandingContext, input: LandInput, repoName?: st
   // for a claim made before the rule was saved. `gate: off` is about the diff and does not skip it.
   const byModel = landingModelStop(ctx, input, wt);
   if (byModel) return { landing: byModel };
+  // What the ticket's workers used, before the diff: also about the ticket, not the code (TDM-104).
+  const byUsage = landingUsageStop(ctx, input, wt);
+  if (byUsage) return { landing: byUsage };
   const head = await gitOut(wt, ["rev-parse", "HEAD"]);
   const tip = await gitOut(repo.cwd, ["rev-parse", `refs/heads/${integration}`]);
 
@@ -2059,8 +2229,8 @@ export type RepoLanding = Landing & {
 };
 
 /** What stops a landing. Every other status lets it go ahead. */
-type Refusal = "decision_error" | "model_denied" | "decision_denied" | "conflict" | "blocked" | "check_failed" | "decision";
-const REFUSALS: readonly Refusal[] = ["decision_error", "model_denied", "decision_denied", "conflict", "blocked", "check_failed", "decision"];
+type Refusal = "decision_error" | "model_denied" | "usage_denied" | "decision_denied" | "conflict" | "blocked" | "check_failed" | "decision";
+const REFUSALS: readonly Refusal[] = ["decision_error", "model_denied", "usage_denied", "decision_denied", "conflict", "blocked", "check_failed", "decision"];
 const isRefusal = (s: string): s is Refusal => (REFUSALS as readonly string[]).includes(s);
 
 /**
@@ -2451,6 +2621,9 @@ export async function claimDecisions(
       const where = [
         ...(r.scope.paths ? [`Only in ${r.scope.paths.join(", ")}.`] : []),
         ...(r.scope.except ? [`Not in ${r.scope.except.join(", ")}.`] : []),
+        ...(r.match.usage
+          ? [`Reads what this ticket's workers use, not the diff: ${Object.entries(r.match.usage).map(([m, n]) => usageLimitText(m as UsageMeasure, n as number)).join(", ")}.`]
+          : []),
       ];
       return `- ${r.verdict} (${r.id}): "${r.say}"${where.length ? ` ${where.join(" ")}` : ""}`;
     });
@@ -2739,6 +2912,11 @@ function refusal(l: Landing): string | undefined {
         : `Nothing landed. ${l.reason} The rule reads the model the claim holder stated on canvas_connect, ` +
             `not the diff, so no change to the work lets it land. Do not reconnect under another model or ` +
             `name to get past it. Leave the ticket executing and report the refusal to the planner or the human.`;
+    case "usage_denied":
+      return (
+        `Nothing landed. ${l.reason} The rule reads what this ticket's workers used (usage.jsonl), not the diff, ` +
+        `so no change to the work lets it land. Leave the ticket executing and report the refusal to the planner or the human.`
+      );
     case "decision":
       return (
         `Parked: this ticket adds something the owner has not decided on, so it did not land and ` +
