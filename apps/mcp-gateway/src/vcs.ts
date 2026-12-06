@@ -115,6 +115,35 @@ async function gitOut(cwd: string, args: string[], input?: string): Promise<stri
   return r.stdout.trim();
 }
 
+/** git's exit code and words when another process holds `.git/config.lock`. */
+const configLocked = (r: Ran) => r.code === 255 || /could not lock config file/i.test(r.stderr);
+const CONFIG_TRIES = 60;
+
+/**
+ * One write to the repo's local git config: a set, or an `--unset`. git takes
+ * `.git/config.lock` for every such write and does not wait for it, so two
+ * claims in the same moment (or a claim and a landing's `git branch -D`, which
+ * also takes it) make one of them fail. The write is tried again while the
+ * lock is held, for a few seconds at most, and the last answer is returned.
+ */
+async function configWrite(cwd: string, args: string[]): Promise<Ran> {
+  let r = await git(cwd, ["config", "--local", ...args]);
+  for (let tries = 1; configLocked(r) && tries < CONFIG_TRIES; tries++) {
+    await sleep(10 + Math.random() * 50);
+    r = await git(cwd, ["config", "--local", ...args]);
+  }
+  return r;
+}
+
+/** Set one key, or throw with git's own message: a record that is not written is never passed over. */
+async function setConfig(cwd: string, key: string, value: string): Promise<void> {
+  const r = await configWrite(cwd, [key, value]);
+  if (r.code !== 0) throw new Error(`git config ${key} failed: ${(r.stderr || r.stdout).trim()}`);
+}
+
+/** Remove one key. A key that is not there (exit 5) is fine. */
+const unsetConfig = (cwd: string, key: string) => configWrite(cwd, ["--unset", key]);
+
 // ── naming ──────────────────────────────────────────────────────────────────
 
 export function slugify(text: string): string {
@@ -165,10 +194,57 @@ function worktreeRoot(repo: Repo, env: Env): string {
 const branchExists = async (cwd: string, branch: string) =>
   (await git(cwd, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).code === 0;
 
+const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+
+/** A lock folder older than this was left by a process that died holding it. */
+const FIRST_USE_STALE_MS = 30_000;
+const FIRST_USE_WAIT_MS = 10_000;
+
+/**
+ * Run `fn` as the only gateway process doing so in this repo: a lock folder in
+ * the repo's git dir, made atomically. Held for a handful of git calls. A
+ * folder left by a dead process is taken over after 30 seconds. If the lock
+ * cannot be had in 10 seconds `fn` runs anyway: a claim is never failed for it.
+ */
+async function alone<T>(repo: Repo, fn: () => Promise<T>): Promise<T> {
+  const dir = await git(repo.cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  if (dir.code !== 0 || !dir.stdout.trim()) return fn();
+  const lock = path.join(dir.stdout.trim(), "tandem-first-use.lock");
+  const until = Date.now() + FIRST_USE_WAIT_MS;
+  let held = false;
+  while (!held && Date.now() < until) {
+    try {
+      fs.mkdirSync(lock);
+      held = true;
+    } catch {
+      try {
+        if (Date.now() - fs.statSync(lock).mtimeMs > FIRST_USE_STALE_MS) fs.rmdirSync(lock);
+      } catch {
+        /* gone already, or not ours to read: try again */
+      }
+      await sleep(15 + Math.random() * 35);
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    if (held) {
+      try {
+        fs.rmdirSync(lock);
+      } catch {
+        /* taken over as stale */
+      }
+    }
+  }
+}
+
 /**
  * The integration branch for an epic, created at the current HEAD on first use.
  * The epic → branch mapping is kept in the repo's own git config so it survives
  * an epic being retitled and is shared by every gateway process in this repo.
+ * First use is done by one process at a time (`alone`): an orchestrator
+ * dispatches a wave at once, and two first claims that each chose a name would
+ * put one epic on two branches.
  */
 async function integrationBranch(
   repo: Repo,
@@ -178,26 +254,29 @@ async function integrationBranch(
 ): Promise<string> {
   const key = epic.id ? slugify(epic.id) : "loose";
   const configKey = `tandem.${key}.branch`;
-  const known = await git(repo.cwd, ["config", "--local", "--get", configKey]);
-  if (known.code === 0 && known.stdout.trim()) {
-    const branch = known.stdout.trim();
-    if (!(await branchExists(repo.cwd, branch))) {
-      await gitOut(repo.cwd, ["branch", branch, start]);
-    }
+  const known = async (): Promise<string | undefined> => {
+    const got = await git(repo.cwd, ["config", "--local", "--get", configKey]);
+    const branch = got.code === 0 ? got.stdout.trim() : "";
+    if (!branch) return undefined;
+    // Deleted by hand since: made again. Two claims can both try; the loser's "already exists" is fine.
+    if (!(await branchExists(repo.cwd, branch))) await git(repo.cwd, ["branch", branch, start]);
     return branch;
-  }
-  const base = epic.id ? slugify(epic.title ?? "") || `epic-${key.slice(0, 8)}` : "loose";
-  let branch = `tandem/${base}`;
-  if (await branchExists(repo.cwd, branch)) {
-    // Taken by another epic with the same title (or a leftover): keep both.
-    if (epic.id) branch = `tandem/${base}-${key.slice(0, 4)}`;
-  }
-  if (!(await branchExists(repo.cwd, branch))) {
-    // Two first claims can race here; the loser's "already exists" is fine.
-    await git(repo.cwd, ["branch", branch, start]);
-  }
-  await git(repo.cwd, ["config", "--local", configKey, branch]);
-  return branch;
+  };
+  const before = await known();
+  if (before) return before;
+  return alone(repo, async () => {
+    const meanwhile = await known();
+    if (meanwhile) return meanwhile;
+    const base = epic.id ? slugify(epic.title ?? "") || `epic-${key.slice(0, 8)}` : "loose";
+    let branch = `tandem/${base}`;
+    if (await branchExists(repo.cwd, branch)) {
+      // Taken by another epic with the same title (or a leftover): keep both.
+      if (epic.id) branch = `tandem/${base}-${key.slice(0, 4)}`;
+    }
+    if (!(await branchExists(repo.cwd, branch))) await git(repo.cwd, ["branch", branch, start]);
+    await setConfig(repo.cwd, configKey, branch);
+    return branch;
+  });
 }
 
 // ── workspace on claim ──────────────────────────────────────────────────────
@@ -360,7 +439,7 @@ export async function prepareWorkspace(input: {
   const branch = `${WIP_PREFIX}${key}`;
   const wtPath = path.join(worktreeRoot(repo, env), key.toUpperCase());
   // Each claim says afresh where its work is; an earlier claim's adoption does not carry over.
-  await git(repo.cwd, ["config", "--local", "--unset", `tandem.${key}.workspace`]);
+  await unsetConfig(repo.cwd, `tandem.${key}.workspace`);
   let wanted = input.workspace?.trim();
   const auto = !wanted && input.launch ? await launchWorktree(repo, input.launch) : undefined;
   if (auto) wanted = auto.path;
@@ -373,9 +452,10 @@ export async function prepareWorkspace(input: {
     );
   }
 
-  await git(repo.cwd, ["config", "--local", `tandem.${key}.integration`, integration]);
+  // Without this record the ticket's worktree has nowhere to land, so it is written or the claim says why not.
+  await setConfig(repo.cwd, `tandem.${key}.integration`, integration);
   if (adopt) {
-    await gitOut(repo.cwd, ["config", "--local", `tandem.${key}.workspace`, adopt.path]);
+    await setConfig(repo.cwd, `tandem.${key}.workspace`, adopt.path);
     return {
       path: adopt.path,
       branch: adopt.branch ?? "HEAD",
@@ -389,12 +469,21 @@ export async function prepareWorkspace(input: {
     return { path: wtPath, branch, integrationBranch: integration, reused: true };
   }
   fs.mkdirSync(path.dirname(wtPath), { recursive: true });
-  await git(repo.cwd, ["worktree", "prune"]);
   // A leftover branch (an expired claim's partial work) is picked up as-is.
   const args = (await branchExists(repo.cwd, branch))
     ? ["worktree", "add", wtPath, branch]
     : ["worktree", "add", "-b", branch, wtPath, integration];
-  await gitOut(repo.cwd, args);
+  const added = await git(repo.cwd, args);
+  if (added.code !== 0) {
+    // This ticket's worktree, removed by hand, is still in git's list: clear that one entry
+    // and add again. Never `git worktree prune`: it also drops the entry another claim is
+    // in the middle of making, and that claim's `worktree add` then fails.
+    if (!/missing but already registered/.test(added.stderr)) {
+      throw new Error(`git ${args.join(" ")} failed: ${(added.stderr || added.stdout).trim()}`);
+    }
+    await gitOut(repo.cwd, ["worktree", "remove", "--force", wtPath]);
+    await gitOut(repo.cwd, args);
+  }
   return { path: wtPath, branch, integrationBranch: integration, reused: false };
 }
 
@@ -430,7 +519,7 @@ async function prepareSettled(
   }
 
   const prior = await ticketRecord(repo.cwd, key);
-  if (prior.workspace) await git(repo.cwd, ["config", "--local", "--unset", `tandem.${key}.workspace`]);
+  if (prior.workspace) await unsetConfig(repo.cwd, `tandem.${key}.workspace`);
   let wanted = input.workspace?.trim();
   const started = !wanted && input.launch ? await launchWorktree(repo, input.launch, s.base) : undefined;
   let auto = false;
@@ -504,7 +593,7 @@ async function prepareSettled(
     );
   }
 
-  const record = async (k: string, v: string) => gitOut(repo.cwd, ["config", "--local", `tandem.${key}.${k}`, v]);
+  const record = (k: string, v: string) => setConfig(repo.cwd, `tandem.${key}.${k}`, v);
   await record("integration", integration);
   await record("settings", JSON.stringify(s));
   await record("name", name);
@@ -571,6 +660,9 @@ export type ChartNote = { kind: "chart"; text: string };
 /** What the repo's settings did on a landing: the gate off, no check, the base moved on. Only with settings. */
 export type SettingsNote = { kind: "settings"; text: string };
 
+/** The ticket's record of where it lands was missing, and the landing went to its epic's branch. */
+export type RecordNote = { kind: "record"; text: string };
+
 export type Landing =
   | {
       status: "landed";
@@ -581,13 +673,18 @@ export type Landing =
       stat: DiffStat;
       check?: CheckRun;
       /** Present only when there is at least one. */
-      notes?: (LandingNote | ChartNote | SettingsNote)[];
+      notes?: (LandingNote | ChartNote | SettingsNote | RecordNote)[];
       /** `land: ticket`: the ticket's own branch, and the command to push it (shown, never run). */
       land?: "ticket";
       push?: string;
     }
   | { status: "no_changes"; branch: string; path: string }
-  | { status: "no_workspace" }
+  /**
+   * Nothing of this ticket's to land from. `missing`: a worktree was recorded for it at that
+   * path and is not there. `unlanded`: Tandem's branch for the ticket holds commits that are not
+   * on its landing branch, and no worktree has it checked out; the completion is refused.
+   */
+  | { status: "no_workspace"; missing?: string; unlanded?: string }
   | { status: "conflict"; branch: string; path: string; files: string[] }
   | { status: "check_failed"; branch: string; path: string; check: CheckRun }
   | { status: "blocked"; branch: string; reason: string }
@@ -1171,6 +1268,8 @@ type LandInput = {
   result?: string;
   /** The ticket's body: a statechart in it is compared with one the result states. */
   body?: string;
+  /** The ticket's epic: finds its branch again when the ticket's own record is missing. */
+  epicId?: string;
   checkCommand?: string;
   checkTimeoutMs?: number;
   env?: Env;
@@ -1185,7 +1284,7 @@ type LandingContext = {
   adopted: string;
   integration: string;
   settings?: RepoSettings;
-  settingsNotes: SettingsNote[];
+  settingsNotes: (SettingsNote | RecordNote)[];
   command?: string;
   checkTimeoutMs?: number;
 };
@@ -1198,6 +1297,36 @@ type Staged = { tip: string; sha: string; notes: (LandingNote | ChartNote)[]; ch
  * Stops with a landing when there is nothing to land from, or an adopted
  * worktree has uncommitted changes.
  */
+/**
+ * Where git has `branch` checked out, from `git worktree list`: a linked
+ * worktree that is still on disk, never the main checkout. Undefined when none.
+ */
+async function worktreeOn(repo: Repo, branch: string): Promise<string | undefined> {
+  const listed = await git(repo.cwd, ["worktree", "list", "--porcelain"]);
+  if (listed.code !== 0) return undefined;
+  let at = "";
+  for (const line of listed.stdout.split("\n")) {
+    if (line.startsWith("worktree ")) at = line.slice("worktree ".length).trim();
+    else if (line.trim() === `branch refs/heads/${branch}` && at && real(at) !== real(repo.mainRoot) && fs.existsSync(path.join(at, ".git"))) {
+      return at;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The branch a ticket lands on when its own record is gone: its epic's, from
+ * the repo's map (`tandem.<epic>.branch`, or `loose`). Empty when no such
+ * branch exists, and always in a repo with settings, where a ticket may land
+ * on a branch of its own.
+ */
+async function epicBranchOf(repo: Repo, epicId: string | undefined, env: Env): Promise<string> {
+  if (claimSettings(repo.mainRoot, env)) return "";
+  const epicKey = epicId ? slugify(epicId) : "loose";
+  const mapped = (await git(repo.cwd, ["config", "--local", "--get", `tandem.${epicKey}.branch`])).stdout.trim();
+  return mapped && (await branchExists(repo.cwd, mapped)) ? mapped : "";
+}
+
 async function openLanding(input: LandInput): Promise<{ ctx: LandingContext } | { landing: Landing }> {
   const repo = await findRepo(input.cwd);
   if (!repo) return { landing: { status: "no_workspace" } };
@@ -1207,14 +1336,54 @@ async function openLanding(input: LandInput): Promise<{ ctx: LandingContext } | 
   // An adopted worktree is the worker's own: Tandem lands from it but never
   // commits in it, moves its branch, or removes it.
   const adopted = rec.workspace ?? "";
-  const wt = adopted || rec.worktree || path.join(worktreeRoot(repo, env), key.toUpperCase());
-  if (!fs.existsSync(path.join(wt, ".git"))) return { landing: { status: "no_workspace" } };
+  const wip = rec.wip || `${WIP_PREFIX}${key}`;
+  const expected = adopted || rec.worktree || path.join(worktreeRoot(repo, env), key.toUpperCase());
+  let wt = expected;
+  const settingsNotes: (SettingsNote | RecordNote)[] = [];
+  if (!adopted && !fs.existsSync(path.join(wt, ".git"))) {
+    // Not where the record (or Tandem's own folder) says: git's list finds it by its branch.
+    const at = await worktreeOn(repo, wip);
+    if (at) {
+      wt = at;
+      settingsNotes.push({ kind: "record", text: `this ticket's worktree was not at ${expected}; it landed from ${at}, which has ${wip} checked out` });
+    }
+  }
+  if (!fs.existsSync(path.join(wt, ".git"))) {
+    // No worktree. Commits of the ticket's on Tandem's branch for it are never passed over:
+    // with nothing to land them from, the completion is refused.
+    if (!adopted && (await branchExists(repo.cwd, wip))) {
+      const onto = rec.integration || (await epicBranchOf(repo, input.epicId, env));
+      const held = !onto || (await git(repo.cwd, ["merge-base", "--is-ancestor", wip, onto])).code !== 0;
+      if (held) return { landing: { status: "no_workspace", missing: wt, unlanded: wip } };
+    }
+    return { landing: { status: "no_workspace", ...(rec.integration ? { missing: wt } : {}) } };
+  }
 
-  const integration = rec.integration ?? "";
-  if (!integration) return { landing: { status: "no_workspace" } };
   // The settings the ticket was claimed under, never the file as it is now.
   const settings = rec.settings;
-  const settingsNotes: SettingsNote[] = [];
+  let integration = rec.integration ?? "";
+  if (!integration) {
+    // No record of where this ticket lands. If the folder is not the worktree Tandem made
+    // for it, there is nothing of the ticket's here. If it is, the work in it is never
+    // passed over: it lands on the epic's branch, or the completion is refused.
+    const on = await git(wt, ["symbolic-ref", "-q", "--short", "HEAD"]);
+    if (on.code !== 0 || on.stdout.trim() !== wip) return { landing: { status: "no_workspace" } };
+    const mapped = await epicBranchOf(repo, input.epicId, env);
+    if (!mapped) {
+      return {
+        landing: {
+          status: "blocked",
+          branch: "",
+          reason:
+            `Tandem made ${wt} (branch ${wip}) for this ticket but has no record of the branch it ` +
+            `lands on, so nothing landed and the ticket is still executing. Do not move the work ` +
+            `yourself: tell the human it is on ${wip}.`,
+        },
+      };
+    }
+    integration = mapped;
+    settingsNotes.push({ kind: "record", text: `this ticket's record of its landing branch was missing; it landed on its epic's branch ${mapped}` });
+  }
 
   if ((await gitOut(wt, ["status", "--porcelain"])) !== "") {
     if (adopted) {
@@ -1576,16 +1745,14 @@ export async function removeWorkspace(
   // An adopted worktree and its branch are the worker's: only Tandem's record of them goes.
   const adopted = rec.workspace ?? "";
   if (!adopted) {
-    await git(repo.cwd, [
-      "worktree",
-      "remove",
-      "--force",
-      path.join(worktreeRoot(repo, env), key.toUpperCase()),
-    ]);
-    await git(repo.cwd, ["branch", "-D", `${WIP_PREFIX}${key}`]);
+    const wip = `${WIP_PREFIX}${key}`;
+    // Where the landing found it: Tandem's own folder, else wherever git lists its branch.
+    const at = (await worktreeOn(repo, wip)) ?? path.join(worktreeRoot(repo, env), key.toUpperCase());
+    await git(repo.cwd, ["worktree", "remove", "--force", at]);
+    await git(repo.cwd, ["branch", "-D", wip]);
   }
-  await git(repo.cwd, ["config", "--local", "--unset", `tandem.${key}.integration`]);
-  await git(repo.cwd, ["config", "--local", "--unset", `tandem.${key}.workspace`]);
+  await unsetConfig(repo.cwd, `tandem.${key}.integration`);
+  await unsetConfig(repo.cwd, `tandem.${key}.workspace`);
 }
 
 /**
@@ -1610,7 +1777,7 @@ async function removeRecorded(repo: Repo, key: string, rec: TicketRecord): Promi
   const keep = new Set(rec.target ? ["name", "target"] : []);
   for (const k of ["integration", "workspace", "settings", "name", "worktree", "wip", "target"]) {
     if (!keep.has(k) && (rec as Record<string, unknown>)[k] !== undefined) {
-      await git(repo.cwd, ["config", "--local", "--unset", `tandem.${key}.${k}`]);
+      await unsetConfig(repo.cwd, `tandem.${key}.${k}`);
     }
   }
 }
@@ -2011,7 +2178,7 @@ function describe(l: Extract<Landing, { status: "landed" }>): string {
   const own = l.push ? ` It is this ticket's own branch. Tandem does not push; to open it as a PR: \`${l.push}\`` : "";
   const landed = `Landed ${l.sha.slice(0, 10)} on ${l.branch} (${s.files} file(s), +${s.added} -${s.deleted}${tests}${check}).${own}`;
   if (!l.notes?.length) return landed;
-  const notes = l.notes.map((n) => (n.kind === "chart" || n.kind === "settings" ? `- ${n.kind}: ${n.text}` : `- ${n.kind}: ${n.text} (${place(n)})`));
+  const notes = l.notes.map((n) => (n.kind === "chart" || n.kind === "settings" || n.kind === "record" ? `- ${n.kind}: ${n.text}` : `- ${n.kind}: ${n.text} (${place(n)})`));
   return `${landed}\nNotes for the owner (these did not block):\n${notes.join("\n")}`;
 }
 
@@ -2108,6 +2275,7 @@ export async function vcsComplete(
       title: a.payload?.title ?? "",
       result: typeof args.result === "string" ? args.result : undefined,
       body: a.payload?.body,
+      epicId: got.epic?.id ?? a.payload?.epicId,
       // A `Check <repo>:` line for this repo, else the plain `Check:` (ticket-repos.ts).
       checkCommand: ticketCheck(a.payload?.body, path.basename(here.mainRoot))?.command ?? process.env.TANDEM_VCS_CHECK,
       ...(Number.isFinite(timeout) && timeout > 0 ? { checkTimeoutMs: timeout } : {}),
@@ -2122,7 +2290,28 @@ export async function vcsComplete(
     };
   }
 
-  if (landing.status === "no_workspace") return complete(args);
+  if (landing.status === "no_workspace") {
+    if (landing.unlanded) {
+      // Commits of this ticket's that never landed, and nothing to land them from: the ticket
+      // is not marked done past them.
+      return {
+        completed: false,
+        landing,
+        _landing:
+          `Nothing landed and the ticket is still executing: ${landing.unlanded} holds commits of ` +
+          `this ticket that are not on its landing branch, and no worktree has that branch checked ` +
+          `out (${landing.missing} is not there). Do not move the work yourself: tell the human it ` +
+          `is on ${landing.unlanded}. Once a worktree has it checked out again, call task_complete ` +
+          `again and it lands from there.`,
+      };
+    }
+    if (!landing.missing) return complete(args);
+    // The claim recorded a worktree and it is not there (it could not be made, or was removed
+    // since), and Tandem's branch for it holds nothing unlanded. The board is told, so a ticket
+    // never reads as landed when it did not.
+    const said = `Nothing landed: Tandem has no worktree for this ticket (${landing.missing} is not there). Its work is wherever the worker left it.`;
+    return complete({ ...args, result: [typeof args.result === "string" ? args.result.trim() : "", said].filter(Boolean).join("\n\n") });
+  }
   if (landing.status !== "landed" && landing.status !== "no_changes") {
     return { completed: false, landing, _landing: refusal(landing) };
   }
@@ -2199,6 +2388,7 @@ async function completeAcrossRepos(
       title: a.payload?.title ?? "",
       result: typeof args.result === "string" ? args.result : undefined,
       body: a.payload?.body,
+      epicId: got.epic?.id ?? a.payload?.epicId,
       ...(Number.isFinite(timeout) && timeout > 0 ? { checkTimeoutMs: timeout } : {}),
       repos: repos.map((t) => ({ name: t.name, cwd: t.repo.root, checkCommand: t.check ?? process.env.TANDEM_VCS_CHECK })),
     });
