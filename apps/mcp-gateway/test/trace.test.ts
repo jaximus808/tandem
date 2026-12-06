@@ -330,3 +330,353 @@ test("json mode emits one object per call, with a timestamp", async () => {
   assert.equal(parsed.overheadMs, 5);
   assert.equal(typeof parsed.ts, "string");
 });
+
+// ════════════════════════════════════════════════════════════════════════════
+// TDM-84 — `tdmcli trace`: who made a ticket's commit and how it got there.
+//
+// src/trace.ts and this file already held MCP_TRACE (TDM-43), and the ticket's
+// Check runs this file, so the command lives in src/trace-cli.ts and its tests
+// are here, below. Real throwaway repos; the board is a fake read; launch rows
+// and rule fires are files in a throwaway TANDEM_DATA_DIR.
+// ════════════════════════════════════════════════════════════════════════════
+
+import { execFileSync as exec84 } from "node:child_process";
+import fs84 from "node:fs";
+import os84 from "node:os";
+import path84 from "node:path";
+
+import { claimFacts, runTraceCli, traceLines, TRACE_EXIT, type TraceTask } from "../src/trace-cli.js";
+
+const CODE84 = "TRACE084";
+const BANNED84 = /\b(you|your|yours|what|where|why)\b/i;
+
+const sh84 = (cwd: string, ...args: string[]) => exec84("git", args, { cwd, encoding: "utf8" }).trim();
+
+/** A repo with one base commit, and a data dir beside it. */
+function world84() {
+  const root = fs84.realpathSync(fs84.mkdtempSync(path84.join(os84.tmpdir(), "tandem-trace-")));
+  const cwd = path84.join(root, "repo");
+  const data = path84.join(root, "data");
+  fs84.mkdirSync(cwd);
+  fs84.mkdirSync(data);
+  sh84(cwd, "init", "-q", "-b", "main");
+  sh84(cwd, "config", "user.email", "t@example.com");
+  sh84(cwd, "config", "user.name", "T");
+  fs84.writeFileSync(path84.join(cwd, "a.txt"), "one\n");
+  sh84(cwd, "add", "-A");
+  sh84(cwd, "commit", "-q", "-m", "base");
+  return { root, cwd, data, env: { TANDEM_DATA_DIR: data } as Record<string, string | undefined> };
+}
+
+/** A commit on `branch` with this message; its full sha. */
+function commit84(cwd: string, branch: string, file: string, message: string): string {
+  sh84(cwd, "checkout", "-q", "-B", branch, "main");
+  fs84.writeFileSync(path84.join(cwd, file), `${file}\n`);
+  sh84(cwd, "add", "-A");
+  exec84("git", ["commit", "-q", "-F", "-"], { cwd, input: message });
+  const sha = sh84(cwd, "rev-parse", "HEAD");
+  sh84(cwd, "checkout", "-q", "main");
+  return sha;
+}
+
+const EPIC84 = { id: "epic-84", type: "epic", state: "approved", approvedBy: "human", payload: { title: "Who wrote it" } };
+const PLANNER84 = { id: "agent-planner", name: "fable-planner", model: "claude-fable-5-2", registered: true };
+
+/** A board that answers task reads by ticket ref or id, the epic, the task list and the roster. */
+function board84(tasks: TraceTask[], roster: object[] = [PLANNER84]) {
+  const reads: string[] = [];
+  return {
+    reads,
+    open: async () => ({
+      get: async (p: string) => {
+        reads.push(p);
+        if (p === "/api/canvas/agents") return { agents: roster };
+        if (p.startsWith("/api/canvas/actions?")) return { actions: tasks };
+        const id = decodeURIComponent(p.slice("/api/canvas/actions/".length));
+        if (id === EPIC84.id) return { action: EPIC84 };
+        const t = tasks.find((x) => x.ticketId === id || x.id === id);
+        if (!t) throw new Error("404 task_not_found");
+        return { action: t };
+      },
+    }),
+  };
+}
+
+async function trace84(argv: string[], w: ReturnType<typeof world84>, board: ReturnType<typeof board84>) {
+  let out = "";
+  let err = "";
+  const code = await runTraceCli([...argv, "--code", CODE84], {
+    env: w.env,
+    cwd: w.cwd,
+    out: (s) => (out += s),
+    err: (s) => (err += s),
+    board: board.open,
+  });
+  return { code, out, err, lines: out.split("\n").filter(Boolean) };
+}
+
+/** Every line at most 80 columns, none holding a banned word. */
+function assertCopy84(lines: string[]) {
+  assert.ok(lines.length > 0);
+  for (const l of lines) {
+    assert.ok(l.length <= 80, `over 80 columns: ${JSON.stringify(l)}`);
+    assert.ok(!BANNED84.test(l), `banned word: ${JSON.stringify(l)}`);
+    assert.ok(!l.includes("—"), `em dash: ${JSON.stringify(l)}`);
+  }
+}
+
+const line84 = (lines: string[], label: string) => lines.find((l) => l.startsWith(`${label} `) || l === label);
+
+/** A fact's value with its wrapped lines put back together (a path wraps with no space). */
+function value84(lines: string[], label: string): string | undefined {
+  const at = lines.findIndex((l) => l.startsWith(`${label} `));
+  if (at < 0) return undefined;
+  let v = lines[at].slice(14);
+  for (const l of lines.slice(at + 1)) {
+    if (!l.startsWith(" ".repeat(14))) break;
+    v += l.slice(14);
+  }
+  return v;
+}
+
+function landedTask84(o: { id: string; ticket: string; title: string; sha: string; claim: object; approvedBy?: string; authoredBy?: string; check?: string }): TraceTask {
+  return {
+    id: o.id,
+    type: "task",
+    ticketId: o.ticket,
+    state: "done",
+    proposedBy: "fable-planner",
+    authoredBy: o.authoredBy ?? "agent:fable-planner",
+    approvedBy: o.approvedBy ?? "policy:epic",
+    claimedBy: (o.claim as { holder: string }).holder,
+    result:
+      `Did the work.\n\nLanded ${o.sha.slice(0, 10)} on tandem/who-wrote-it (2 file(s), +10 -1` +
+      `${o.check ? `; check \`${o.check}\` passed` : ""}).`,
+    payload: {
+      title: o.title,
+      body: `Surface: src/x.ts.${o.check ? `\n\nCheck: \`${o.check}\`` : ""}`,
+      epicId: EPIC84.id,
+      claim: o.claim,
+    },
+  };
+}
+
+test("TDM-84 trace: a launched worker prints planner, worker, model, harness, launch with its pid, claim, landing, rule and check", async () => {
+  const w = world84();
+  const sha = commit84(
+    w.cwd,
+    "tandem/who-wrote-it",
+    "b.txt",
+    "Pane cursor mark\n\nDid the work.\n\nTandem-Ticket: TDM-81\nTandem-Agent: tdm-81-worker\nTandem-Model: claude-opus-5-5\n" +
+      "Tandem-Planner: fable-planner\nTandem-Launch: tdm-81-claude-3f2a (claude)\n"
+  );
+  const task = landedTask84({
+    id: "task-81",
+    ticket: "TDM-81",
+    title: "Pane cursor mark",
+    sha,
+    claim: { generation: 1, holder: "tdm-81-worker", at: "2026-12-05T04:00:00Z" },
+    check: "pnpm exec tsx --test test/x.test.ts",
+  });
+  // The launch row agent_launch wrote, and a rule that fired at landing.
+  const dir = path84.join(w.data, "launches", CODE84);
+  fs84.mkdirSync(dir, { recursive: true });
+  fs84.writeFileSync(
+    path84.join(dir, "state.json"),
+    JSON.stringify({
+      launches: [
+        {
+          name: "tdm-81-claude-3f2a",
+          for: { kind: "task", taskId: "task-81", ticketId: "TDM-81", epicId: EPIC84.id },
+          harness: "claude",
+          model: "claude-opus-5-5",
+          pid: 4242,
+          parentAgentId: PLANNER84.id,
+          depth: 2,
+          cwd: w.cwd,
+          launcherPid: 4100,
+          startedAt: "2026-12-05T03:59:00Z",
+          status: "exited",
+          exitCode: 0,
+          endedAt: "2026-12-05T04:20:00Z",
+        },
+      ],
+    })
+  );
+  fs84.writeFileSync(
+    path84.join(w.data, "decision-fires.jsonl"),
+    `${JSON.stringify({ at: "2026-12-05T04:19:00Z", ruleId: "keep-one-datastore", verdict: "allow", repo: w.cwd, taskId: "task-81", ticketId: "TDM-81" })}\n` +
+      `${JSON.stringify({ at: "2026-12-05T04:19:00Z", ruleId: "other-ticket-rule", verdict: "deny", repo: w.cwd, taskId: "task-99", ticketId: "TDM-99" })}\n`
+  );
+
+  const r = await trace84(["TDM-81"], w, board84([task]));
+  assert.equal(r.code, TRACE_EXIT.ok, r.err);
+  assertCopy84(r.lines);
+  assert.deepEqual(r.lines, [
+    "ticket        TDM-81",
+    "title         Pane cursor mark",
+    "state         done",
+    "epic          Who wrote it",
+    "epic approval a person",
+    "proposed by   fable-planner, an agent",
+    "approved by   the epic policy, with its epic",
+    "planner       fable-planner",
+    "worker        tdm-81-worker",
+    "stated model  claude-opus-5-5",
+    "harness       claude",
+    "launch        tdm-81-claude-3f2a, pid 4242, exited 0",
+    "claim 1       tdm-81-worker, since 2026-12-05 04:00 UTC",
+    `landed        ${sha.slice(0, 10)} on tandem/who-wrote-it`,
+    "rule          keep-one-datastore: allow",
+    "check         pnpm exec tsx --test test/x.test.ts",
+    "check exit    0",
+    `trailers      Tandem-* block on ${sha.slice(0, 10)}`,
+  ]);
+
+  // The same chain from the commit's side.
+  const bySha = await trace84([sha.slice(0, 12)], w, board84([task]));
+  assert.equal(bySha.code, TRACE_EXIT.ok, bySha.err);
+  assert.deepEqual(bySha.lines, r.lines);
+});
+
+test("TDM-84 trace: a subagent worker has a planner and no launch; a person approved it", async () => {
+  const w = world84();
+  const sha = commit84(
+    w.cwd,
+    "tandem/who-wrote-it",
+    "c.txt",
+    "Trailers on landed commits\n\nDid it.\n\nTandem-Ticket: TDM-82\nTandem-Agent: opus-sub-1\nTandem-Model: claude-opus-5-5\nTandem-Planner: fable-planner\n"
+  );
+  const task = landedTask84({
+    id: "task-82",
+    ticket: "TDM-82",
+    title: "Trailers on landed commits",
+    sha,
+    approvedBy: "human",
+    authoredBy: "human",
+    claim: { generation: 1, holder: "opus-sub-1", at: "2026-12-05T05:00:00Z" },
+  });
+  const r = await trace84(["tdm-82"], w, board84([task]));
+  assert.equal(r.code, TRACE_EXIT.ok, r.err);
+  assertCopy84(r.lines);
+  assert.equal(line84(r.lines, "proposed by"), "proposed by   a person");
+  assert.equal(line84(r.lines, "approved by"), "approved by   a person");
+  assert.equal(line84(r.lines, "epic approval"), undefined);
+  assert.equal(line84(r.lines, "planner"), "planner       fable-planner");
+  assert.equal(line84(r.lines, "worker"), "worker        opus-sub-1");
+  assert.equal(line84(r.lines, "stated model"), "stated model  claude-opus-5-5");
+  assert.equal(line84(r.lines, "harness"), undefined);
+  assert.equal(line84(r.lines, "launch"), "launch        none: no Tandem-Launch trailer");
+  // No Check line in its body: no check facts at all.
+  assert.equal(line84(r.lines, "check"), undefined);
+  assert.equal(line84(r.lines, "check exit"), undefined);
+});
+
+test("TDM-84 trace: a ticket reclaimed once after a quiet worker shows both holders, and its open worktree", async () => {
+  const w = world84();
+  // The worktree the claim made, and its record in the repo's git config.
+  const wt = path84.join(w.root, "worktrees", "TDM-83");
+  sh84(w.cwd, "worktree", "add", "-q", "-b", "tandem-wip/tdm-83", wt, "main");
+  sh84(w.cwd, "config", "--local", "tandem.tdm-83.integration", "tandem/who-wrote-it");
+  const task: TraceTask = {
+    id: "task-83",
+    type: "task",
+    ticketId: "TDM-83",
+    state: "executing",
+    authoredBy: "agent:fable-planner",
+    approvedBy: "policy:epic",
+    claimedBy: "opus-b",
+    claimedByAgentId: "agent-b",
+    claimedAt: "2026-12-05T06:30:00Z",
+    payload: {
+      title: "A rule can name a model",
+      body: "Check: `pnpm exec tsc --noEmit`",
+      epicId: EPIC84.id,
+      claim: { generation: 2, holder: "opus-b", at: "2026-12-05T06:30:00Z" },
+      progress: [
+        { at: "2026-12-05T06:00:00Z", agent: "opus-a", note: "started" },
+        { at: "2026-12-05T06:05:00Z", agent: "opus-a", note: "half way" },
+        { at: "2026-12-05T06:40:00Z", agent: "opus-b", note: "picked it up" },
+      ],
+    },
+  };
+  const roster = [PLANNER84, { id: "agent-b", name: "opus-b", model: "claude-opus-5-5", parentAgentId: PLANNER84.id, registered: true }];
+  const r = await trace84(["#83"], w, board84([task], roster));
+  assert.equal(r.code, TRACE_EXIT.ok, r.err);
+  assertCopy84(r.lines);
+  assert.equal(line84(r.lines, "state"), "state         executing");
+  // Not landed: the board's claim holder and its roster row say who and which model.
+  assert.equal(line84(r.lines, "worker"), "worker        opus-b");
+  assert.equal(line84(r.lines, "stated model"), "stated model  claude-opus-5-5");
+  assert.equal(line84(r.lines, "planner"), "planner       fable-planner");
+  assert.equal(value84(r.lines, "worktree"), fs84.realpathSync(wt));
+  assert.equal(line84(r.lines, "branch"), "branch        tandem-wip/tdm-83");
+  assert.equal(line84(r.lines, "claim 1"), "claim 1       opus-a, last report 2026-12-05 06:05 UTC");
+  assert.equal(line84(r.lines, "claim 2"), "claim 2       opus-b, since 2026-12-05 06:30 UTC");
+  assert.equal(line84(r.lines, "check"), "check         pnpm exec tsc --noEmit");
+  // Nothing landed: no landing, no exit code, no trailers line.
+  for (const label of ["landed", "commit", "check exit", "trailers", "launch", "harness"]) assert.equal(line84(r.lines, label), undefined, label);
+});
+
+test("TDM-84 trace: a sha with no trailers prints the board's facts and says the commit carries none", async () => {
+  const w = world84();
+  const sha = commit84(w.cwd, "tandem/who-wrote-it", "d.txt", "Old landing\n\nDone before trailers.\n");
+  const task = landedTask84({
+    id: "task-40",
+    ticket: "TDM-40",
+    title: "Old landing",
+    sha,
+    claim: { generation: 1, holder: "old-worker", at: "2026-11-01T10:00:00Z" },
+    check: "pnpm test",
+  });
+  const roster = [PLANNER84, { id: "agent-old", name: "old-worker", model: "claude-opus-4-8", parentAgentId: PLANNER84.id, registered: true }];
+  const board = board84([task], roster);
+  const r = await trace84([sha], w, board);
+  assert.equal(r.code, TRACE_EXIT.ok, r.err);
+  assertCopy84(r.lines);
+  // The board's landing note named the commit, so the ticket is found with no trailer.
+  assert.ok(board.reads.includes("/api/canvas/actions?type=task"));
+  assert.deepEqual(r.lines.slice(0, 2), ["ticket        TDM-40", "title         Old landing"]);
+  assert.equal(line84(r.lines, "worker"), "worker        old-worker");
+  assert.equal(line84(r.lines, "stated model"), "stated model  claude-opus-4-8");
+  assert.equal(line84(r.lines, "landed"), `landed        ${sha.slice(0, 10)} on tandem/who-wrote-it`);
+  assert.equal(line84(r.lines, "check exit"), "check exit    0");
+  assert.equal(r.lines[r.lines.length - 1], `trailers      none: commit ${sha.slice(0, 10)} carries no Tandem trailers`);
+
+  // A commit no ticket names: what git has, and the same plain line.
+  const loose = commit84(w.cwd, "side", "e.txt", "Hand commit\n");
+  const r2 = await trace84([loose.slice(0, 8)], w, board84([task], roster));
+  assert.equal(r2.code, TRACE_EXIT.ok, r2.err);
+  assertCopy84(r2.lines);
+  assert.deepEqual(r2.lines, [`commit        ${loose.slice(0, 10)}`, `trailers      none: commit ${loose.slice(0, 10)} carries no Tandem trailers`]);
+
+  // Neither the board nor git knows it.
+  const r3 = await trace84(["TDM-999"], w, board84([task], roster));
+  assert.equal(r3.code, TRACE_EXIT.notFound);
+  assert.ok(!BANNED84.test(r3.err));
+});
+
+test("TDM-84 trace: long values wrap under the value column within 80 columns", () => {
+  const lines = traceLines([["ticket", `TDM-1  ${"word ".repeat(30).trim()}`], ["worktree", `/${"x".repeat(150)}`]]);
+  assertCopy84(lines);
+  assert.ok(lines.length >= 5);
+  for (const l of lines.slice(1)) assert.ok(l.startsWith(" ".repeat(14)) || /^\S/.test(l));
+});
+
+test("TDM-84 trace: claims stay unnumbered when the earlier holders do not account for the generations", () => {
+  const facts = claimFacts({
+    payload: {
+      claim: { generation: 4, holder: "c", at: "2026-12-05T08:00:00Z" },
+      progress: [{ at: "2026-12-05T07:00:00Z", agent: "a" }],
+      contention: [{ at: "2026-12-05T07:30:00Z", holder: "b", generation: 3 }],
+    },
+  });
+  assert.deepEqual(
+    facts.map((f) => [f.generation, f.holder]),
+    [
+      [3, "b"],
+      [undefined, "a"],
+      [4, "c"],
+    ]
+  );
+});
