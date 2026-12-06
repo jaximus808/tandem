@@ -21,7 +21,8 @@ import type { PaneMarks } from "./alert.js";
 import { FLEET_SETTLE_MS, heldWords, launchLogDetail, launchLogLines, launchViews, renderFleet, type FleetEvent, type FleetRenderView, type LaunchLogData } from "./fleet.js";
 import type { BoardFlash } from "./live.js";
 import { watchDetail, watchLines, type WatchData } from "./watch.js";
-import { heldRules, matchWords, previewAnswer, ruleScope, rulesNear, type AnswerPreview, type HeldTicket } from "./answer.js";
+import { canSaveRules, heldRules, matchWords, previewAnswer, ruleScope, rulesNear, type AnswerPreview, type HeldTicket } from "./answer.js";
+import { caughtLine } from "../decisions-cli.js";
 import { filterRules, ruleConsequence, ruleList, SUGGESTIONS_SHOWN, type RuleRow } from "./rules.js";
 import { suggestionMatches, type Suggestion } from "../suggest.js";
 import { BOX_INSET, ELLIPSIS, FRAME_CHARS, STATE_TONE, box, dot, dropColumns, fit, joinColumns, padTo, painter, rule, spread, visibleWidth, type Color, type Paint, type Tone } from "./theme.js";
@@ -551,6 +552,39 @@ function wholeReason(reason: string | undefined): string {
   return `${space > 0 ? text.slice(0, space) : text} ${ELLIPSIS}`;
 }
 
+/** Where a question's thing is: "src/pane/render.ts:3542", or the file alone. */
+const placeOf = (q: DecisionQuestion) => clean(q.about.line ? `${q.about.file}:${q.about.line}` : q.about.file);
+
+/** What a question is about, as the card names it: the place of a line a line pattern caught, else the thing's name. */
+const shownName = (q: DecisionQuestion) => (caughtLine(q) ? placeOf(q) : clean(q.about.name));
+
+/** At most `width` columns of `text`, cut at the start, so a path keeps its file name and line number. */
+function cutStart(text: string, width: number): string {
+  if (visibleWidth(text) <= width) return text;
+  return `${ELLIPSIS}${text.slice(text.length - Math.max(0, width - 1))}`;
+}
+
+/**
+ * `y` (allow) and `n` (deny) on a landing card: this one landing, and no rule.
+ * The answer is kept on the question and holds for this ticket and this diff only.
+ */
+function onceBlock(
+  verdict: "allow" | "deny",
+  others: DecisionQuestion[],
+  wrap: (text: string, indent: number, max?: number, style?: Style) => string[],
+  card: QuestionCard
+): string[] {
+  const check = !!card.check;
+  if (verdict === "deny") return wrap(check ? "Refuses this diff at the next check. No rule is saved." : "Refuses this landing. No rule is saved.", 2);
+  const out = wrap(check ? "Lets this diff through the next check. No rule is saved." : "Lets this landing through. No rule is saved.", 2);
+  if (others.length) {
+    const rest = others.map(shownName);
+    const then = check ? "the next check passes" : "this ticket lands";
+    out.push(...wrap(`${listJoin(rest)} still ${rest.length === 1 ? "waits" : "wait"}; ${then} once ${rest.length === 1 ? "it is" : "they are"} answered.`, 2));
+  }
+  return out;
+}
+
 /** One choice's block, built from the rules `previewAnswer` says the answer would write. */
 function choiceBlock(
   verdict: "allow" | "deny",
@@ -559,17 +593,27 @@ function choiceBlock(
   rules: Rule[],
   wrap: (text: string, indent: number, max?: number, style?: Style) => string[],
   paint: Paint,
-  card: QuestionCard
+  card: QuestionCard,
+  level = 0
 ): string[] {
   const previews = previewAnswer(targets, { verdict }, rules);
   // A ticketless card: no ticket lands or is refused, the next check passes or is refused.
   const check = card.check;
   const saved = previews.filter((p): p is AnswerPreview & { rule: Rule } => !!p.rule);
-  const stuck = previews.filter((p) => !p.rule).map((p) => clean(p.question.about.name));
+  const stuck = previews.filter((p) => !p.rule).map((p) => shownName(p.question));
   const out: string[] = [];
   const outranked = (names: string[]) =>
     `An existing rule outranks any rule this answer can write for ${listJoin(names)}, so ${names.length === 1 ? "it" : "they"} would still wait. Edit the rules file by hand.`;
   if (!saved.length) return wrap(outranked(stuck), 2);
+
+  // A short screen: the sentences on as few lines as fit, then only how many and where.
+  if (level >= 3) {
+    const scope = [...new Set(saved.map((p) => ruleScope(p.rule) ?? ""))];
+    const where = scope.length === 1 ? (scope[0] ? ` in ${paint("repo", clean(scope[0]))} only` : " in every repo") : "";
+    const count = saved.length === 1 ? "Saves a rule" : `Saves ${saved.length} rules`;
+    if (level >= 5) return wrap(`${count}${where}.`, 2, 1);
+    return wrap(`${count}${where}: ${saved.map((p) => `"${clean(p.rule.say)}"`).join(" ")}`, 2, 2);
+  }
 
   out.push(...wrap(saved.length === 1 ? "Saves this rule:" : `Saves ${saved.length} rules:`, 2));
   for (const p of saved) out.push(...wrap(`"${clean(p.rule.say)}"`, 4));
@@ -578,7 +622,7 @@ function choiceBlock(
   const scopes = new Map<string, string[]>();
   for (const p of saved) {
     const s = ruleScope(p.rule) ?? "";
-    scopes.set(s, [...(scopes.get(s) ?? []), clean(p.question.about.name)]);
+    scopes.set(s, [...(scopes.get(s) ?? []), shownName(p.question)]);
   }
   const where = (s: string) => (s ? `in ${paint("repo", clean(s))} only` : "in every repo");
   const applies =
@@ -587,7 +631,7 @@ function choiceBlock(
       : listJoin([...scopes].map(([s, names]) => `${where(s)} (${listJoin(names)})`));
   out.push(...wrap(`${paint("dim", "Applies")} ${applies}, for every agent and every later ${check ? "check and ticket" : "ticket"}.`, 2));
 
-  const names = saved.map((p) => clean(p.question.about.name));
+  const names = saved.map((p) => shownName(p.question));
   // Only range checks: no commit and no turn waits on it, the range is checked again.
   const rangesOnly = !!check?.from.length && check.from.every((f) => f.kind === "range");
   const nextCheck = rangesOnly
@@ -597,7 +641,7 @@ function choiceBlock(
     out.push(...wrap(`${paint("dim", "Matches")} ${saved.flatMap((p) => matchWords(p.rule.match)).map(clean).join("; ")}.`, 2));
     if (stuck.length) out.push(...wrap(outranked(stuck), 2));
     else if (others.length) {
-      const rest = others.map((q) => clean(q.about.name));
+      const rest = others.map(shownName);
       const then = check ? "the next check passes" : "this ticket lands";
       out.push(...wrap(`${listJoin(rest)} still ${rest.length === 1 ? "waits" : "wait"}; ${then} once ${rest.length === 1 ? "it is" : "they are"} answered.`, 2));
     } else out.push(...wrap(check ? nextCheck : "This ticket lands on its next try.", 2));
@@ -667,16 +711,32 @@ export function renderCard(cards: QuestionCard[], opts: CardOptions): string[] {
   const kindWidth = Math.max(...kinds.map(visibleWidth));
   const numWidth = several ? String(card.questions.length).length + 2 : 0;
   const lead = 2 + numWidth; // the mark, then the number
+  // A line a line pattern caught is named by its place, file and line number, with the whole line under it:
+  // the fragment the pattern matched names nothing.
+  const caught = card.questions.map(caughtLine);
   const names = card.questions.map((q) => clean(q.about.name));
+  const named = names.filter((_, i) => !caught[i]);
   // The names are what is being decided: they keep their width, and the file is cut first.
-  const nameWidth = Math.min(Math.max(8, inner - lead - kindWidth - 2 - 2 - 8), Math.max(...names.map(visibleWidth)));
-  const wheres = card.questions.map((q) => clean(q.about.line ? `${q.about.file}:${q.about.line}` : q.about.file));
+  const nameWidth = Math.min(Math.max(8, inner - lead - kindWidth - 2 - 2 - 8), Math.max(0, ...named.map(visibleWidth)));
+  const wheres = card.questions.map(placeOf);
   // When a file:line does not fit beside its name, every file goes on its own line under the name.
-  const below = wheres.some((w) => lead + kindWidth + 2 + nameWidth + 2 + visibleWidth(w) > inner);
-  const what = [label(several ? `NEW  ${card.questions.length} things` : "NEW")];
+  const below = wheres.some((w, i) => !caught[i] && lead + kindWidth + 2 + nameWidth + 2 + visibleWidth(w) > inner);
+  const allCaught = caught.every(Boolean);
+  const heading = allCaught ? "CAUGHT" : "NEW";
+  const count = allCaught ? `${card.questions.length} lines` : `${card.questions.length} things`;
+  const what = [label(several ? `${heading}  ${count}` : heading)];
   card.questions.forEach((q, i) => {
     const mark = opts.picked === i ? paint("cyan", "› ") : "  ";
     const num = several ? pad(paint("bold", String(i + 1)), numWidth) : "";
+    if (caught[i]) {
+      const room = Math.max(1, inner - lead - kindWidth - 2);
+      what.push(`${mark}${num}${pad(kinds[i], kindWidth)}  ${paint("name", cutStart(wheres[i], room))}`);
+      const added = clean(q.about.text);
+      if (added) what.push(`${" ".repeat(lead + kindWidth + 2)}${paint("green", fit(`+ ${added}`, room))}`);
+      const say = clean(q.about.say);
+      if (say) what.push(...wrap(`${paint("dim", `rule ${clean(q.about.ruleId)}`)} "${say}"`, lead + kindWidth + 2, 3));
+      return;
+    }
     const name = paint("name", below ? fit(names[i], nameWidth) : pad(fit(names[i], nameWidth), nameWidth));
     what.push(`${mark}${num}${pad(kinds[i], kindWidth)}  ${name}${below ? "" : `  ${paint("dim", wheres[i])}`}`);
     if (below) what.push(...wrap(wheres[i], lead + kindWidth + 2, 2, "dim"));
@@ -736,15 +796,21 @@ export function renderCard(cards: QuestionCard[], opts: CardOptions): string[] {
   const targets = picked ? [picked] : card.questions;
   const others = picked ? card.questions.filter((q) => q !== picked) : [];
   const key = (k: string) => (keys ? `${paint("bold", k)}  ` : "");
-  const only = picked ? paint("dim", `  ${clean(picked.about.name)} only`) : "";
+  const only = picked ? paint("dim", `  ${shownName(picked)} only`) : "";
   if (opts.answerBlocked && keys) {
     blocks.push(wrap(`Answering is off here: ${clean(opts.answerBlocked)}. Answer from the owner's terminal.`, 0, 3, "yellow"));
   } else if (opts.rulesError) {
     blocks.push(wrap(`No answer can be saved: the rules file cannot be read. ${clean(opts.rulesError)}`, 0, 4, "yellow"));
   } else {
-    blocks.push([`${key("y")}${label("ALLOW", "allow")}${only}`, ...choiceBlock("allow", targets, others, rules, wrap, paint, card)]);
-    blocks.push([`${key("n")}${label("DENY", "deny")}${only}`, ...choiceBlock("deny", targets, others, rules, wrap, paint, card)]);
-    blocks.push([`${key("enter")}${label("OWN WORDS", "bold")}`, ...wrap("The typed text becomes the rule's sentence, word for word.", 2)]);
+    // y and n: this one landing, no rule. Y and N save a rule, listed only where one can be saved: not outranked
+    // by an existing rule, and never built from a fragment of a line a line pattern caught.
+    const saveAllow = canSaveRules(targets, "allow", rules);
+    const saveDeny = canSaveRules(targets, "deny", rules);
+    blocks.push([`${key("y")}${label("ALLOW ONCE", "allow")}${only}`, ...onceBlock("allow", others, wrap, card)]);
+    if (saveAllow) blocks.push([`${key("Y")}${label("ALLOW, SAVE A RULE", "allow")}${only}`, ...choiceBlock("allow", targets, others, rules, wrap, paint, card, level)]);
+    blocks.push([`${key("n")}${label("DENY", "deny")}${only}`, ...onceBlock("deny", others, wrap, card)]);
+    if (saveDeny) blocks.push([`${key("N")}${label("DENY, SAVE A RULE", "deny")}${only}`, ...choiceBlock("deny", targets, others, rules, wrap, paint, card, level)]);
+    if (saveAllow || saveDeny) blocks.push([`${key("enter")}${label("OWN WORDS", "bold")}`, ...wrap("The typed text becomes the rule's sentence, word for word.", 2)]);
   }
 
   // 7. Navigation, on the card's last line.

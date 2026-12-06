@@ -1,8 +1,9 @@
 /**
- * `tdmcli pane`: answering from a question card. `y` and `n` answer every
- * line on the card (a number key first: one line), applyAnswer writes through
- * answerQuestion when the terminal check passes, `u` retires those rules
- * through dropRule, and nothing is written or retired when the check fails.
+ * `tdmcli pane`: answering from a question card. `Y` and `N` answer every
+ * line on the card with a rule (a number key first: one line), applyAnswer
+ * writes through answerQuestion when the terminal check passes, `u` retires
+ * those rules through dropRule, and nothing is written or retired when the
+ * check fails. `y` then `y`, and `n`, answer once and save no rule (TDM-86).
  * TANDEM_DECISIONS points at a temp dir, so ~/.tandem is never read, and the
  * pane state is read with no canvas code, so no server is called. Enter and a
  * typed sentence answer too: the first words pick the verdict, and the
@@ -28,6 +29,10 @@ import { readQuestions, writeQuestions, type DecisionQuestion } from "../src/vcs
 
 const press = (ui: PaneUi, ...keys: (string | PaneKey)[]) =>
   keys.reduce<KeyResult>((r, k) => reduceKey(r.ui, typeof k === "string" ? { name: k, sequence: k } : k), { ui });
+
+/** Capital Y and N, as readline gives them: the lowercase name, shifted. */
+const Y: PaneKey = { name: "y", sequence: "Y", shift: true };
+const N: PaneKey = { name: "n", sequence: "N", shift: true };
 
 const ok = () => [];
 const refuse = () => ["stdin is not a terminal"];
@@ -66,12 +71,12 @@ function paneCardsEnv() {
   return { env, load };
 }
 
-test("y on a two-line card writes two allow rules through answerQuestion, and the reloaded pane shows the next card", async () => {
+test("Y on a two-line card writes two allow rules through answerQuestion, and the reloaded pane shows the next card", async () => {
   const { env, load } = paneCardsEnv();
   const ui = withState(initialUi(), await load());
   assert.equal(ui.cards.length, 2);
 
-  const { ui: after, intent } = press(ui, "y");
+  const { ui: after, intent } = press(ui, Y);
   assert.deepEqual(intent, { type: "answer", ids: ["q-cards001", "q-cards002"], answer: { verdict: "allow" } });
   assert.ok(intent?.type === "answer");
 
@@ -91,32 +96,32 @@ test("y on a two-line card writes two allow rules through answerQuestion, and th
   const screen = renderPane(state, { width: 100, card: next.card, color: false }).join("\n");
   assert.match(screen, /DECISION 1 of 1 +TDM-5 Pro plan checkout\n {2}│ in notes-21/);
   assert.match(screen, /STRIPE_SECRET_KEY/);
-  // The card and its approval rows end where Working starts; below, Rules now lists what y saved.
+  // The card and its approval rows end where Working starts; below, Rules now lists what Y saved.
   assert.ok(!screen.slice(0, screen.indexOf("\n  Working")).includes("AWS_"), "the answered card is gone");
   assert.match(screen, /Rules {2}2 allow\n.*"Allow the env var AWS_/, "and the rules it saved are listed");
 });
 
-test("the sentences under ALLOW on the card are the ones y saves to the rules file and the footer then shows", async () => {
+test("the sentences under ALLOW, SAVE A RULE on the card are the ones Y saves to the rules file and the footer then shows", async () => {
   const { env, load } = paneCardsEnv();
   const state = await load();
   const lines = renderPane(state, { width: 100, color: false, rules: loadRules(env).rules });
-  const from = lines.findIndex((l) => /│ y {2}ALLOW$/.test(l));
+  const from = lines.findIndex((l) => /│ Y {2}ALLOW, SAVE A RULE$/.test(l));
   const to = lines.findIndex((l, i) => i > from && /^ {2}│$/.test(l));
   const onCard = lines.slice(from, to).flatMap((l) => l.match(/"[^"]+"/g) ?? []);
   assert.equal(onCard.length, 2, lines.slice(from, to).join("\n"));
 
-  const { intent } = press(withState(initialUi(), state), "y");
+  const { intent } = press(withState(initialUi(), state), Y);
   assert.ok(intent?.type === "answer");
   const out = applyAnswer(intent.ids, intent.answer, { check: ok, env });
   assert.deepEqual(loadRules(env).rules.map((r) => `"${r.say}"`), onCard, "the rules file holds what the card said");
   for (const said of onCard) assert.ok(describeOutcome(out).includes(said), `the footer quotes ${said}`);
 });
 
-test("n writes deny rules; a number key first answers that one line alone", async () => {
+test("N writes deny rules; a number key first answers that one line alone", async () => {
   const { env, load } = paneCardsEnv();
   const ui = withState(initialUi(), await load());
 
-  const one = press(ui, "2", "n");
+  const one = press(ui, "2", N);
   assert.deepEqual(one.intent, { type: "answer", ids: ["q-cards002"], answer: { verdict: "deny" } });
   assert.ok(one.intent?.type === "answer");
   const out = applyAnswer(one.intent.ids, one.intent.answer, { check: ok, env });
@@ -126,16 +131,16 @@ test("n writes deny rules; a number key first answers that one line alone", asyn
   const left = withState(one.ui, await load());
   assert.deepEqual(left.cards[left.card].ids, ["q-cards001"], "the card stays, with the other line");
 
-  const rest = press(left, "n");
+  const rest = press(left, N);
   assert.ok(rest.intent?.type === "answer");
   applyAnswer(rest.intent.ids, rest.intent.answer, { check: ok, env });
   assert.deepEqual(loadRules(env).rules.map((r) => r.verdict), ["deny", "deny"]);
 });
 
-test("u after y retires the rules that answer wrote, and says the ticket will ask again", async () => {
+test("u after Y retires the rules that answer wrote, and says the ticket will ask again", async () => {
   const { env, load } = paneCardsEnv();
   const ui = withState(initialUi(), await load());
-  const { ui: after, intent } = press(ui, "y");
+  const { ui: after, intent } = press(ui, Y);
   assert.ok(intent?.type === "answer");
   const answered = applyAnswer(intent.ids, intent.answer, { check: ok, env });
 
@@ -154,7 +159,7 @@ test("u after y retires the rules that answer wrote, and says the ticket will as
 test("with the terminal check failing, no answer key writes anything and u retires nothing", async () => {
   const { env, load } = paneCardsEnv();
   const ui = withState(initialUi(), await load());
-  for (const keys of [["y"], ["n"], ["1", "y"]]) {
+  for (const keys of [[Y], [N], ["1", Y], ["y", "y"], ["n"]]) {
     const { intent } = press(ui, ...keys);
     assert.ok(intent?.type === "answer");
     const out = applyAnswer(intent.ids, intent.answer, { check: refuse, env });
@@ -173,7 +178,7 @@ test("with the terminal check failing, no answer key writes anything and u retir
 
   // And a pane that knows answering is off hands the screen no write at all.
   const blocked = { ...ui, answerBlocked: "it is running inside a Claude Code session" };
-  for (const k of ["y", "n", "u"]) assert.equal(press(blocked, k).intent, undefined, `${k} does nothing when answering is off`);
+  for (const k of ["y", "n", "u", Y, N]) assert.equal(press(blocked, k).intent, undefined, `${typeof k === "string" ? k : k.sequence} does nothing when answering is off`);
 });
 
 /** The ui with `section` focused, reached by tab from "Waiting". */
@@ -206,11 +211,14 @@ test("the answer keys act only while Waiting has the focus: elsewhere y, n, Ente
   }
   assert.equal(fs.existsSync(env.TANDEM_DECISIONS), false, "no rules file: nothing was answered");
 
-  // Back on Waiting, the same keys behave exactly as before.
+  // Back on Waiting, the same keys behave exactly as before: y asks, a second y answers once; n answers once; Y and N save rules.
   const back = paneFocus(paneFocus(ui, "rules"), "waiting");
-  assert.deepEqual(press(back, "y").intent, { type: "answer", ids: ["q-cards001", "q-cards002"], answer: { verdict: "allow" } });
-  assert.deepEqual(press(back, "n").intent, { type: "answer", ids: ["q-cards001", "q-cards002"], answer: { verdict: "deny" } });
-  assert.deepEqual(press(back, "2", "y").intent, { type: "answer", ids: ["q-cards002"], answer: { verdict: "allow" } });
+  assert.equal(press(back, "y").intent, undefined);
+  assert.deepEqual(press(back, "y", "y").intent, { type: "answer", ids: ["q-cards001", "q-cards002"], answer: { verdict: "allow", once: true } });
+  assert.deepEqual(press(back, "n").intent, { type: "answer", ids: ["q-cards001", "q-cards002"], answer: { verdict: "deny", once: true } });
+  assert.deepEqual(press(back, "2", "y", "y").intent, { type: "answer", ids: ["q-cards002"], answer: { verdict: "allow", once: true } });
+  assert.deepEqual(press(back, Y).intent, { type: "answer", ids: ["q-cards001", "q-cards002"], answer: { verdict: "allow" } });
+  assert.deepEqual(press(back, N).intent, { type: "answer", ids: ["q-cards001", "q-cards002"], answer: { verdict: "deny" } });
   assert.equal(press(back, "return").ui.mode, "prompt");
   assert.equal(press(back, "1").ui.picked, 0);
   assert.equal(press(back, "right").ui.card, 1);

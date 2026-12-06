@@ -138,19 +138,19 @@ for (const width of [100, 50]) {
     assert.equal(resend.indexOf("resend"), key.indexOf("RESEND_API_KEY"), "both names in one column");
     assert.equal(resend.indexOf("package.json"), key.indexOf(".env.example"), "and the files in the next");
 
-    const allow = paneRenderBlock(plain, /│ y {2}ALLOW$/);
-    const deny = paneRenderBlock(plain, /│ n {2}DENY$/);
+    const allow = paneRenderBlock(plain, /│ Y {2}ALLOW, SAVE A RULE$/);
+    const deny = paneRenderBlock(plain, /│ N {2}DENY, SAVE A RULE$/);
     for (const block of [allow, deny]) {
       for (const word of ["resend", "RESEND_API_KEY", "in notes-31 only"]) assert.ok(block.includes(word), `${word} in: ${block}`);
     }
-    assert.match(allow, /"Allow the dependency resend in notes-31\." "Allow the env var RESEND_API_KEY in notes-31\."/, "the rules y would save");
+    assert.match(allow, /"Allow the dependency resend in notes-31\." "Allow the env var RESEND_API_KEY in notes-31\."/, "the rules Y would save");
     assert.match(allow, /This ticket lands on its next try\./);
     assert.match(deny, /"Do not add the dependency resend in notes-31\."/);
     assert.match(deny, /refused until the agent takes resend and RESEND_API_KEY out/);
 
     // Line 2 picked: the choices speak of that one thing.
     const picked = renderPane(paneRenderResend(), { width, picked: 1, color: false, now: NOW });
-    const one = paneRenderBlock(picked, /│ y {2}ALLOW {2}RESEND_API_KEY only$/);
+    const one = paneRenderBlock(picked, /│ Y {2}ALLOW, SAVE A RULE {2}RESEND_API_KEY only$/);
     assert.ok(!one.includes('"Allow the dependency resend'), one);
     assert.match(one, /resend still waits; this ticket lands once it is answered/);
   });
@@ -159,10 +159,11 @@ for (const width of [100, 50]) {
 test("a snapshot (keys: false) keeps the blocks and has no key hints", () => {
   const lines = renderPane(paneRenderResend(), { width: 80, color: false, now: NOW, keys: false });
   const text = lines.join("\n");
-  assert.match(text, /│ ALLOW\n/);
+  assert.match(text, /│ ALLOW ONCE\n/);
   assert.match(text, /│ DENY\n/);
+  assert.match(text, /│ ALLOW, SAVE A RULE\n/);
   assert.match(text, /"Allow the dependency resend in notes-31\."/);
-  assert.doesNotMatch(text, /│ (y|n|enter) {2}|u undo|←\/→|i details|1-2 pick/);
+  assert.doesNotMatch(text, /│ (y|Y|n|N|enter) {2}|u undo|←\/→|i details|1-2 pick/);
 });
 
 for (const width of [100, 50]) {
@@ -175,9 +176,9 @@ for (const width of [100, 50]) {
       const lines = renderPane(paneRenderState(), { width, section, color: false, now: NOW });
       const text = lines.join("\n");
       assert.match(text, /DECISION 1 of 2 +TDM-7 Add billing/, `${section}: the card is still drawn`);
-      assert.match(text, /│ ALLOW\n/, `${section}: its choices, worded without keys`);
+      assert.match(text, /│ ALLOW ONCE\n/, `${section}: its choices, worded without keys`);
       assert.match(text, /│ DENY\n/);
-      assert.doesNotMatch(text, /│ (y|n|enter) {2}|u undo|←\/→|i details|1-2 pick/, `${section}: no key that does nothing here`);
+      assert.doesNotMatch(text, /│ (y|Y|n|N|enter) {2}|u undo|←\/→|i details|1-2 pick/, `${section}: no key that does nothing here`);
       assert.equal(lines.find((l) => l.startsWith("  └ ")), "  └ Tab here to answer it.", `${section}: the last line names tab`);
     }
     const off = renderPane(paneRenderState(), { width, section: "working", color: false, now: NOW, answerBlocked: "stdin is not a terminal" });
@@ -187,14 +188,15 @@ for (const width of [100, 50]) {
     const tail = off.slice(from + 1, end + 1).map((l) => l.slice(4)).join(" ");
     assert.equal(tail, "Answering is off here: stdin is not a terminal.", "answering off: it says so, not tab");
     // Focused, the same card keeps its keys.
-    assert.match(renderPane(paneRenderState(), { width, color: false, now: NOW }).join("\n"), /│ y {2}ALLOW\n/);
+    assert.match(renderPane(paneRenderState(), { width, color: false, now: NOW }).join("\n"), /│ y {2}ALLOW ONCE\n/);
   });
 }
 
 test("a short screen keeps the heading, what is new and the choices; Rules shrinks to its heading and the strip under the card (TDM-73) keeps the newest Recent entry", () => {
-  // One line more than the tightest card needs with the three headings under it.
-  const lines = renderPane(paneRenderResend(), { width: 62, height: 35, color: false, now: NOW });
-  assert.ok(lines.length <= 35, `${lines.length} lines`);
+  // One line more than the tightest card needs with the three headings under it. TDM-86: at its tightest Y and N
+  // say how many rules and where in one line each, so the tightest card is shorter than it was (35 rows then).
+  const lines = renderPane(paneRenderResend(), { width: 62, height: 25, color: false, now: NOW });
+  assert.ok(lines.length <= 25, `${lines.length} lines`);
   const text = lines.join("\n");
   for (const part of ["DECISION 1 of 1", "NEW", "y  ALLOW", "n  DENY", "enter  OWN WORDS"]) assert.ok(text.includes(part), part);
   // The card whole: the strip gives way to two lines (here Recent's newest alone: no epic in flight), not the card.
@@ -218,10 +220,15 @@ test("rules near this, an answer an existing rule outranks, an ask rule's senten
   const lines = renderPane(paneRenderResend(), { width: 100, color: false, now: NOW, rules: [near, pinned] });
   const text = lines.join("\n");
   assert.match(text, /│ RULES NEAR THIS\n {2}│ {3}deny in notes-12: "We send mail through Postmark\."/);
-  const allow = paneRenderBlock(lines, /│ y {2}ALLOW$/);
+  // TDM-86: an allow rule the pinned deny outranks is not offered: no Y for the whole card, y lets the landing through once.
+  assert.doesNotMatch(text, /│ Y {2}ALLOW, SAVE A RULE/);
+  assert.match(paneRenderBlock(lines, /│ y {2}ALLOW ONCE$/), /Lets this landing through\. No rule is saved\./);
+  assert.match(paneRenderBlock(lines, /│ N {2}DENY, SAVE A RULE$/), /"Do not add the env var RESEND_API_KEY in notes-31\."/);
+  // The one line it does not outrank, picked: Y saves that rule alone.
+  const one = renderPane(paneRenderResend(), { width: 100, picked: 0, color: false, now: NOW, rules: [near, pinned] });
+  const allow = paneRenderBlock(one, /│ Y {2}ALLOW, SAVE A RULE {2}resend only$/);
   assert.match(allow, /Saves this rule: "Allow the dependency resend in notes-31\."/);
-  assert.match(allow, /outranks any rule this answer can write for RESEND_API_KEY/);
-  assert.ok(!allow.includes("lands on its next try"), "no promise the ticket lands");
+  assert.ok(!allow.includes("lands on its next try"), "no promise the ticket lands: RESEND_API_KEY still waits");
 
   const asked = paneRenderState({
     waitingOnYou: {
@@ -344,9 +351,10 @@ for (const width of [100, 50]) {
     const card = text.slice(0, text.indexOf("  Working"));
     assert.doesNotMatch(card, /undefined|THE AGENT'S REASON|this ticket|ticket lands|TDM-|\bnone\b(?! yet)/i, "no empty or missing ticket text, no reason block");
     assert.match(text, /package +stripe/);
-    const allow = paneRenderBlock(lines, /│ y {2}ALLOW$/);
-    const deny = paneRenderBlock(lines, /│ n {2}DENY$/);
+    const allow = paneRenderBlock(lines, /│ Y {2}ALLOW, SAVE A RULE$/);
+    const deny = paneRenderBlock(lines, /│ N {2}DENY, SAVE A RULE$/);
     assert.match(allow, /"Allow the dependency stripe in shop\." "Allow the env var STRIPE_SECRET_KEY in shop\."/, "the rules ruleForAnswer writes");
+    assert.match(paneRenderBlock(lines, /│ y {2}ALLOW ONCE$/), /Lets this diff through the next check\. No rule is saved\./);
     assert.match(allow, /The next check passes: the commit goes through, or the agent's turn can end\.$/);
     assert.match(deny, /The check refuses it until stripe and STRIPE_SECRET_KEY are taken out, and whoever runs it is shown these sentences\.$/);
 

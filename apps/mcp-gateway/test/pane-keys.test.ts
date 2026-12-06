@@ -87,7 +87,7 @@ test("inside a ticket open in full, a plan or a card with a picked line, up/down
   const back = press(away, "up").ui;
   assert.deepEqual([back.section, back.selected], ["waiting", 1]);
   assert.deepEqual([back.card, back.picked, back.cards, back.marked], [waiting.card, waiting.picked, waiting.cards, waiting.marked]);
-  assert.deepEqual(press(back, "y").intent, { type: "answer", ids: ["q-a1", "q-a2"], answer: { verdict: "allow" } }, "the whole card, as before");
+  assert.deepEqual(press(back, "y", "y").intent, { type: "answer", ids: ["q-a1", "q-a2"], answer: { verdict: "allow", once: true } }, "the whole card, as before");
   assert.equal(press(away, "y").intent, undefined, "y on the Board answers nothing");
 });
 
@@ -187,7 +187,7 @@ test("left/right and h/l flip cards, wrapping; a number picks one line; esc un-p
   assert.equal(press(ui, "2", "escape").ui.picked, undefined);
   assert.equal(press(ui, "2", "right").ui.picked, undefined, "flipping drops the pick");
   assert.equal(press(ui, "right", "1").ui.picked, undefined, "a one-line card has nothing to pick");
-  assert.deepEqual(press(ui, "right", "y").intent, { type: "answer", ids: ["q-b1"], answer: { verdict: "allow" } });
+  assert.deepEqual(press(ui, "right", "y", "y").intent, { type: "answer", ids: ["q-b1"], answer: { verdict: "allow", once: true } });
 });
 
 test("q and Ctrl-C quit; a plain c opens the app chart, not a quit; an unbound key does nothing", () => {
@@ -266,8 +266,8 @@ test("--once, --line and the live screen without a terminal print, quietly, and 
   assert.equal(once.status, 0, once.stderr);
   assert.match(once.stdout, /DECISION 1 of 1 +TDM-3 Add billing\n +│ in shop/, "the question card");
   assert.match(once.stdout, /│ NEW\n +│ +package +stripe +package\.json/);
-  assert.match(once.stdout, /│ ALLOW\n/, "the outcomes, worded without keys");
-  assert.doesNotMatch(once.stdout, /│ (y|n|enter) {2}|u undo|←\/→|i details/, "no key hints in a snapshot");
+  assert.match(once.stdout, /│ ALLOW ONCE\n/, "the outcomes, worded without keys");
+  assert.doesNotMatch(once.stdout, /│ (y|Y|n|N|enter) {2}|u undo|←\/→|i details/, "no key hints in a snapshot");
   assert.match(once.stdout, /OFFLINE/);
   assert.doesNotMatch(once.stdout, /needs a terminal/);
   assert.ok(!once.stdout.includes("\x1b"), "a plain snapshot");

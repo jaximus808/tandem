@@ -5,10 +5,16 @@
  *   tdmcli decisions answer <id> allow            let that one thing in, in that repo
  *   tdmcli decisions answer <id> deny             refuse it from now on
  *   tdmcli decisions answer <id> use <text>       refuse it, and tell agents what to use instead
+ *   tdmcli decisions answer <id> allow --once     let this one landing through; no rule is saved
+ *   tdmcli decisions answer <id> deny --once      refuse this one landing; no rule is saved
  *
- * An answer is written as a RULE in the rules file (decisions.ts), because the
- * landing gate never reads answers: it re-evaluates from the rules alone on the
- * next task_complete. So the answer is asked once, and holds for every ticket.
+ * An answer is written as a RULE in the rules file (decisions.ts), and the
+ * landing gate re-evaluates from the rules on the next task_complete. So the
+ * answer is asked once, and holds for every ticket. A `--once` answer writes no
+ * rule: it is kept on the question with the diff it was asked about, and only
+ * that ticket's next landing of that same diff reads it (vcs.ts). A question
+ * caught by a line pattern takes only a `--once` answer: a rule built from a
+ * fragment of one line is not a rule worth keeping.
  *
  * `tdmcli rule` and `tdmcli rules`: the owner writes a rule directly.
  *
@@ -164,7 +170,8 @@ export function listText(env: Env = process.env): string {
   return (
     `${open.length} open question${open.length === 1 ? "" : "s"}:\n\n` +
     open.map(formatQuestion).join("\n") +
-    `\n\nAnswer one from your terminal: tdmcli decisions answer <id> allow | deny | use <what to use instead>\n`
+    `\n\nAnswer one from your terminal: tdmcli decisions answer <id> allow | deny | use <what to use instead>\n` +
+    `Once, saving no rule: tdmcli decisions answer <id> allow --once | deny --once\n`
   );
 }
 
@@ -175,15 +182,17 @@ export function listText(env: Env = process.env): string {
  * (the pane's typed answer); unset, the rule gets a generated one. The command
  * line never sets it.
  */
-export type Answer = { verdict: "allow" | "deny"; use?: string; say?: string };
+export type Answer = { verdict: "allow" | "deny"; use?: string; say?: string; once?: true };
 
-/** `allow`, `deny`, or `use <text...>`. */
+/** `allow`, `deny`, or `use <text...>`; `allow --once` and `deny --once` save no rule. */
 export function parseAnswer(words: string[]): Answer {
-  const [word, ...rest] = words;
+  const once = words.includes("--once");
+  const [word, ...rest] = words.filter((w) => w !== "--once");
   const verb = (word ?? "").toLowerCase();
+  if (once && verb !== "allow" && verb !== "deny") throw new DecisionsUsageError(`--once goes with allow or deny`);
   if (verb === "allow" || verb === "deny") {
     if (rest.length) throw new DecisionsUsageError(`"${verb}" takes nothing after it (did you mean "use ${rest.join(" ")}"?)`);
-    return { verdict: verb };
+    return once ? { verdict: verb, once: true } : { verdict: verb };
   }
   if (verb === "use") {
     const use = rest.join(" ").trim();
@@ -297,10 +306,54 @@ export function ruleForAnswer(
   return undefined;
 }
 
+/** A question a line pattern raised: its name is a fragment of one line, so no answer saves a rule from it. */
+export const caughtLine = (q: DecisionQuestion) => q.about.source === "rule" && q.about.kind === "lines";
+
+function openQuestion(doc: { questions: DecisionQuestion[] }, id: string, env: Env): DecisionQuestion {
+  const wanted = id.startsWith("q-") ? id : `q-${id}`;
+  const q = doc.questions.find((x) => x.id === wanted);
+  if (!q) throw new Error(`no question ${wanted} in ${questionsPath(env)}`);
+  if (q.status !== "open") throw new Error(`${q.id} is already ${q.status}`);
+  return q;
+}
+
+/**
+ * Answer one question once: no rule is written. The answer is kept on the
+ * question, and the gate reads it for that ticket's next landing of the same
+ * diff only (`diff`, set when it was asked): allow lets it through, deny
+ * refuses it. Only this question closes. No TTY check here, as `answerQuestion`.
+ */
+export function answerOnce(
+  id: string,
+  verdict: "allow" | "deny",
+  env: Env = process.env,
+  opts: { now?: Date } = {}
+): { question: DecisionQuestion; path: string } {
+  const doc = readQuestions(env);
+  const q = openQuestion(doc, id, env);
+  q.status = "answered";
+  q.answer = { verdict, once: true, at: (opts.now ?? new Date()).toISOString() };
+  writeQuestions(doc, env);
+  return { question: q, path: questionsPath(env) };
+}
+
+/** Undo a once-answer: the question is open again, as it was before the answer. */
+export function reopenQuestion(id: string, env: Env = process.env): DecisionQuestion {
+  const doc = readQuestions(env);
+  const q = doc.questions.find((x) => x.id === id);
+  if (!q) throw new Error(`no question ${id} in ${questionsPath(env)}`);
+  if (q.status !== "answered" || !q.answer?.once) throw new Error(`${q.id} has no once-answer to undo`);
+  q.status = "open";
+  delete q.answer;
+  writeQuestions(doc, env);
+  return q;
+}
+
 /**
  * Turn the owner's answer into a rule, append it to the rules file, and close
  * the question (and any other open question that rule now settles the same
  * way). No TTY check here: `runDecisionsCli` does that before calling this.
+ * A once-answer is `answerOnce`; a question a line pattern raised takes only that.
  */
 export function answerQuestion(
   id: string,
@@ -308,11 +361,15 @@ export function answerQuestion(
   env: Env = process.env,
   opts: { by?: string; now?: Date } = {}
 ): { question: DecisionQuestion; rule: Rule; path: string; alsoClosed: string[] } {
+  if (answer.once) throw new Error(`a once-answer saves no rule: answerOnce writes it`);
   const doc = readQuestions(env);
-  const wanted = id.startsWith("q-") ? id : `q-${id}`;
-  const q = doc.questions.find((x) => x.id === wanted);
-  if (!q) throw new Error(`no question ${wanted} in ${questionsPath(env)}`);
-  if (q.status !== "open") throw new Error(`${q.id} is already ${q.status}`);
+  const q = openQuestion(doc, id, env);
+  if (caughtLine(q)) {
+    throw new Error(
+      `${q.id} was caught by the line pattern of rule ${q.about.ruleId}; a rule built from a fragment of one line is not saved. ` +
+        `Answer it once: tdmcli decisions answer ${q.id} allow --once (or deny --once).`
+    );
+  }
 
   const { rules } = loadRules(env);
   const now = opts.now ?? new Date();
@@ -374,9 +431,13 @@ export function decisionsHelp(): string {
     `  tdmcli decisions answer <id> allow            Allow that one thing in that repo.\n` +
     `  tdmcli decisions answer <id> deny             Refuse it from now on.\n` +
     `  tdmcli decisions answer <id> use <text>       Refuse it, and say what to use instead.\n` +
+    `  tdmcli decisions answer <id> allow --once     Let this one landing through; no rule is saved.\n` +
+    `  tdmcli decisions answer <id> deny --once      Refuse this one landing; no rule is saved.\n` +
     `\n` +
     `An answer is written as a rule to the rules file (${decisionsPath()}),\n` +
-    `so it is asked once. Answering only works from your own terminal.\n`
+    `so it is asked once. A --once answer holds for that ticket and that diff only;\n` +
+    `a question caught by a line pattern takes only a --once answer.\n` +
+    `Answering only works from your own terminal.\n`
   );
 }
 
@@ -410,6 +471,18 @@ export async function runDecisionsCli(args: string[], env: Env = process.env): P
     const [id, ...words] = rest;
     if (!id) throw new DecisionsUsageError(`answer needs a question id (run \`tdmcli decisions\` to see them)`);
     const answer = parseAnswer(words);
+    if (answer.once) {
+      const done = answerOnce(id, answer.verdict, env);
+      const q = done.question;
+      const what = q.ticket ? `${q.ticket.ticketId ?? q.ticket.taskId.slice(0, 8)}'s next task_complete` : `the next check in ${checkSubject(q.repo, q.branch)}`;
+      out(
+        `Answered ${q.id} once: ${answer.verdict}. No rule was written.\n` +
+          (answer.verdict === "allow"
+            ? `${what} passes this question, while its diff is the same.\n`
+            : `${what} is refused, while its diff is the same.\n`)
+      );
+      return 0;
+    }
     const done = answerQuestion(id, answer, env);
     out(
       `Wrote rule ${done.rule.id} to ${done.path}:\n${JSON.stringify(ruleToJson(done.rule), null, 2)}\n\n` +

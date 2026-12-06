@@ -239,7 +239,7 @@ test("a check's questions: one card headed by repo and branch, listed by `decisi
 
   const listed = listText(env);
   assert.match(listed, new RegExp(`^${open[0].id}  shop on main, uncommitted work: new dependency stripe`, "m"));
-  assert.match(listed, /Answer one from your terminal: tdmcli decisions answer <id> allow \| deny \| use <what to use instead>\n$/);
+  assert.match(listed, /Answer one from your terminal: tdmcli decisions answer <id> allow \| deny \| use <what to use instead>\nOnce, saving no rule: tdmcli decisions answer <id> allow --once \| deny --once\n$/);
 
   const out = applyAnswer(card.questions.map((q) => q.id), { verdict: "allow" }, { check: () => [], env, by: "owner" });
   assert.deepEqual(out.failed, []);

@@ -180,7 +180,7 @@ test("with a plan open under Waiting the answer keys do nothing: the card is not
   ];
   // With cards to answer the plan does not show by itself (the state here has none, so the plan it opened is dropped).
   const ui = { ...withState(initialUi(), planState()), plan: undefined, cards };
-  assert.deepEqual(press(ui, "y").intent, { type: "answer", ids: ["q-a1", "q-a2"], answer: { verdict: "allow" } }, "without the plan, y answers");
+  assert.deepEqual(press(ui, "y", "y").intent, { type: "answer", ids: ["q-a1", "q-a2"], answer: { verdict: "allow", once: true } }, "without the plan, y answers");
   assert.equal(press(ui, "j").ui.plan, undefined, "a card to answer comes first: no plan by itself");
   const planned = press(ui, "i").ui;
   for (const k of ["y", "n", "return", "1", "2", "right", "left", "l", "h"]) {

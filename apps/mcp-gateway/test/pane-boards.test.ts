@@ -186,7 +186,8 @@ test("Esc closes the list and leaves everything as it was; y, n, A and X do noth
   const state = mergePaneState(local, board("GARD1234", "Garden planner"));
   // A card on screen and a proposed epic row selected (the only row: a j there would go on to the Board): every answer key would act here.
   let before = withState(initialUi(), state);
-  assert.equal(reduceKey(before, k("y")).intent?.type, "answer");
+  assert.equal(reduceKey(before, k("n")).intent?.type, "answer");
+  assert.equal(reduceKey(before, k("y")).ui.mode, "approve", "y on a landing card asks first (TDM-86)");
   assert.equal(reduceKey(before, { name: "a", sequence: "A", shift: true }).ui.mode, "approve");
   const read: PaneBoardList = { ok: true, boards: [{ code: "GARD1234", name: "Garden planner" }, { code: "BIRD5678", name: "Bird survey" }] };
   const open = withBoardList(reduceKey(before, k("b")).ui, read, { current: "GARD1234" });
@@ -967,7 +968,7 @@ test("home: its keys are the only ones while it is open; a number or Enter switc
   ];
   // A card on screen and a proposed epic row: the answer, approve, reject and move keys would all act without home.
   const under = withState(initialUi(), state);
-  assert.equal(reduceKey(under, k("y")).intent?.type, "answer");
+  assert.equal(reduceKey(under, k("n")).intent?.type, "answer");
   const home = startAtHome(under, boards);
   for (const key of [k("y"), { name: "a", sequence: "A", shift: true }, { name: "x", sequence: "X", shift: true }, { name: "m", sequence: "M", shift: true }, k("space", " "), k("i"), k("tab"), k("u"), k("6"), k("d"), k("s")]) {
     const out = reduceKey(home, key);

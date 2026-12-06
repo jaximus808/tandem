@@ -727,7 +727,10 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number, at?: n
         ["Agent", first.ticket ? first.reason : undefined],
         ...card.questions.flatMap((q): [string, string | undefined][] => [
           ["Question", `${q.id}  ${q.question}`],
-          ["Found", `${q.about.kind} ${q.about.name} in ${q.about.file}${q.about.line ? `:${q.about.line}` : ""}`],
+          // A line pattern's catch is the whole line at its place; the fragment it matched names nothing.
+          q.about.source === "rule" && q.about.kind === "lines"
+            ? ["Found", `${q.about.file}${q.about.line ? `:${q.about.line}` : ""}: ${(q.about.text ?? "").trim()}`]
+            : ["Found", `${q.about.kind} ${q.about.name} in ${q.about.file}${q.about.line ? `:${q.about.line}` : ""}`],
           ["Repo has", (q.has ?? []).join(", ")],
           ["Asked", q.askedAt],
         ]),
@@ -1016,6 +1019,14 @@ function boardChangeLines(ui: PaneUi, width: number, bold: (s: string) => string
 
 /** The approve footer, two lines: the epic and the tickets it releases, or the ticket and the rules saved with it, then `y`. */
 function approveLines(ui: PaneUi, width: number, bold: (s: string) => string, state: PaneState | null): string[] {
+  // y on a landing card: this one landing (or check) through, and no rule.
+  const once = ui.answeringOnce;
+  if (once) {
+    const n = once.ids.length;
+    const lines = n === 1 ? "" : `, all ${n} lines`;
+    const act = once.check ? `Allow the next check of ${once.ref} once${lines}.` : `Let ${once.ref} land once${lines}.`;
+    return [fit(`${act} No rule is saved.`, width), keysLine(width, bold, ["y allow once"])];
+  }
   const t = ui.approving;
   const keys = keysLine(width, bold, ["y approve"]);
   if (!t) return [keys];
@@ -2646,7 +2657,7 @@ function runLive(opts: LiveOptions): Promise<number> {
           return;
         case "answer": {
           const out = applyAnswer(intent.ids, intent.answer, { check: answerRefusals, env: opts.env });
-          if (out.ruleIds.length) lastAnswer = out;
+          if (out.ruleIds.length || out.once?.length) lastAnswer = out;
           notice = describeOutcome(out);
           // What the write closed leaves the screen in this frame, with the footer,
           // before any read. A refused or failed line was not closed, so it stays.

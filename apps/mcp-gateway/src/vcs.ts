@@ -24,7 +24,7 @@
  *
  * See docs/VCS.md for how to try it and docs/PSTACK.md for why it has this shape.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -36,6 +36,7 @@ import {
   proposalReasons,
   rulesForRepo,
   RulesFileError,
+  type Change,
   type Detection,
   type Finding,
   type Hit,
@@ -697,7 +698,10 @@ export type Landing =
 // sits beside the rules file (`TANDEM_DECISIONS`'s directory, else the Tandem
 // data dir), so it is outside every repo and an agent cannot answer its own
 // question by editing it in its diff. `tdmcli decisions` lists and answers
-// them; an answer becomes a rule, and the next landing reads that rule.
+// them; an answer becomes a rule, and the next landing reads that rule. An
+// answer given once (`once: true`) writes no rule: it is kept on the question,
+// with the fingerprint of the diff it was asked about, and the next landing of
+// the same ticket with the same diff passes (allow) or is refused (deny) on it.
 
 export type DecisionQuestion = {
   id: string;
@@ -711,8 +715,13 @@ export type DecisionQuestion = {
   reason?: string;
   /** What the repo already had of this kind (a built-in finding's `has`). */
   has?: string[];
-  /** Set by `tdmcli decisions answer`: the rule the owner's answer became. */
-  answer?: { verdict: Verdict; ruleId: string; at: string; use?: string };
+  /**
+   * Set by `tdmcli decisions answer`: the rule the owner's answer became, or,
+   * with `once`, no rule: the answer holds for this question and this diff only.
+   */
+  answer?: { verdict: Verdict; ruleId?: string; at: string; use?: string; once?: true };
+  /** The fingerprint of the diff the question was last raised on (`changeFingerprint`): what a once-answer holds for. */
+  diff?: string;
   /** The repo's main checkout. */
   repo: string;
   /** The integration branch the ticket would land on; for a ticketless check, the branch it ran on. */
@@ -877,7 +886,19 @@ export function readFires(env: Env = process.env): RuleFire[] {
   return out;
 }
 
-type Ask = Omit<DecisionQuestion, "id" | "status" | "askedAt" | "resolvedAt" | "repo" | "branch" | "ticket" | "from">;
+type Ask = Omit<DecisionQuestion, "id" | "status" | "askedAt" | "resolvedAt" | "repo" | "branch" | "ticket" | "from" | "diff">;
+
+/**
+ * One diff, as a once-answer holds for it: every file it touches and every
+ * line it adds, by file and text. Line numbers are left out, so the same
+ * work rebuilt on a newer tip is the same diff; any line added, dropped or
+ * changed is a different one.
+ */
+export function changeFingerprint(change: Pick<Change, "files" | "added">): string {
+  const files = [...change.files].sort();
+  const added = change.added.map((l) => `${l.file}\0${l.text}`).sort();
+  return createHash("sha256").update(JSON.stringify({ files, added })).digest("hex").slice(0, 16);
+}
 
 type TicketRef = { taskId: string; ticketId?: string; title: string };
 
@@ -896,7 +917,7 @@ export type GateSource =
  * the ticket and the thing; a ticketless key is the repo, the branch and the
  * thing, so the same thing on the same branch is asked once.
  */
-function asksOf(d: Detection, source: GateSource, repo: string): Ask[] {
+function asksOf(d: Detection, source: GateSource, repo: string, sources?: Map<string, { hit?: Hit; finding?: Finding }>): Ask[] {
   let who: string;
   let scope: string;
   if ("ticket" in source) {
@@ -912,11 +933,14 @@ function asksOf(d: Detection, source: GateSource, repo: string): Ask[] {
   const at = (x: { file: string; line?: number }) => (x.line ? `${x.file}:${x.line}` : x.file);
   const out: Ask[] = [];
   const keys = new Set<string>();
-  const push = (a: Omit<Ask, "key">) => {
-    const key = `${scope}|${a.about.source}:${a.about.kind}:${a.about.name}:${a.about.ruleId ?? ""}`;
+  const push = (a: Omit<Ask, "key">, from: { hit?: Hit; finding?: Finding }) => {
+    // A line pattern catches lines, not a thing: each caught line is its own question, by file and text.
+    const line = a.about.kind === "lines" && a.about.source === "rule" ? `|${a.about.file}|${(a.about.text ?? "").trim()}` : "";
+    const key = `${scope}|${a.about.source}:${a.about.kind}:${a.about.name}:${a.about.ruleId ?? ""}${line}`;
     if (keys.has(key)) return;
     keys.add(key);
     out.push({ key, ...a });
+    sources?.set(key, from);
   };
   for (const f of d.findings) {
     if (f.verdict !== "ask") continue;
@@ -934,14 +958,17 @@ function asksOf(d: Detection, source: GateSource, repo: string): Ask[] {
         ...(f.text ? { text: f.text } : {}),
         ...(f.ruleId ? { ruleId: f.ruleId, say: f.say } : {}),
       },
-    });
+    }, { finding: f });
   }
   for (const h of d.hits) {
     if (h.verdict !== "ask") continue;
     // A finding this same rule already settled at this line is the same question.
     if (d.findings.some((f) => f.ruleId === h.ruleId && f.file === h.file && f.line === h.line)) continue;
     push({
-      question: `${who}: ${h.kind} ${h.found} (${at(h)}). Your rule ${h.ruleId} says: "${h.say}" Allow it?`,
+      question:
+        h.kind === "lines"
+          ? `${who}: ${at(h)} adds the line ${JSON.stringify((h.text ?? "").trim())}. Rule ${h.ruleId} says: "${h.say}" Allow it?`
+          : `${who}: ${h.kind} ${h.found} (${at(h)}). Your rule ${h.ruleId} says: "${h.say}" Allow it?`,
       about: {
         source: "rule",
         kind: h.kind,
@@ -952,7 +979,7 @@ function asksOf(d: Detection, source: GateSource, repo: string): Ask[] {
         ruleId: h.ruleId,
         say: h.say,
       },
-    });
+    }, { hit: h });
   }
   return out;
 }
@@ -970,15 +997,23 @@ function sameSubject(q: DecisionQuestion, where: ParkWhere, perRepo = false): bo
 /**
  * Park these asks: add the ones not already open, and mark the subject's open
  * questions that were not raised this time `resolved` (a ticket's, or for a
- * ticketless check the same repo and branch's ticketless ones). Returns the
- * open questions for the asks. Writes nothing when nothing changed.
+ * ticketless check the same repo and branch's ticketless ones). An ask the
+ * owner answered once for this same diff (`diff`, the change's fingerprint) is
+ * not asked again: an allow lets it pass, a deny comes back in `refused`.
+ * Returns the open questions for the rest. Writes nothing when nothing changed.
  */
-function parkQuestions(env: Env, where: ParkWhere, asks: Ask[], perRepo = false): DecisionQuestion[] {
+function parkQuestions(
+  env: Env,
+  where: ParkWhere,
+  asks: Ask[],
+  perRepo = false,
+  diff?: string
+): { open: DecisionQuestion[]; refused: DecisionQuestion[] } {
   let doc: QuestionsFile;
   try {
     doc = readQuestions(env);
   } catch (err) {
-    if (!asks.length) return []; // nothing to write, so nothing to lose
+    if (!asks.length) return { open: [], refused: [] }; // nothing to write, so nothing to lose
     throw err;
   }
   const now = new Date().toISOString();
@@ -992,17 +1027,38 @@ function parkQuestions(env: Env, where: ParkWhere, asks: Ask[], perRepo = false)
     }
   }
   const open: DecisionQuestion[] = [];
+  const refused: DecisionQuestion[] = [];
   for (const a of asks) {
+    // The newest once-answer for this ask on this very diff decides it.
+    const once = diff
+      ? [...doc.questions].reverse().find((x) => x.status === "answered" && x.key === a.key && x.answer?.once && x.diff === diff)
+      : undefined;
+    if (once) {
+      if (once.answer?.verdict === "deny") refused.push(once);
+      // Asked again on a diff since changed and changed back: the once-answer decides, and that question goes.
+      for (const x of doc.questions) {
+        if (x.status === "open" && x.key === a.key) {
+          x.status = "resolved";
+          x.resolvedAt = now;
+          changed = true;
+        }
+      }
+      continue;
+    }
     let q = doc.questions.find((x) => x.status === "open" && x.key === a.key);
     if (!q) {
-      q = { id: `q-${randomUUID().slice(0, 8)}`, status: "open", ...a, ...where, askedAt: now };
+      q = { id: `q-${randomUUID().slice(0, 8)}`, status: "open", ...a, ...where, ...(diff ? { diff } : {}), askedAt: now };
       doc.questions.push(q);
+      changed = true;
+    } else if (diff && q.diff !== diff) {
+      // Raised again on a changed diff: the card shows this diff's line, and a once-answer holds for this diff.
+      Object.assign(q, { question: a.question, about: a.about, diff });
       changed = true;
     }
     open.push(q);
   }
   if (changed) writeQuestions(doc, env);
-  return open;
+  return { open, refused };
 }
 
 // ── notes ───────────────────────────────────────────────────────────────────
@@ -1174,10 +1230,30 @@ export async function runDecisionGate(input: {
       ? { repo: repo.mainRoot, branch, ticket: source.ticket, ...(source.reason ? { reason: source.reason } : {}) }
       : { repo: repo.mainRoot, branch, from: source.from };
   let questions: DecisionQuestion[];
+  let refused: DecisionQuestion[];
+  const sources = new Map<string, { hit?: Hit; finding?: Finding }>();
   try {
-    questions = parkQuestions(env, where, asksOf(detection, source, repo.mainRoot), "ticket" in source && !!source.repoName);
+    ({ open: questions, refused } = parkQuestions(
+      env,
+      where,
+      asksOf(detection, source, repo.mainRoot, sources),
+      "ticket" in source && !!source.repoName,
+      changeFingerprint(detection.change)
+    ));
   } catch (err) {
     return { status: "error", file: questionsPath(env), error: err instanceof Error ? err.message : String(err) };
+  }
+  if (refused.length) {
+    // The owner answered no, once, to this diff: refused as a deny rule would, and no rule was saved.
+    const said = (q: DecisionQuestion, say: string | undefined) => `${say ? `${say} ` : ""}The owner refused this landing (${q.id}).`;
+    const hits: Hit[] = [];
+    const findings: Finding[] = [];
+    for (const q of refused) {
+      const from = sources.get(q.key);
+      if (from?.hit) hits.push({ ...from.hit, verdict: "deny", say: said(q, from.hit.say) });
+      if (from?.finding) findings.push({ ...from.finding, verdict: "deny", say: said(q, from.finding.say ?? from.finding.reason) });
+    }
+    return { status: "denied", hits, findings, notes: await notes(), detection };
   }
   if (questions.length) return { status: "asked", questions, notes: await notes(), detection };
   return { status: "clean", notes: await notes(), detection };

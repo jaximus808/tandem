@@ -222,12 +222,17 @@ for (const size of HK_SIZES) {
     const ui = withState(initialUi(), s);
     const before = hkFrame(s, ui, size);
     const listed = hkListedKeys(hkCard(before));
-    assert.deepEqual(listed, ["y", "n", "enter", "←", "→", "1", "2", "i", "u"]);
+    // TDM-86: y and n answer this landing once; Y and N, listed because a rule can be saved for both things, save one.
+    assert.deepEqual(listed, ["y", "Y", "n", "N", "enter", "←", "→", "1", "2", "i", "u"]);
     for (const k of listed) {
       const out = hkPress(ui, k);
       assert.ok(out.intent || hkFrame(s, out.ui, size).join("\n") !== before.join("\n"), `${k} changes the frame or sends`);
     }
-    assert.deepEqual(hkPress(ui, "y").intent, { type: "answer", ids: ["q-1a2b3c4d", "q-3c4d5e6f"], answer: { verdict: "allow" } });
+    assert.equal(hkPress(ui, "y").intent, undefined, "y asks first");
+    const once = hkFrame(s, hkPress(ui, "y").ui, size);
+    assert.deepEqual(once.slice(-2).map((l) => l.trimEnd()), ["Let TDM-7 land once, all 2 lines. No rule is saved.", "y allow once · any key cancels"]);
+    assert.deepEqual(hkPress(ui, "y", "y").intent, { type: "answer", ids: ["q-1a2b3c4d", "q-3c4d5e6f"], answer: { verdict: "allow", once: true } });
+    assert.deepEqual(hkPress(ui, "Y").intent, { type: "answer", ids: ["q-1a2b3c4d", "q-3c4d5e6f"], answer: { verdict: "allow" } });
     const words = hkFrame(s, hkPress(ui, "enter").ui, size);
     assert.match(words[size[1] - 1], /█/, "the prompt for an answer in words is the frame's last row");
   });

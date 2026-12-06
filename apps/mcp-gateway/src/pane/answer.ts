@@ -19,7 +19,7 @@
  */
 import path from "node:path";
 
-import { answerQuestion, dropRule, ruleForAnswer, RuleNotCaughtError, saveRule, type Answer } from "../decisions-cli.js";
+import { answerOnce, answerQuestion, caughtLine, dropRule, reopenQuestion, ruleForAnswer, RuleNotCaughtError, saveRule, type Answer } from "../decisions-cli.js";
 import { loadRules, matchRules, settleFinding, type Detector, type ProposalReason, type Rule, type RuleMatch } from "../decisions.js";
 import { checkSubject, type DecisionQuestion } from "../vcs.js";
 import { approveFromPane, describeApproval, plain, type ApproveOptions, type ApproveOutcome } from "./approve.js";
@@ -46,6 +46,18 @@ export function previewAnswer(questions: DecisionQuestion[], answer: Answer, rul
     if (rule) known = [...known, rule];
     return { question, rule };
   });
+}
+
+/**
+ * Can an answer of `verdict` save a rule for every one of `questions`? Not
+ * when one was caught by a line pattern (a rule built from a fragment of one
+ * line is not saved), and not when an existing rule outranks any rule the
+ * answer could write (`previewAnswer` finds none). What lists `Y` and `N` on
+ * a landing card, and what lets those keys act.
+ */
+export function canSaveRules(questions: DecisionQuestion[], verdict: Answer["verdict"], rules: Rule[]): boolean {
+  if (!questions.length || questions.some(caughtLine)) return false;
+  return previewAnswer(questions, { verdict }, rules).every((p) => !!p.rule);
 }
 
 /** Where a rule applies, for "in <this> only": "notes-31", or "package.json in notes-31"; undefined: every repo. */
@@ -119,6 +131,8 @@ export type AnswerOutcome = {
   closed: string[];
   /** Questions that could not be answered, and why. The others were still written. */
   failed: { questionId: string; error: string }[];
+  /** Questions answered once (`answer.once`): no rule written; `u` opens them again. */
+  once?: { questionId: string; ticket: string; fromCheck?: true }[];
 };
 
 /**
@@ -134,6 +148,19 @@ export function applyAnswer(
   const out: AnswerOutcome = { answer, refused: opts.check(), written: [], ruleIds: [], closed: [], failed: [] };
   if (out.refused.length) return out;
   const env = opts.env ?? process.env;
+  if (answer.once) {
+    out.once = [];
+    for (const questionId of ids) {
+      try {
+        const { question: q } = answerOnce(questionId, answer.verdict, env, { now: opts.now });
+        out.once.push({ questionId: q.id, ticket: q.ticket ? q.ticket.ticketId || q.ticket.title || q.ticket.taskId : checkSubject(q.repo, q.branch), ...(q.ticket ? {} : { fromCheck: true as const }) });
+        out.closed.push(q.id);
+      } catch (err) {
+        out.failed.push({ questionId, error: (err as Error).message });
+      }
+    }
+    return out;
+  }
   for (const questionId of ids) {
     if (out.closed.includes(questionId)) continue;
     try {
@@ -215,6 +242,21 @@ const quote = (s: string) => {
  */
 export function describeOutcome(o: AnswerOutcome): string {
   if (o.refused.length) return `Not answered: ${o.refused.join(", and ")}.`;
+  if (o.once) {
+    const lines: string[] = [];
+    const subjects = [...new Set(o.once.map((x) => oneLine(x.ticket)))];
+    if (subjects.length) {
+      const n = o.once.length;
+      const things = n === 1 ? "this line" : `these ${n} lines`;
+      lines.push(
+        o.answer.verdict === "allow"
+          ? `Allowed once, no rule saved: ${listJoin(subjects)} ${o.once.every((x) => x.fromCheck) ? "passes the next check" : "lands on its next try"} with ${things}. u undoes it.`
+          : `Refused once, no rule saved: the next try of ${listJoin(subjects)} with ${things} is refused. u undoes it.`
+      );
+    }
+    for (const f of o.failed) lines.push(`${f.questionId}: ${f.error}`);
+    return lines.join("\n") || "Nothing to answer.";
+  }
   const lines = o.written.map((w) => {
     const where = w.scope ? ` in ${oneLine(w.scope)} only` : " in every repo";
     return `${w.verdict === "allow" ? "Allowed" : "Denied"}${where}: ${quote(w.say)}`;
@@ -236,6 +278,8 @@ export type UndoOutcome = {
   tickets: string[];
   /** The repos and branches ("shop on main") of undone ticketless answers: the next check there asks again. */
   checks: string[];
+  /** Once-answers undone: their questions are open again. */
+  reopened?: string[];
 };
 
 /**
@@ -248,6 +292,20 @@ export function undoAnswer(last: AnswerOutcome, opts: { check: AnswerCheck; env?
   const out: UndoOutcome = { refused: opts.check(), retired: [], failed: [], tickets: [], checks: [] };
   if (out.refused.length) return out;
   const env = opts.env ?? process.env;
+  if (last.once) {
+    out.reopened = [];
+    for (const o of last.once) {
+      try {
+        reopenQuestion(o.questionId, env);
+        out.reopened.push(o.questionId);
+        const list = o.fromCheck ? out.checks : out.tickets;
+        if (!list.includes(o.ticket)) list.push(o.ticket);
+      } catch (err) {
+        out.failed.push({ ruleId: o.questionId, error: (err as Error).message });
+      }
+    }
+    return out;
+  }
   for (const ruleId of last.ruleIds) {
     try {
       dropRule(ruleId, env, opts.now);
@@ -266,6 +324,7 @@ export function undoAnswer(last: AnswerOutcome, opts: { check: AnswerCheck; env?
 export function describeUndo(o: UndoOutcome): string {
   if (o.refused.length) return `Not undone: ${o.refused.join(", and ")}.`;
   const parts: string[] = [];
+  if (o.reopened?.length) parts.push(`Undone: the once-answer is gone, and ${o.reopened.length === 1 ? "the question waits" : `${o.reopened.length} questions wait`} again.`);
   if (o.retired.length) {
     parts.push(`Undone: retired ${o.retired.length === 1 ? "rule" : "rules"} ${listJoin(o.retired)}.`);
     if (o.tickets.length || !o.checks.length) {

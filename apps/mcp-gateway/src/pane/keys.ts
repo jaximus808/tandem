@@ -146,7 +146,7 @@
  * cancels and nothing is sent.
  */
 import type { Answer } from "../decisions-cli.js";
-import { answerSentence, verdictOfWords } from "./answer.js";
+import { answerSentence, canSaveRules, verdictOfWords } from "./answer.js";
 import type { ApproveTarget, BatchTicket } from "./approve.js";
 import { TASK_BODY_MAX, TASK_TITLE_MAX, type TaskAssignee, type TaskDraft } from "./compose.js";
 import { docRows, type DocList, type DocTab, type DocsView, type NoteDraft } from "./docs.js";
@@ -302,6 +302,13 @@ export type PaneRows = Record<PaneSection, number>;
 export type UiCard = {
   taskId: string;
   ids: string[];
+  /** A landing card: its ticket ref (ticketless: "shop on main"), for the confirm `y` opens. */
+  ref?: string;
+  /**
+   * A landing card: whether `Y` (allow) and `N` (deny) can save a rule, for the
+   * whole card and for each line alone (`canSaveRules`). Absent: neither can.
+   */
+  save?: { allow: boolean; deny: boolean; lines: { allow: boolean; deny: boolean }[] };
   held?: { ref: string; title: string };
   /** The card of every held-back ticket of one epic (`taskId` is the epic's id): its keys approve the epic, which releases them. */
   heldEpic?: { title: string; refs: string[] };
@@ -368,6 +375,8 @@ export type PaneUi = {
   approving?: ApproveTarget;
   /** `Y` on a held-back ticket's card: the approval also saves an allow rule per thing that tripped. */
   approvingAlways?: true;
+  /** `y` on a landing card: `approve` mode asks to let these questions through once, saving no rule; `ref` names the ticket. */
+  answeringOnce?: { ids: string[]; ref: string; check?: true };
   /** What `reject` mode asks to reject, and the reason typed for it; `always`: the reason also becomes a deny rule (N on a held-back card). */
   rejecting?: { target: RejectTarget; reason: string; always?: true };
   /** Every row of "Your rules", active then retired, from the newest state (`withState`); the filter picks from these. */
@@ -926,7 +935,18 @@ function keepRule(ui: PaneUi, next: PaneUi): PaneUi {
 export function withState(ui: PaneUi, state: PaneState): PaneUi {
   // One sequence: the landing questions first, then the held-back tickets.
   const cards: UiCard[] = [
-    ...questionCards(state.waitingOnYou.questions).map((c) => ({ taskId: c.taskId, ids: c.questions.map((q) => q.id) })),
+    ...questionCards(state.waitingOnYou.questions).map((c) => {
+      // Saving a rule needs the rules file: when it cannot be read, no Y or N.
+      const rules = state.rules?.error ? undefined : (state.rules?.rules ?? []);
+      const can = (qs: typeof c.questions) =>
+        rules ? { allow: canSaveRules(qs, "allow", rules), deny: canSaveRules(qs, "deny", rules) } : { allow: false, deny: false };
+      return {
+        taskId: c.taskId,
+        ids: c.questions.map((q) => q.id),
+        ref: c.ref,
+        save: { ...can(c.questions), lines: c.questions.map((q) => can([q])) },
+      };
+    }),
     ...heldEntries(state).map((e) =>
       e.kind === "epic"
         ? { taskId: e.group.epicId, ids: [], heldEpic: { title: e.group.title, refs: e.group.tickets.map((t) => t.ref) } }
@@ -1521,6 +1541,19 @@ export function answerIds(ui: PaneUi): string[] {
   return [...card.ids];
 }
 
+/** Whether `Y` (allow) or `N` (deny) can save a rule for what the answer keys act on: the picked line, else the whole card. */
+export function canSaveHere(ui: PaneUi, verdict: Answer["verdict"]): boolean {
+  if (!answerIds(ui).length) return false;
+  const save = ui.cards[ui.card]?.save;
+  if (!save) return false;
+  return ui.picked !== undefined ? !!save.lines[ui.picked]?.[verdict] : save[verdict];
+}
+
+/**
+ * `y` and `n` on a card. A landing card: `y` asks to let this landing through
+ * once and a second `y` sends it; `n` refuses this landing at once. Neither
+ * saves a rule.
+ */
 const answerCard = (answer: Answer): Binding => (ui, key) => {
   // A held-back ticket's card: y asks to approve the ticket, and a second y sends it; n opens the prompt for its reason.
   if (heldOnScreen(ui)) return answer.verdict === "allow" ? approveHeld(false)(ui, key) : rejectHeld(false)(ui, key);
@@ -1528,8 +1561,22 @@ const answerCard = (answer: Answer): Binding => (ui, key) => {
   const epic = heldEpicOnScreen(ui);
   if (epic) return answer.verdict === "allow" ? { ui: { ...ui, mode: "approve", approving: epic } } : { ui };
   const ids = answerIds(ui);
-  return ids.length ? { ui: { ...ui, picked: undefined }, intent: { type: "answer", ids, answer } } : { ui };
+  if (!ids.length) return { ui };
+  if (answer.verdict === "deny") return { ui: { ...ui, picked: undefined }, intent: { type: "answer", ids, answer: { verdict: "deny", once: true } } };
+  const card = ui.cards[ui.card];
+  const check = card?.taskId.startsWith("check:") ? { check: true as const } : {};
+  return { ui: { ...ui, mode: "approve", answeringOnce: { ids, ref: card?.ref ?? "", ...check } } };
 };
+
+/** `Y` and `N` on a landing card: the answer that saves a rule, only where one can be saved (`canSaveHere`). */
+const saveAnswer = (verdict: Answer["verdict"]): Binding => (ui) => {
+  const ids = answerIds(ui);
+  return ids.length && canSaveHere(ui, verdict) ? { ui: { ...ui, picked: undefined }, intent: { type: "answer", ids, answer: { verdict } } } : { ui };
+};
+
+/** `Y` or `N`: a held-back card's own, else a landing card's rule-saving answer, else what the key is elsewhere. */
+const heldOrSave = (held: Binding, verdict: Answer["verdict"], otherwise: Binding): Binding => (ui, key) =>
+  heldOnScreen(ui) ? held(ui, key) : answerIds(ui).length ? saveAnswer(verdict)(ui, key) : otherwise(ui, key);
 
 // ── a held-back ticket's card ──
 
@@ -1573,13 +1620,12 @@ const rejectHeld = (always: boolean): Binding => (ui) => {
   return target ? { ui: openPrompt(ui, always ? "Reason, saved as the rule's sentence" : "Reason", { kind: "reason", target, ...(always ? { always: true as const } : {}) }) } : { ui };
 };
 
-/** `Y` and `N` act only on a held-back card on screen; `N` elsewhere is what it was (a task on the Board). */
-const heldOr = (always: Binding, otherwise: Binding): Binding => (ui, key) => (heldOnScreen(ui) ? always(ui, key) : otherwise(ui, key));
 
 /** Enter on a card: the prompt for an answer in the owner's own words. Nothing when there is nothing to answer. */
 const answerInWords: Binding = (ui) => {
   const ids = answerIds(ui);
-  if (!ids.length) return { ui };
+  // The typed words become a rule's sentence: nothing to type when no rule can be saved here.
+  if (!ids.length || (!canSaveHere(ui, "allow") && !canSaveHere(ui, "deny"))) return { ui };
   return { ui: openPrompt(ui, ids.length === 1 ? "Answer" : `Answer, for all ${ids.length}`, { kind: "say", ids }) };
 };
 
@@ -1666,10 +1712,12 @@ const askApprove: Binding = (ui) => {
   return target.kind === "ticket" ? { ui, intent: { type: "approve", target } } : { ui: { ...ui, mode: "approve", approving: target } };
 };
 
-const endApprove = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", approving: undefined, approvingAlways: undefined });
+const endApprove = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", approving: undefined, approvingAlways: undefined, answeringOnce: undefined });
 
-/** `y` in `approve` mode: the approve intent for what was asked about. */
+/** `y` in `approve` mode: the approve intent for what was asked about, or the once-answer a landing card's `y` asked about. */
 const confirmApprove: Binding = (ui) => {
+  const once = ui.answeringOnce;
+  if (once) return { ui: { ...endApprove(ui), picked: undefined }, intent: { type: "answer", ids: once.ids, answer: { verdict: "allow", once: true } } };
   if (!ui.approving) return { ui: endApprove(ui) };
   const target = ui.approving;
   // An epic approved here starts by the owner's own key: no pop-up tells him so.
@@ -2685,6 +2733,7 @@ export function switchedUi(ui: PaneUi): PaneUi {
     appChart: undefined,
     seeding: undefined,
     approving: undefined,
+    answeringOnce: undefined,
     rejecting: undefined,
     moving: undefined,
     batch: undefined,
@@ -3051,9 +3100,9 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     // A launched process, on its Fleet card or row: its log, and (capital, like A and X) stop it. T on the keeper line stops the keeper.
     o: openLaunchLog,
     T: askStop,
-    N: heldOr(rejectHeld(true), askCompose),
-    // On a landing card Y stays what y is, as before it was bound.
-    Y: heldOr(approveHeld(true), answerCard({ verdict: "allow" })),
+    // On a landing card Y and N save a rule, where one can be saved; y and n answer once.
+    N: heldOrSave(rejectHeld(true), "deny", askCompose),
+    Y: heldOrSave(approveHeld(true), "allow", (ui) => ({ ui })),
     H: openHome,
     R: openRuleForm,
     a: askAcceptSuggestion,
