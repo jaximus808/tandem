@@ -115,11 +115,12 @@ The live screen is drawn in frames. At 80 by 24, with the Fleet focused:
   its summary, else its heading. A section that takes the screen in one column
   takes its own column here: the Board and a ticket in full take the left one
   (Waiting shrinks to its heading line above them), the Fleet the right
-  one, and Recent and Rules shrink to their heading lines. A ticket reads
-  fine in a column, and the Fleet beside it stays useful. Rules focused
+  one, and Rules shrinks to its heading line, with the strip under the
+  screen (The strip, below). A ticket reads fine in a column, and the Fleet
+  beside it stays useful. Rules focused
   takes the whole screen, as in one column. An open plan does too: while it is
-  open the screen is one column, the plan the whole width and the Fleet, Recent
-  and Rules shrunk to their heading lines under it, so its Flow diagram
+  open the screen is one column, the plan the whole width, Rules shrunk to its
+  heading line under it and the strip under that, so its Flow diagram
   has the room; Esc closes it and the two columns come back. Behaviour is a
   band across the whole width, between the columns and Recent, so a machine has
   the columns to be drawn as a diagram (Behaviour, below). Recent shows at most
@@ -128,6 +129,9 @@ The live screen is drawn in frames. At 80 by 24, with the Fleet focused:
   screen is one column for that frame, so the card has the whole width.
 - From 150 columns the screen is a main column and a side column 48 wide at
   the right (The side column, below).
+- Under 150 columns, with a plan, a ticket, the rules list or a question card
+  open in full, a strip at the bottom keeps Behaviour, Recent and the Fleet on
+  screen (The strip, below).
 
 ### The side column
 
@@ -190,6 +194,72 @@ it. At 160 by 40, with the Board focused:
   columns. The main column's own Behaviour still draws the full machine of the
   plan the selection is on.
 - `--once` at 150 columns or more prints both columns, flat.
+
+### The strip
+
+Under 150 columns there is no side column. In its place, whenever something is
+open in full in the main area (a plan, a ticket, a question card on a screen of
+one column, the rules list), the bottom of the screen keeps a strip that does
+not scroll with the view. At 84 by 30, a split beside an agent, with a plan
+open from the Board:
+
+```text
+ Tandem  Shop · SHOPCODE           2 waiting · 1 working · 1 stalled · 5 of 14 done
+── Waiting  1 epic to approve · 1 task to approve ──────────────────────────────────
+╭─ Board  plan in full ────────────────────────────────────────────────────────────╮
+│   ┌ PLAN  Board export                                                           │
+│   │ proposed by agent:planner · 2h ago                                           │
+│   │ 3 tickets · 1 needs its own approval                                         │
+│   │ Every ticket names a surface and states a done condition.                    │
+│   │                                                                              │
+│   │ No state machine in this plan.                                               │
+│   │ TDM-40  proposed                                                             │
+│   │ TDM-41  proposed                                                             │
+│   │ TDM-42  proposed                                                             │
+│   │ ↓ 33 more lines · j moves                                                    │
+│   │                                                                              │
+│   │ IF APPROVED                                                                  │
+│   │   2 tickets go to agents now: TDM-40 and TDM-41.                             │
+│   │   1 ticket still waits for its own approval: TDM-42.                         │
+│   │   1 ticket with a deny hit is refused when it lands unless it is changed:    │
+│   │   TDM-40.                                                                    │
+│   │                                                                              │
+│   │ A approves the plan, after a y · X rejects it, with a reason · j/k move      │
+│   └ i opens a ticket · esc back                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────╯
+── Rules ───────────────────────────────────────────────────────────────────────────
+  Behaviour  app / refund an order  ● paid  ● refunding  ◐ refunded  ○ emailed
+  Recent     3m ago   allowed  TDM-7  shop  allow-zod
+             12m ago  asked    TDM-5  shop  no-new-db
+             40m ago  refused  TDM-3  shop  factory-sdk
+  Fleet      1 working · 1 stalled
+j/k move · 1-3 block · i open · A approve · X reject · esc back · q quit
+```
+
+- `Behaviour`: the machine of the epic in flight on one line, the same epic and
+  machine the side column shows: its name, then its states in order, `●` built,
+  `◐` being built, `○` planned, `×` removed. When they do not fit, the states in
+  motion are kept and `+3` counts the rest. No epic in flight, or one with no
+  machine: the line is left out.
+- `Recent`: the newest 3 entries, one line each, as Recent writes them, cut to
+  the width.
+- `Fleet`: one line: the count working (and stalled), `slow` with the refs held
+  past the slow mark, `stopped` with the refs the server stopped for going
+  quiet.
+- At most 5 lines. Under 30 rows it is 2 lines, Behaviour and the newest Recent
+  entry; under 16 rows there is none. The rows count the whole terminal, the
+  key hint's included.
+- The main view is that many rows shorter, and its cursor line stays inside it
+  (j and k as before). Recent, and the Fleet's and Behaviour's heading lines,
+  are not drawn there as well as the strip.
+- Under a question card the card comes first: the strip is 5 lines, else 2,
+  only while the card is drawn as fully as without it; else there is none and
+  the screen is as before. A machine drawn whole under the card keeps its place.
+- From 120 columns a ticket open in full keeps the Fleet's column beside it,
+  with the strip under both; the question card's two-column screen has no strip,
+  since Recent and the Fleet are already on it.
+- From 150 columns the side column is drawn and there is no strip. On the board
+  screen with nothing open in full nothing changes.
 
 `--once`, `--line` and a run without a terminal print flat text with no colour,
 the same as before frames: no bars by colour, no activity strip, no marked
@@ -2419,7 +2489,9 @@ A board with no charted plan draws nothing and is the screen it was before. A
 
 From 150 columns the side column also shows the machine in flight, in short,
 one line per state (The side column, above). The main column keeps its full
-drawing, so on the default screen the machine in flight shows both ways.
+drawing, so on the default screen the machine in flight shows both ways. Under
+150 columns, with something open in full, the strip shows it on one line (The
+strip, above).
 
 ## Fleet
 

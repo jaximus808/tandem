@@ -1672,6 +1672,8 @@ function frameUnder(state: PaneState | null, ui: PaneUi, opts: FrameOptions): st
           ...(opts.frames ? { frames: true } : {}),
           // The headings a number key reaches show its number.
           ...(numbers ? { numbers } : {}),
+          // The strip under a view open in full goes by the terminal's rows, not the rows above the footer.
+          screenRows: height,
         })
       : [fit(dim("Tandem  reading the board…"), width)];
   // The repos take the whole screen above the footer, over home and everything else.

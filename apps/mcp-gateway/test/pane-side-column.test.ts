@@ -95,7 +95,7 @@ test("focused, Recent and the Fleet open in the main column as before, and stay 
   }
 });
 
-test("under 150 columns there is no side column: Recent and the Fleet are where they were", () => {
+test("under 150 columns there is no side column: the plan takes the screen and the strip under it (TDM-73) holds Recent and the Fleet", () => {
   const state = sideState();
   const plan = { epicId: "e-plan", read: panePlanRead(), decisions: panePlanDecisions() };
   const ui: PaneUi = { ...withState(initialUi(), state), section: "board", plan: { epicId: "e-plan", from: "board", selected: 0 } };
@@ -105,7 +105,9 @@ test("under 150 columns there is no side column: Recent and the Fleet are where 
   ] as const) {
     const lines = renderFrame(state, ui, { width, height, color: false, frames: true, now: Date.parse(NOW), plan });
     assert.ok(!lines.some((l) => /╭─ Recent|╭─ Fleet/.test(l)), `${width}: the plan takes the screen, the others their heading lines\n${lines.join("\n")}`);
-    assert.ok(lines.some((l) => l.startsWith("── Recent")));
+    assert.ok(!lines.some((l) => /^── (Recent|Fleet)/.test(l)), `${width}: no heading lines as well as the strip`);
+    assert.ok(lines.some((l) => /^ {2}Recent {5}\S/.test(l)), `${width}: Recent in the strip`);
+    assert.ok(lines.some((l) => /^ {2}Fleet {6}\d+ working/.test(l)), `${width}: the Fleet in the strip`);
   }
 });
 

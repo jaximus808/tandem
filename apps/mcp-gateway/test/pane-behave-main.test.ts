@@ -223,7 +223,12 @@ test("m goes to the next machine and wraps after the last; the epic's own chart 
   const open = reduceKey(behaveMainSelect(ui, "epic:be-launch"), { name: "p", sequence: "p" }).ui;
   assert.equal(open.plan?.epicId, "be-launch");
   assert.equal(behaveMainPress(open, "m").behave, undefined);
-  assert.doesNotMatch(behaveMainFrame(state, open, 60, 60).join("\n"), /Behaviour {2}/, "the open plan draws its machines itself");
+  // The open plan draws its machines itself; under 150 columns the strip under it (TDM-73) has the machine in flight on one line.
+  assert.deepEqual(
+    behaveMainFrame(state, open, 60, 60).filter((l) => /Behaviour {2}/.test(l)),
+    behaveMainFrame(state, open, 60, 60).filter((l) => /^ {2}Behaviour {2}app \/ a launch… {2}◐ queued/.test(l)),
+    "the open plan draws its machines itself; the strip's one line is the only Behaviour"
+  );
   assert.match(behaveMainFrame(state, open, 60, 60).join("\n"), /HOW IT WILL BEHAVE {2}2 machines it changes/);
 });
 
@@ -263,7 +268,8 @@ test("which plan: the epic the selection is on, else the newest in motion, else 
   // With Waiting focused and nothing but this plan waiting, the plan itself is on screen (it draws its machines); Esc gives the rows back, and Behaviour.
   const shown = behaveMainUi(waiting);
   assert.deepEqual(shown.plan, { epicId: "be-share", from: "waiting", selected: 0 });
-  assert.equal(behaveMainHead(behaveMainFrame(waiting, shown, 80, 60, {})), undefined, "not drawn over an open plan");
+  // Not drawn over an open plan: the one Behaviour line is the strip's (TDM-73), the machine in flight on one line.
+  assert.match(behaveMainHead(behaveMainFrame(waiting, shown, 80, 60, {})) ?? "", /^ {2}Behaviour {2}app \/ a launched .* {2}◐ queued/, "not drawn over an open plan");
   const ui = behaveMainPress(shown, "escape");
   assert.equal(behavePlanOf(ui)?.id, "be-share");
   const lines = behaveMainFrame(waiting, ui, 80, 60, {});
@@ -362,7 +368,8 @@ test("a short terminal shows only the heading line, on one column and on two; wi
   assert.match(short.join("\n"), /TDM-17/, "the Board still lists its tickets");
   const opened = behaveMainPress(board, "i");
   assert.equal(opened.boardOpen, "bm-15");
-  assert.match(behaveMainHead(behaveMainFrame(state, opened, 60, 60))!, /^── 3 Behaviour {2}La.* · in motion.* · machine 1 of 3/);
+  // With a ticket open in full the strip under it (TDM-73) has the machine in flight on one line, in place of the heading line.
+  assert.match(behaveMainHead(behaveMainFrame(state, opened, 60, 60))!, /^ {2}3 Behaviour {2}app \/ a launch… {2}◐ queued/);
 });
 
 test("a decision card is never drawn smaller, and Waiting never moves, because of the section", () => {
@@ -414,7 +421,9 @@ test("a board with no charts gets one heading line saying its plan has no state 
             // One line at most (it gives way as Behaviour's heading always has), and with room to spare it is there.
             assert.ok(said.length <= 1, `one line at most, ${ui.section} at ${width}x${height}`);
             if (said.length) assert.match(said[0], /Behaviour {2}.*no state machine in this plan/);
-            if (height >= 60) assert.equal(said.length, 1, `drawn with room to spare, ${ui.section} at ${width}x${height}`);
+            // Under the strip (TDM-73: the rules list, a question card on one column) the line is left out: the strip shows no machine and no heading line.
+            const strip = ui.section === "rules" || (question && ui.section === "waiting" && width < 120);
+            if (height >= 60) assert.equal(said.length, strip ? 0 : 1, `drawn with room to spare, ${ui.section} at ${width}x${height}`);
           }
         }
       }
@@ -896,7 +905,8 @@ test("with the selection on the heading row of the epic in motion, unfolded over
   assert.match(behaveMainHead(behaveMainFrame(state, ui, 100, 20, { read: keepRead() }))!, /^── 3 Behaviour {2}Keep/);
   // A ticket open in full and a plan open with p take the room as before.
   const open = behaveMainPress(behaveMainSelect(ui, "ticket:kt-48"), "i");
-  assert.match(behaveMainHead(behaveMainFrame(state, open, 100, 45, { read: keepRead() }))!, /^── 3 Behaviour {2}Keep/);
+  // With a ticket open in full the strip (TDM-73) is under it, and leaves Behaviour out: no ticket of the epic in flight carries a chart.
+  assert.equal(behaveMainHead(behaveMainFrame(state, open, 100, 45, { read: keepRead() })), undefined);
   const plan = reduceKey(ui, { name: "p", sequence: "p" }).ui;
   assert.equal(behaveMainHead(behaveMainFrame(state, plan, 100, 45, { read: keepRead() })), undefined);
 });

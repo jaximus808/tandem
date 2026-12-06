@@ -536,7 +536,7 @@ function orderedRows(): PaneTicketRow[] {
   ];
 }
 
-test("an open plan takes the whole width from 120 columns: FLOW is the diagram, the Fleet is its heading line; closing it brings the two columns back; a ticket in full from the Board keeps its column", () => {
+test("an open plan takes the whole width from 120 columns: FLOW is the diagram, the Fleet is a line of the strip under it; closing it brings the two columns back; a ticket in full from the Board keeps its column", () => {
   const state = planState(orderedRows(), "approved");
   const plan = { epicId: "e-bill", decisions: { hits: [] } };
   const frame = (ui: PaneUi, width = 140, height = 40) => {
@@ -552,10 +552,10 @@ test("an open plan takes the whole width from 120 columns: FLOW is the diagram, 
     assert.match(text, /╭ TDM-43 ─/, `a ticket's box at ${width}`);
     assert.match(text, /├─+┬─+┤|├─+┤/, `a connector at ${width}`);
     assert.doesNotMatch(text, /wave 1 {2}\d+ at once/, `not the stacked list at ${width}`);
-    // The Fleet gives way to its heading line, across the whole width under the plan.
-    const fleet = sectionAt(lines, "Fleet");
-    assert.ok(fleet && fleet.row > sectionAt(lines, "Board")!.row, `the Fleet under the plan at ${width}`);
-    assert.match(lines[fleet.row], /^── Fleet.*─$/);
+    // The Fleet gives way to one line of the strip (TDM-73), under the plan; no heading line of its own.
+    assert.equal(sectionAt(lines, "Fleet"), undefined, `no Fleet heading at ${width}`);
+    const fleet = lines.findIndex((l) => /^ {2}Fleet {2,}\d+ working/.test(l));
+    assert.ok(fleet > sectionAt(lines, "Board")!.row, `the Fleet under the plan at ${width}\n${text}`);
     assert.match(lines[sectionAt(lines, "Board")!.row], /^╭─ Board.*╮$/, `the plan the whole width at ${width}`);
   }
   // Esc closes the plan: the Board in its column again, the Fleet beside it.

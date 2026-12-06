@@ -1255,22 +1255,46 @@ export function shortChart(chart: Statechart, o: Pick<ChartDrawOptions, "width" 
   const all = chartStages(chart, o);
   const rows = o.rows === undefined ? all.length : Math.max(0, Math.floor(o.rows));
   if (!rows) return [];
-  let shown = all;
-  if (all.length > rows) {
-    const slots = rows - 1;
-    const kept = new Set<number>();
-    for (const pass of [(s: ChartStage) => s === "moving", () => true]) {
-      all.forEach((x, i) => {
-        if (kept.size < slots && pass(x.stage)) kept.add(i);
-      });
-    }
-    shown = all.filter((_, i) => kept.has(i));
-  }
-  const lines = shown.map(({ name, stage }) => {
-    const { mark, tone } = STAGE_MARK[stage];
-    const text = stage === "moving" ? paint("bold", name) : stage === "done" ? name : paint("dim", name);
-    return fit(`${paint(tone, mark)} ${text}`, width);
-  });
+  const shown = all.length > rows ? keptStages(all, rows - 1) : all;
+  const lines = shown.map((s) => fit(stageWords(s, paint), width));
   if (shown.length < all.length) lines.push(fit(paint("dim", `and ${all.length - shown.length} more`), width));
   return lines;
+}
+
+/**
+ * The machine in short on one line: each state's mark and name in the chart's
+ * order, two spaces apart. More than `width` holds: the states in motion are
+ * kept, then the others in order, and `+4` at the end counts the rest.
+ */
+export function shortLine(chart: Statechart, o: Pick<ChartDrawOptions, "width" | "color" | "states">): string {
+  const width = Math.max(1, Math.floor(o.width));
+  const paint = painter(o.color);
+  const all = chartStages(chart, o);
+  const join = (shown: { name: string; stage: ChartStage }[]) => {
+    const rest = all.length - shown.length;
+    return [...shown.map((s) => stageWords(s, paint)), ...(rest ? [paint("dim", `+${rest}`)] : [])].join("  ");
+  };
+  for (let n = all.length; n > 0; n--) {
+    const line = join(n === all.length ? all : keptStages(all, n));
+    if (visibleWidth(line) <= width) return line;
+  }
+  return fit(join(keptStages(all, 1)), width);
+}
+
+/** At most `slots` of the states: the ones in motion first, then the others in order; the chart's order kept. */
+function keptStages<T extends { stage: ChartStage }>(all: T[], slots: number): T[] {
+  const kept = new Set<number>();
+  for (const pass of [(s: ChartStage) => s === "moving", () => true]) {
+    all.forEach((x, i) => {
+      if (kept.size < slots && pass(x.stage)) kept.add(i);
+    });
+  }
+  return all.filter((_, i) => kept.has(i));
+}
+
+/** One state in short: its mark (STAGE_MARK), then its name, bold while in motion and dim until built. */
+function stageWords({ name, stage }: { name: string; stage: ChartStage }, paint: ReturnType<typeof painter>): string {
+  const { mark, tone } = STAGE_MARK[stage];
+  const text = stage === "moving" ? paint("bold", name) : stage === "done" ? name : paint("dim", name);
+  return `${paint(tone, mark)} ${text}`;
 }

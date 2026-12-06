@@ -9,14 +9,14 @@ import assert from "node:assert/strict";
 import type { Rule } from "../src/decisions.js";
 import { frameFooter, frameRows, parsePaneArgs, renderFrame } from "../src/pane/index.js";
 import { renderHome } from "../src/pane/home.js";
-import { initialUi, reduceKey, withState } from "../src/pane/keys.js";
-import { ACTIVITY_CELL_MS, activityStrip, BAR_CELLS, barSegments, firstSentence, headerBar, questionCards, renderLine, renderPane, renderRuleView, renderTicketView } from "../src/pane/render.js";
+import { initialUi, reduceKey, withPlanBlock, withState, type PaneUi } from "../src/pane/keys.js";
+import { ACTIVITY_CELL_MS, activityStrip, BAR_CELLS, barSegments, firstSentence, headerBar, questionCards, renderLine, renderPane, renderRuleView, renderTicketView, type PaneLayout } from "../src/pane/render.js";
 import { builtOf, paneRulesOf, type PaneState, type PaneTicket, type PaneTicketRow } from "../src/pane/state.js";
 import { box, colorDepth, joinColumns, keyCaps, painter, rule, toneCode } from "../src/pane/theme.js";
 import { createFleetLog, fleetEventOfMessage, fleetNeedsTick, FLEET_SETTLE_MS } from "../src/pane/fleet.js";
 import { renderSplash, SHADED_ART, SPLASH_REVEAL_MS, splashConnecting, splashHoldMs, splashLineCount, splashRevealed, splashSize, splashWanted, titleArt } from "../src/pane/splash.js";
 import type { DecisionQuestion, RuleFire } from "../src/vcs.js";
-import { NOW, PANE_FLEET_NOW, paneConfirms, paneFleetState, paneRenderBoard, paneRenderFire, paneRenderQuestion, paneRenderRule, paneRenderRules, paneRenderState, paneRenderTicket, paneRenderWorking } from "./pane-fixtures.js";
+import { NOW, PANE_FLEET_NOW, paneConfirms, paneFleetState, panePlanBoard, panePlanDecisions, panePlanRead, paneRenderBoard, paneRenderFire, paneRenderQuestion, paneRenderRule, paneRenderRules, paneRenderState, paneRenderTicket, paneRenderWorking } from "./pane-fixtures.js";
 
 // Measured here, not with the module's own helper.
 const visible = (s: string) => [...s.replace(/\x1b\[[0-9;]*m/g, "")].length;
@@ -191,13 +191,16 @@ for (const width of [100, 50]) {
   });
 }
 
-test("a short screen keeps the heading, what is new and the choices, and Working, Recent and Rules shrink to their headings", () => {
+test("a short screen keeps the heading, what is new and the choices; Rules shrinks to its heading and the strip under the card (TDM-73) keeps the newest Recent entry", () => {
   // One line more than the tightest card needs with the three headings under it.
   const lines = renderPane(paneRenderResend(), { width: 62, height: 35, color: false, now: NOW });
   assert.ok(lines.length <= 35, `${lines.length} lines`);
   const text = lines.join("\n");
   for (const part of ["DECISION 1 of 1", "NEW", "y  ALLOW", "n  DENY", "enter  OWN WORDS"]) assert.ok(text.includes(part), part);
-  assert.match(text, /\n {2}Working {2}1 working · 1 stalled\n {2}Recent {2}3 landings\n {2}Rules$/);
+  // The card whole: the strip gives way to two lines (here Recent's newest alone: no epic in flight), not the card.
+  assert.match(text, /enter {2}OWN WORDS[\s\S]*└ 1-2 pick one line/);
+  assert.match(text, /\n {2}Rules\n {2}Recent {5}3m ago {2}allowed {2}TDM-7 {2}shop {2}allow-zod$/);
+  assert.doesNotMatch(text, /Working/, "the Fleet is not drawn as well as the strip");
   assert.ok(!text.includes("worker-checkout"), "no working rows");
 });
 
@@ -706,7 +709,14 @@ test("framed, a short screen keeps the card first: the other sections shrink to 
   assert.match(lines[1], /^╭─ Waiting {2}3 questions ─/);
   assert.ok(lines.some((l) => l.includes("DECISION 1 of 2")));
   const rules = lines.filter((l) => l.startsWith("── "));
-  assert.deepEqual(rules.map((l) => l.replace(/ ─+$/, "")), ["── Fleet  2 agents · 1 working · 1 stalled", "── Recent  3 landings", "── Rules"]);
+  assert.deepEqual(rules.map((l) => l.replace(/ ─+$/, "")), ["── Rules"]);
+  // The Fleet and Recent are in the strip under the card (TDM-73), not rule lines as well.
+  assert.deepEqual(lines.slice(-4).map((l) => l.trimEnd()), [
+    "  Recent     3m ago   allowed  TDM-7  shop  allow-zod",
+    "             12m ago  asked    TDM-5  shop  no-new-db",
+    "             40m ago  refused  TDM-3  shop  factory-sdk",
+    "  Fleet      1 working · 1 stalled",
+  ]);
   // Too short even for the tightest card: the cut closes the box, the count in its bottom border.
   const cut = renderPane(state, { width: 80, height: 16, color: false, frames: true, now: NOW });
   assert.equal(cut.length, 16);
@@ -791,9 +801,10 @@ test("two columns from 120: Waiting and the Board on the left, the Fleet beside 
   assert.equal(where(focused, "Board")!.col, 0);
   assert.equal(where(focused, "Fleet")!.col, 70);
   assert.match(focused[where(focused, "Waiting")!.row], /^── 1 Waiting/);
-  // Rules focused takes the whole screen, as in one column.
+  // Rules focused takes the whole screen, as in one column, with the strip (TDM-73) under it holding the Fleet in one line.
   const ruled = frame(140, 40, "rules");
-  assert.ok(ruled.every((l) => !/│ │/.test(l)) && where(ruled, "Fleet")!.col === 0);
+  assert.ok(ruled.every((l) => !/│ │/.test(l)) && where(ruled, "Fleet") === undefined);
+  assert.match(ruled.at(-2)!, /^ {2}4 Fleet {6}1 working · 1 stalled/);
 
   const narrow = frame(80, 24, "waiting");
   for (const t of ["Waiting", "Board", "Fleet", "Recent"]) assert.equal(where(narrow, t)?.col, 0, `${t} in the one column`);
@@ -1267,4 +1278,113 @@ test("every confirm is two lines at 80 columns, three for a forget and for an ep
     assert.ok(c.ui.selected >= 0, `${c.name}: asked on its own row`);
     for (const said of c.sentences ?? []) assert.ok(frame.replace(/[\s│]+/g, " ").includes(said), `${c.name}: the sentence is on screen above it`);
   }
+});
+
+// ── the strip under 150 columns (TDM-73) ──
+
+/** The board with the proposed "Board export" plan, the refunds epic in flight (its endpoint built, the bank's answer being built, the email planned), and Recent's three landings. */
+function paneStripState(): PaneState {
+  const base = panePlanBoard();
+  const chart = (t: string) => ({ charts: 1, chartText: { body: `Surface: checkout.\n\nStatechart: refund an order\n${t}` } });
+  const refunds: PaneTicketRow[] = [
+    paneRenderTicket(10, "done", "Refund endpoint", "e-refunds", chart("  paid -> refunding : refund [within 30 days]\n")),
+    paneRenderTicket(11, "executing", "The bank's answer", "e-refunds", { holder: "worker-a", minutesHeld: 12, stalled: false, ...chart("  refunding -> refunded [final] : the bank confirms\n  refunding -> paid : the bank refuses\n") }),
+    paneRenderTicket(12, "approved", "Refund email", "e-refunds", chart("  refunded -> emailed : send the email\n")),
+  ];
+  const title = "Refunds: a customer gets money back without a support ticket";
+  return {
+    ...base,
+    fires: paneRenderState().fires,
+    epics: [...base.epics, { id: "e-refunds", title, state: "approved", counts: {}, drained: false }],
+    tickets: { ...base.tickets!, epics: [...base.tickets!.epics, { id: "e-refunds", title, state: "approved", tickets: refunds }] },
+  };
+}
+const PANE_STRIP_PLAN = { epicId: "e-plan", read: panePlanRead(), decisions: panePlanDecisions() };
+const paneStripFrame = (state: PaneState, ui: PaneUi, width: number, height: number, layout?: PaneLayout) =>
+  renderFrame(state, ui, { width, height, color: false, frames: true, now: Date.parse(NOW), plan: PANE_STRIP_PLAN, ...(layout ? { layout } : {}) });
+const paneStripPlanUi = (state: PaneState): PaneUi => ({ ...withState(initialUi(), state), section: "board", plan: { epicId: "e-plan", from: "board", selected: 0 } });
+/** The strip's lines: from the Behaviour, Recent or Fleet line under the main view down to the footer. */
+const paneStripOf = (lines: string[]) => {
+  const at = lines.findIndex((l) => /^ {2}(\d )?(Behaviour|Recent|Fleet) {2,}/.test(l));
+  return at < 0 ? [] : lines.slice(at, -1);
+};
+
+test("at 84x50 with a plan open in full and the refunds epic in flight the last lines hold its machine, the state in motion and 3 Recent entries", () => {
+  const state = paneStripState();
+  for (const color of [false, "truecolor"] as const) {
+    const lines = renderFrame(state, paneStripPlanUi(state), { width: 84, height: 50, color, frames: true, now: Date.parse(NOW), plan: PANE_STRIP_PLAN });
+    assert.equal(lines.length, 50);
+    for (const l of lines) assert.ok(visible(l) <= 84, `too wide (${visible(l)}): ${JSON.stringify(l)}`);
+    const plain = lines.map((l) => l.replace(/\x1b\[[0-9;]*m/g, "").trimEnd());
+    assert.deepEqual(plain.slice(-6, -1), [
+      "  Behaviour  app / refund an order  ● paid  ● refunding  ◐ refunded  ○ emailed",
+      "  Recent     3m ago   allowed  TDM-7  shop  allow-zod",
+      "             12m ago  asked    TDM-5  shop  no-new-db",
+      "             40m ago  refused  TDM-3  shop  factory-sdk",
+      "  Fleet      1 working · 1 stalled",
+    ], plain.join("\n"));
+    // The plan above it, its box closed; no heading lines for the Fleet, Recent or Behaviour as well as the strip.
+    assert.match(plain[2], /^╭─ Board {2}plan in full/);
+    assert.match(plain[plain.length - 7], /^── Rules/);
+    assert.ok(!plain.some((l) => /^── (\d )?(Fleet|Recent|Behaviour)/.test(l)), plain.join("\n"));
+  }
+});
+
+test("j to the end of the plan and k back: the strip stays in place and the cursor line is drawn after every press", () => {
+  const state = paneStripState();
+  const last = state.tickets!.epics.find((e) => e.id === "e-plan")!.tickets.length - 1;
+  const draw = (ui: PaneUi) => {
+    const layout: PaneLayout = {};
+    const lines = paneStripFrame(state, ui, 84, 50, layout).map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
+    return { lines, ui: withPlanBlock(ui, layout.planBlock) };
+  };
+  let { ui, lines } = draw(paneStripPlanUi(state));
+  const strip = paneStripOf(lines);
+  assert.equal(strip.length, 5);
+  const check = (how: string) => {
+    const p = ui.plan!;
+    const name = `${how}, at ${p.at ?? "the top"}, ticket ${p.selected + 1}\n${lines.join("\n")}`;
+    assert.equal(lines.length, 50, name);
+    assert.deepEqual(paneStripOf(lines), strip, `the strip in place: ${name}`);
+    const arrows = lines.filter((l) => l.includes("›"));
+    const bars = lines.filter((l) => l.includes("┃"));
+    if (!p.at) assert.ok(lines.some((l) => /┌ PLAN {2}/.test(l)), `the plan's head: ${name}`);
+    else if (p.at === "tickets") assert.ok(arrows.length === 1 && new RegExp(`› +${p.selected + 1} {2}TDM-`).test(arrows[0]), `the selected ticket: ${name}`);
+    else assert.equal(bars.length, 1, `the landmark's bar: ${name}`);
+  };
+  let presses = 0;
+  const step = (key: string) => {
+    ({ ui, lines } = draw(reduceKey(ui, { name: key }).ui));
+    check(`after ${key}`);
+    presses++;
+  };
+  while (!(ui.plan?.at === "tickets" && ui.plan.selected === last) && presses < 300) step("j");
+  step("j");
+  assert.deepEqual([ui.plan?.at, ui.plan?.selected], ["tickets", last], "j reached the last ticket");
+  while ((ui.plan?.at || (ui.plan?.into ?? 0) > 0) && presses < 600) step("k");
+  assert.equal(ui.plan?.at, undefined, "k back to the top");
+});
+
+test("the strip: 2 lines under 30 rows, none under 16, and from 150 columns the side column and no strip; 84x30 keeps the NOW block on screen", () => {
+  const state = paneStripState();
+  const ui = paneStripPlanUi(state);
+  const short = paneStripFrame(state, ui, 84, 24).map((l) => l.replace(/\x1b\[[0-9;]*m/g, "").trimEnd());
+  assert.equal(short.length, 24);
+  assert.deepEqual(paneStripOf(short), ["  Behaviour  app / refund an order  ● paid  ● refunding  ◐ refunded  ○ emailed", "  Recent     3m ago  allowed  TDM-7  shop  allow-zod"], short.join("\n"));
+  const tiny = paneStripFrame(state, ui, 84, 14).map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
+  assert.equal(tiny.length, 14);
+  assert.deepEqual(paneStripOf(tiny), [], tiny.join("\n"));
+  const wide = paneStripFrame(state, ui, 200, 60).map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
+  assert.equal(wide.length, 60);
+  assert.deepEqual(paneStripOf(wide), [], "no strip from 150 columns");
+  assert.ok(wide.some((l) => /╭─ (\d )?Recent /.test(l.slice(200 - 48))), "the side column has Recent");
+  // The owner's split: the whole strip, the plan's NOW block above it in full.
+  const split = paneStripFrame(state, ui, 84, 30).map((l) => l.replace(/\x1b\[[0-9;]*m/g, "").trimEnd());
+  assert.equal(split.length, 30);
+  for (const l of split) assert.ok(visible(l) <= 84, l);
+  assert.equal(paneStripOf(split).length, 5, split.join("\n"));
+  assert.ok(split.some((l) => /PLAN {2}Board export/.test(l)));
+  // The board screen with nothing open in full is as it was: no strip.
+  const board = paneStripFrame(state, { ...withState(initialUi(), state), section: "board" }, 84, 30).map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
+  assert.deepEqual(paneStripOf(board), []);
 });
