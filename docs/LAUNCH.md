@@ -553,7 +553,9 @@ the machine has room for it, by two numbers:
   memory yet.
 - **Load.** The 1-minute load average divided by the cores
   (`os.loadavg()[0] / os.availableParallelism()`) must be at or under
-  `room.maxLoadPerCore` (default 1.0).
+  `room.maxLoadPerCore` (default 2.0). A build or a test suite running
+  beside the workers can push the load past 1.0 per core for long stretches
+  while the machine still has room, so the default allows twice the cores.
 
 The expected size of a process is, in order:
 
