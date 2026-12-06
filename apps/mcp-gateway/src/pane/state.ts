@@ -40,6 +40,7 @@ import { ownerGet, plain, serverReason } from "./approve.js";
 import { fleetOf, type PaneFleet } from "./fleet.js";
 import type { Launch } from "../launch/spawn.js";
 import type { PaneKeep } from "./keep.js";
+import { loadPaneProposals, type PaneProposal } from "./proposed.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -100,6 +101,9 @@ export type PaneRules = {
   rules: Rule[];
   /** Why the rules file cannot be read. The gate refuses every landing until it is fixed. */
   error?: string;
+  /** Rules agents proposed (proposed-rules.json, proposed.ts), not in force; and why that file cannot be read. */
+  proposed?: PaneProposal[];
+  proposedError?: string;
 };
 
 /** What a rule catches, in plain words: `matchWords`, and the commands it names. */
@@ -214,7 +218,8 @@ export function loadPaneRules(env: Env, fires: RuleFire[]): PaneRules {
     const file = (err as { file?: string }).file ?? "";
     return { file, active: [], retired: [], rules: [], error: (err as Error).message };
   }
-  return { file: loaded.path, active: paneRulesOf(loaded.rules, fires), retired: readRetired(loaded.path, env, fires), rules: loaded.rules };
+  const proposals = loadPaneProposals(env, loaded.rules, (r) => paneRuleOf(r, -1, []));
+  return { file: loaded.path, active: paneRulesOf(loaded.rules, fires), retired: readRetired(loaded.path, env, fires), rules: loaded.rules, ...proposals };
 }
 
 export type PaneCanvas = { name: string; code: string; url: string };
@@ -1287,6 +1292,7 @@ export function loadPaneLocal(env: Env = process.env): PaneLocal {
   const fires = allFires.slice(-PANE_FIRES_SHOWN);
   const rules = loadPaneRules(env, allFires);
   if (rules.error) problems.push(`${rules.error}. Every landing is refused until the rules file is fixed.`);
+  if (rules.proposedError) problems.push(rules.proposedError);
   return { questions, fires, rules, problems, readAt: new Date().toISOString() };
 }
 

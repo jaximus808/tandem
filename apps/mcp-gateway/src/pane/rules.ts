@@ -19,6 +19,7 @@ import type { Verdict } from "../decisions.js";
 import type { AnswerCheck } from "./answer.js";
 import type { PaneRetiredRule, PaneRule, PaneRules } from "./state.js";
 import type { Suggestion } from "../suggest.js";
+import { proposalHaystack, type PaneProposal } from "./proposed.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -28,6 +29,8 @@ export const SUGGESTIONS_SHOWN = 5;
 /** One row of "Your rules": an active rule, or a retired one. */
 export type RuleRow =
   | { kind: "active"; id: string; rule: PaneRule }
+  /** A rule an agent proposed (proposed.ts): not in force; `a` then `y` saves it, `x` then `y` dismisses it. */
+  | { kind: "proposed"; id: string; proposal: PaneProposal }
   /** A rule suggested from what the repo already has: not saved; `a` takes it, `x` dismisses it. */
   | { kind: "suggested"; id: string; suggestion: Suggestion }
   | {
@@ -39,7 +42,8 @@ export type RuleRow =
     };
 
 /**
- * The section's rows, top to bottom: the active rules in the order the gate's
+ * The section's rows, top to bottom: the proposed rules (proposed.ts), in the
+ * proposals file's order, then the active rules in the order the gate's
  * list is sorted (deny, ask, allow; newest first), then the suggested ones (at
  * most SUGGESTIONS_SHOWN), then the retired ones,
  * the most recently retired first. A rule retired more than once shows once,
@@ -49,7 +53,8 @@ export type RuleRow =
 export function ruleList(rules: PaneRules | undefined, suggestions: Suggestion[] = []): RuleRow[] {
   if (!rules || rules.error) return [];
   const active = new Set(rules.active.map((r) => r.id));
-  const rows: RuleRow[] = rules.active.map((rule) => ({ kind: "active", id: rule.id, rule }));
+  const rows: RuleRow[] = (rules.proposed ?? []).map((proposal) => ({ kind: "proposed", id: proposal.rule.id, proposal }));
+  for (const rule of rules.active) rows.push({ kind: "active", id: rule.id, rule });
   for (const suggestion of suggestions.slice(0, SUGGESTIONS_SHOWN)) rows.push({ kind: "suggested", id: suggestion.key, suggestion });
   const seen = new Set<string>();
   for (const retired of [...rules.retired].reverse()) {
@@ -62,6 +67,7 @@ export function ruleList(rules: PaneRules | undefined, suggestions: Suggestion[]
 
 /** What the filter looks in: the sentence, the id, the repo names and what the rule matches. */
 function haystack(row: RuleRow): string {
+  if (row.kind === "proposed") return proposalHaystack(row.proposal);
   if (row.kind === "suggested") return [row.id, row.suggestion.rule.say, row.suggestion.found, ...(row.suggestion.rule.match.deps ?? []), ...(row.suggestion.rule.match.paths ?? [])].join("\n").toLowerCase();
   const r = row.kind === "active" ? row.rule : row.retired.rule;
   const parts = [row.id, r?.say, r?.scope, ...(r?.repos ?? []), ...(r?.matches ?? [])];
@@ -90,7 +96,7 @@ export type RuleTarget = {
 
 /** The target `x` acts on for a row; none for a retired rule that cannot come back. */
 export function ruleTarget(row: RuleRow): RuleTarget | undefined {
-  if (row.kind === "suggested") return undefined;
+  if (row.kind === "suggested" || row.kind === "proposed") return undefined;
   if (row.kind === "active") {
     const r = row.rule;
     return { action: "retire", id: r.id, verdict: r.verdict, say: r.say, ...(r.scope ? { scope: r.scope } : {}) };

@@ -1,0 +1,277 @@
+/**
+ * Proposed rules in the pane: a rule an agent worked out with `rule_propose`
+ * (proposals.ts), waiting in `proposed-rules.json` for the owner.
+ *
+ * They are the first rows of the Rules section, each `proposed  ask
+ * "<sentence>"  by <agent>`. `i` shows one in full: the sentence, the verdict,
+ * the scope, what it matches, the example, the agent's reason and the replay.
+ * `a` then `y` saves it through `takeProposal`, the save path `tdmcli rules
+ * take` and `tdmcli rule` use (`saveRule`, after the terminal check). `x` then
+ * `y` dismisses it through `passProposal`: it leaves the proposals file and no
+ * rule is written. A proposal the check no longer passes (its example is not
+ * caught, or a rule in force holds its id) says so on its row and `a` does
+ * nothing on it.
+ *
+ * Everything the pane draws or does for a proposal is here; render.ts,
+ * keys.ts, state.ts and index.ts only call in.
+ */
+import { catchExample } from "../decisions-cli.js";
+import type { Rule, Verdict } from "../decisions.js";
+import { passProposal, readProposals, replaySentence, takeProposal, type ProposalOutcome, type RuleProposal } from "../proposals.js";
+import type { AnswerCheck } from "./answer.js";
+import type { KeyResult, PaneUi } from "./keys.js";
+import type { PaneRule } from "./state.js";
+import { fit, painter, visibleWidth, type Color, type Paint, type Tone } from "./theme.js";
+
+type Env = Record<string, string | undefined>;
+
+/** A proposal as the pane lists it: the stored proposal, the rule as a pane row, and why it can no longer be saved. */
+export type PaneProposal = RuleProposal & {
+  /** The rule as the Rules section shows a rule (scope, matches, example in plain words). */
+  pane: PaneRule;
+  /** Why `a` cannot save it: the example is no longer caught, or a rule in force holds its id. Absent: it can be saved. */
+  stale?: string;
+};
+
+// ── reading ────────────────────────────────────────────────────────────────
+
+/**
+ * The proposals waiting, for the pane. Never throws: a proposals file that is
+ * not valid comes back as `proposedError`, with none listed; with none waiting, neither field is
+ * set. `toPane` turns a
+ * rule into the pane's row (state.ts `paneRuleOf`); `rules` are the rules in
+ * force, for the id check.
+ */
+export function loadPaneProposals(env: Env, rules: Rule[], toPane: (r: Rule) => PaneRule): { proposed?: PaneProposal[]; proposedError?: string } {
+  let read: RuleProposal[];
+  try {
+    read = readProposals(env).proposals;
+  } catch (err) {
+    return { proposedError: (err as Error).message };
+  }
+  if (!read.length) return {};
+  const ids = new Set(rules.map((r) => r.id));
+  return {
+    proposed: read.map((p) => {
+      const stale = ids.has(p.rule.id) ? `a rule in force has the id ${p.rule.id}` : !catchExample(p.rule) ? "its patterns no longer catch its example" : undefined;
+      return { ...p, pane: toPane(p.rule), ...(stale ? { stale } : {}) };
+    }),
+  };
+}
+
+/** The text the Rules filter looks in for a proposal. */
+export function proposalHaystack(p: PaneProposal): string {
+  return [p.rule.id, p.rule.say, p.proposedBy, p.reason, p.pane.scope, ...p.pane.matches].filter(Boolean).join("\n").toLowerCase();
+}
+
+// ── drawing ────────────────────────────────────────────────────────────────
+
+const clean = (s: string | undefined) => (s ?? "").replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\s+/g, " ").trim();
+const pad = (s: string, n: number) => s + " ".repeat(Math.max(0, n - visibleWidth(s)));
+const VERDICT_TONE: Record<Verdict, Tone> = { deny: "deny", ask: "ask", allow: "allow" };
+const day = (at: string) => (/^\d{4}-\d{2}-\d{2}/.test(at) ? at.slice(0, 10) : clean(at));
+
+/** Words laid out on at most `max` lines of `width`; the last is cut when there is more. */
+function wrapWords(text: string, width: number, max: number): string[] {
+  const lines: string[] = [];
+  let line = "";
+  for (const word of text.split(" ").filter(Boolean)) {
+    const next = line ? `${line} ${word}` : word;
+    if (visibleWidth(next) <= width || !line) line = next;
+    else {
+      lines.push(line);
+      line = word;
+    }
+  }
+  if (line) lines.push(line);
+  if (lines.length <= max) return lines.map((l) => fit(l, width));
+  return [...lines.slice(0, max - 1).map((l) => fit(l, width)), fit(`${lines.slice(max - 1).join(" ")}`, width)];
+}
+
+/** The word on a proposal's row after its sentence: who proposed it. */
+const byWord = (p: PaneProposal) => `by ${fit(clean(p.proposedBy), 20)}`;
+const STALE_WORD = "cannot be saved";
+
+/**
+ * Proposal rows: `proposed  ask  "<sentence>"  by <agent>`, the sentence cut
+ * to fit, and `cannot be saved` on one the check no longer passes. `selected`
+ * indexes `rows` (-1: none); `mark` draws the row cursor (render.ts `rowMark`).
+ */
+export function proposalRows(rows: PaneProposal[], selected: number, width: number, paint: Paint, mark: (on: boolean) => string): string[] {
+  const byWidth = Math.max(0, ...rows.map((p) => visibleWidth(byWord(p))));
+  const staleWidth = rows.some((p) => p.stale) ? 2 + STALE_WORD.length : 0;
+  const longest = Math.max(0, ...rows.map((p) => visibleWidth(clean(p.rule.say)) + 2));
+  const sayWidth = Math.min(longest, Math.max(8, width - 2 - 8 - 2 - 5 - 2 - 2 - byWidth - staleWidth));
+  return rows.map((p, i) => {
+    const say = clean(p.rule.say);
+    const quoted = visibleWidth(say) + 2 <= sayWidth ? `"${say}"` : `"${fit(say, sayWidth - 2)}"`;
+    const line =
+      `${paint("accent", "proposed")}  ${paint(VERDICT_TONE[p.rule.verdict], pad(p.rule.verdict, 5))}  ${pad(quoted, sayWidth)}  ` +
+      `${paint("dim", pad(byWord(p), byWidth))}${p.stale ? `  ${paint("yellow", STALE_WORD)}` : ""}`;
+    return fit(`${mark(i === selected)}${line}`.trimEnd(), width);
+  });
+}
+
+/** Rows the Rules section shows without the focus; the rest are counted. */
+const SUMMARY_ROWS = 3;
+
+/** The proposals above the rules when the section has no focus: a few rows, then how many more. */
+export function proposalSummary(rows: PaneProposal[], width: number, paint: Paint, mark: (on: boolean) => string, keys: boolean): string[] {
+  if (!rows.length) return [];
+  const lines = proposalRows(rows.slice(0, SUMMARY_ROWS), -1, width, paint, mark);
+  const more = rows.length - SUMMARY_ROWS;
+  const how = keys ? " · tab here, then a saves one" : "";
+  lines.push(fit(`  ${paint("dim", `${more > 0 ? `and ${more} more proposed` : rows.length === 1 ? "1 proposed rule, not in force" : `${rows.length} proposed rules, not in force`}${how}`)}`, width));
+  return lines;
+}
+
+/** What each verdict does to a landing, beside the verdict in the full view. */
+const VERDICT_DOES: Record<Verdict, string> = {
+  deny: "would refuse a landing it matches, and show the agent this sentence",
+  ask: "would park a landing it matches until the owner answers",
+  allow: "would let a landing it matches through without a question",
+};
+
+export type ProposalViewOptions = {
+  width: number;
+  color?: Color;
+  level?: number;
+  /** Key hints: false for a snapshot (`--once`), where the last block names the commands instead. Default true. */
+  keys?: boolean;
+  /** Why `a` and `x` do nothing in this process (the terminal check). */
+  blocked?: string;
+};
+
+/**
+ * A proposal in full, in labelled blocks like a rule's: the sentence, the
+ * verdict and that it is not in force, APPLIES, MATCHES, EXAMPLE, PROPOSED
+ * (who, when, the reason given), REPLAY (how many of the last commits it would
+ * have caught, the newest 5), and last TO SAVE: what `a` and `x` do.
+ */
+export function proposalView(p: PaneProposal, opts: ProposalViewOptions): string[] {
+  const paint = painter(opts.color);
+  const inner = Math.max(1, opts.width - 4);
+  const wrap = (text: string, indent: number, max = 4, tone?: Tone) =>
+    wrapWords(text, Math.max(1, inner - indent), max).map((l) => `${" ".repeat(indent)}${tone ? paint(tone, l) : l}`);
+  const label = (text: string) => paint("dim", text);
+  const r = p.pane;
+  const verdict = p.rule.verdict;
+
+  const word = `PROPOSED ${verdict.toUpperCase()}`;
+  const head = wrapWords(`not in force: it ${VERDICT_DOES[verdict]}`, Math.max(1, inner - word.length - 2), 3).map(
+    (l, i) => `${i === 0 ? paint(VERDICT_TONE[verdict], word) : " ".repeat(word.length)}  ${paint("dim", l)}`
+  );
+  const blocks: string[][] = [[...wrap(`"${clean(r.say)}"`, 0, 6, "bold"), ...head]];
+
+  const applies = wrap(r.repos.length ? `in ${r.repos.map(clean).join(", ")} only` : "in every repo", 2);
+  if (r.paths.length) applies.push(...wrap(`only to files under ${r.paths.map(clean).join(", ")}`, 2, 3));
+  if (r.except.length) applies.push(...wrap(`never to ${r.except.map(clean).join(", ")}`, 2, 3));
+  blocks.push([label("APPLIES"), ...applies]);
+
+  blocks.push([label("MATCHES"), ...r.matches.flatMap((m) => wrap(clean(m), 2, 3))]);
+  blocks.push([label("EXAMPLE"), ...(r.example.file ? wrap(clean(r.example.file), 2, 2, "dim") : []), ...wrap(`+ ${clean(r.example.text)}`, 2, 3, "green")]);
+
+  const when = p.proposedAt ? ` on ${day(p.proposedAt)}` : "";
+  blocks.push([label("PROPOSED"), ...wrap(`by ${clean(p.proposedBy)}${when}`, 2, 2), ...wrap(p.reason ? `"${clean(p.reason)}"` : "No reason given.", 2, 4, p.reason ? undefined : "dim")]);
+
+  const replay: string[] = [label("REPLAY")];
+  if (p.replay) {
+    const said = replaySentence(verdict, p.replay);
+    replay.push(...wrap(`${said[0].toUpperCase()}${said.slice(1)}.`, 2, 3));
+    for (const h of p.replay.newest) replay.push(fit(`  ${paint("dim", clean(h.sha).slice(0, 7))}  ${paint("dim", day(h.date))}  ${clean(h.subject)}`, inner));
+    if (p.replay.caught > p.replay.newest.length) replay.push(...wrap(`and ${p.replay.caught - p.replay.newest.length} older`, 2, 1, "dim"));
+  } else replay.push(...wrap(`No replay: ${clean(p.noReplay) || "none was run"}.`, 2, 3, "dim"));
+  if (p.outrankedBy?.length) replay.push(...wrap(`At its example the rule in force ${p.outrankedBy.map(clean).join(", ")} outranks it, so the gate would apply that one.`, 2, 3, "yellow"));
+  blocks.push(replay);
+
+  const id = clean(p.rule.id);
+  const save: string[] = [label("TO SAVE")];
+  if (p.stale) save.push(...wrap(`Cannot be saved: ${clean(p.stale)}.`, 2, 3, "yellow"));
+  if (opts.keys === false) save.push(...wrap(`In a terminal: tdmcli rules take ${id} saves it, tdmcli rules pass ${id} dismisses it.`, 2, 3, "dim"));
+  else if (opts.blocked) save.push(...wrap(`a and x are off here: ${clean(opts.blocked)}.`, 2, 3, "yellow"));
+  else {
+    save.push(...wrap(p.stale ? "x dismisses it, after a y." : "a saves it, after a y. x dismisses it, after a y. Nothing is in force before that.", 2, 3));
+    save.push(...wrap(`or in a terminal: tdmcli rules take ${id}`, 2, 2, "dim"));
+  }
+  blocks.push(save);
+
+  const level = Math.max(0, Math.min(1, opts.level ?? 0));
+  const body = blocks.flatMap((b, i) => (i > 0 && level < 1 ? ["", ...b] : b));
+  return body.map((l, i) => fit(`  ${paint("dim", i === 0 ? "┌ " : i === body.length - 1 ? "└ " : "│ ")}${l}`.trimEnd(), opts.width));
+}
+
+// ── the keys ───────────────────────────────────────────────────────────────
+
+/** What `proposal` mode asks: save the proposal (`a`), or dismiss it (`x`). */
+export type ProposalAsk = { action: "take" | "pass"; proposal: PaneProposal };
+
+/** The intent `y` sends: save or dismiss the proposal with this id. */
+export type ProposalIntent = { type: "proposal"; action: "take" | "pass"; id: string; say: string };
+
+/** The browse hint on a proposed rule. */
+export const PROPOSED_HINT = "↑↓ move · a save · x dismiss · i in full · / filter · tab section · q quit";
+
+/**
+ * `a` (take) or `x` (pass) on a proposed rule: the two-line confirm. Nothing
+ * when this process may not write, and `a` does nothing on a proposal the
+ * check no longer passes.
+ */
+export function askProposal(ui: PaneUi, proposal: PaneProposal, action: ProposalAsk["action"]): KeyResult {
+  if (ui.answerBlocked || (action === "take" && proposal.stale)) return { ui };
+  return { ui: { ...ui, mode: "proposal", proposing: { action, proposal } } };
+}
+
+const endProposal = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", proposing: undefined });
+
+/** `y` in `proposal` mode: the intent that saves or dismisses it. */
+export function confirmProposal(ui: PaneUi): KeyResult {
+  const ask = ui.proposing;
+  return ask ? { ui: endProposal(ui), intent: { type: "proposal", action: ask.action, id: ask.proposal.rule.id, say: ask.proposal.rule.say } } : { ui: endProposal(ui) };
+}
+
+/** Any other key in `proposal` mode: nothing is written. */
+export function cancelProposal(ui: PaneUi): KeyResult {
+  return { ui: endProposal(ui) };
+}
+
+/** The scope in a few words: "in every repo", "in shop only, under src/pane/**". */
+function scopeWords(r: PaneRule): string {
+  const repos = r.repos.length ? `in ${r.repos.map(clean).join(", ")} only` : "in every repo";
+  return r.paths.length ? `${repos}, under ${r.paths.map(clean).join(", ")}` : repos;
+}
+
+/**
+ * The confirm, two lines: the fact (the sentence cut to fit), then the keys.
+ * `bold` is the screen's bold.
+ */
+export function proposalConfirmLines(ask: ProposalAsk | undefined, width: number, bold: (s: string) => string): string[] {
+  if (!ask) return [fit("any key cancels", width)];
+  const r = ask.proposal.rule;
+  const [before, after, key] =
+    ask.action === "take"
+      ? ["Save \"", `" as ${r.verdict === "ask" ? "an" : "a"} ${r.verdict} rule, ${scopeWords(ask.proposal.pane)}.`, "y save"]
+      : ["Dismiss proposed rule \"", "\". No rule is saved.", "y dismiss"];
+  const room = Math.max(8, width - visibleWidth(before) - visibleWidth(after));
+  return [fit(`${before}${fit(clean(r.say), room)}${after}`, width), fit(`${bold(key)} · any key cancels`, width)];
+}
+
+// ── the write ──────────────────────────────────────────────────────────────
+
+/**
+ * Save or dismiss the proposal the intent names, after `check` (the pane
+ * hands it `answerRefusals`), and the footer that says what was written.
+ * Never throws.
+ */
+export function applyProposal(intent: ProposalIntent, opts: { check: AnswerCheck; env?: Env; now?: Date }): { outcome: ProposalOutcome; notice: string } {
+  const own = { check: opts.check, ...(opts.env ? { env: opts.env } : {}), ...(opts.now ? { now: opts.now } : {}) };
+  const outcome = intent.action === "take" ? takeProposal(intent.id, own) : passProposal(intent.id, own);
+  return { outcome, notice: describeProposal(outcome, intent.say) };
+}
+
+/** The footer after `y`: the rule saved and the file it went to, the proposal dismissed, or why nothing was written. */
+export function describeProposal(o: ProposalOutcome, say: string): string {
+  const quoted = `"${clean(o.rule?.say ?? o.proposal?.rule.say ?? say)}"`;
+  if (!o.done) return `${o.action === "take" ? "Not saved" : "Not dismissed"}: ${clean(o.refused) || "unknown"}.`;
+  if (o.action === "pass") return `Dismissed ${quoted}. No rule was saved; the agent may propose it again.`;
+  return `Saved ${o.rule?.verdict ?? "the"} rule ${quoted} to ${o.path ?? "the rules file"}. In force from the next landing; x on it retires it.`;
+}

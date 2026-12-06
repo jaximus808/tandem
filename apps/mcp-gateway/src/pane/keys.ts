@@ -198,6 +198,7 @@ import { CANDIDATES_SHOWN, literalOf, type CandidateRead, type CorrectionSource,
 import type { Rule } from "../decisions.js";
 import { machineAddress, parseStatecharts } from "../statechart.js";
 import type { Suggestion } from "../suggest.js";
+import { askProposal, cancelProposal, confirmProposal, type ProposalAsk, type ProposalIntent } from "./proposed.js";
 import type { PaneBoardList, PaneState, PaneTicketRow } from "./state.js";
 
 /**
@@ -207,7 +208,7 @@ import type { PaneBoardList, PaneState, PaneTicketRow } from "./state.js";
  * whether to reject it with the reason just typed (`reject`), or asking
  * whether to retire or bring back the selected rule (`rule`).
  */
-export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "reject" | "rule" | "move" | "batch" | "compose" | "policy" | "board" | "ruleForm" | "suggest" | "seed" | "stop";
+export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "reject" | "rule" | "move" | "batch" | "compose" | "policy" | "board" | "ruleForm" | "suggest" | "seed" | "stop" | "proposal";
 
 /**
  * What a submitted prompt becomes. A new use of the prompt is a new kind here and a case in `submitPrompt`.
@@ -457,6 +458,8 @@ export type PaneUi = {
   ruleForm?: PaneRuleForm;
   /** What `suggest` mode asks: take a suggested rule (`a`), or dismiss it for good (`x`). */
   suggesting?: { action: "accept" | "dismiss"; suggestion: Suggestion };
+  /** What `proposal` mode asks: save a proposed rule (`a`), or dismiss it (`x`). */
+  proposing?: ProposalAsk;
   /** The rows the screen shows (set by the screen, `withViewRows`): what Ctrl-d moves half of and Ctrl-f all of. Absent: 20. */
   viewRows?: number;
   /** When a first `g` was pressed (ms), while a second one within GG_MS goes to the top (`gg`). Absent: none pending. */
@@ -554,7 +557,9 @@ export type PaneIntent =
   /** Save the form's rule (the owner pressed y at its review). */
   | { type: "ruleSave"; form: PaneRuleForm }
   /** Take a suggested rule, or dismiss it for good (a or x in Your rules, then y). */
-  | { type: "suggestion"; action: "accept" | "dismiss"; suggestion: Suggestion };
+  | { type: "suggestion"; action: "accept" | "dismiss"; suggestion: Suggestion }
+  /** Save a proposed rule, or dismiss it (a or x in Your rules, then y). */
+  | ProposalIntent;
 
 /** A key as `node:readline`'s keypress event reports it. */
 export type PaneKey = { name?: string; sequence?: string; ctrl?: boolean; meta?: boolean; shift?: boolean };
@@ -1798,6 +1803,7 @@ const askRuleChange: Binding = (ui) => {
   if (ui.answerBlocked) return { ui };
   const row = selectedRuleRow(ui);
   if (row?.kind === "suggested") return { ui: { ...ui, mode: "suggest", suggesting: { action: "dismiss", suggestion: row.suggestion } } };
+  if (row?.kind === "proposed") return askProposal(ui, row.proposal, "pass");
   const target = row ? ruleTarget(row) : undefined;
   return target ? { ui: { ...ui, mode: "rule", ruleChange: target } } : { ui };
 };
@@ -1805,6 +1811,7 @@ const askRuleChange: Binding = (ui) => {
 /** `a` in Your rules on a suggested rule: asks, showing the rule in full; `y` saves it. Nothing on any other row. */
 const askAcceptSuggestion: Binding = (ui) => {
   const row = selectedRuleRow(ui);
+  if (row?.kind === "proposed") return askProposal(ui, row.proposal, "take");
   if (ui.answerBlocked || row?.kind !== "suggested") return { ui };
   return { ui: { ...ui, mode: "suggest", suggesting: { action: "accept", suggestion: row.suggestion } } };
 };
@@ -3013,6 +3020,7 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
   suggest: {
     y: confirmSuggest,
   },
+  proposal: { y: confirmProposal },
   ruleForm: {
     l: ruleFormPattern,
     d: ruleFormVerdict("deny"),
@@ -3053,6 +3061,7 @@ const FALLBACK: Partial<Record<PaneMode, Binding>> = {
   board: cancelBoardChange,
   ruleForm: cancelRuleForm,
   suggest: cancelSuggest,
+  proposal: cancelProposal,
   seed: cancelSeed,
   stop: cancelStop,
 };

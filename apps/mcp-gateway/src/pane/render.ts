@@ -24,6 +24,7 @@ import { watchDetail, watchLines, type WatchData } from "./watch.js";
 import { heldRules, matchWords, previewAnswer, ruleScope, rulesNear, type AnswerPreview, type HeldTicket } from "./answer.js";
 import { filterRules, ruleConsequence, ruleList, SUGGESTIONS_SHOWN, type RuleRow } from "./rules.js";
 import { suggestionMatches, type Suggestion } from "../suggest.js";
+import { proposalRows, proposalSummary, proposalView } from "./proposed.js";
 import { BOX_INSET, ELLIPSIS, FRAME_CHARS, STATE_TONE, box, dot, dropColumns, fit, joinColumns, padTo, painter, rule, spread, visibleWidth, type Color, type Paint, type Tone } from "./theme.js";
 import {
   checkNotOnOwnLine,
@@ -243,7 +244,7 @@ function looseProposedTasks(state: PaneState): number {
 
 /** Things the owner has to act on: questions, held-back decisions (one per epic, or per ticket), epics to approve, loose tasks to approve. */
 function waitingCount(state: PaneState): number {
-  return state.waitingOnYou.questions.length + heldEntries(state).length + state.waitingOnYou.proposedEpics + looseProposedTasks(state);
+  return state.waitingOnYou.questions.length + heldEntries(state).length + state.waitingOnYou.proposedEpics + looseProposedTasks(state) + (state.rules?.proposed?.length ?? 0);
 }
 
 /** Proposed tickets that asked for their own approval: the proposal check held them back. */
@@ -1440,6 +1441,7 @@ function rulesHeading(state: PaneState, focused: boolean, paint: Paint, width: n
   const parts = (["deny", "ask", "allow"] as const)
     .filter((v) => count(v))
     .map((v) => paint(v === "deny" ? "red" : v === "ask" ? "yellow" : "green", `${count(v)} ${v}`));
+  if (book.proposed?.length) parts.unshift(paint("accent", `${book.proposed.length} proposed`));
   const suggested = Math.min(state.suggestions?.length ?? 0, SUGGESTIONS_SHOWN);
   if (suggested) parts.push(paint("dim", `${suggested} suggested`));
   if (book.retired.length) parts.push(paint("dim", `${book.retired.length} retired`));
@@ -1452,6 +1454,7 @@ type ListRow = { verdict?: Verdict; say: string; scope?: string; hits?: number; 
 const listRowOf = (row: RuleRow): ListRow => {
   if (row.kind === "active") return { verdict: row.rule.verdict, say: row.rule.say, scope: row.rule.scope, hits: row.rule.hits, retired: false };
   if (row.kind === "suggested") return { verdict: "ask", say: row.suggestion.rule.say, scope: ruleScope(row.suggestion.rule), retired: false, suggested: true };
+  if (row.kind === "proposed") return { verdict: row.proposal.rule.verdict, say: row.proposal.rule.say, retired: false, suggested: true };
   const r = row.retired;
   return { verdict: r.rule?.verdict ?? r.verdict, say: r.rule?.say ?? r.say ?? r.id, scope: r.rule?.scope ?? r.scope, retired: true };
 };
@@ -1674,6 +1677,7 @@ function retiredEntryView(r: PaneRetiredRule, opts: RuleViewOptions): string[] {
 export function renderRuleRowView(row: RuleRow, opts: Omit<RuleViewOptions, "retired">): string[] {
   if (row.kind === "active") return renderRuleView(row.rule, opts);
   if (row.kind === "suggested") return suggestionView(row.suggestion, opts);
+  if (row.kind === "proposed") return proposalView(row.proposal, opts);
   const r = row.retired;
   if (!r.rule) return retiredEntryView(r, opts);
   return renderRuleView(r.rule, { ...opts, retired: { ...(r.retiredAt ? { retiredAt: r.retiredAt } : {}), clash: row.clash } });
@@ -1704,8 +1708,10 @@ function rulesSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
     return lines;
   }
   if (!focused) {
+    lines.push(...proposalSummary(book?.proposed ?? [], width, paint, (on) => rowMark(on, paint), opts.keys !== false));
     if (!active.length) {
-      const retired = everyRow.length - suggested;
+      const retired = everyRow.length - suggested - (book?.proposed?.length ?? 0);
+      if (!retired && !suggested) return lines;
       const what = [suggested ? plural(suggested, "suggested rule") : "", retired ? plural(retired, "retired rule") : ""].filter(Boolean).join(", ");
       lines.push(fit(`  ${paint("dim", `No active rules. ${what}${opts.keys === false ? "" : " · tab here to see them"}`)}`, width));
       return lines;
@@ -1724,7 +1730,8 @@ function rulesSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
     return lines;
   }
   const list = shown.map(listRowOf);
-  const allRows = everyRow.map(listRowOf);
+  // Proposed rows are drawn by proposed.ts: the rules' columns line up without them.
+  const allRows = everyRow.filter((r) => r.kind !== "proposed").map(listRowOf);
   const selected = clamp(opts.selected ?? 0, 0, shown.length - 1);
 
   // The list's lines, each with the row it shows (-1: a heading or a note).
@@ -1733,8 +1740,10 @@ function rulesSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
   const firstSuggested = shown.findIndex((r) => r.kind === "suggested");
   const endActive = firstSuggested >= 0 ? firstSuggested : firstRetired;
   const activeCount = endActive < 0 ? shown.length : endActive;
-  if (!activeCount && !filter) display.push({ line: fit(`  ${paint("dim", "No active rules.")}`, width), row: -1 });
-  ruleRows(list.slice(0, activeCount), allRows, list[selected], width, paint).forEach((line, i) => display.push({ line, row: i }));
+  const proposed = shown.flatMap((r) => (r.kind === "proposed" ? [r.proposal] : []));
+  proposalRows(proposed, selected, width, paint, (on) => rowMark(on, paint)).forEach((line, i) => display.push({ line, row: i }));
+  if (activeCount === proposed.length && !filter) display.push({ line: fit(`  ${paint("dim", "No active rules.")}`, width), row: -1 });
+  ruleRows(list.slice(proposed.length, activeCount), allRows, list[selected], width, paint).forEach((line, i) => display.push({ line, row: proposed.length + i }));
   if (firstSuggested >= 0) {
     const end = firstRetired < 0 ? shown.length : firstRetired;
     const how = opts.keys === false || opts.answerBlocked ? "" : " · a takes one, x dismisses it";
@@ -4709,7 +4718,7 @@ export function noBoardHint(keys: boolean): string {
 
 function isEmpty(state: PaneState): boolean {
   const rules = state.rules;
-  const hasRules = !!rules && (rules.active.length > 0 || rules.retired.length > 0 || !!rules.error);
+  const hasRules = !!rules && (rules.active.length > 0 || rules.retired.length > 0 || !!rules.error || !!rules.proposed?.length);
   const model = boardModel(state);
   const hasBoard = model.epics.length > 0 || model.loose.length > 0 || !!model.todos?.length;
   return !state.offline && !state.reading && !waitingCount(state) && !state.working.length && !state.fires.length && !state.problems.length && !hasRules && !hasBoard;
