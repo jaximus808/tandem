@@ -1076,3 +1076,170 @@ func TestCompleteRejectsMalformedLinks(t *testing.T) {
 		})
 	}
 }
+
+// ── Held time and slow tickets (TDM-68) ──────────────────────────────────────
+//
+// The task list answer says how long each executing ticket has been held, how
+// long since its last report, and whether it is slow by the fixed rule: longer
+// than twice the median of the same epic's finished tickets when 3 or more have
+// finished, else longer than 45 minutes. These go through the list handler with
+// the query the board_status tool sends, so they cover the rule and the answer.
+
+// ListActions serves the list read from the fake, with the state and type
+// filters the handler uses. Assignee is not modelled: every fixture is an
+// agent task.
+func (f *statusFakeStore) ListActions(_ context.Context, _ uuid.UUID, stateFilter, typeFilter, _ string) ([]*store.Action, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := []*store.Action{}
+	for _, a := range f.actions {
+		if (stateFilter == "" || a.State == stateFilter) && (typeFilter == "" || a.Type == typeFilter) {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
+// heldFixtureTask is a task of `epicID` whose present claim was taken `held`
+// ago. A done task finished `finishedAfter` after its claim (its updated_at). An
+// executing task last reported `quiet` ago (its claimed_at, which every report
+// moves).
+func heldFixtureTask(state, epicID string, held, finishedAfter, quiet time.Duration) *store.Action {
+	holder := "worker-68"
+	claimed := time.Now().UTC().Truncate(time.Second).Add(-held)
+	payload, _ := json.Marshal(map[string]any{
+		"title": "a ticket", "assignee": "agent", "epicId": epicID,
+		"claim": store.ClaimRecord{Generation: 1, Holder: holder, At: claimed.Format(time.RFC3339)},
+	})
+	a := &store.Action{
+		ID: uuid.New(), Kind: "action", Type: "task", State: state,
+		Payload: payload, ClaimedBy: &holder, ClaimedAt: &claimed,
+		CreatedAt: claimed, UpdatedAt: claimed,
+	}
+	switch state {
+	case "done":
+		a.UpdatedAt = claimed.Add(finishedAfter)
+	case "executing":
+		last := time.Now().UTC().Add(-quiet)
+		a.ClaimedAt = &last
+	}
+	return a
+}
+
+// heldFixtureFinished is a done task of `epicID` that was held `minutes`.
+func heldFixtureFinished(epicID string, minutes int) *store.Action {
+	return heldFixtureTask("done", epicID, 3*time.Hour, time.Duration(minutes)*time.Minute, 0)
+}
+
+// heldListRows reads the task list the way board_status does and returns its
+// rows by id.
+func heldListRows(t *testing.T, h *Handler, canvasID uuid.UUID) map[string]map[string]any {
+	t.Helper()
+	w := httptest.NewRecorder()
+	h.ListActions(w, canvasRequest(t, "GET", "/api/canvas/actions?type=task&assignee=agent", nil, canvasID, ""))
+	if w.Code != http.StatusOK {
+		t.Fatalf("list = %d, want 200: %s", w.Code, w.Body)
+	}
+	var body struct {
+		Actions []map[string]any `json:"actions"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("list is not JSON: %s", w.Body)
+	}
+	rows := map[string]map[string]any{}
+	for _, a := range body.Actions {
+		rows[a["id"].(string)] = a
+	}
+	return rows
+}
+
+func TestTaskListSlowIsTwiceTheEpicMedianWithThreeFinished(t *testing.T) {
+	epic := uuid.NewString()
+	held13 := heldFixtureTask("executing", epic, 13*time.Minute, 0, 5*time.Minute)
+	held11 := heldFixtureTask("executing", epic, 11*time.Minute, 0, 11*time.Minute)
+	h, _, _, canvasID := newStatusHarness(t,
+		heldFixtureFinished(epic, 4), heldFixtureFinished(epic, 6), heldFixtureFinished(epic, 10),
+		held13, held11,
+	)
+	rows := heldListRows(t, h, canvasID)
+
+	slow := rows[held13.ID.String()]
+	if slow["heldMinutes"] != float64(13) || slow["slow"] != true {
+		t.Fatalf("held 13 with a median of 6: heldMinutes=%v slow=%v, want 13 and true", slow["heldMinutes"], slow["slow"])
+	}
+	// The answer carries the median it used and the limit that came from it.
+	if slow["medianHeldMinutes"] != float64(6) || slow["slowAfterMinutes"] != float64(12) {
+		t.Fatalf("medianHeldMinutes=%v slowAfterMinutes=%v, want 6 and 12", slow["medianHeldMinutes"], slow["slowAfterMinutes"])
+	}
+	// Quiet time is since the last report, not since the claim.
+	if slow["quietMinutes"] != float64(5) {
+		t.Fatalf("quietMinutes=%v, want 5 (last report 5 minutes ago, claim 13 minutes ago)", slow["quietMinutes"])
+	}
+
+	ok := rows[held11.ID.String()]
+	if ok["heldMinutes"] != float64(11) || ok["slow"] != false {
+		t.Fatalf("held 11 with a median of 6: heldMinutes=%v slow=%v, want 11 and false", ok["heldMinutes"], ok["slow"])
+	}
+	if ok["quietMinutes"] != float64(11) {
+		t.Fatalf("quietMinutes=%v, want 11 (no report since the claim)", ok["quietMinutes"])
+	}
+}
+
+func TestTaskListSlowIsFortyFiveMinutesWithOneFinished(t *testing.T) {
+	epic := uuid.NewString()
+	held46 := heldFixtureTask("executing", epic, 46*time.Minute, 0, time.Minute)
+	held44 := heldFixtureTask("executing", epic, 44*time.Minute, 0, time.Minute)
+	// The one finished ticket took 4 minutes. With a median it would make both
+	// slow, so this also shows one finished ticket is not used as a median.
+	h, _, _, canvasID := newStatusHarness(t, heldFixtureFinished(epic, 4), held46, held44)
+	rows := heldListRows(t, h, canvasID)
+
+	slow := rows[held46.ID.String()]
+	if slow["heldMinutes"] != float64(46) || slow["slow"] != true {
+		t.Fatalf("held 46 with one finished ticket: heldMinutes=%v slow=%v, want 46 and true", slow["heldMinutes"], slow["slow"])
+	}
+	if slow["slowAfterMinutes"] != float64(45) {
+		t.Fatalf("slowAfterMinutes=%v, want 45", slow["slowAfterMinutes"])
+	}
+	if _, has := slow["medianHeldMinutes"]; has {
+		t.Fatalf("medianHeldMinutes=%v with one finished ticket, want none: no median was used", slow["medianHeldMinutes"])
+	}
+
+	ok := rows[held44.ID.String()]
+	if ok["heldMinutes"] != float64(44) || ok["slow"] != false {
+		t.Fatalf("held 44 with one finished ticket: heldMinutes=%v slow=%v, want 44 and false", ok["heldMinutes"], ok["slow"])
+	}
+}
+
+func TestTaskListHeldFieldsAreOnExecutingTicketsOnly(t *testing.T) {
+	epic := uuid.NewString()
+	executing := heldFixtureTask("executing", epic, 20*time.Minute, 0, 2*time.Minute)
+	done := heldFixtureFinished(epic, 6)
+	approved := heldFixtureTask("approved", epic, 50*time.Minute, 0, 0)
+	failed := heldFixtureTask("failed", epic, 50*time.Minute, 0, 0)
+	h, _, _, canvasID := newStatusHarness(t, executing, done, approved, failed)
+	rows := heldListRows(t, h, canvasID)
+
+	fields := []string{"heldMinutes", "quietMinutes", "slow", "slowAfterMinutes", "medianHeldMinutes"}
+	for _, a := range []*store.Action{done, approved, failed} {
+		row := rows[a.ID.String()]
+		if row == nil {
+			t.Fatalf("the %s ticket is missing from the list", a.State)
+		}
+		for _, f := range fields {
+			if _, has := row[f]; has {
+				t.Fatalf("a %s ticket carries %s=%v, want none of the held fields", a.State, f, row[f])
+			}
+		}
+	}
+	row := rows[executing.ID.String()]
+	for _, f := range fields[:4] {
+		if _, has := row[f]; !has {
+			t.Fatalf("the executing ticket has no %s: %v", f, row)
+		}
+	}
+	// The fields are added to the action, not put in place of it.
+	if row["state"] != "executing" || row["claimedBy"] != "worker-68" {
+		t.Fatalf("the executing row lost its own fields: %v", row)
+	}
+}

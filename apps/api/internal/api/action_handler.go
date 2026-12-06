@@ -542,7 +542,11 @@ func (h *Handler) ListActions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"actions": actions})
+	// Executing tickets carry how long they have been held and whether they are
+	// slow (TDM-68). The rule and the fields are in task_status_handler.go.
+	writeJSON(w, http.StatusOK, map[string]any{
+		"actions": h.withTaskHeld(r, canvasID, actions, stateFilter == "" && assigneeFilter == ""),
+	})
 }
 
 // GET /api/canvas/actions/{id}  — read one action (executor polls this).

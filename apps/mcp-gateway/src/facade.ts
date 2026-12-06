@@ -204,6 +204,16 @@ type TaskRow = {
   claimedAt?: string;
   result?: string;
   createdAt?: string;
+  // The server's account of an executing ticket (TDM-68): whole minutes since
+  // its claim, whole minutes since its last report, and whether it is slow by
+  // the server's fixed rule. `slowAfterMinutes` is the limit `slow` was decided
+  // against and `medianHeldMinutes` the median it came from, when one was used.
+  // Absent on a ticket that is not executing and from a server that predates them.
+  heldMinutes?: number;
+  quietMinutes?: number;
+  slow?: boolean;
+  slowAfterMinutes?: number;
+  medianHeldMinutes?: number;
   payload?: {
     title?: string;
     body?: string;
@@ -815,7 +825,32 @@ function inFlightRow(task: TaskRow) {
     // Past the default lease with no heartbeat since: the holder has probably
     // gone dark, and the server will let the task be reclaimed.
     ...(stale ? { staleClaim: true } : {}),
+    ...heldOf(task),
     ...(progress ? { lastProgress: progress } : {}),
+  };
+}
+
+/**
+ * The server's held fields on an executing ticket, passed through as the server
+ * gave them: `heldMinutes` since the claim, `quietMinutes` since the last
+ * report, `slow`, the limit `slow` was decided against (`slowAfterMinutes`) and
+ * the median that limit came from (`medianHeldMinutes`, absent when the server
+ * used its fixed 45 minutes). The rule is the server's and is not computed
+ * again here, so the board and this tool cannot disagree about which ticket is
+ * slow. A field of the wrong type, or a server that sends none, adds nothing.
+ */
+function heldOf(task: TaskRow) {
+  const minutes = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
+  const heldMinutes = minutes(task.heldMinutes);
+  const quietMinutes = minutes(task.quietMinutes);
+  const slowAfterMinutes = minutes(task.slowAfterMinutes);
+  const medianHeldMinutes = minutes(task.medianHeldMinutes);
+  return {
+    ...(heldMinutes === undefined ? {} : { heldMinutes }),
+    ...(quietMinutes === undefined ? {} : { quietMinutes }),
+    ...(typeof task.slow === "boolean" ? { slow: task.slow } : {}),
+    ...(slowAfterMinutes === undefined ? {} : { slowAfterMinutes }),
+    ...(medianHeldMinutes === undefined ? {} : { medianHeldMinutes }),
   };
 }
 
@@ -5340,7 +5375,11 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
       "An epic marked `summaryNeeded` has drained with nobody recording that. And every in-flight " +
       "task as a report line — ticketId, holder, how many minutes they have held the claim, their " +
       "last progress note, and `staleClaim: true` once nothing has been reported for longer than " +
-      "the claim lease (~15 min), meaning the holder has probably gone dark. THIS IS THE " +
+      "the claim lease (~15 min), meaning the holder has probably gone dark. Each in-flight task " +
+      "also carries what the server computed for it: `heldMinutes` since its claim, `quietMinutes` " +
+      "since its last report, and `slow`. `slow` is true by a fixed rule: held longer than " +
+      "`slowAfterMinutes`, which is twice `medianHeldMinutes` (the median held time of the finished " +
+      "tickets of the same epic) when 3 or more have finished, else 45. THIS IS THE " +
       "ORCHESTRATOR'S REPORT: it is enough to say where every worker stands without reading a " +
       "single task. Also how you check whether your proposals got approved. ONE BATCH IN FULL: the " +
       "per-ticket account — one line per finished ticket, with what it delivered — is one argument " +

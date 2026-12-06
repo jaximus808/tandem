@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -490,6 +491,253 @@ func stringSlice(v any) []string {
 		if s, ok := it.(string); ok && s != "" {
 			out = append(out, s)
 		}
+	}
+	return out
+}
+
+// ── Held time and slow tickets (TDM-68) ──────────────────────────────────────
+//
+// The task list answer (GET /api/canvas/actions, the read the board_status tool
+// and the pane make) says three things about every `executing` ticket:
+//
+//	heldMinutes   whole minutes since its claim
+//	quietMinutes  whole minutes since its last report
+//	slow          true by the fixed rule below
+//
+// THE RULE. A ticket is slow when it has been held longer than twice the median
+// held time of the finished tickets of the same epic. That needs 3 or more
+// finished tickets with a known held time. With fewer, or with no epic, a ticket
+// is slow when it has been held longer than 45 minutes. Each ticket also carries
+// the limit that was used (`slowAfterMinutes`) and, when the median decided, the
+// median itself (`medianHeldMinutes`), so a reader can check the answer from the
+// numbers in it.
+//
+// The rule runs on the whole minutes it reports: held 12 with a limit of 12 is
+// not slow, held 13 is.
+//
+// NO STORED STATE. Everything is computed on read from stamps the board already
+// has:
+//
+//	claim        payload.claim.at, written once when the claim is taken. A
+//	             progress report moves claimed_at but not this stamp.
+//	last report  the later of claimed_at (every report moves it) and the `at`
+//	             of the newest payload.progress entry.
+//	finish       updated_at of a `done` ticket. No finish stamp is stored: the
+//	             move to done sets updated_at, and a later write to the same
+//	             ticket (links added after the finish) moves it again, which
+//	             makes that one ticket look longer. The median takes one such
+//	             ticket without moving far.
+//
+// "Finished" is `done` only. A failed ticket did not take the time the work
+// takes, so it does not count.
+
+const (
+	// slowFallbackMinutes is the limit when the epic has too few finished
+	// tickets for a median.
+	slowFallbackMinutes = 45
+	// slowMedianMinFinished is how many finished tickets an epic needs before
+	// its median is used.
+	slowMedianMinFinished = 3
+	// slowMedianFactor is how many times the median a ticket may be held before
+	// it is slow.
+	slowMedianFactor = 2
+)
+
+// taskHeld is what an executing ticket carries in the task list answer.
+type taskHeld struct {
+	HeldMinutes  int  `json:"heldMinutes"`
+	QuietMinutes int  `json:"quietMinutes"`
+	Slow         bool `json:"slow"`
+	// SlowAfterMinutes is the limit `slow` was decided against: twice the
+	// median, or 45.
+	SlowAfterMinutes float64 `json:"slowAfterMinutes"`
+	// MedianHeldMinutes is the median the limit came from. Absent when the 45
+	// minute limit was used.
+	MedianHeldMinutes *float64 `json:"medianHeldMinutes,omitempty"`
+}
+
+// heldTask is one executing ticket in the list answer: the action as it always
+// was, with the held fields beside its own.
+type heldTask struct {
+	action *store.Action
+	held   taskHeld
+}
+
+// MarshalJSON writes the action's own JSON with the held fields added to the
+// same object. Embedding would not do it: store.Action has its own MarshalJSON,
+// which would be used for the whole struct and drop the new fields.
+func (t heldTask) MarshalJSON() ([]byte, error) {
+	a, err := json.Marshal(t.action)
+	if err != nil {
+		return nil, err
+	}
+	h, err := json.Marshal(t.held)
+	if err != nil {
+		return nil, err
+	}
+	if len(a) < 3 || a[len(a)-1] != '}' || len(h) < 3 {
+		return a, nil
+	}
+	out := make([]byte, 0, len(a)+len(h))
+	out = append(out, a[:len(a)-1]...)
+	out = append(out, ',')
+	out = append(out, h[1:]...)
+	return out, nil
+}
+
+// heldPayload is the part of a task payload the held fields are computed from.
+type heldPayload struct {
+	EpicID   string `json:"epicId"`
+	Progress []struct {
+		At string `json:"at"`
+	} `json:"progress"`
+}
+
+func readHeldPayload(raw json.RawMessage) heldPayload {
+	var p heldPayload
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &p)
+	}
+	return p
+}
+
+// taskClaimTime is when the ticket's present claim was taken: the claim record's
+// stamp when it belongs to the present holder, else claimed_at. ok is false when
+// neither is usable.
+func taskClaimTime(a *store.Action) (time.Time, bool) {
+	rec := store.ReadClaimRecord(a.Payload)
+	if rec.At != "" && (a.ClaimedBy == nil || rec.Holder == "" || rec.Holder == *a.ClaimedBy) {
+		if at, err := time.Parse(time.RFC3339, rec.At); err == nil {
+			return at, true
+		}
+	}
+	if a.ClaimedAt != nil && !a.ClaimedAt.IsZero() {
+		return *a.ClaimedAt, true
+	}
+	return time.Time{}, false
+}
+
+// taskLastReport is when the holder last reported: the later of claimed_at and
+// the newest progress entry, and never before the claim itself.
+func taskLastReport(a *store.Action, p heldPayload, claimed time.Time) time.Time {
+	last := claimed
+	if a.ClaimedAt != nil && a.ClaimedAt.After(last) {
+		last = *a.ClaimedAt
+	}
+	if n := len(p.Progress); n > 0 {
+		if at, err := time.Parse(time.RFC3339, p.Progress[n-1].At); err == nil && at.After(last) {
+			last = at
+		}
+	}
+	return last
+}
+
+// wholeMinutes is a span in whole minutes, rounded down, never below 0.
+func wholeMinutes(d time.Duration) int {
+	if d < 0 {
+		return 0
+	}
+	return int(d / time.Minute)
+}
+
+// medianMinutes is the median of held times. The slice is sorted in place.
+func medianMinutes(held []int) float64 {
+	sort.Ints(held)
+	n := len(held)
+	if n%2 == 1 {
+		return float64(held[n/2])
+	}
+	return float64(held[n/2-1]+held[n/2]) / 2
+}
+
+// taskHeldStatus computes the held fields for every executing task in `listed`.
+// `finishedFrom` is where the finished tickets are read from: every task on the
+// canvas, or at least every `done` one. It is a pure function of its arguments,
+// so the rule can be tested without a store or a clock.
+func taskHeldStatus(listed, finishedFrom []*store.Action, now time.Time) map[uuid.UUID]taskHeld {
+	finished := map[string][]int{}
+	for _, a := range finishedFrom {
+		if a == nil || a.Type != "task" || a.State != "done" {
+			continue
+		}
+		epicID := readHeldPayload(a.Payload).EpicID
+		claimed, ok := taskClaimTime(a)
+		if epicID == "" || !ok || a.UpdatedAt.Before(claimed) {
+			continue
+		}
+		finished[epicID] = append(finished[epicID], wholeMinutes(a.UpdatedAt.Sub(claimed)))
+	}
+	medians := map[string]float64{}
+	for epicID, held := range finished {
+		if len(held) >= slowMedianMinFinished {
+			medians[epicID] = medianMinutes(held)
+		}
+	}
+
+	out := map[uuid.UUID]taskHeld{}
+	for _, a := range listed {
+		if a == nil || a.Type != "task" || a.State != "executing" {
+			continue
+		}
+		claimed, ok := taskClaimTime(a)
+		if !ok {
+			continue
+		}
+		p := readHeldPayload(a.Payload)
+		held := taskHeld{
+			HeldMinutes:      wholeMinutes(now.Sub(claimed)),
+			QuietMinutes:     wholeMinutes(now.Sub(taskLastReport(a, p, claimed))),
+			SlowAfterMinutes: slowFallbackMinutes,
+		}
+		if median, ok := medians[p.EpicID]; ok && p.EpicID != "" {
+			m := median
+			held.MedianHeldMinutes = &m
+			held.SlowAfterMinutes = slowMedianFactor * median
+		}
+		held.Slow = float64(held.HeldMinutes) > held.SlowAfterMinutes
+		out[a.ID] = held
+	}
+	return out
+}
+
+// withTaskHeld returns the list answer's `actions` with the held fields on every
+// executing task. `whole` says the list was read with no state and no assignee
+// filter, so the finished tickets are already in it. Otherwise the done tasks
+// are read once more, and only when something is executing. A list with nothing
+// executing comes back as it was given. If the extra read fails the list is
+// still answered, without the fields: a wrong `slow` is worse than none.
+func (h *Handler) withTaskHeld(r *http.Request, canvasID uuid.UUID, listed []*store.Action, whole bool) any {
+	executing := false
+	for _, a := range listed {
+		if a != nil && a.Type == "task" && a.State == "executing" {
+			executing = true
+			break
+		}
+	}
+	if !executing {
+		return listed
+	}
+	finishedFrom := listed
+	if !whole {
+		done, err := h.store.ListActions(r.Context(), canvasID, "done", "task", "")
+		if err != nil {
+			log.Printf("task list %s: reading finished tickets for the held fields failed: %v", canvasID, err)
+			return listed
+		}
+		finishedFrom = done
+	}
+	held := taskHeldStatus(listed, finishedFrom, time.Now().UTC())
+	out := make([]any, len(listed))
+	for i, a := range listed {
+		if a == nil {
+			out[i] = a
+			continue
+		}
+		if hs, ok := held[a.ID]; ok {
+			out[i] = heldTask{action: a, held: hs}
+			continue
+		}
+		out[i] = a
 	}
 	return out
 }
