@@ -39,11 +39,14 @@
  * (`liveTicketLaunches`): a board with no state.json costs
  * one `stat`, reads nothing, asks the API nothing more and gets no key. The
  * block never carries a session handle, an environment, a command line, a pid
- * or a working folder. The log's path is given, and the log is not read.
+ * or a working folder. The log's path is given, and the log is not read. A
+ * row carries `usage` (usage.ts) once its process tree has been sampled: the
+ * live file while it runs, its usage.jsonl line once it ended.
  */
 import fs from "node:fs";
 
-import { launchLogPath, launchStatePath, readLaunches, type Launch } from "./spawn.js";
+import { launchLogPath, launchStatePath, launchesDir, readLaunches, type Launch } from "./spawn.js";
+import { liveUsagePath, readLiveUsage, readUsage } from "./usage.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -255,7 +258,47 @@ export type BoardLaunchIo = {
   read(code: string): Launch[];
   /** One launch's log file (`launchLogPath`). */
   logPath(code: string, name: string): string | undefined;
+  /**
+   * What these launches used (usage.ts), by name: the live file of one that
+   * runs, the line of usage.jsonl of one that ended. A launch with neither has
+   * no entry. Left out: no usage is shown.
+   */
+  usage?(code: string, launches: readonly Launch[]): Map<string, LaunchUsage>;
 };
+
+/** What one launched process used: its whole process tree, sampled every 5 s (usage.ts). */
+export type LaunchUsage = {
+  /** The highest resident memory of the tree at one sample, in MB. */
+  peakRssMb: number;
+  /** Resident memory at the last sample, in MB. Only while it runs. */
+  rssMb?: number;
+  /** CPU time of every process seen in the tree, in seconds. */
+  cpuSec: number;
+  /** Seconds it has run, or ran. */
+  wallSec: number;
+};
+
+/** The usage of `launches` from the files in the data dir `env` names. usage.jsonl is read only when one of them has ended. */
+export function launchUsage(code: string, launches: readonly Launch[], env: Env = process.env): Map<string, LaunchUsage> {
+  const out = new Map<string, LaunchUsage>();
+  const dir = launchesDir(code, env);
+  if (!dir) return out;
+  const board = code.trim().toUpperCase();
+  for (const l of launches) {
+    if (!l.alive || l.pid === null) continue;
+    const live = readLiveUsage(liveUsagePath(dir, l.name));
+    if (live && live.pid === l.pid) out.set(l.name, { peakRssMb: live.peakRssMb, rssMb: live.rssMb, cpuSec: live.cpuSec, wallSec: live.wallSec });
+  }
+  const ended = new Set(launches.filter((l) => !l.alive && l.pid !== null).map((l) => l.name));
+  if (ended.size) {
+    for (const line of readUsage(env)) {
+      if (line.launch && ended.has(line.launch) && (line.board ?? "").toUpperCase() === board) {
+        out.set(line.launch, { peakRssMb: line.peakRssMb, cpuSec: line.cpuSec, wallSec: line.wallSec });
+      }
+    }
+  }
+  return out;
+}
 
 /** The real thing: the data dir `env` names. */
 export function boardLaunchIo(env: Env = process.env): BoardLaunchIo {
@@ -271,6 +314,7 @@ export function boardLaunchIo(env: Env = process.env): BoardLaunchIo {
     },
     read: (code) => readLaunches(code, env),
     logPath: (code, name) => launchLogPath(code, name, env),
+    usage: (code, launches) => launchUsage(code, launches, env),
   };
 }
 
@@ -316,6 +360,8 @@ export type LaunchedRow = {
   minutes?: number;
   /** Whole minutes since it ended. */
   endedMinutesAgo?: number;
+  /** What its process tree used: peak and current memory, CPU and wall seconds. Absent before the first sample. */
+  usage?: LaunchUsage;
   /** For a worker: its ticket's state now. */
   ticket?: string;
   /** For a child orchestrator: how many tickets of its epic are approved or executing. */
@@ -447,6 +493,12 @@ export async function launchedForBoard(input: LaunchedInput): Promise<LaunchedBl
     const agents = rosterAgents(await input.roster().catch(() => null));
     const standings = launchStandings(launches, boardOfTasks(input.tasks, agents, input.staleIds, now), now);
     if (!standings.length) return undefined;
+    let used: Map<string, LaunchUsage> | undefined;
+    try {
+      used = io.usage?.(code, standings.map((s) => s.launch));
+    } catch {
+      used = undefined;
+    }
 
     const launched = standings.map((s): LaunchedRow => {
       const l = s.launch;
@@ -470,6 +522,7 @@ export async function launchedForBoard(input: LaunchedInput): Promise<LaunchedBl
         ...(exit !== undefined ? { exit } : {}),
         ...(ran !== undefined ? { minutes: ran } : {}),
         ...(endedAgo !== undefined ? { endedMinutesAgo: endedAgo } : {}),
+        ...(used?.has(l.name) ? { usage: used.get(l.name) as LaunchUsage } : {}),
         ...(s.ticket ? { ticket: s.ticket.state } : {}),
         ...(s.open !== undefined ? { openTickets: s.open } : {}),
         ...(note ? { needsAttention: true as const, note, ...(log ? { log } : {}) } : {}),

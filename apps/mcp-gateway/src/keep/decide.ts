@@ -47,6 +47,10 @@
  *   no_starts_left     `maxStarts` starts were counted for it       -> giveUp
  *   time_up            `now` is at or past `until`
  *   no_room            the board is at `maxProcesses`, counting this tick's starts
+ *   no_room_machine    the machine has no room for its worker (`snapshot.room`, keep/room.ts
+ *                      `roomCheck`): free memory less this tick's planned starts less the
+ *                      worker's expected size is under `minFreeMb`, or the load per core is
+ *                      past `maxLoadPerCore`. The entry carries the numbers (`room`)
  *   ready              none of the above, no worker started before  -> start
  *   ready_again        none of the above, a worker was started for it before and it
  *                      is ready again: that worker exited before claiming, or the
@@ -63,7 +67,7 @@
  *   gave_up            as above
  *   not_launched       the wait is over and no launch row is for it: an agent
  *                      nobody launched holds it, so it is reported and not restarted
- *   no_starts_left, time_up, no_room                as above
+ *   no_starts_left, time_up, no_room, no_room_machine   as above
  *   exited_claim_stale its launched process exited and the wait is over  -> startAgain
  *
  * A failed ticket, in this order:
@@ -73,7 +77,7 @@
  *   live_process, epic_orchestrator, gave_up        as above
  *   failed_not_launched  the server failed it as quiet and no launch row is for it:
  *                      an agent nobody launched held it, so it is reported and left failed
- *   no_starts_left, time_up, no_room                as above
+ *   no_starts_left, time_up, no_room, no_room_machine   as above
  *   failed_quiet       the server failed it as quiet and its launched process
  *                      exited                                            -> startAgain
  *
@@ -112,7 +116,8 @@
  */
 import { parseAgentLine } from "../launch/agent-line.js";
 import { canStart, type Launch, type LaunchFor } from "../launch/spawn.js";
-import type { ClaimLease, LaunchTicket } from "../launch/tool.js";
+import { DEFAULT_HARNESS, type ClaimLease, type LaunchTicket } from "../launch/tool.js";
+import { roomCheck, workerMbFor, type KeepRoom, type RoomNumbers } from "./room.js";
 
 /** A ticket that is executing, with where its claim stands. */
 export type KeepInFlight = {
@@ -189,6 +194,12 @@ export type KeepSnapshot = {
   now: number;
   /** The run's time limit, in ms since the epoch. Left out: no limit. */
   until?: number;
+  /**
+   * The machine's room (keep/room.ts `keepRoomNow`): free memory, load per
+   * core, the owner's `room` and the expected size of a worker per harness.
+   * Left out: only `maxProcesses` limits the starts.
+   */
+  room?: KeepRoom;
 };
 
 /** Why a ticket is in the list it is in. Stable: the keeper's state and reports may branch on them. */
@@ -208,7 +219,8 @@ export type KeepWhy =
   | "not_launched"
   | "gave_up"
   | "time_up"
-  | "no_room";
+  | "no_room"
+  | "no_room_machine";
 
 /** One ticket and what was decided for it. */
 export type KeepEntry = {
@@ -225,6 +237,8 @@ export type KeepEntry = {
   holder?: string;
   /** The newest launch row for it, by name: the row a restart follows, and `<name>.log` is its log. */
   launch?: string;
+  /** For `no_room_machine`: the numbers the machine was found short with. */
+  room?: RoomNumbers & { short: "memory" | "load"; harness: string };
 };
 
 export type KeepStop = "drained" | "time_up";
@@ -266,6 +280,8 @@ export function decide(snapshot: KeepSnapshot): KeepDecision {
   const decided = new Set<string>();
   /** Starts planned on this tick. Each takes one place under `maxProcesses`. */
   let planned = 0;
+  /** The expected sizes of the starts planned on this tick, in MB: memory the machine does not show as taken yet. */
+  let plannedMb = 0;
 
   const consider = (ticket: LaunchTicket, flight?: KeepInFlight, failed = false) => {
     if (decided.has(ticket.id)) return;
@@ -346,8 +362,21 @@ export function decide(snapshot: KeepSnapshot): KeepDecision {
       const more = planned ? ` and ${planned} more ${planned === 1 ? "starts" : "start"} on this tick` : "";
       return leave("no_room", `${label} waits for room: ${alive} launched ${alive === 1 ? "process is" : "processes are"} alive${more}, and the limit is ${maxProcesses}.`);
     }
+    let needMb = 0;
+    if (snapshot.room) {
+      // The harness the launch will pick when the call names none (launch/tool.ts `harnessForTicket`): the `Agent:` line's, else the default.
+      const line = parseAgentLine(ticket.payload?.body);
+      const harness = line?.kind === "agent" ? line.harness : DEFAULT_HARNESS;
+      needMb = workerMbFor(harness, snapshot.room.workerMb);
+      const fit = roomCheck(snapshot.room, snapshot.room.room, needMb, plannedMb);
+      if (!fit.ok) {
+        out.leftAlone.push({ ...entry("no_room_machine", `${label} ${fit.reason.replace(/^waiting/, "is waiting")}`), room: { ...fit.numbers, short: fit.short, harness } });
+        return;
+      }
+    }
 
     planned += 1;
+    plannedMb += needMb;
     const nth = `start ${starts + 1} of ${maxStarts}`;
     if (failed) {
       out.startAgain.push(

@@ -36,6 +36,7 @@ import fs from "node:fs";
 import { builtinModules } from "node:module";
 import path from "node:path";
 
+import { readUsage } from "./launch/usage.js";
 import { defaultDataDir } from "./up.js";
 
 type Env = Record<string, string | undefined>;
@@ -53,7 +54,19 @@ export const VERDICTS: readonly Verdict[] = ["deny", "ask", "allow"];
  */
 export const MATCH_KINDS = ["deps", "imports", "hosts", "env", "commands", "paths", "lines", "models"] as const;
 export type MatchKind = (typeof MATCH_KINDS)[number];
-export type RuleMatch = Partial<Record<MatchKind, string[]>>;
+
+/**
+ * What a usage rule reads (TDM-104): a ticket's workers' totals across its
+ * starts, from usage.jsonl (launch/usage.ts). `memoryMb` is the highest peak of
+ * any start, `wallMinutes` and `cpuMinutes` are summed over the starts.
+ */
+export const USAGE_MEASURES = ["memoryMb", "wallMinutes", "cpuMinutes"] as const;
+export type UsageMeasure = (typeof USAGE_MEASURES)[number];
+/** The limits of a usage rule: the rule matches when a ticket's reading is past any of them. */
+export type UsageLimits = Partial<Record<UsageMeasure, number>>;
+
+/** `usage` is not one of MATCH_KINDS: it is an object of limits, not a list of patterns, and never read against a diff. */
+export type RuleMatch = Partial<Record<MatchKind, string[]>> & { usage?: UsageLimits };
 
 export type RuleScope = {
   /** Repo names (basename of the repo root) or full paths. Absent: every repo. */
@@ -102,7 +115,8 @@ export type Hit = {
   verdict: Verdict;
   /** The owner's sentence. */
   say: string;
-  kind: MatchKind;
+  /** `usage` only where a usage rule's example is caught (decisions-cli.ts `catchExample`): a diff never hits one. */
+  kind: MatchKind | "usage";
   /** The rule's pattern that matched. */
   pattern: string;
   /** What in the change matched it: a dependency, an import, a host, a name, a path. */
@@ -201,8 +215,20 @@ export function parseRules(text: string, file = "decisions.json"): Rule[] {
     const m = entry.match as Record<string, unknown>;
     const match: RuleMatch = {};
     for (const key of Object.keys(m)) {
+      if (key === "usage") {
+        if (!isObject(m.usage)) bad(`match.usage must be an object of limits, like { "wallMinutes": 30 }`);
+        const limits: UsageLimits = {};
+        for (const [measure, value] of Object.entries(m.usage as Record<string, unknown>)) {
+          if (!(USAGE_MEASURES as readonly string[]).includes(measure)) bad(`unknown usage measure "${measure}" (use ${USAGE_MEASURES.join(", ")})`);
+          if (typeof value !== "number" || !Number.isFinite(value) || value < 0) bad(`match.usage.${measure} must be a number, 0 or more`);
+          limits[measure as UsageMeasure] = value as number;
+        }
+        if (!Object.keys(limits).length) bad(`match.usage names no limit`);
+        match.usage = limits;
+        continue;
+      }
       if (!(MATCH_KINDS as readonly string[]).includes(key)) {
-        bad(`unknown match kind "${key}" (use ${MATCH_KINDS.join(", ")})`);
+        bad(`unknown match kind "${key}" (use ${[...MATCH_KINDS, "usage"].join(", ")})`);
       }
       const list = strings(m[key], `match.${key}`);
       if (key === "lines") {
@@ -221,6 +247,11 @@ export function parseRules(text: string, file = "decisions.json"): Rule[] {
     if (match.models) {
       if (Object.keys(match).length > 1) bad(`a "models" rule names models only; put the other patterns in a rule of their own`);
       if (scope.paths || scope.except) bad(`a "models" rule has no paths: it is read for an agent, not for a file`);
+    }
+    // A usage rule is about what a ticket's workers used, read at landing, not about a line or a file.
+    if (match.usage) {
+      if (Object.keys(match).length > 1) bad(`a "usage" rule names usage only; put the other patterns in a rule of their own`);
+      if (scope.paths || scope.except) bad(`a "usage" rule has no paths: it is read for a ticket, not for a file`);
     }
 
     let example: RuleExample;
@@ -411,10 +442,10 @@ function inScope(rule: Rule, file: string, repo: string | undefined): boolean {
 /**
  * The rules a landing reads for this change: in scope for at least one file it
  * touches (repo, paths, except). A model rule is read for the agent, not the
- * diff, so it is not one of them.
+ * diff, so it is not one of them, and neither is a usage rule, read for the ticket.
  */
 export function rulesInScope(rules: Rule[], change: Change): Rule[] {
-  return rules.filter((r) => !isModelRule(r) && change.files.some((f) => inScope(r, f, change.repo)));
+  return rules.filter((r) => !isModelRule(r) && !isUsageRule(r) && change.files.some((f) => inScope(r, f, change.repo)));
 }
 
 /** Higher is more specific: scoped to paths beats scoped to repos beats unscoped. */
@@ -543,6 +574,218 @@ export function modelRefusalReason(c: ModelCatch, what: string): string {
   return c.refusal === "model_unknown"
     ? `The owner's rule ${c.rule.id} holds ${what}: "${c.rule.say}" No model was stated, so it cannot be shown to pass.`
     : `The owner's rule ${c.rule.id} refuses ${what} by model ${c.model}: "${c.rule.say}"`;
+}
+
+// ── usage ───────────────────────────────────────────────────────────────────
+//
+// A rule with `match.usage` reads what a ticket's workers used (TDM-104): the
+// lines of usage.jsonl (launch/usage.ts) for that ticket, one per start, plus
+// the start still running at landing when its live numbers can be found. Their
+// totals are the reading: wall and CPU minutes summed over the starts, memory
+// the highest peak of any start. The rule matches when the reading is past any
+// of its limits (strictly more). Pure: the caller reads the files.
+//
+// Among the usage rules that apply in the repo and match: the most specific
+// scope wins (scoped to repos beats unscoped), then deny > ask > allow, as for
+// a diff. A ticket with no usage record is not held: there is no reading.
+
+/** Is this a usage rule? */
+export const isUsageRule = (rule: Rule) => !!rule.match.usage && Object.keys(rule.match.usage).length > 0;
+
+/** One start of a ticket, as usage.jsonl (or a live file) records it. Only these fields are read. */
+export type UsageRun = { kind?: string; ticketId?: string; taskId?: string; wallSec: number; cpuSec: number; peakRssMb: number };
+
+/** A ticket's totals across its starts. */
+export type UsageReading = {
+  /** The ticket as a line names it: its ticket id, else the first 8 of its task id. */
+  ticket: string;
+  /** How many starts were added up. */
+  starts: number;
+  wallMinutes: number;
+  cpuMinutes: number;
+  /** The highest peak of any start. */
+  memoryMb: number;
+};
+
+/** What the usage rules make of a reading. Undefined: no usage rule applies and matches. */
+export type UsageCatch = {
+  verdict: Verdict;
+  rule: Rule;
+  /** The first of the rule's limits the reading is past. */
+  measure: UsageMeasure;
+  limit: number;
+  value: number;
+  reading: UsageReading;
+  /** One plain line: `TDM-41 ran 47 min, rule slow-ticket asks past 30 min`. */
+  text: string;
+};
+
+const USAGE_NAMES: Record<string, UsageMeasure> = {
+  wall: "wallMinutes",
+  wallminutes: "wallMinutes",
+  time: "wallMinutes",
+  cpu: "cpuMinutes",
+  cpuminutes: "cpuMinutes",
+  memory: "memoryMb",
+  memorymb: "memoryMb",
+  mem: "memoryMb",
+  rss: "memoryMb",
+};
+
+/** An amount in the measure's own unit: minutes for wall and CPU (`s`, `m`, `h`), MB for memory (`mb`, `gb`). Undefined: not one. */
+function usageAmount(measure: UsageMeasure, number: string, unit: string): number | undefined {
+  const n = Number(number);
+  if (!Number.isFinite(n) || n < 0) return undefined;
+  const u = unit.toLowerCase();
+  if (measure === "memoryMb") {
+    if (u === "" || u === "m" || u === "mb") return n;
+    if (u === "g" || u === "gb") return n * 1024;
+    return undefined;
+  }
+  if (u === "" || u === "m" || u === "min" || u === "mins") return n;
+  if (u === "s" || u === "sec") return n / 60;
+  if (u === "h" || u === "hr" || u === "hrs") return n * 60;
+  return undefined;
+}
+
+const USAGE_TEXT = /^\s*([A-Za-z]+)\s*(>|=|:|\s)\s*(\d+(?:\.\d+)?)\s*([A-Za-z]*)\s*$/;
+
+/**
+ * A usage limit as the owner types it: `wall>30m`, `cpu>20m`, `memory>4g`,
+ * `memory>4096mb`, `wallMinutes>30`. Wall and CPU default to minutes, memory
+ * to MB. Undefined when the text is not one.
+ */
+export function parseUsageLimit(text: string): { measure: UsageMeasure; limit: number } | undefined {
+  const m = USAGE_TEXT.exec(text);
+  if (!m || m[2] !== ">") return undefined;
+  const measure = USAGE_NAMES[m[1].toLowerCase()];
+  if (!measure) return undefined;
+  const limit = usageAmount(measure, m[3], m[4]);
+  return limit === undefined ? undefined : { measure, limit };
+}
+
+/** A reading as a usage rule's example states it: `wall 47m`, `cpu=31m`, `memory 5g`. Undefined when the text is not one. */
+export function parseUsageExample(text: string): { measure: UsageMeasure; value: number } | undefined {
+  const m = USAGE_TEXT.exec(text);
+  if (!m || m[2] === ">") return undefined;
+  const measure = USAGE_NAMES[m[1].toLowerCase()];
+  if (!measure) return undefined;
+  const value = usageAmount(measure, m[3], m[4]);
+  return value === undefined ? undefined : { measure, value };
+}
+
+/** A number with at most one decimal: 47, 30.5. */
+const usageNumber = (n: number) => String(Math.round(n * 10) / 10);
+
+/** A limit back as the owner types it: `wall>30m`, `cpu>20m`, `memory>4096mb`. */
+export function usageLimitText(measure: UsageMeasure, limit: number): string {
+  return measure === "memoryMb" ? `memory>${usageNumber(limit)}mb` : `${measure === "wallMinutes" ? "wall" : "cpu"}>${usageNumber(limit)}m`;
+}
+
+/** A reading as an example states it: `wall 47m`, `cpu 31m`, `memory 5120mb`. */
+export function usageReadingText(measure: UsageMeasure, value: number): string {
+  return measure === "memoryMb" ? `memory ${usageNumber(value)}mb` : `${measure === "wallMinutes" ? "wall" : "cpu"} ${usageNumber(value)}m`;
+}
+
+/** A rule's limits in plain words, one entry each: `more than 30 min of wall time in all`. */
+export function usageWords(limits: UsageLimits): string[] {
+  const out: string[] = [];
+  for (const measure of USAGE_MEASURES) {
+    const n = limits[measure];
+    if (n === undefined) continue;
+    if (measure === "wallMinutes") out.push(`a ticket's workers running more than ${usageNumber(n)} min in all`);
+    else if (measure === "cpuMinutes") out.push(`a ticket's workers using more than ${usageNumber(n)} min of CPU in all`);
+    else out.push(`a ticket's worker peaking above ${usageNumber(n)} MB of memory`);
+  }
+  return out;
+}
+
+const sameText = (a: string | undefined, b: string | undefined) => !!a?.trim() && !!b?.trim() && a.trim().toUpperCase() === b.trim().toUpperCase();
+
+/**
+ * A ticket's reading: the totals of its runs (lines of kind `task`, or with no
+ * kind, whose task id or ticket id is the ticket's). Undefined when none is.
+ */
+export function ticketUsage(runs: readonly UsageRun[], ticket: { taskId?: string; ticketId?: string }): UsageReading | undefined {
+  const mine = runs.filter(
+    (r) => (r.kind === undefined || r.kind === "task") && ((!!ticket.taskId && r.taskId === ticket.taskId) || sameText(r.ticketId, ticket.ticketId))
+  );
+  if (!mine.length) return undefined;
+  const ticketName = ticket.ticketId?.trim() || mine.find((r) => r.ticketId?.trim())?.ticketId?.trim() || (ticket.taskId ?? "").slice(0, 8) || "the ticket";
+  return {
+    ticket: ticketName,
+    starts: mine.length,
+    wallMinutes: mine.reduce((t, r) => t + Math.max(0, r.wallSec), 0) / 60,
+    cpuMinutes: mine.reduce((t, r) => t + Math.max(0, r.cpuSec), 0) / 60,
+    memoryMb: mine.reduce((t, r) => Math.max(t, r.peakRssMb), 0),
+  };
+}
+
+const USAGE_VERB: Record<Verdict, string> = { deny: "refuses", ask: "asks", allow: "allows" };
+
+/** `TDM-41 ran 47 min, rule slow-ticket asks past 30 min`. */
+function usageSentence(rule: Rule, measure: UsageMeasure, value: number, limit: number, ticket: string): string {
+  const verb = USAGE_VERB[rule.verdict];
+  if (measure === "memoryMb") return `${ticket} peaked at ${usageNumber(value)} MB, rule ${rule.id} ${verb} past ${usageNumber(limit)} MB`;
+  if (measure === "cpuMinutes") return `${ticket} used ${usageNumber(value)} min of CPU, rule ${rule.id} ${verb} past ${usageNumber(limit)} min`;
+  return `${ticket} ran ${usageNumber(value)} min, rule ${rule.id} ${verb} past ${usageNumber(limit)} min`;
+}
+
+/** The first of the rule's limits the reading is past, in USAGE_MEASURES order. */
+function pastLimit(rule: Rule, reading: Pick<UsageReading, UsageMeasure>): { measure: UsageMeasure; limit: number; value: number } | undefined {
+  for (const measure of USAGE_MEASURES) {
+    const limit = rule.match.usage?.[measure];
+    if (limit !== undefined && reading[measure] > limit) return { measure, limit, value: reading[measure] };
+  }
+  return undefined;
+}
+
+/** The usage rules' verdict on a ticket's reading in `repo` (its main checkout, for rules scoped to repos). Pure. */
+export function matchUsage(rules: Rule[], reading: UsageReading | undefined, repo?: string): UsageCatch | undefined {
+  if (!reading) return undefined;
+  const candidates = rules
+    .filter((r) => isUsageRule(r) && repoInScope(r, repo))
+    .flatMap((rule) => {
+      const past = pastLimit(rule, reading);
+      return past ? [{ rule, ...past }] : [];
+    });
+  const [c] = winners(candidates);
+  if (!c) return undefined;
+  return { verdict: c.rule.verdict, rule: c.rule, measure: c.measure, limit: c.limit, value: c.value, reading, text: usageSentence(c.rule, c.measure, c.value, c.limit, reading.ticket) };
+}
+
+/** Every line of usage.jsonl in the data dir `env` names, as runs. No file is none. Never throws. */
+export function readUsageRuns(env: Env = process.env): UsageRun[] {
+  return readUsage(env);
+}
+
+/** Does a usage rule catch its own example (`wall 47m`)? The reading it caught, or undefined. */
+export function usageExampleCaught(rule: Rule): { measure: UsageMeasure; value: number } | undefined {
+  const ex = parseUsageExample(rule.example.text);
+  if (!ex) return undefined;
+  const limit = rule.match.usage?.[ex.measure];
+  return limit !== undefined && ex.value > limit ? ex : undefined;
+}
+
+/**
+ * A usage rule over every ticket usage.jsonl records: how many it would have
+ * held, and those tickets' lines, newest first. This is its replay: a usage
+ * rule reads no diff, so there is no git history to read it over.
+ */
+export function replayUsage(rule: Rule, runs: readonly UsageRun[]): { tickets: number; caught: string[] } {
+  const keys: string[] = [];
+  for (const r of runs) {
+    if (r.kind !== undefined && r.kind !== "task") continue;
+    const key = r.ticketId?.trim().toUpperCase() || r.taskId;
+    if (key && !keys.includes(key)) keys.push(key);
+  }
+  const caught: string[] = [];
+  for (const key of [...keys].reverse()) {
+    const reading = ticketUsage(runs, /^[0-9a-f-]{36}$/i.test(key) ? { taskId: key } : { ticketId: key });
+    const c = reading ? matchUsage([{ ...rule, scope: {} }], reading) : undefined;
+    if (c) caught.push(c.text);
+  }
+  return { tickets: keys.length, caught };
 }
 
 // ── ticket text ─────────────────────────────────────────────────────────────
@@ -1284,7 +1527,7 @@ export const findingWords = (reason: string): string => reason.replace(/\s*Your 
 export type ProposalReason = {
   source: "rule" | "detector";
   /** A rule's match kind (`deps`, `hosts`, ...) or the detector (`dependency`, `datastore`, `env`). */
-  kind: MatchKind | Detector;
+  kind: MatchKind | Detector | "usage";
   /** The thing: a dependency, a datastore kind, an env var, or what the rule caught. */
   name: string;
   /** The line of the ticket text it was found in (an excerpt). */

@@ -48,6 +48,11 @@
  *   model_denied     a deny model rule catches the launch's `model`
  *   model_unknown    the launch passes no `model` and a deny model rule exists
  *   model_parked     an ask model rule catches it: a question waits for the owner
+ * then for both, when the facade passes `LaunchDeps.room` (keep/room.ts `roomNow`) and TANDEM_ROOM is not 0:
+ *   no_room          the machine has no room for one more process of that harness: free
+ *                    memory after its expected size is under harnesses.json `room.minFreeMb`,
+ *                    or the 1-minute load per core is past `room.maxLoadPerCore`. The
+ *                    answer carries the numbers (`room`)
  * and for both:
  *   and what spawn.ts `startProcess` refuses with (`LaunchRefusal`), unchanged:
  *   already_launched, epic_already_launched, at_limit, bad_model,
@@ -104,13 +109,15 @@ import { findRepo, parkModelQuestion } from "../vcs.js";
 import { DEFAULT_MAX_STARTS, KeepUsageError, parseKeepArgs } from "../keep/args.js";
 import { canRunKeep, keepArgv, startKeeper } from "../keep/start.js";
 import { keeperAlive, readKeep, type KeepFile } from "../keep/state.js";
+import type { RoomCheck, RoomNumbers } from "../keep/room.js";
 import { keepLogPath } from "../keep/status.js";
 import { selfCommand } from "../pane/open.js";
 import type { RawTaskAction, RawTool } from "../tools.js";
 import { launchDir } from "../workspace.js";
 import { parseAgentLine, type AgentLine } from "./agent-line.js";
-import { harnessesPath, isModelName, orchestratorPrompt, readHarnesses, workerPrompt, type Harness, type WorkerHandoff } from "./harness.js";
+import { harnessesPath, isModelName, limitsFor, orchestratorPrompt, readHarnesses, workerPrompt, type Harness, type WorkerHandoff, type WorkerLimits } from "./harness.js";
 import { canStart, launchDepth, launchEpic, launchLogPath, readLaunches, startProcess, type LaunchFor, type LaunchRefusal } from "./spawn.js";
+import type { LimitStop } from "./usage.js";
 
 type Env = Record<string, string | undefined>;
 type Args = Record<string, unknown>;
@@ -236,6 +243,12 @@ export type LaunchDeps = {
   epicQueue(epicId: string): Promise<{ ready: LaunchTicket[]; held?: string; blocked?: string }>;
   /** Every ticket of the epic, in any state and for any assignee. Read only to say why nothing is ready. */
   epicTickets(epicId: string): Promise<LaunchTicket[]>;
+  /**
+   * Whether the machine has room for one more process of this harness
+   * (keep/room.ts `roomNow`). Left out, or undefined (TANDEM_ROOM=0): no
+   * machine check, only the counts.
+   */
+  room?(harness: string, env: Env): RoomCheck | undefined;
 };
 
 // ── Answers ──────────────────────────────────────────────────────────────────
@@ -261,6 +274,7 @@ export type AgentLaunchRefusal =
   | "model_denied"
   | "model_unknown"
   | "model_parked"
+  | "no_room"
   | LaunchRefusal;
 
 export type AgentLaunchRefused = {
@@ -270,6 +284,8 @@ export type AgentLaunchRefused = {
   reason: string;
   /** What the caller does now. */
   _next: string;
+  /** Only for `no_room`: the numbers the machine was found short with, in MB and load per core. */
+  room?: RoomNumbers & { short: "memory" | "load" };
 };
 
 export type AgentLaunchStarted = {
@@ -416,7 +432,7 @@ function harnessForEpic(args: Args): { harness: string; model?: string } {
   return { harness: text(args.harness).toLowerCase() || DEFAULT_HARNESS, ...(model ? { model } : {}) };
 }
 
-type FoundHarness = { name: string; harness: Harness; maxProcesses: number };
+type FoundHarness = { name: string; harness: Harness; maxProcesses: number; limits: WorkerLimits };
 
 /**
  * The named harness, from the built-ins and the owner's file only, or the
@@ -424,9 +440,10 @@ type FoundHarness = { name: string; harness: Harness; maxProcesses: number };
  * the name was read from a ticket's `Agent:` line and not given on the call.
  */
 function findHarness(name: string, env: Env, from?: { label: string; line: string }): FoundHarness | AgentLaunchRefused {
-  const { harnesses, maxProcesses, problem } = readHarnesses(env);
+  const read = readHarnesses(env);
+  const { harnesses, maxProcesses, problem } = read;
   const harness = harnesses.get(name);
-  if (harness) return { name, harness, maxProcesses };
+  if (harness) return { name, harness, maxProcesses, limits: limitsFor(read, name) };
   const exist = `The harnesses here: ${[...harnesses.keys()].sort().join(", ")}.${problem ? ` ${problem}` : ""}`;
   const owner = `A new harness is the owner's to define in ${harnessesPath(env)}: an agent names a harness and never supplies a command.`;
   if (from) {
@@ -867,6 +884,19 @@ export async function agentLaunch(gateway: Gateway, args: Args, deps: LaunchDeps
   const byModel = await modelHold(plan, cwd, env);
   if (byModel) return byModel;
 
+  const fit = deps.room?.(plan.found.name, env);
+  if (fit && !fit.ok) {
+    return {
+      ...refuse(
+        "no_room",
+        `The machine has no room for one more ${plan.found.name} process: ${fit.reason.replace(/^waiting for room: /, "")}`,
+        "Wait for a launched worker to finish, or for the machine to free up, then call agent_launch again. " +
+          "The room is the owner's (`room` in harnesses.json): do not work around it."
+      ),
+      room: { ...fit.numbers, short: fit.short },
+    };
+  }
+
   const started = await startProcess({
     code,
     target: plan.target,
@@ -883,6 +913,9 @@ export async function agentLaunch(gateway: Gateway, args: Args, deps: LaunchDeps
     orchestrates: launchEpic(env),
     // A copy: the process's exit is recorded later, in the data dir this launch was started with.
     env: { ...env },
+    // A worker past one of these is stopped by this gateway's sampler, and its ticket gets the line (TDM-101).
+    limits: plan.found.limits,
+    ...(plan.target.kind === "task" ? { onLimit: limitReporter(gateway, code, plan.target.taskId) } : {}),
   });
   if (!started.started) {
     const holderLog = started.holder ? launchLogPath(code, started.holder.name, env) : undefined;
@@ -907,6 +940,36 @@ export async function agentLaunch(gateway: Gateway, args: Args, deps: LaunchDeps
     ...plan.ids,
     ...(plan.takeover ?? {}),
     _next: plan.next,
+  };
+}
+
+// ── A worker stopped over a limit (TDM-101) ─────────────────────────────────
+
+/**
+ * What tells the ticket that its worker was stopped over a limit: one
+ * progress line, `stopped: memory 4.2 GB over the 4 GB limit`, posted under
+ * the name that holds the ticket's claim (the server takes progress from the
+ * holder only). The worker that held it is gone, so the line is the last thing
+ * on that claim, and like every progress line it renews the claim: a keeper
+ * starts the ticket again one lease after the stop. A ticket nobody holds yet
+ * (the worker was stopped before it claimed) gets no line; the launch's log,
+ * its row and usage.jsonl still say why. Never throws.
+ */
+export function limitReporter(gateway: Gateway, code: string, taskId: string): (stop: LimitStop) => void {
+  return (stop) => {
+    void (async () => {
+      const hit = await gateway.getIfAvailable<{ action?: LaunchTicket }>(`/api/canvas/actions/${encodeURIComponent(taskId)}`);
+      const ticket = hit?.action;
+      const holder = text(ticket?.claimedBy);
+      if (!ticket || ticket.state !== "executing" || !holder) return;
+      await gateway.postWithConflict(`/api/canvas/${encodeURIComponent(code)}/tasks/${encodeURIComponent(taskId)}/status`, {
+        state: "progress",
+        agent: holder,
+        summary: stop.line,
+      });
+    })().catch(() => {
+      // the log, the row and usage.jsonl still have it
+    });
   };
 }
 

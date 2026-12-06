@@ -25,7 +25,8 @@
  *   starting -> running   the spawn succeeded
  *   starting -> exited    the spawn failed (`error` says why)
  *   running  -> exited    the process ended
- *   running  -> stopping  `stopProcess` sent SIGTERM
+ *   running  -> stopping  `stopProcess` sent SIGTERM, or the sampler stopped it over a
+ *                         limit (`overLimit` and `limitLine` say which; TDM-101)
  *   stopping -> exited    the process ended
  *
  * The limits (`canStart`): at most `maxProcesses` live processes on a board, no
@@ -66,7 +67,9 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { defaultDataDir } from "../up.js";
-import { isModelName, launchSpec, type Harness, type LaunchSpec } from "./harness.js";
+import { cgroupMemoryLimit, type CgroupLimit } from "./cgroup.js";
+import { isModelName, launchSpec, type Harness, type LaunchSpec, type WorkerLimits } from "./harness.js";
+import { liveUsagePath, trackUsage, type LimitExit, type LimitStop, type UsageHandle } from "./usage.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -125,8 +128,12 @@ export type LaunchRow = {
   signal?: string;
   /** When it ended, or when a read first found it gone (so at the latest then). */
   endedAt?: string;
-  /** When `stopProcess` sent SIGTERM. */
+  /** When `stopProcess` sent SIGTERM, or the sampler did over a limit. */
   stopRequestedAt?: string;
+  /** Set when the sampler stopped it over a limit (TDM-101): which one. A keeper counts such a worker as a start. */
+  overLimit?: LimitExit;
+  /** The line the ticket got for that stop: `stopped: memory 4.2 GB over the 4 GB limit`. */
+  limitLine?: string;
   /** Why there is no process: the spawn failed, or the start was lost. */
   error?: string;
 };
@@ -189,6 +196,28 @@ export function launchesDir(code: string, env: Env = process.env): string | unde
   const clean = typeof code === "string" ? code.trim() : "";
   if (!BOARD_CODE.test(clean)) return undefined;
   return path.join(defaultDataDir(env as NodeJS.ProcessEnv), "launches", clean.toUpperCase());
+}
+
+/**
+ * Build caches every worker shares, under `<data dir>/cache` (`~/.tandem/cache`):
+ * one pnpm store, one Go build and module cache, one pip cache for every
+ * worktree, instead of one per worktree. Each variable is set only when the
+ * owner has not set it; for pnpm, `PNPM_STORE_DIR` and `npm_config_store_dir`
+ * count as one setting. `CARGO_TARGET_DIR` is never set: one target folder
+ * for several worktrees makes their builds collide.
+ */
+export function sharedCacheEnv(env: Env = process.env): Env {
+  const root = path.join(defaultDataDir(env as NodeJS.ProcessEnv), "cache");
+  const unset = (...names: string[]) => names.every((n) => !env[n]?.trim());
+  const out: Env = {};
+  if (unset("PNPM_STORE_DIR", "npm_config_store_dir")) {
+    out.PNPM_STORE_DIR = path.join(root, "pnpm-store");
+    out.npm_config_store_dir = out.PNPM_STORE_DIR;
+  }
+  if (unset("GOCACHE")) out.GOCACHE = path.join(root, "go-build");
+  if (unset("GOMODCACHE")) out.GOMODCACHE = path.join(root, "go-mod");
+  if (unset("PIP_CACHE_DIR")) out.PIP_CACHE_DIR = path.join(root, "pip");
+  return out;
 }
 
 /** The board's state.json, or undefined when `code` is not a board code. */
@@ -535,6 +564,14 @@ export type StartInput = {
   orchestrates?: string;
   /** This gateway's environment. The child gets it, with the launch values on top. */
   env?: Env;
+  /** What a worker may use (harness.ts `limitsFor`). The sampler stops it past one. Ignored for a child orchestrator. */
+  limits?: WorkerLimits;
+  /**
+   * Told when the sampler stops the worker over a limit, after the row and the
+   * log have it: agent_launch posts `stop.line` to the ticket. Never throws to
+   * the sampler.
+   */
+  onLimit?: (stop: LimitStop, launch: Launch) => void;
 };
 
 export type StartResult =
@@ -564,7 +601,8 @@ const message = (err: unknown) => (err instanceof Error ? err.message : String(e
  * `TANDEM_LAUNCH_EPIC` (its epic's id), or, when it is a worker,
  * `TANDEM_LAUNCH_ID` (the launch's name) and `TANDEM_LAUNCH_HARNESS`, which its
  * gateway writes into the `Tandem-Launch` trailer of the commit it lands, all
- * in its Tandem MCP entry and in its own environment.
+ * in its Tandem MCP entry and in its own environment. Its own environment
+ * also gets the shared build caches the owner has not set (`sharedCacheEnv`).
  *
  * The exit code is recorded only if this gateway is still running when the
  * process ends. Otherwise a later read finds the pid gone and marks the row
@@ -688,7 +726,8 @@ export async function startProcess(input: StartInput): Promise<StartResult> {
       return failed(err);
     }
   }
-  const childEnv: Env = { ...env, ...spec.env };
+  // The shared build caches fill only what the owner left unset; the harness's own env still wins.
+  const childEnv: Env = { ...env, ...sharedCacheEnv(env), ...spec.env };
   // Without a parent of its own, the child must not inherit the one this process was launched under.
   if (!parentAgentId) delete childEnv.TANDEM_PARENT_AGENT_ID;
   // A worker orchestrates nothing, also when the orchestrator that launches it has an epic of its own.
@@ -723,8 +762,14 @@ export async function startProcess(input: StartInput): Promise<StartResult> {
     child.once("error", (err) => resolve(err));
   });
   child.on("error", () => {}); // a later error event must not end the gateway
+  // What it uses, sampled while this gateway runs (usage.ts). Registered once the pid is known.
+  let usage: UsageHandle | undefined;
+  // A worker's memory limit in a cgroup, on Linux when one can be made (cgroup.ts).
+  let cgroup: CgroupLimit | undefined;
   // Seen only while this gateway is running. That is the one way an exit code is ever known.
   child.once("exit", (exitCode, signal) => {
+    usage?.end(exitCode, signal, { oomKilled: cgroup?.oomKilled() ?? false });
+    cgroup?.remove();
     record((r) => ({
       ...r,
       pid: r.pid ?? child.pid ?? null,
@@ -741,6 +786,41 @@ export async function startProcess(input: StartInput): Promise<StartResult> {
   const pid = child.pid;
   // A process that has already ended keeps what its exit recorded.
   record((r) => (r.status === "exited" ? { ...r, pid } : { ...r, pid, status: "running" }));
+  // Only a worker on a ticket runs under limits.
+  const limits = target.kind === "task" && input.limits && (input.limits.memoryMb !== undefined || input.limits.wallMinutes !== undefined) ? input.limits : undefined;
+  const onLimit = (stop: LimitStop) => {
+    try {
+      fs.appendFileSync(log, `[tandem] ${stop.at} ${stop.line}. Sent SIGTERM to the process group; SIGKILL follows in 10 s if any of it is left.\n`, { mode: 0o600 });
+    } catch {
+      // the row and the usage line carry it
+    }
+    record((r) =>
+      r.status === "exited"
+        ? { ...r, overLimit: stop.exit, limitLine: stop.line }
+        : { ...r, status: "stopping", stopRequestedAt: stop.at, overLimit: stop.exit, limitLine: stop.line }
+    );
+    try {
+      input.onLimit?.(stop, toLaunch(latest));
+    } catch {
+      // the stop stands
+    }
+  };
+  if (latest.status !== "exited") {
+    if (limits?.memoryMb !== undefined) cgroup = cgroupMemoryLimit(name, pid, limits.memoryMb);
+    usage = trackUsage(
+      pid,
+      {
+        kind: target.kind,
+        ...(target.kind === "task" ? { taskId: target.taskId, ...(target.ticketId ? { ticketId: target.ticketId } : {}) } : {}),
+        ...(target.epicId ? { epicId: target.epicId } : {}),
+        board: code.trim().toUpperCase(),
+        launch: name,
+        harness: input.harnessName,
+        ...(model ? { model } : {}),
+      },
+      { env, live: liveUsagePath(dir, name), startedAt: Date.parse(latest.startedAt), ...(limits ? { limits, onLimit } : {}) },
+    );
+  }
   return { started: true, launch: toLaunch(latest), log };
 }
 

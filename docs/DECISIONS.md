@@ -23,7 +23,7 @@ never read to decide.
 | `task_propose` / `epic_propose` | The ticket and epic text is matched against your rules and read by the three detectors (below). Each reason comes back on `decisionWarnings` and in `tellHuman`. A ticket with a deny or ask reason is proposed with `requiresApproval: true`, so no policy births it approved: it waits until you approve it, or approve the epic it is under (the plan lists it with its reasons before you do). The rest are untouched, so under `auto` they start at once. The proposal is never refused. |
 | `agent_launch` | A worker's launch is read against the model rules (Model rules, below): a deny refuses it, an ask parks it with a question. |
 | `task_claim` | The answer carries `_decisions`: your deny and ask rules for this repo, one line each, so the worker knows them before it writes code. A deny model rule that catches the claiming agent's stated model refuses the claim before anything is made (Model rules, below). |
-| `task_complete` | The landing gate. The rules and three built-in detectors run over exactly the commit that would land, before the ticket's check. This is the one that holds. |
+| `task_complete` | The landing gate. The rules and three built-in detectors run over exactly the commit that would land, before the ticket's check. This is the one that holds. Before the diff, the model rules read the claim holder's model and the usage rules read what the ticket's workers used (Usage rules, below). |
 
 The claim answer looks like this (from the run below):
 
@@ -62,7 +62,7 @@ does not parse is an error, never an empty rulebook.
 | `verdict` | `deny` refuses the landing, `ask` parks it with a question, `allow` lets one thing in. |
 | `scope.repos` | Repo names (the main checkout's folder name, `*` allowed) or full paths. Absent: every repo. |
 | `scope.paths`, `scope.except` | Path globs, from the repo's root, that the rule is limited to, or never applies to. They limit where `match` looks; they match nothing themselves. Written by `--in` and `--not-in`. At landing they are read against each changed file; at proposal, against the paths the ticket names (Proposal-time matching, below). |
-| `match` | What a script looks for in added lines: `deps` (a manifest entry), `imports`, `hosts`, `env` (a variable name), `lines` (a regex), `paths` (a changed file). The patterns are alternatives: one match is enough. `commands` is accepted but not matched yet. `models` globs the model an agent states, not a diff (Model rules, below). |
+| `match` | What a script looks for in added lines: `deps` (a manifest entry), `imports`, `hosts`, `env` (a variable name), `lines` (a regex), `paths` (a changed file). The patterns are alternatives: one match is enough. `commands` is accepted but not matched yet. `models` globs the model an agent states, not a diff (Model rules, below). `usage` holds limits on what a ticket's workers used, not patterns (Usage rules, below). |
 | `example` | One line the rule must catch. Checked when the rule is written. |
 | `provenance` | Optional: `by` and `at`, who wrote it and when. An answer to a ticket's question adds `ticket`; an answer to a question from `tdmcli check` adds `branch` and `from` (`staged`, `worktree` or `range`) instead. |
 
@@ -176,6 +176,63 @@ worker started any other way (a Claude Code subagent) states its own model on
 process that ran.
 The glob matches the string as given: a rule on `claude-fable-*` does not catch
 a harness alias such as `fable`.
+
+## Usage rules
+
+A rule with `match.usage` reads what a ticket's workers used, not a diff. Its
+limits are numbers: `wallMinutes`, `cpuMinutes` and `memoryMb`. The rule
+matches when the ticket's reading is past any of them (strictly more).
+
+```bash
+tdmcli rule "A ticket that runs past 30 minutes waits for me." --ask --usage 'wall>30m' --example 'wall 47m'
+```
+
+```json
+{ "id": "slow-ticket", "say": "A ticket that runs past 30 minutes waits for me.", "verdict": "ask",
+  "match": { "usage": { "wallMinutes": 30 } }, "example": "wall 47m" }
+```
+
+`--usage` takes `wall>N`, `cpu>N` (in `s`, `m` or `h`; minutes when no unit is
+given) and `memory>N` (in `mb` or `g`; MB when no unit is given), once per
+limit. The example is a reading past one of the limits, `wall 47m`, `cpu 31m`
+or `memory 5g`, and it must be caught, as for any rule. A usage rule names
+usage only (no other match kind in the same rule) and takes no `scope.paths`
+or `scope.except`; `scope.repos` limits it to repos as usual. `rule_propose`
+takes the same as `usage`: one limit, a list, or the object the file holds.
+
+The reading comes from usage.jsonl in the data dir (one line per ended start,
+written by the sampler in `launch/usage.ts`), plus the live numbers of a start
+of the ticket that is still running (`launches/<CODE>/<name>.usage.json`),
+which is how the start that calls `task_complete` is counted. A ticket's
+lines are those of kind `task` with its task id or ticket id. Across its
+starts, wall and CPU minutes are summed, and memory is the highest peak of
+any one start.
+
+It is read at landing only, by one function (`decisions.ts` `matchUsage`),
+before the diff:
+
+| Verdict | At `task_complete` |
+|---|---|
+| `deny` | Refused: `landing.status: "usage_denied"`, with `reading` (`TDM-41 ran 47 min, rule slow-ticket refuses past 30 min`) and the rule's sentence. No change to the work lets it land. |
+| `ask` | Parked: `landing.status: "decision"`, a question that names the reading: `TDM-41 "<title>": TDM-41 ran 47 min, rule slow-ticket asks past 30 min. Rule slow-ticket says: "<sentence>" Let it land?` |
+| `allow` | An exception: among the usage rules that match, the most specific scope wins (scoped to repos beats unscoped), then deny > ask > allow, as for a diff. |
+
+A ticket with no usage record is not held: there is no reading. A ticket
+worked by a session that no `agent_launch` or keeper started (a Claude Code
+subagent, a person) has none. The reading is what the sampler saw: a start
+shorter than one sampling interval (5 s) is recorded with zero memory, and
+`launch/usage.ts` says what else it counts and misses.
+
+A usage question is answered once: `tdmcli decisions answer <id> allow --once`
+(or `deny --once`, or `y` / `n` on the pane's card). A reading is one ticket's,
+so no rule is saved from it. The once-answer holds for that ticket and rule
+from then on: allow lets every later landing of the ticket past that rule,
+deny refuses them. It is asked once per ticket and rule; an open question is
+brought up to the newest reading when the worker completes again. There is no
+git replay: `tdmcli rule` and `rule_propose` replay a usage rule over the
+tickets usage.jsonl records instead, and say how many it would have held.
+`gate: off` in a repo's settings is about the diff and does not turn usage
+rules off.
 
 ## Suggested rules
 
@@ -302,6 +359,7 @@ ticket stays `executing`.
 | `decision` | Something asks. A question is written for you. | It is parked, to tell the human, and to complete again after you answer. |
 | `decision_error` | The rules file (or the questions file) cannot be used. | Nothing lands until you fix it. Do not edit the file. |
 | `model_denied` | A deny model rule catches the claim holder's stated model, or none was stated (`refusal: "model_unknown"`). Read before the diff. | The rule's sentence, that no change to the work lets it land, and to report it. For `model_unknown`: connect again stating the model, then complete again. |
+| `usage_denied` | A deny usage rule catches what the ticket's workers used, or the owner answered its question `deny --once` (`question`). Read before the diff. | The reading, the rule's sentence, that no change to the work lets it land, and to report it. |
 
 A deny is checked before asks. When a diff has both a denied thing and a new
 thing no rule covers, the deny is reported first, and the question appears on
@@ -326,7 +384,7 @@ for every flag.
 
 | Command | Does |
 |---|---|
-| `tdmcli rule "<sentence>" --deny\|--ask\|--allow <patterns> --example "<line>"` | Writes a rule. Patterns, of which one match is enough: `--dep`, `--import`, `--host`, `--env`, `--path` (a changed file), `--line`, `--model` (Model rules). Scope, which limits where the patterns look: `--in <glob>`, `--not-in <glob>`, `--repo`. Also `--example-file`, `--id`, `--limit`, `-C`, `--dry-run`. |
+| `tdmcli rule "<sentence>" --deny\|--ask\|--allow <patterns> --example "<line>"` | Writes a rule. Patterns, of which one match is enough: `--dep`, `--import`, `--host`, `--env`, `--path` (a changed file), `--line`, `--model` (Model rules), `--usage` (Usage rules). Scope, which limits where the patterns look: `--in <glob>`, `--not-in <glob>`, `--repo`. Also `--example-file`, `--id`, `--limit`, `-C`, `--dry-run`. |
 | `tdmcli rules` | Lists the rules, with hit count and when each last fired, then (only when there are some) the retired ones under a `Retired` line, with the day each was retired. |
 | `tdmcli rules drop <id>` | Retires a rule. It moves to a `retired` list in the same file, whole, with the day it was retired. |
 | `tdmcli rules suggest [-C dir]` | Prints the rules suggested for the repo from what it already has (Suggested rules, below). Reads only: saves nothing and needs no terminal. |

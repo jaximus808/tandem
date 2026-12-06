@@ -24,6 +24,19 @@
  * time (default 3). A harness named like a built-in replaces it. Names are
  * letters, digits, `.`, `_` and `-`, and are stored in lower case.
  *
+ * `limits` (TDM-101) is what one launched worker may use, `{ "memoryMb": 4096,
+ * "wallMinutes": 90 }`, either key optional: for every harness at the top
+ * level, and for one harness in its entry, where a key wins over the top
+ * level's. An entry with `limits` and no `command` that is named like a
+ * built-in keeps the built-in's command and only adds the limits. The sampler
+ * (usage.ts) stops a worker past one; see `WorkerLimits`.
+ *
+ * `room` is how much of the machine a new process must leave (keep/room.ts):
+ *   "room": { "minFreeMb": 2048, "maxLoadPerCore": 1.0 }
+ * A process is started only while free memory after its expected size stays
+ * at or above `minFreeMb` and the 1-minute load per core is at or under
+ * `maxLoadPerCore`. Either key may be left out for its default.
+ *
  * The template scheme, the same in the built-ins and in the file:
  *   - `args` is a list. An entry is a string (one argument) or a list of
  *     strings (a segment: several arguments that belong together).
@@ -56,8 +69,18 @@ type Env = Record<string, string | undefined>;
 /** One entry of a template's `args`: an argument, or a segment of arguments kept or dropped together. */
 export type HarnessArg = string | string[];
 
-/** A command and its argv template. See the scheme at the top of this file. */
-export type Harness = { command: string; args: HarnessArg[] };
+/** A command and its argv template. See the scheme at the top of this file. `limits` is this harness's own (TDM-101). */
+export type Harness = { command: string; args: HarnessArg[]; limits?: WorkerLimits };
+
+/**
+ * What one launched worker may use (TDM-101). A key that is absent is no limit.
+ *   memoryMb     resident memory of the worker's whole process tree, in MB
+ *   wallMinutes  time since it started, in minutes (a fraction is allowed)
+ * Past one, the sampler that started it (usage.ts) stops its process group:
+ * SIGTERM, then SIGKILL after 10 s. Only workers on a ticket get limits, never
+ * a child orchestrator or a keeper.
+ */
+export type WorkerLimits = { memoryMb?: number; wallMinutes?: number };
 
 /** The placeholder names a template may use. */
 export const HARNESS_PLACEHOLDERS = ["prompt", "model", "cwd", "mcp_json", "mcp_command", "mcp_args", "mcp_env"] as const;
@@ -65,6 +88,29 @@ type Placeholder = (typeof HARNESS_PLACEHOLDERS)[number];
 
 /** Live launched processes allowed per board when the owner's file sets no `maxProcesses`. */
 export const DEFAULT_MAX_PROCESSES = 3;
+
+/** How much of the machine a new launched process must leave: free memory in MB after its expected size, and the 1-minute load per core. */
+export type Room = { minFreeMb: number; maxLoadPerCore: number };
+
+/** The room when the owner's file sets no `room`, or leaves a key of it out. */
+export const DEFAULT_ROOM: Readonly<Room> = { minFreeMb: 2048, maxLoadPerCore: 1.0 };
+
+/** The owner's `room` on top of DEFAULT_ROOM, and what in it was not used. */
+function ownerRoom(raw: unknown): { room: Room; problems: string[] } {
+  const room: Room = { ...DEFAULT_ROOM };
+  const problems: string[] = [];
+  if (raw === undefined) return { room, problems };
+  if (!isObject(raw)) return { room, problems: [`"room" is not an object, so the room is the default`] };
+  if (raw.minFreeMb !== undefined) {
+    if (typeof raw.minFreeMb === "number" && Number.isFinite(raw.minFreeMb) && raw.minFreeMb >= 0) room.minFreeMb = raw.minFreeMb;
+    else problems.push(`"room.minFreeMb" is not a number of 0 or more, so it is ${DEFAULT_ROOM.minFreeMb}`);
+  }
+  if (raw.maxLoadPerCore !== undefined) {
+    if (typeof raw.maxLoadPerCore === "number" && Number.isFinite(raw.maxLoadPerCore) && raw.maxLoadPerCore > 0) room.maxLoadPerCore = raw.maxLoadPerCore;
+    else problems.push(`"room.maxLoadPerCore" is not a number above 0, so it is ${DEFAULT_ROOM.maxLoadPerCore}`);
+  }
+  return { room, problems };
+}
 
 /**
  * The built-in harnesses, written against claude 2.1.334 and codex-cli 0.172.0.
@@ -132,6 +178,10 @@ export type Harnesses = {
   harnesses: Map<string, Harness>;
   /** The owner's limit on live launched processes per board, else DEFAULT_MAX_PROCESSES. */
   maxProcesses: number;
+  /** The owner's top-level `limits`, for every harness (TDM-101). Empty: none. `limitsFor` lays a harness's own on top. */
+  limits: WorkerLimits;
+  /** The owner's `room`, else DEFAULT_ROOM. */
+  room: Room;
   /** One line saying what in the owner's file was not used. Absent when the file is fine or missing. */
   problem?: string;
 };
@@ -142,11 +192,23 @@ const PLACEHOLDER = new RegExp(`\\{(${HARNESS_PLACEHOLDERS.join("|")})\\}`, "g")
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === "string");
 const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
-const copyOf = (h: Harness): Harness => ({ command: h.command, args: h.args.map((a) => (typeof a === "string" ? a : [...a])) });
+const copyOf = (h: Harness): Harness => ({
+  command: h.command,
+  args: h.args.map((a) => (typeof a === "string" ? a : [...a])),
+  ...(h.limits ? { limits: { ...h.limits } } : {}),
+});
 
-/** One owner entry as a Harness, or the reason it cannot be used. */
-function ownerHarness(raw: unknown): Harness | string {
+/** One owner entry as a Harness, or the reason it cannot be used. `builtin` is the built-in of the same name, if there is one. */
+function ownerHarness(raw: unknown, builtin?: Harness): Harness | string {
   if (!isObject(raw)) return "is not an object";
+  let limits: WorkerLimits | undefined;
+  if (raw.limits !== undefined) {
+    const read = parseLimits(raw.limits);
+    if (typeof read === "string") return `has "limits" that ${read}`;
+    limits = read;
+  }
+  // Limits for a built-in, with its command left as it is.
+  if (raw.command === undefined && raw.args === undefined && builtin && limits) return { ...copyOf(builtin), limits };
   const { command, args = [] } = raw;
   if (typeof command !== "string" || !command.trim()) return "has no command";
   if (!Array.isArray(args) || !args.every((a) => typeof a === "string" || isStrings(a))) {
@@ -154,7 +216,28 @@ function ownerHarness(raw: unknown): Harness | string {
   }
   const harness: Harness = { command, args: args as HarnessArg[] };
   if (!harness.args.flat().some((a) => a.includes("{prompt}"))) return "has no {prompt} in its args, so the agent would get no instructions";
-  return copyOf(harness);
+  return copyOf(limits ? { ...harness, limits } : harness);
+}
+
+// ── Limits (TDM-101) ─────────────────────────────────────────────────────────
+
+const LIMIT_KEYS = ["memoryMb", "wallMinutes"] as const;
+
+/** A `limits` object as WorkerLimits, or what is wrong with it. Each key is a number above 0. */
+export function parseLimits(raw: unknown): WorkerLimits | string {
+  if (!isObject(raw)) return "is not an object";
+  const out: WorkerLimits = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (!(LIMIT_KEYS as readonly string[]).includes(key)) return `has ${JSON.stringify(key)}, which is not ${LIMIT_KEYS.join(" or ")}`;
+    if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return `has a ${key} that is not a number above 0`;
+    out[key as (typeof LIMIT_KEYS)[number]] = value;
+  }
+  return out;
+}
+
+/** The limits a worker started in harness `name` runs under: the top level's, with the harness's own on top. */
+export function limitsFor(found: Pick<Harnesses, "harnesses" | "limits">, name: string): WorkerLimits {
+  return { ...found.limits, ...found.harnesses.get(name)?.limits };
 }
 
 /**
@@ -168,7 +251,7 @@ function ownerHarness(raw: unknown): Harness | string {
 export function readHarnesses(env: Env = process.env): Harnesses {
   const harnesses = new Map<string, Harness>();
   for (const [name, h] of Object.entries(BUILTIN_HARNESSES)) harnesses.set(name, copyOf(h));
-  const out: Harnesses = { harnesses, maxProcesses: DEFAULT_MAX_PROCESSES };
+  const out: Harnesses = { harnesses, maxProcesses: DEFAULT_MAX_PROCESSES, limits: {}, room: { ...DEFAULT_ROOM } };
 
   const file = harnessesPath(env);
   const unused = (why: string): Harnesses => ({ ...out, problem: oneLine(`${file} ${why}, so only the built-in harnesses are used.`) });
@@ -192,7 +275,7 @@ export function readHarnesses(env: Env = process.env): Harnesses {
   if (doc.harnesses !== undefined && !isObject(doc.harnesses)) problems.push(`"harnesses" is not an object and was skipped`);
   for (const [key, raw] of Object.entries(isObject(doc.harnesses) ? doc.harnesses : {})) {
     const name = key.toLowerCase();
-    const parsed = HARNESS_NAME.test(name) ? ownerHarness(raw) : "has a name that is not letters, digits, '.', '_' and '-'";
+    const parsed = HARNESS_NAME.test(name) ? ownerHarness(raw, BUILTIN_HARNESSES[name]) : "has a name that is not letters, digits, '.', '_' and '-'";
     if (typeof parsed === "string") problems.push(`harness ${JSON.stringify(key)} ${parsed} and was skipped`);
     else harnesses.set(name, parsed);
   }
@@ -200,6 +283,14 @@ export function readHarnesses(env: Env = process.env): Harnesses {
     if (typeof doc.maxProcesses === "number" && Number.isInteger(doc.maxProcesses) && doc.maxProcesses >= 1) out.maxProcesses = doc.maxProcesses;
     else problems.push(`"maxProcesses" is not a whole number of 1 or more, so the limit is ${DEFAULT_MAX_PROCESSES}`);
   }
+  if (doc.limits !== undefined) {
+    const limits = parseLimits(doc.limits);
+    if (typeof limits === "string") problems.push(`"limits" ${limits}, so no limit is set for every harness`);
+    else out.limits = limits;
+  }
+  const room = ownerRoom(doc.room);
+  out.room = room.room;
+  problems.push(...room.problems);
   return problems.length ? { ...out, problem: oneLine(`${file}: ${problems.join("; ")}.`) } : out;
 }
 

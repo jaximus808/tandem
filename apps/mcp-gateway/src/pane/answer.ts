@@ -20,7 +20,7 @@
 import path from "node:path";
 
 import { answerOnce, answerQuestion, caughtLine, dropRule, reopenQuestion, ruleForAnswer, RuleNotCaughtError, saveRule, type Answer } from "../decisions-cli.js";
-import { findingWords, loadRules, matchRules, settleFinding, type Detector, type ProposalReason, type Rule, type RuleMatch } from "../decisions.js";
+import { findingWords, loadRules, matchRules, settleFinding, usageWords, type Detector, type ProposalReason, type Rule, type RuleMatch } from "../decisions.js";
 import { checkSubject, type DecisionQuestion } from "../vcs.js";
 import { approveFromPane, describeApproval, plain, type ApproveOptions, type ApproveOutcome } from "./approve.js";
 import { describeRejection, rejectFromPane, type RejectOutcome } from "./reject.js";
@@ -78,6 +78,7 @@ export function matchWords(match: RuleMatch): string[] {
   for (const p of match.paths ?? []) out.push(`any change to ${p}`);
   for (const h of match.hosts ?? []) out.push(`calls to the host ${h}`);
   for (const l of match.lines ?? []) out.push(`added lines matching ${l}`);
+  if (match.usage) out.push(...usageWords(match.usage));
   return out;
 }
 

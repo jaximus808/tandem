@@ -193,6 +193,9 @@ import { colorDepth, keyCaps, type Color } from "./theme.js";
 import { cleanLogLines, createFleetLog, fleetEventOfMessage, FLEET_FRAME_MS, FLEET_SETTLE_MS, type FleetRenderView, type LaunchLogData } from "./fleet.js";
 import { launchLogPath, launchStatePath, readLaunches, stopProcess, type Launch, type StopResult } from "../launch/spawn.js";
 import { createKeepReads, isKeepPick, keepIo, stopKeeperFromPane, type PaneKeep } from "./keep.js";
+import { createUsageReads, harnessLimits, readRoom, roomTexts, usageWords, type PaneLaunchUsage, type PaneRoom } from "./room.js";
+import { launchUsage } from "../launch/status.js";
+import { readHarnesses } from "../launch/harness.js";
 import { apiHost, renderSplash, revealStepMs, splashConnecting, splashHoldMs, splashLineCount, splashWanted } from "./splash.js";
 import { HOME_REVEAL_STEPS, renderHome, type HomeBoard, type HomeInfo } from "./home.js";
 import { runPaneOpen, selfCommand, spawnExec } from "./open.js";
@@ -1960,6 +1963,12 @@ function runLive(opts: LiveOptions): Promise<number> {
   /** The board's keeper, read where the launches are (keep.ts `createKeepReads`), and the one the state on screen was given. */
   const keeps = createKeepReads(keepIo(opts.env));
   let keepHeld: PaneKeep | undefined;
+  /** The launches' usage (room.ts) and the machine's room, as the state on screen was given them. */
+  const usageReads = createUsageReads();
+  let usageHeld: Record<string, PaneLaunchUsage> | undefined;
+  let roomHeld: PaneRoom | undefined;
+  /** Their words as the screen draws them, to tell a change from the same numbers read again. */
+  let runtimeSaid = "";
   /** The launches the state on screen was given: `launches.refresh` returns the same array while nothing changed. */
   let launchRows: Launch[] | undefined;
   /** The open log's read loop: it runs only while the log is open. */
@@ -2285,14 +2294,43 @@ function runLive(opts: LiveOptions): Promise<number> {
   /** The board whose launches are read: the one on screen, read or not (they are local files, there with the board offline too). */
   const launchCode = () => state?.canvas?.code || state?.code || undefined;
 
-  /** `s` with the board's launched processes and its keeper as they are now. A board with neither is `s` itself. */
+  /**
+   * The launches' usage and the machine's room (room.ts), read beside the
+   * launches are: nothing on a board with neither launches nor a keeper.
+   * True when the words the screen draws of them changed.
+   */
+  const readRuntime = (code: string | undefined): boolean => {
+    if (!code || (!launchRows?.length && !keepHeld)) {
+      usageHeld = undefined;
+      roomHeld = undefined;
+    } else {
+      const harnesses = readHarnesses(opts.env);
+      const rows = launchRows ?? [];
+      const used = rows.length ? usageReads.read(launchUsage(code, rows, opts.env), (name) => harnessLimits(harnesses, rows.find((l) => l.name === name)?.harness ?? "")) : {};
+      usageHeld = Object.keys(used).length ? used : undefined;
+      roomHeld = readRoom(rows, harnesses.maxProcesses);
+    }
+    const said = JSON.stringify([Object.entries(usageHeld ?? {}).map(([n, u]) => [n, usageWords(u), u.limit]), roomHeld ? roomTexts(roomHeld)[0] : ""]);
+    const changed = said !== runtimeSaid;
+    runtimeSaid = said;
+    return changed;
+  };
+
+  /** `s` with the board's launched processes and its keeper as they are now, with their usage. A board with neither is `s` itself. */
   const withLaunches = (s: PaneState): PaneState => {
     const code = s.canvas?.code || s.code || undefined;
     launchRows = launches.refresh(code);
     keepHeld = keeps.refresh(code);
+    readRuntime(code);
     if (!launchRows.length && !s.launches && !keepHeld && !s.keep) return s;
-    const { launches: _old, keep: _kept, ...rest } = s;
-    return { ...rest, ...(launchRows.length ? { launches: launchRows } : {}), ...(keepHeld ? { keep: keepHeld } : {}) };
+    const { launches: _old, keep: _kept, launchUsage: _used, room: _room, ...rest } = s;
+    return {
+      ...rest,
+      ...(launchRows.length ? { launches: launchRows } : {}),
+      ...(keepHeld ? { keep: keepHeld } : {}),
+      ...(usageHeld ? { launchUsage: usageHeld } : {}),
+      ...(roomHeld ? { room: roomHeld } : {}),
+    };
   };
 
   /** Read the launches and the keeper again between states (the slow clock, an open log, after a stop). True when either changed: the state and the ui then have them. */
@@ -2300,7 +2338,9 @@ function runLive(opts: LiveOptions): Promise<number> {
     if (!state) return false;
     const sameRows = launches.refresh(launchCode()) === launchRows;
     const sameKeep = keeps.refresh(launchCode()) === keepHeld;
-    if (sameRows && sameKeep) return false;
+    // The numbers move with no file of the launches changing: a new sample, the machine's load.
+    const sameRuntime = sameRows && sameKeep ? !readRuntime(launchCode()) : false;
+    if (sameRows && sameKeep && sameRuntime) return false;
     state = withLaunches(state);
     ui = withState(ui, state);
     return true;

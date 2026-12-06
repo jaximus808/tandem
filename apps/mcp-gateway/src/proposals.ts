@@ -42,6 +42,7 @@ import {
   RuleNotCaughtError,
   ruleToJson,
   saveRule,
+  usageReplayText,
 } from "./decisions-cli.js";
 import { decisionsPath, loadRules, matchRules, parseRules, pathMatches, RulesFileError, VERDICTS, type Rule, type Verdict } from "./decisions.js";
 import type { Gateway } from "./gateway.js";
@@ -245,6 +246,8 @@ export type RuleProposalInput = {
   env?: unknown;
   path?: unknown;
   line?: unknown;
+  /** A usage limit, `wall>30m`, or a list of them, or the object the rules file holds: `{ "wallMinutes": 30 }`. */
+  usage?: unknown;
   in?: unknown;
   notIn?: unknown;
   repo?: unknown;
@@ -314,7 +317,21 @@ function oneOf(v: unknown, field: string, required: boolean): string | undefined
 
 /** A message from the command line's own check, with its flags named as this tool's fields. */
 const asFields = (message: string) =>
-  message.replace(/--example-file\b/g, "`exampleFile`").replace(/--(repo|id|dep|import|host|env|path|line|example)\b/g, "`$1`");
+  message.replace(/--example-file\b/g, "`exampleFile`").replace(/--(repo|id|dep|import|host|env|path|line|usage|example)\b/g, "`$1`");
+
+/** `usage` as `--usage` values: one limit or a list (`wall>30m`), or the rules file's object (`{ "wallMinutes": 30 }`). */
+function usageArgs(v: unknown): string[] {
+  if (v !== null && typeof v === "object" && !Array.isArray(v)) {
+    const out: string[] = [];
+    for (const [measure, n] of Object.entries(v as Record<string, unknown>)) {
+      if (typeof n !== "number" || !Number.isFinite(n) || n < 0) throw new Refused("invalid_input", `\`usage.${measure}\` must be a number, 0 or more`);
+      out.push(`${measure}>${n}`);
+    }
+    if (!out.length) throw new Refused("invalid_input", "`usage` names no limit");
+    return out;
+  }
+  return listOf(v, "usage");
+}
 
 /** A folder glob is inside the repo: not absolute, and no `..` step. */
 function folderGlobs(v: unknown, field: string): string[] {
@@ -380,7 +397,8 @@ export async function proposeRule(
 
     const args = [say, `--${verdict}`];
     for (const field of PATTERN_FIELDS) for (const p of listOf(input[field], field)) args.push(`--${field}`, p);
-    if (args.length === 2) throw new Refused("invalid_input", "Name what the rule matches: `dep`, `import`, `host`, `env`, `path` or `line`");
+    for (const limit of usageArgs(input.usage)) args.push("--usage", limit);
+    if (args.length === 2) throw new Refused("invalid_input", "Name what the rule matches: `dep`, `import`, `host`, `env`, `path`, `line` or `usage`");
     const inside = folderGlobs(input.in, "in");
     const outside = folderGlobs(input.notIn, "notIn");
     for (const r of listOf(input.repo, "repo")) args.push("--repo", r);
@@ -431,7 +449,10 @@ export async function proposeRule(
 
     let replay: ProposalReplay | undefined;
     let noReplay: string | undefined;
-    try {
+    if (rule.match.usage) {
+      // No diff to replay it over: the tickets usage.jsonl records stand in for the history.
+      noReplay = usageReplayText(rule, env);
+    } else try {
       const r = await replayRule(rule, ctx.dir, { limit: REPLAY_LIMIT });
       replay = {
         repo: r.repo,
@@ -473,7 +494,11 @@ export async function proposeRule(
 
     const at = caught.example.file ? ` in ${caught.example.file}` : "";
     const sentence = replay ? replaySentence(rule.verdict, replay) : "";
-    const replayed = replay ? `${sentence[0].toUpperCase()}${sentence.slice(1)}.` : `No replay: ${noReplay}.`;
+    const replayed = replay
+      ? `${sentence[0].toUpperCase()}${sentence.slice(1)}.`
+      : rule.match.usage
+        ? (noReplay ?? "").split("\n")[0]
+        : `No replay: ${noReplay}.`;
     return {
       proposed: true,
       replaced: written.replaced,
@@ -537,6 +562,16 @@ export const RULE_PROPOSE_TOOL: RawTool = {
       env: PATTERN_PROP("An env var name in an added line."),
       path: PATTERN_PROP("A glob of changed files. The rule matches when a landing changes one."),
       line: PATTERN_PROP("A regex an added line matches."),
+      usage: {
+        anyOf: [
+          { type: "string" },
+          { type: "array", items: { type: "string" } },
+          { type: "object", properties: { wallMinutes: { type: "number" }, cpuMinutes: { type: "number" }, memoryMb: { type: "number" } }, additionalProperties: false },
+        ],
+        description:
+          "What a ticket's workers used, read at landing from usage.jsonl, totals across its starts: a limit like wall>30m, cpu>20m, memory>4g, " +
+          "or { wallMinutes, cpuMinutes, memoryMb }. A usage rule names usage only and takes no `in`. `example` is then a reading past it, like \"wall 47m\".",
+      },
       in: PATTERN_PROP("Limit the rule to files under these globs, like src/pane/**. Needs `exampleFile` inside one of them."),
       notIn: PATTERN_PROP("Globs of files the rule never reads."),
       repo: PATTERN_PROP("Limit the rule to these repos: a name, a path, or '.' for this one. Left out: every repo (an allow rule: this one)."),

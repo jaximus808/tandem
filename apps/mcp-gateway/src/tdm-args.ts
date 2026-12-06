@@ -20,7 +20,7 @@
 const OWN_FLAGS = new Set(["--help", "-h", "--version", "-v"]);
 
 /** Every subcommand tdmcli has (index.ts, `cliArgs[0] === "..."`). */
-export const SUBCOMMANDS: ReadonlySet<string> = new Set(["pane", "init", "listen", "setup", "up", "open", "down", "decisions", "rule", "rules", "check", "chart", "shipped", "repos", "keep", "trace"]);
+export const SUBCOMMANDS: ReadonlySet<string> = new Set(["pane", "init", "listen", "setup", "up", "open", "down", "decisions", "rule", "rules", "check", "chart", "shipped", "repos", "keep", "trace", "gc", "usage"]);
 
 export function tdmArgs(args: string[]): string[] {
   const first = args[0];

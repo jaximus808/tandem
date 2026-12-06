@@ -40,6 +40,7 @@
 import type { Launch } from "../launch/spawn.js";
 import { agentNamer, launchStandings, type LaunchBoard } from "../launch/status.js";
 import { keepPicks, renderKeep, type FleetPickKeeper } from "./keep.js";
+import { nearLimit, paintUsage, roomTexts, usageWords, type PaneLaunchUsage } from "./room.js";
 import { quietStopOf, type PaneState, type PaneTicketRow, type PaneWorkingRow } from "./state.js";
 import { agentTone, box, dot, fit, joinColumns, padTo, visibleWidth, type Paint, type Tone } from "./theme.js";
 
@@ -530,6 +531,8 @@ export type LaunchView = {
   problem?: string;
   /** It is running and its ticket's claim outlived its lease with no heartbeat: `alive 21m · stalled`, in the accent tone. */
   stalled?: true;
+  /** Its memory and CPU now (room.ts), while it is alive and has been sampled: `1.3 GB  42%`. */
+  usage?: PaneLaunchUsage;
 };
 
 const stateNow = (state: PaneState): number => {
@@ -590,6 +593,7 @@ function viewsFor(state: PaneState, cards: FleetCard[], at: number, now: number)
       word: launchWord(l, now),
       ...(s.problem ? { problem: s.problem.text } : {}),
       ...(s.stalled ? { stalled: true as const } : {}),
+      ...(l.alive && state.launchUsage?.[l.name] ? { usage: state.launchUsage[l.name] } : {}),
     };
   });
 }
@@ -606,7 +610,8 @@ export function launchViews(state: PaneState, opts: { now?: number } = {}): Laun
 /** The harness a process runs in, and the model it was launched with when the row has one. */
 const harnessWords = (l: Launch, model: boolean) => `${oneLine(l.harness) || "agent"}${model && l.model ? ` ${modelLabel(l.model)}` : ""}`;
 
-const launchTone = (v: LaunchView): Tone => (v.problem ? "failed" : v.stalled || v.launch.status === "stopping" ? "accent" : "dim");
+/** A worker near its limit (room.ts `nearLimit`) is drawn in the warning colour. */
+const launchTone = (v: LaunchView): Tone => (v.problem ? "failed" : nearLimit(v.usage) ? "yellow" : v.stalled || v.launch.status === "stopping" ? "accent" : "dim");
 
 /** How the process is and what is wrong with it: `alive 3m`, `alive 21m · stalled`, `exit 1 · exited without completing`. */
 const launchSaid = (v: LaunchView) => `${v.word}${v.stalled ? " · stalled" : ""}${v.problem ? ` · ${v.problem}` : ""}`;
@@ -614,10 +619,14 @@ const launchSaid = (v: LaunchView) => `${v.word}${v.stalled ? " · stalled" : ""
 /** The first of `texts` that fits `width` columns, else the last (the shortest), for the caller to cut. */
 const firstFit = (texts: string[], width: number) => texts.find((t) => visibleWidth(t) <= width) ?? texts[texts.length - 1];
 
-/** What a card's bottom border says about the process launched for its agent: `codex · alive 3m`, `claude sonnet 5.5 · exit 1 · exited without completing`. The model goes first when it does not fit. */
+/** The card's bottom border for the process launched for its agent: `codex · alive 3m · 1.3 GB  42%`, `claude sonnet 5.5 · exit 1 · exited without completing`. The model goes first when it does not fit, then the state, so the usage stays. */
 function launchFooter(v: LaunchView, width: number, paint: Paint): string {
   const tail = launchSaid(v);
-  return paint(launchTone(v), firstFit([`${harnessWords(v.launch, true)} · ${tail}`, `${harnessWords(v.launch, false)} · ${tail}`], width));
+  const used = v.usage ? usageWords(v.usage) : "";
+  const texts = used
+    ? [`${harnessWords(v.launch, true)} · ${tail} · ${used}`, `${harnessWords(v.launch, false)} · ${tail} · ${used}`, `${harnessWords(v.launch, false)} · ${used}`]
+    : [`${harnessWords(v.launch, true)} · ${tail}`, `${harnessWords(v.launch, false)} · ${tail}`];
+  return paint(launchTone(v), firstFit(texts, width));
 }
 
 /** A launched process with no card, as one row of exactly `width` columns: its mark, what it is for, its harness, its state. */
@@ -627,11 +636,14 @@ function launchRow(v: LaunchView, o: { width: number; selected: boolean; paint: 
   const mark = v.problem ? paint("failed", "✗") : paint(v.launch.alive ? agentTone(v.launch.name) : "dim", "◌");
   const lead = `${o.selected ? paint("cyan", "› ") : "  "}${mark} ${paint(v.launch.alive || o.selected ? "mid" : "dim", v.ref)}`;
   const tail = paint(tone, launchSaid(v));
+  // Its usage (`1.3 GB  42%`) stays when the name and the model go.
+  const used = v.usage ? `  ${paintUsage(v.usage, paint)}` : "";
   const line = firstFit(
     [
-      `${lead}  ${paint("dim", harnessWords(v.launch, true))}  ${tail}  ${paint("dim", v.launch.name)}`,
-      `${lead}  ${paint("dim", harnessWords(v.launch, true))}  ${tail}`,
-      `${lead}  ${paint("dim", harnessWords(v.launch, false))}  ${tail}`,
+      `${lead}  ${paint("dim", harnessWords(v.launch, true))}  ${tail}${used}  ${paint("dim", v.launch.name)}`,
+      `${lead}  ${paint("dim", harnessWords(v.launch, true))}  ${tail}${used}`,
+      `${lead}  ${paint("dim", harnessWords(v.launch, false))}  ${tail}${used}`,
+      ...(used ? [`${lead}  ${tail}${used}`] : []),
     ],
     o.width
   );
@@ -869,8 +881,23 @@ export type FleetDraw = {
  * else, leaving a card its three rows when they can. They count as `rows`, so
  * a Fleet with a keeper and no agent is not empty. With no keeper to show,
  * this is `renderLaunched` and nothing else.
+ *
+ * With the machine's room (`state.room`, room.ts): one line above the keeper,
+ * `room 6.2 GB free · load 0.4/core · 2 of 3 running`, shortened to fit. A
+ * state with no room draws the Fleet exactly as before the room existed.
  */
 export function renderFleet(state: PaneState, o: FleetRenderOptions): FleetDraw {
+  if (!state.room) return renderKept(state, o);
+  // The machine's room (room.ts): one line above everything else, when a row is left for it.
+  const width = Math.floor(o.width);
+  if (width < 12 || (o.maxRows !== undefined && Math.floor(o.maxRows) < 2)) return renderKept(state, o);
+  const line = padTo(fit(o.paint("dim", firstFit(roomTexts(state.room), width)), width), width);
+  const draw = renderKept(state, { ...o, ...(o.maxRows !== undefined ? { maxRows: Math.floor(o.maxRows) - 1 } : {}) });
+  return { ...draw, lines: [line, ...draw.lines] };
+}
+
+/** The Fleet under the room line: the keeper first, then the cards and the launched rows. */
+function renderKept(state: PaneState, o: FleetRenderOptions): FleetDraw {
   const cards = fleetCards(state);
   const keep = state.keep ? renderKeep(state, { width: o.width, now: o.now, paint: o.paint, ...(o.maxRows !== undefined ? { maxRows: o.maxRows } : {}), ...(o.fill ? { fill: true } : {}), ...(o.view?.selected ? { selected: o.view.selected } : {}), reserve: cards.length ? 3 : 0 }) : undefined;
   if (!keep) return renderLaunched(state, cards, o);

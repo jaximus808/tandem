@@ -40,6 +40,7 @@ import { ownerGet, plain, serverReason } from "./approve.js";
 import { fleetOf, type PaneFleet } from "./fleet.js";
 import type { Launch } from "../launch/spawn.js";
 import type { PaneKeep } from "./keep.js";
+import type { PaneLaunchUsage, PaneRoom } from "./room.js";
 import { loadPaneProposals, type PaneProposal } from "./proposed.js";
 
 type Env = Record<string, string | undefined>;
@@ -504,6 +505,18 @@ export type PaneState = {
    * with no launches: the Fleet then draws exactly what it draws without them.
    */
   launches?: Launch[];
+  /**
+   * Each launched process's usage now, by launch name (room.ts, from
+   * launch/status.ts `launchUsage`, the numbers board_status `launched`
+   * carries), set by the live screen with `launches`. Absent: none sampled.
+   */
+  launchUsage?: Record<string, PaneLaunchUsage>;
+  /**
+   * The machine's room (room.ts `readRoom`): free memory, load per core, live
+   * launches against `maxProcesses`. Set by the live screen on a board with
+   * launches or a keeper; absent, the Fleet draws no room line.
+   */
+  room?: PaneRoom;
   /**
    * The board's keeper as keep.json has it (keep/state.ts), set by the live
    * screen where it sets `launches`. Absent on a board with no keep.json: the
