@@ -153,7 +153,7 @@ test("(1) epic text naming a datastore the repo lacks holds the whole plan", asy
     assert.equal(w.epic, true);
     assert.deepEqual([w.source, w.kind, w.name], ["detector", "datastore", "supabase"]);
     assert.match(res._decisionWarnings, /epic's own text tripped one, so the epic and EVERY ticket under it wait/);
-    assert.match(res.tellHuman, /is waiting for YOUR approval/);
+    assert.match(res.tellHuman, /waits for approval/);
     assert.match(res.tellHuman, /Tripped: The epic waits on the datastore detector \(ask\): New datastore or service supabase: .* Line: "Move the scores to Supabase\."/);
     // TDM-97: the epic's trip leads `held`; the tickets it holds tripped nothing themselves, so they stay plain refs.
     assert.deepEqual(res.held[0], {
@@ -182,7 +182,7 @@ test("(2) a ticket matching an ask rule holds that ticket and the epic; the othe
     assert.equal(res.state, "proposed");
     assert.deepEqual(res.tasks.map((t: any) => t.state), ["approved", "proposed", "approved"]);
     assert.deepEqual(res.decisionWarnings.map((w: any) => [w.ticketId, w.ruleId, w.verdict]), [["TDM-2", "no-redis", "ask"]]);
-    assert.match(res.tellHuman, /2 tasks started without you, and 1 is held back for YOUR approval \(TDM-2\)/);
+    assert.match(res.tellHuman, /2 tasks started, and 1 waits for approval \(TDM-2\)/);
     // TDM-97: `held` and tellHuman name the ticket, the rule, its sentence and the line it matched.
     assert.deepEqual(res.held, [
       {
@@ -248,6 +248,6 @@ test("(4) the same plan on 'epic' stays proposed: the flag holds as it always di
     assert.equal(res.state, "proposed");
     assert.deepEqual(res.tasks.map((t: any) => t.state), ["proposed", "proposed", "proposed"]);
     assert.equal("requiresApprovalIgnored" in res, false);
-    assert.match(res.tellHuman, /is waiting for YOUR approval/);
+    assert.match(res.tellHuman, /waits for approval/);
   });
 });
