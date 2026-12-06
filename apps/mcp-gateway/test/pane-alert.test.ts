@@ -120,10 +120,10 @@ test("the bytes: one bell per reload, one OSC 9 per ticket, tmux passthrough, an
   assert.equal(alertBytes(two, NO_TMUX), "\x07\x1b]9;Tandem: TDM-21 File attachments wants 2 new secrets.\x07", "one bell, one notification");
 
   const refused = alertsFor(paneAlertState(), paneAlertState({ fires: [paneAlertFire(40, "factory-sdk", "deny")] }));
-  assert.equal(alertBytes(refused, NO_TMUX), "\x07\x1b]9;Tandem: TDM-3 landing refused by your rule factory-sdk in shop.\x07");
+  assert.equal(alertBytes(refused, NO_TMUX), "\x07\x1b]9;Tandem: TDM-3 landing refused by rule factory-sdk in shop.\x07");
   assert.equal(
     alertBytes(refused, { quiet: false, env: { TMUX: "/tmp/tmux-501/default,1234,0" } }),
-    "\x07\x1bPtmux;\x1b\x1b]9;Tandem: TDM-3 landing refused by your rule factory-sdk in shop.\x07\x1b\\",
+    "\x07\x1bPtmux;\x1b\x1b]9;Tandem: TDM-3 landing refused by rule factory-sdk in shop.\x07\x1b\\",
     "inside tmux: the bell as is, the notification wrapped with its ESC doubled"
   );
 
@@ -133,7 +133,7 @@ test("the bytes: one bell per reload, one OSC 9 per ticket, tmux passthrough, an
   const all = [...one, ...two, ...refused, ...stalled];
   const loud = alertBytes(all, NO_TMUX);
   assert.equal(loud.split("\x07").length - 1, 1 + 3, "one bell, and a terminator for each of 3 notifications");
-  assert.match(loud, /\x1b\]9;Tandem: 2 more things need you\.\x07$/, "past 3, the rest are counted");
+  assert.match(loud, /\x1b\]9;Tandem: 2 more alerts in the pane\.\x07$/, "past 3, the rest are counted");
   assert.equal(alertBytes(all, { quiet: true, env: {} }), "", "--quiet: no bell, no notification");
   assert.equal(alertBytes([], NO_TMUX), "", "nothing new: nothing written");
   assert.equal(parsePaneArgs(["--quiet"]).quiet, true);
@@ -150,7 +150,7 @@ test("a hostile ticket title or rule id cannot end the sequence or reach the ter
     assert.ok([...text].length <= NOTIFY_MAX, `cut to ${NOTIFY_MAX}`);
   }
   assert.equal(notifications(events)[0], `Tandem: TDM-66 Pwn ]9;owned \\ [2J next ${"A".repeat(NOTIFY_MAX - 40)}…`);
-  assert.equal(notifications(events)[1], "Tandem: TDM-66 [31m landing refused by your rule x ]9;y \\z in shop.");
+  assert.equal(notifications(events)[1], "Tandem: TDM-66 [31m landing refused by rule x ]9;y \\z in shop.");
 
   const bytes = alertBytes(events, NO_TMUX);
   // Only the pane's own bytes: a bell, then per notification ESC ] 9 ; ... BEL.
@@ -210,12 +210,12 @@ test("a check's new question rings with its repo and branch; a refused check say
   const fires = [fire(50, "staged"), fire(51, "worktree"), fire(52, "range", "main..feature"), paneAlertFire(53, "factory-sdk", "deny")];
   const lines = notifications(alertsFor(paneAlertState(), paneAlertState({ fires })));
   assert.deepEqual(lines, [
-    "Tandem: shop on main: commit refused by your rule factory-sdk.",
-    "Tandem: shop on main: uncommitted work refused by your rule factory-sdk.",
-    "Tandem: 2 more things need you.",
+    "Tandem: shop on main: commit refused by rule factory-sdk.",
+    "Tandem: shop on main: uncommitted work refused by rule factory-sdk.",
+    "Tandem: 2 more alerts in the pane.",
   ]);
-  assert.deepEqual(notifications(alertsFor(paneAlertState(), paneAlertState({ fires: [fires[2]] }))), ["Tandem: shop on main: range main..feature refused by your rule factory-sdk."]);
-  assert.deepEqual(notifications(alertsFor(paneAlertState(), paneAlertState({ fires: [fires[3]] }))), ["Tandem: TDM-3 landing refused by your rule factory-sdk in shop."]);
+  assert.deepEqual(notifications(alertsFor(paneAlertState(), paneAlertState({ fires: [fires[2]] }))), ["Tandem: shop on main: range main..feature refused by rule factory-sdk."]);
+  assert.deepEqual(notifications(alertsFor(paneAlertState(), paneAlertState({ fires: [fires[3]] }))), ["Tandem: TDM-3 landing refused by rule factory-sdk in shop."]);
 });
 
 // ── the board: a plan or a ticket waiting on the owner, a ticket that failed ──
@@ -246,8 +246,8 @@ test("a plan proposed with four tickets is one alert, named by its epic, not fiv
   const after = boardState([shipped, billingPlan]);
   const events = alertsFor(before, after);
   assert.deepEqual(events.map((e) => [e.kind, e.taskId]), [["plan", "e-bill"]]);
-  assert.deepEqual(notifications(events), ['Tandem: plan "Billing" waits on you, 4 tickets.']);
-  assert.equal(alertBytes(events, NO_TMUX), '\x07\x1b]9;Tandem: plan "Billing" waits on you, 4 tickets.\x07', "one bell, one notification");
+  assert.deepEqual(notifications(events), ['Tandem: plan "Billing" waits for approval, 4 tickets.']);
+  assert.equal(alertBytes(events, NO_TMUX), '\x07\x1b]9;Tandem: plan "Billing" waits for approval, 4 tickets.\x07', "one bell, one notification");
   assert.deepEqual(alertsFor(after, after), [], "still proposed is not news");
 });
 
@@ -257,10 +257,10 @@ test("a ticket proposed outside a proposed epic rings on its own; one under the 
   const after = boardState([shipped, { ...billingPlan, tickets: [...billingPlan.tickets, row(54, "proposed", "e-bill")] }], [row(60, "done"), row(61, "proposed")]);
   const events = alertsFor(before, after);
   assert.deepEqual(events.map((e) => [e.kind, e.ref]), [["proposed", "TDM-61"]]);
-  assert.deepEqual(notifications(events), ['Tandem: TDM-61 "Ticket 61" waits on you.']);
+  assert.deepEqual(notifications(events), ['Tandem: TDM-61 "Ticket 61" waits for approval.']);
 
   const two = alertsFor(before, boardState([shipped, billingPlan], [row(60, "done"), row(61, "proposed"), row(62, "proposed")]));
-  assert.deepEqual(notifications(two), ["Tandem: 2 tickets wait on you: TDM-61 and TDM-62."], "several at once: one line");
+  assert.deepEqual(notifications(two), ["Tandem: 2 tickets wait for approval: TDM-61 and TDM-62."], "several at once: one line");
 });
 
 test("a ticket that moved to failed rings; one already failed does not", () => {

@@ -446,7 +446,7 @@ export function cardWants(card: QuestionCard): string[] {
   }
   const parts = [...counts].map(([kind, n]) => (n === 1 ? kindWords(kind)[0] : `${n} ${kindWords(kind)[1]}`));
   const lines = parts.length ? [`${who} wants ${listJoin(parts)}.`] : [];
-  says.forEach((say, i) => lines.push(!parts.length && i === 0 ? `${who} hit your rule: "${say}"` : `Your rule: "${say}"`));
+  says.forEach((say, i) => lines.push(!parts.length && i === 0 ? `${who} hit a rule: "${say}"` : `Rule: "${say}"`));
   return lines;
 }
 
@@ -4202,7 +4202,7 @@ export const hasFolderBoards = (view: BoardListView): boolean =>
 export const folderScoped = (view: BoardListView): boolean => view.scope === "folder" && hasFolderBoards(view);
 
 /** The board list's last line: what opening a board does, and the key that undoes it. */
-export const BOARD_LIST_NOTE = "A board you open here is listed for this folder from then on. F forgets it.";
+export const BOARD_LIST_NOTE = "A board opened here is listed for this folder from then on. F forgets it.";
 
 /** The browse hint under the board list. */
 export function boardListHint(view: BoardListView, width = Infinity): string {
@@ -4300,7 +4300,7 @@ export function boardFacts(entry: PaneBoardEntry, o: { stats?: BoardStatsRead; u
         .join("");
       lead.push(`${bar} ${paint(ok.done === ok.total ? "green" : "dim", `${ok.done}/${ok.total} done`)}`);
     } else lead.push(paint("dim", "no tickets"));
-    if (ok.waiting) lead.push(paint("accent", `${ok.waiting} waiting on you`));
+    if (ok.waiting) lead.push(paint("accent", `${ok.waiting} waiting`));
     if (ok.working) lead.push(paint("mid", `${ok.working} working`));
   } else if (s && "reading" in s) lead.push(paint("frame", "·".repeat(BAR_CELLS)));
   else if (s) lead.push(paint("dim", "not read"));
@@ -4977,10 +4977,10 @@ export function startedPopup(state: PaneState, view: StartedView, o: { width: nu
   lines.push(paint("dim", [by ? `proposed by ${by}` : "", plural(epic.tickets.length, "ticket"), working ? `${working} being worked` : "none claimed yet"].filter(Boolean).join(" · ")));
   const intro = clean(epic.intro);
   if (intro) {
-    lines.push("", paint("mid", "WHAT IT DOES"));
+    lines.push("", paint("mid", "DOES"));
     lines.push(...wrapWords(intro, inner, STARTED_INTRO_LINES));
   }
-  lines.push("", paint("mid", "WHAT IT CHANGES"));
+  lines.push("", paint("mid", "CHANGES"));
   const charts = epic.tickets.flatMap((t) => (t.chartText?.body && /state[\s-]?chart/i.test(t.chartText.body) ? parseStatecharts(t.chartText.body) : []));
   if (charts.length) {
     for (const c of charts.slice(0, STARTED_TITLES)) lines.push(fit(`  ${clean(c.name)}  ${paint("dim", plural(c.transitions.length, "transition"))}`, inner));
@@ -5689,7 +5689,7 @@ function cut(lines: string[], height: number | undefined, width: number, paint: 
 }
 
 /**
- * One short line for a status bar: "2 waiting on you · 3 working · 1 stalled".
+ * One short line for a status bar: "2 waiting · 3 working · 1 stalled".
  * Zero parts are left out; "" when there is nothing to report. `working`
  * counts the claims still reporting, `stalled` the rest.
  */
@@ -5699,7 +5699,7 @@ export function renderLine(state: PaneState): string {
   const working = state.working.length - stalled;
   return [
     state.offline ? "board offline" : "",
-    waiting ? `${waiting} waiting on you` : "",
+    waiting ? `${waiting} waiting` : "",
     working ? `${working} working` : "",
     stalled ? `${stalled} stalled` : "",
   ]

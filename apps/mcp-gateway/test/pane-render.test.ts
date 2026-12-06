@@ -80,7 +80,7 @@ test("renderLine counts, and an idle state says nothing", () => {
       paneRenderWorking("TDM-4", "d", 40, true),
     ],
   });
-  assert.equal(renderLine(busy), "3 waiting on you · 3 working · 1 stalled");
+  assert.equal(renderLine(busy), "3 waiting · 3 working · 1 stalled");
 
   const idle = paneRenderState({ waitingOnYou: { questions: [], proposedEpics: 0, proposedTasks: 0 }, working: [], fires: [] });
   assert.equal(renderLine(idle), "");

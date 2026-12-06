@@ -82,8 +82,8 @@ test("an epic born approved is announced: a pop-up with its title, proposer, des
   assert.equal(popup[0].length, 84, "capped, not the screen's width");
   assert.match(text, /Refunds: a customer gets money back without a support ticket/);
   assert.match(text, /proposed by planner-7 · 2 tickets · 1 being worked/);
-  assert.match(text, /WHAT IT DOES +│\n│ A customer asks for a refund on the order page\./);
-  assert.match(text, /WHAT IT CHANGES +│\n│ {3}refund an order {2}2 transitions/);
+  assert.match(text, /DOES +│\n│ A customer asks for a refund on the order page\./);
+  assert.match(text, /CHANGES +│\n│ {3}refund an order {2}2 transitions/);
   assert.doesNotMatch(text, /Refund button on the order page/, "with a chart the ticket titles are not listed");
   assert.match(text, /enter open the plan {3}any other key closes this/);
 });
@@ -91,7 +91,7 @@ test("an epic born approved is announced: a pop-up with its title, proposer, des
 test("an epic with no chart lists its ticket titles, five at most; one nobody claimed says so", () => {
   const text = startedPopup(board([OLD, PLAIN]), { epicId: "e-plain", of: 1 }, { width: 70 }).join("\n");
   assert.match(text, /7 tickets · none claimed yet/);
-  assert.doesNotMatch(text, /WHAT IT DOES/, "no description, no heading for one");
+  assert.doesNotMatch(text, /\bDOES\b/, "no description, no heading for one");
   for (const n of [1, 2, 3, 4, 5]) assert.match(text, new RegExp(`Log change ${n}`));
   assert.doesNotMatch(text, /Log change 6/);
   assert.match(text, /… 2 more/);

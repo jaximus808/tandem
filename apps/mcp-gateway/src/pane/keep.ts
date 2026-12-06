@@ -117,7 +117,7 @@ const stateNow = (state: PaneState): number => {
 const REASON_WORDS: Record<KeptStopReason, string> = {
   drained: "drained: nothing left to do",
   time_up: "time limit reached",
-  signal: "stopped by you",
+  signal: "stopped by the owner",
   once: "one tick",
   died: "died: no reason recorded",
 };
@@ -209,11 +209,11 @@ export function keepLine(v: KeepView, o: RowOptions): string {
   return padTo(fit(visibleWidth(said) + visibleWidth(ago) <= width ? `${said}${ago}` : said, width), width);
 }
 
-/** A gave-up ticket's row, exactly `width` columns, in red: `✗ TDM-12  needs you: started 3 times  o log`. The key is named only when there is a log to open. */
+/** A gave-up ticket's row, exactly `width` columns, in red: `✗ TDM-12  needs the owner: started 3 times  o log`. The key is named only when there is a log to open. */
 export function gaveUpLine(g: KeepGaveUpView, o: RowOptions): string {
   const { paint } = o;
   const lead = o.selected ? paint("cyan", "› ") : "  ";
-  const said = `${lead}  ${paint("failed", "✗")} ${paint("failed", g.ref)}  ${paint("red", `needs you: started ${g.starts} time${g.starts === 1 ? "" : "s"}`)}`;
+  const said = `${lead}  ${paint("failed", "✗")} ${paint("failed", g.ref)}  ${paint("red", `needs the owner: started ${g.starts} time${g.starts === 1 ? "" : "s"}`)}`;
   const key = g.log ? `  ${paint("dim", "o log")}` : "";
   return padTo(fit(`${said}${key}`, o.width), o.width);
 }
@@ -228,7 +228,7 @@ export type KeepDraw = {
   left: number;
   /** The Fleet heading's word for it, with the counts: `keeping`, or `keep stopped` for one that stopped and needs nothing. */
   say?: string;
-  /** The Fleet heading's word for it when the owner is needed, in the warning colour: `keep stopped` (it stopped with tickets it gave up on, or died), `1 needs you` (it is keeping and gave up on a ticket). */
+  /** The Fleet heading's word for it when the owner is needed, in the warning colour: `keep stopped` (it stopped with tickets it gave up on, or died), `1 needs the owner` (it is keeping and gave up on a ticket). */
   alert?: string;
 };
 
@@ -249,7 +249,7 @@ export function renderKeep(state: PaneState, o: { width: number; maxRows?: numbe
   const n = v.gaveUp.length;
   const words = {
     ...(v.alive ? { say: "keeping" } : v.warn ? {} : { say: "keep stopped" }),
-    ...(!v.alive && v.warn ? { alert: "keep stopped" } : v.alive && n ? { alert: `${n} need${n === 1 ? "s" : ""} you` } : {}),
+    ...(!v.alive && v.warn ? { alert: "keep stopped" } : v.alive && n ? { alert: `${n} need${n === 1 ? "s" : ""} the owner` } : {}),
   };
   if (width < 12 || maxRows < 1) return { lines: [], rows: 1 + n, left: 1 + n, ...words };
   const room = Math.max(1, maxRows - 1 - (o.reserve ?? 0));
@@ -404,7 +404,7 @@ export function createKeepReads(io: KeepIo): { refresh(code: string | undefined)
  */
 export function stopKeeperFromPane(reads: { stop(code: string, pid: number): KeepStopResult }, code: string | undefined, pid: number, check: () => string[]): string {
   const refused = check();
-  if (refused.length) return `Not stopped: ${refused.join(", and ")}. Stop it from your own terminal.`;
+  if (refused.length) return `Not stopped: ${refused.join(", and ")}. Stop it from the owner's terminal.`;
   if (!code) return "Not stopped: no board is open here.";
   const out = reads.stop(code, pid);
   return out.stopped ? out.detail : `Not stopped: ${out.detail}`;

@@ -158,20 +158,20 @@ export function notifications(alerts: PaneAlert[]): string[] {
     const rules = [...new Set(fires.map((f) => f.ruleId))];
     const f = fires[0];
     const repo = repoName(f.repo ?? "");
-    const by = `refused by your ${rules.length === 1 ? "rule" : "rules"} ${listJoin(rules)}`;
+    const by = `refused by ${rules.length === 1 ? "rule" : "rules"} ${listJoin(rules)}`;
     // A landing names its ticket; a check its repo and branch, and what it refused: a commit, uncommitted work, a range.
     if (f.taskId) lines.push(`${refOf(f)} landing ${by}${repo ? ` in ${repo}` : ""}.`);
     else lines.push(`${checkSubject(f.repo ?? "", f.branch ?? "")}: ${fromWords({ kind: f.from, range: f.range }, false)} ${by}.`);
   }
 
   for (const a of alerts) {
-    if (a.kind === "plan") lines.push(`plan "${a.ref}" waits on you${a.tickets ? `, ${a.tickets} ${a.tickets === 1 ? "ticket" : "tickets"}` : ""}.`);
+    if (a.kind === "plan") lines.push(`plan "${a.ref}" waits for approval${a.tickets ? `, ${a.tickets} ${a.tickets === 1 ? "ticket" : "tickets"}` : ""}.`);
   }
 
   // Several loose proposals at once are one line, so a burst of task_propose does not drown the rest.
   const proposed = alerts.flatMap((a) => (a.kind === "proposed" ? [a] : []));
-  if (proposed.length === 1) lines.push(`${proposed[0].ref}${proposed[0].title ? ` "${proposed[0].title}"` : ""} waits on you.`);
-  else if (proposed.length > 1) lines.push(`${proposed.length} tickets wait on you: ${listJoin(proposed.map((a) => a.ref))}.`);
+  if (proposed.length === 1) lines.push(`${proposed[0].ref}${proposed[0].title ? ` "${proposed[0].title}"` : ""} waits for approval.`);
+  else if (proposed.length > 1) lines.push(`${proposed.length} tickets wait for approval: ${listJoin(proposed.map((a) => a.ref))}.`);
 
   for (const a of alerts) {
     if (a.kind === "stalled") lines.push(`${a.ref} ${a.row.title ? `${a.row.title} ` : ""}stalled: no report from ${a.row.holder}.`);
@@ -180,7 +180,7 @@ export function notifications(alerts: PaneAlert[]): string[] {
   const failed = alerts.flatMap((a) => (a.kind === "failed" ? [a.ref] : []));
   if (failed.length) lines.push(`${listJoin(failed)} failed.`);
 
-  const kept = lines.length > NOTIFY_MAX_COUNT ? [...lines.slice(0, NOTIFY_MAX_COUNT - 1), `${lines.length - NOTIFY_MAX_COUNT + 1} more things need you.`] : lines;
+  const kept = lines.length > NOTIFY_MAX_COUNT ? [...lines.slice(0, NOTIFY_MAX_COUNT - 1), `${lines.length - NOTIFY_MAX_COUNT + 1} more alerts in the pane.`] : lines;
   return kept.map((l) => notificationText(`Tandem: ${l}`));
 }
 
@@ -231,7 +231,7 @@ export function alertBytes(alerts: PaneAlert[], opts: AlertOutputOptions): strin
 /**
  * What the screen marks "new": cards by ticket, working rows by task, fires by
  * `fireKey`, and board rows (a plan's row and a proposed ticket's row under
- * Waiting on you, a proposed or failed ticket's row on the Board) by epic or
+ * Waiting, a proposed or failed ticket's row on the Board) by epic or
  * ticket id.
  */
 export type PaneMarks = { cards: string[]; working: string[]; fires: string[]; board: string[] };

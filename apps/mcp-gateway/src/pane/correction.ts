@@ -250,7 +250,7 @@ export function saveCorrection(rule: Rule, opts: { env?: Env; check?: () => stri
 export function describeCorrection(o: CorrectionSaved): string {
   if (!o.saved) return `Not saved: ${o.refused ?? "unknown"}.`;
   const where = o.saved.scope.repos ? `in ${o.saved.scope.repos.map((r) => path.basename(r)).join(", ")}` : "in every repo";
-  return `Saved: ${o.saved.verdict === "deny" ? "deny" : "ask"} ${where}, "${o.saved.say}" The gate reads it from the next landing; x in Your rules retires it.`;
+  return `Saved: ${o.saved.verdict === "deny" ? "deny" : "ask"} ${where}, "${o.saved.say}" The gate reads it from the next landing; x in Rules retires it.`;
 }
 
 /** The footer line that offers it, under the rejection or the move. */

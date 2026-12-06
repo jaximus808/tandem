@@ -107,6 +107,6 @@ export function describeCreated(o: ComposeOutcome): string {
   const where = o.draft.epic ? ` under "${o.draft.epic.title}"` : "";
   const state = o.state && o.state !== "approved" ? ` The server made it ${o.state}, not approved.` : "";
   return o.assignee === "human"
-    ? `Added your todo ${what}${where}, under Your todos on the Board. No agent takes it.${state}`
+    ? `Added the todo ${what}${where}, under Todos on the Board. No agent takes it.${state}`
     : `Added ${what}${where} for agents: it is in the ready queue now.${state}`;
 }

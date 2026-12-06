@@ -274,7 +274,7 @@ test("--once, --line and the live screen without a terminal print, quietly, and 
 
   const line = pane("--line");
   assert.equal(line.status, 0, line.stderr);
-  assert.equal(line.stdout, "board offline · 1 waiting on you\n");
+  assert.equal(line.stdout, "board offline · 1 waiting\n");
 
   const live = pane();
   assert.equal(live.status, 0, live.stderr);

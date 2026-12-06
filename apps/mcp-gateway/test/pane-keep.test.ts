@@ -216,7 +216,7 @@ test("with no keep.json the Fleet renders exactly as it does without the keeper,
   const bare = paneKeepState({ tasks: [{ n: 12, state: "executing", holder: "worker-12" }] });
   assert.deepEqual(paneKeepFrame({ ...bare, keep: expired.keep! }, { width: 120 }), paneKeepFrame(bare, { width: 120 }));
   const text = paneKeepFrame(without, { width: 120 }).map(paneKeepStrip).join("\n");
-  for (const word of ["KEEPING", "KEEP STOPPED", "keeping", "keep stopped", "needs you", "◆", "◇"]) assert.ok(!text.includes(word), `"${word}" on a board with no keeper`);
+  for (const word of ["KEEPING", "KEEP STOPPED", "keeping", "keep stopped", "needs the owner", "◆", "◇"]) assert.ok(!text.includes(word), `"${word}" on a board with no keeper`);
 });
 
 test("a board with no keep.json costs one stat per refresh and reads nothing", () => {
@@ -315,7 +315,7 @@ test("the keeper line: a drained keeper and a dead one say KEEP STOPPED and why,
   };
   assert.equal(said("drained"), "◇ KEEP STOPPED  drained: nothing left to do  3m ago");
   assert.equal(said("time_up"), "◇ KEEP STOPPED  time limit reached  3m ago");
-  assert.equal(said("signal"), "◇ KEEP STOPPED  stopped by you  3m ago");
+  assert.equal(said("signal"), "◇ KEEP STOPPED  stopped by the owner  3m ago");
   assert.equal(said("once"), "◇ KEEP STOPPED  one tick  3m ago");
   // On a narrow screen the reason stays and `ago` goes.
   assert.equal(paneKeepFleet(drained, 48).text[0], "  ◇ KEEP STOPPED  drained: nothing left to do");
@@ -332,7 +332,7 @@ test("a stopped keeper's line is shown for 24 hours, or for as long as a ticket 
   assert.equal(keepView(hours(25, {}, false)), undefined);
   // With a ticket it gave up on, it stays past the day.
   const gaveUp = [{ taskId: "kt-14", ticketId: "TDM-14", starts: 3 }];
-  assert.deepEqual(paneKeepFleet(hours(50, { gaveUp }), 80).text.slice(0, 2), ["  ◇ KEEP STOPPED  drained: nothing left to do  2d 2h ago", "    ✗ TDM-14  needs you: started 3 times"]);
+  assert.deepEqual(paneKeepFleet(hours(50, { gaveUp }), 80).text.slice(0, 2), ["  ◇ KEEP STOPPED  drained: nothing left to do  2d 2h ago", "    ✗ TDM-14  needs the owner: started 3 times"]);
   // Until the board has that ticket as finished: the rule board_status reports by (keep/status.ts `keptOf`).
   const closed = (state: string) => {
     const s = hours(50, { gaveUp });
@@ -354,13 +354,13 @@ test("a Fleet with a keeper and no agent shows the keeper, not the empty Fleet's
 
 // ── a ticket the keeper gave up on ──────────────────────────────────────────
 
-test("a gave-up ticket is one red row under the keeper line: its ref, needs you and the starts, and the log's key only when there is a log", () => {
+test("a gave-up ticket is one red row under the keeper line: its ref, needs the owner and the starts, and the log's key only when there is a log", () => {
   const state = paneKeepBusy(PANE_KEEP_GAVE_UP);
   for (const width of [80, 120]) {
     assert.deepEqual(paneKeepFleet(state, width).text.slice(0, 3), [
       "  ◇ KEEP STOPPED  drained: nothing left to do  12m ago",
-      "    ✗ TDM-14  needs you: started 3 times  o log",
-      "    ✗ TDM-15  needs you: started 1 time",
+      "    ✗ TDM-14  needs the owner: started 3 times  o log",
+      "    ✗ TDM-15  needs the owner: started 1 time",
     ]);
     const lines = paneKeepFrame(state, { width });
     paneKeepAssertFits(lines, width, `gave-up rows at ${width}`);
@@ -371,25 +371,25 @@ test("a gave-up ticket is one red row under the keeper line: its ref, needs you 
   const colored = renderFleet(state, { width: 116, now: PANE_KEEP_NOW, paint: painter("16") }).lines;
   assert.ok(colored[0].includes("\x1b[33mKEEP STOPPED\x1b[0m"), "the keeper line is in the warning colour");
   // Red at 16 colours: 1;31 (the mark and the ref) and 31 (the words).
-  assert.ok(colored[1].includes("\x1b[1;31m✗\x1b[0m") && colored[1].includes("\x1b[1;31mTDM-14\x1b[0m") && colored[1].includes("\x1b[31mneeds you: started 3 times\x1b[0m"), JSON.stringify(colored[1]));
+  assert.ok(colored[1].includes("\x1b[1;31m✗\x1b[0m") && colored[1].includes("\x1b[1;31mTDM-14\x1b[0m") && colored[1].includes("\x1b[31mneeds the owner: started 3 times\x1b[0m"), JSON.stringify(colored[1]));
   assert.ok(paint16Heading(state).includes("\x1b[33mkeep stopped\x1b[0m"));
 
   // A keeper still keeping that gave up on a ticket: the row is there, and the heading says a ticket needs the owner.
   const keeping = paneKeepBusy(paneKeepHeld(paneKeepFile({ gaveUp: [{ taskId: "kt-14", ticketId: "TDM-14", starts: 3 }] })));
-  assert.deepEqual(paneKeepFleet(keeping, 80).text.slice(0, 2), ["  ◆ KEEPING  the board  2h 14m", "    ✗ TDM-14  needs you: started 3 times"]);
-  assert.equal(paneKeepSaid(keeping), "1 needs you · 3 agents · 2 working · 2 launched · keeping");
-  assert.match(paneKeepHeading(paneKeepFrame(keeping, { width: 80, section: "board" })), /Fleet {2}1 needs you · 3 agents · 2 working · 2 launched · keeping /);
-  assert.ok(paint16Heading(keeping).includes("\x1b[33m1 needs you\x1b[0m"));
+  assert.deepEqual(paneKeepFleet(keeping, 80).text.slice(0, 2), ["  ◆ KEEPING  the board  2h 14m", "    ✗ TDM-14  needs the owner: started 3 times"]);
+  assert.equal(paneKeepSaid(keeping), "1 needs the owner · 3 agents · 2 working · 2 launched · keeping");
+  assert.match(paneKeepHeading(paneKeepFrame(keeping, { width: 80, section: "board" })), /Fleet {2}1 needs the owner · 3 agents · 2 working · 2 launched · keeping /);
+  assert.ok(paint16Heading(keeping).includes("\x1b[33m1 needs the owner\x1b[0m"));
 
   // More than fit: four rows at most, the selected one always among them, the rest counted.
   const many = paneKeepBusy(paneKeepHeld(paneKeepFile({ gaveUp: [21, 22, 23, 24, 25, 26].map((n) => ({ taskId: `kt-${n}`, ticketId: `TDM-${n}`, starts: 3 })) })));
   const cut = paneKeepFleet(many, 80, { selected: gaveUpPickKey("kt-26") });
   assert.deepEqual(cut.text.slice(0, 5), [
     "  ◆ KEEPING  the board  2h 14m",
-    "    ✗ TDM-21  needs you: started 3 times",
-    "    ✗ TDM-22  needs you: started 3 times",
-    "    ✗ TDM-23  needs you: started 3 times",
-    "›   ✗ TDM-26  needs you: started 3 times",
+    "    ✗ TDM-21  needs the owner: started 3 times",
+    "    ✗ TDM-22  needs the owner: started 3 times",
+    "    ✗ TDM-23  needs the owner: started 3 times",
+    "›   ✗ TDM-26  needs the owner: started 3 times",
   ]);
   assert.equal(cut.draw.more, 2);
   // With one row to draw in, it is the keeper line.
@@ -415,7 +415,7 @@ test("the picks: the keeper line first, then each gave-up ticket, then the cards
   assert.deepEqual(fleetPicks(state)[1].launch, { name: "tdm-14-claude-77aa", ref: "TDM-14", alive: false, own: true });
 
   const row = paneKeepSelect(state, gaveUpPickKey("kt-14"));
-  assert.match(paneKeepFrame(state, { width: 80, ui: row }).map(paneKeepStrip).join("\n"), /│ › {3}✗ TDM-14 {2}needs you: started 3 times {2}o log/);
+  assert.match(paneKeepFrame(state, { width: 80, ui: row }).map(paneKeepStrip).join("\n"), /│ › {3}✗ TDM-14 {2}needs the owner: started 3 times {2}o log/);
   const hint = (ui: PaneUi, width = 120) => paneKeepStrip(paneKeepFrame(state, { width, ui }).at(-1)!);
   assert.match(hint(row), /o log · b boards/);
   assert.ok(!/T stop|w watch/.test(hint(row)), "an ended worker's log: nothing to stop, and no session to watch");
@@ -665,7 +665,7 @@ test("keep.json is read again only when it changed; a live keeper's pid is probe
   stamp = "2:2";
   const stopped = reads.refresh(PANE_KEEP_CODE)!;
   assert.deepEqual([stopped.alive, stopped.stopping, calls.read, calls.alive], [false, undefined, 2, 5]);
-  assert.equal(paneKeepFleet(paneKeepBusy(stopped), 80).text[0], "  ◇ KEEP STOPPED  stopped by you  0s ago");
+  assert.equal(paneKeepFleet(paneKeepBusy(stopped), 80).text[0], "  ◇ KEEP STOPPED  stopped by the owner  0s ago");
   reads.refresh(PANE_KEEP_CODE);
   assert.deepEqual([calls.read, calls.alive], [2, 5], "a stopped keeper costs one stat");
 

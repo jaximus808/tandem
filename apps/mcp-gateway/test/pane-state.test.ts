@@ -366,7 +366,7 @@ test("the owner's own todos come from the same read, by ticket number, and stay 
     // A proposed ticket assigned to the owner is one an agent proposed for him: it waits for his approval with the agents'.
     assert.deepEqual(state.waitingOnYou.proposedTickets?.map((t) => `${t.ticketId}${t.yours ? " yours" : ""}`), ["TDM-3", "TDM-6 yours"]);
     assert.deepEqual(state.working, [], "a todo the owner started is not an agent at work");
-    assert.equal(renderLine(state), `${state.waitingOnYou.questions.length + 2} waiting on you`, "--line: the questions, the agent proposal and the todo proposed for the owner");
+    assert.equal(renderLine(state), `${state.waitingOnYou.questions.length + 2} waiting`, "--line: the questions, the agent proposal and the todo proposed for the owner");
     assert.equal(requests.filter((r) => r.startsWith("/api/canvas/actions?type=task")).length, 1, "one task read for both");
   } finally {
     globalThis.fetch = real;

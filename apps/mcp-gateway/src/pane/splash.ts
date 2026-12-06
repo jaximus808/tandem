@@ -370,7 +370,7 @@ export function splashConnecting(apiUrl: string, start: { kind: "board"; code: s
   const board = (start?.kind === "board" ? start.code : code)?.replace(/[\x00-\x1f\x7f-\x9f]/g, "");
   if (board) return `reading ${board} at ${host}`;
   if (start?.kind === "list") return `listing the boards at ${host}`;
-  return "reading your decision questions";
+  return "reading the decision questions";
 }
 
 /** The server as the pane names it: the URL without its scheme or a trailing slash, `127.0.0.1:7891`. */

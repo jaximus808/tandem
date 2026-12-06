@@ -3369,7 +3369,7 @@ function runLive(opts: LiveOptions): Promise<number> {
         } else {
           const waiting = arrived.find((e) => e.state === "proposed");
           const started = arrived.filter((e) => e.state === "approved").pop();
-          if (waiting && ui.plan?.from === "board") notice = `Another plan is waiting: "${waiting.title}". It is under Waiting on you.`;
+          if (waiting && ui.plan?.from === "board") notice = `Another plan is waiting: "${waiting.title}". It is under Waiting.`;
           // A start is announced by its pop-up (keys.ts startedShown); the line is for a start the pop-up does not cover.
           else if (!waiting && started && !ui.started?.includes(started.id)) notice = `Started without you: "${started.title}". Its plan is on the Board.`;
         }
