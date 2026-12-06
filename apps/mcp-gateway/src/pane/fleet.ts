@@ -658,8 +658,18 @@ export function modelLabel(model: string | undefined): string {
   return m ? `${m[1]} ${m[2]}${m[3] ? `.${m[3]}` : ""}` : oneLine(model);
 }
 
-/** A short commit hash in a result, the way the hero shows a completion: `b19f04e`. */
-function shaIn(result: string | undefined): string | undefined {
+/** The commit a landing note names: `Landed 9ea3a289a5 on main (...)`, or `repo: Landed ...` for one of several repos. */
+const LANDED_SHA_RE = /\bLanded ([0-9a-f]{7,40})\b/;
+
+/**
+ * A short commit hash in a result, the way the hero shows a completion: `b19f04e`.
+ * The commit the result says landed comes first (its first landing note); a
+ * result that names no landing gives its first hash-like word, so a hash the
+ * prose mentions before the landing note is not taken for the landed one.
+ */
+export function shaIn(result: string | undefined): string | undefined {
+  const landed = LANDED_SHA_RE.exec(result ?? "");
+  if (landed) return landed[1].slice(0, 7);
   for (const m of (result ?? "").matchAll(/\b[0-9a-f]{7,40}\b/g)) if (/[a-f]/.test(m[0]) && /\d/.test(m[0])) return m[0].slice(0, 7);
   return undefined;
 }
