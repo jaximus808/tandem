@@ -154,6 +154,7 @@ The harness, its scenarios and its record:
 - `apps/mcp-gateway/src/bench/tokens.ts` (the bench and its in-memory API)
 - `apps/mcp-gateway/src/bench/ratchet.ts` (the keep comparison and the 2% tolerance)
 - `apps/mcp-gateway/scripts/token-round.ts` (the round script)
+- `apps/mcp-gateway/scripts/token-live.ts` and `apps/mcp-gateway/bench/live.tsv` (the real-agent check and its record)
 - `apps/mcp-gateway/test/fixtures/token-bench/` (small, typical, heavy, orchestrator)
 - `apps/mcp-gateway/test/token-bench.test.ts`, `apps/mcp-gateway/test/token-ratchet.test.ts`
 - `apps/mcp-gateway/bench/baseline.json` and `apps/mcp-gateway/bench/results.tsv`
@@ -202,4 +203,40 @@ What Tandem says, even inside the allowed files:
 The ratchet proves that a change is shorter and that the tests still pass. It
 does not prove an agent still understands the shorter text. A cut that makes
 agents misuse a tool is not a gain, so prefer removing repetition over removing
-the only place a fact is said.
+the only place a fact is said. The real-agent check, below, is the test of that.
+
+## The real-agent check
+
+    pnpm exec tsx scripts/token-live.ts [--model NAME] [--dir PATH] [--keep]
+
+One real `claude -p` worker works one tiny ticket through this tree's Tandem, and
+the script appends one row to `bench/live.tsv`. Everything is throwaway, in one
+temp folder it makes and removes: a server built from `apps/api` on a free port
+(never 7891), its own data dir, a new board, and a git repo holding
+`greeting.txt`. The ticket asks for one changed line and has a `Check:` line. The
+worker gets the prompt and MCP entry an `agent_launch` worker gets (the built-in
+`claude` harness, pointed at this tree's `dist/index.js`, built first), with the
+fixture's own commands (file edits, git, grep) added to its allowed tools. The
+model defaults to `claude-sonnet-5-5` and is written in the row. One run costs
+about $0.10 and under a minute.
+
+The row: `completed` (the ticket is `done`), `landed` (`tandem/loose` holds the
+change), `tandem_calls`, `tool_calls`, `turns`, the tokens the agent's own JSON
+reports (`input` is uncached + cache write + cache read), `cost_usd`, `seconds`,
+and a note. A run **fails** when `completed` or `landed` is `no`.
+
+**When to run it.** By hand, never in CI, because it is a paid model run:
+
+- before every release of the gateway;
+- at the end of a loop session that kept any round, before those rounds are
+  released.
+
+**A failure reverts.** A run that fails is run once more. If it fails again, the
+kept round that made it fail is reverted with `git revert`, **even though the
+bench went down**: run the check on the commits of the session's kept rounds to
+find the first one that fails. Then report it, so the loop does not try that cut
+again. A shorter description an agent cannot follow is not a gain.
+
+Read `tandem_calls` and the tokens too. A round may pass the bench and still make
+the worker call more, or pay more, than the row before it. That is not a failure
+by itself (one run is one sample), but name it in the report.
