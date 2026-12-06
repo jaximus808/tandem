@@ -295,7 +295,7 @@ export function approveReleases(t: ApproveTarget): string {
 export function describeApproval(o: ApproveOutcome): string {
   if (!o.approved) return `Not approved: ${o.refused ?? "unknown"}.`;
   if (o.target.kind === "ticket") return `Approved ${targetLabel(o.target)}.`;
-  return `Approved ${targetLabel(o.target)}. The board below is what the server now shows. A ticket of it still proposed means the server is older than this pane: approve it in the plan (i, then A on the ticket).`;
+  return `Approved ${targetLabel(o.target)}. The board below shows the server's state now. A ticket of it still proposed means the server is older than this pane: approve it in the plan (i, then A on the ticket).`;
 }
 
 // ── several at once ──
@@ -354,7 +354,7 @@ export async function approveBatchFromPane(tickets: BatchTicket[], opts: Approve
   try {
     body = (await res.json()) as { approved?: unknown };
   } catch {
-    return { ...out, sent: true, refusedAll: "the server's answer could not be read; the board below shows what landed" };
+    return { ...out, sent: true, refusedAll: "the server's answer could not be read; the board below shows the result" };
   }
   const approved = new Set(Array.isArray(body.approved) ? body.approved.filter((x): x is string => typeof x === "string") : []);
   return {
@@ -377,7 +377,7 @@ export function describeBatch(o: BatchOutcome): string {
   if (o.refusedAll) return `${Not}: ${o.refusedAll}.`;
   const Did = o.verb === "approve" ? "Approved" : "Rejected";
   const lines: string[] = [];
-  if (o.done.length) lines.push(`${Did} ${o.done.length}: ${refsInWords(o.done)}.${o.verb === "reject" && o.reason ? ` Your reason: "${plain(o.reason)}"` : ""}`);
+  if (o.done.length) lines.push(`${Did} ${o.done.length}: ${refsInWords(o.done)}.${o.verb === "reject" && o.reason ? ` Reason: "${plain(o.reason)}"` : ""}`);
   for (const r of o.refused) {
     const why = plain(r.why);
     lines.push(`${Not}: ${r.ticket.ref}. ${why.charAt(0).toUpperCase()}${why.slice(1)}.`);

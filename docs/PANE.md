@@ -811,7 +811,7 @@ Rule form (after `R` and the sentence; each step names its keys in the footer):
 | Key | What it does |
 |---|---|
 | `1` to `9` | What to match: that candidate. A number past the list does nothing. |
-| `l` | What to match: a line pattern you type, then the paths it is kept to, then a line it must catch (prompt mode, one after another). |
+| `l` | What to match: a typed line pattern, then the paths it is kept to, then a line it must catch (prompt mode, one after another). |
 | `d` / `a` | Deny, or ask. |
 | `h` / `e` | This repo only, or every repo. Outside a repo this step is skipped: every repo. |
 | `y` | At the review: saves it. One that does not catch its example is not saved, and the footer says why. |
@@ -1197,12 +1197,12 @@ board's code typed out:
 Delete "Shop" (SHOPCODE) and everything on it? This cannot be undone. The server
 deletes the board with its 12 tickets, 3 epics and 4 documents, and with them
 every note, progress line, result, registered agent and webhook on it: nothing
-of it is kept. Your git commits and files are not touched.
+of it is kept. Git commits and files are not touched.
 Type SHOPCODE to delete it: SHOP█  enter answers · esc cancels
 ```
 
 The code (any case) and Enter sends it; anything else sends nothing and the
-footer says what you typed; Esc cancels. Sending takes the owner's steps: the
+footer quotes the typed text; Esc cancels. Sending takes the owner's steps: the
 terminal check (inside a Claude Code session `D` says it is off here and reads
 nothing); a fresh `/api/config` that must say `local: true`; what the board
 holds read again, and anything executing now refuses as above; the board page
@@ -2273,7 +2273,7 @@ A ticket of it that was held back is still proposed: the block then reads
 `STARTED  1 ticket waiting`, names it, and `A` approves it after a
 `y` (with several, `A` approves them all, and `i` on one then `A` approves
 that one alone). A plan left open on the Board still gives way to a started
-epic by the rule above, with the footer line `Started without you: "…". This
+epic by the rule above, with the footer line `Started on its own: "…". This
 is its plan. esc for the list.`
 
 `X` in a plan rejects its epic while it is proposed, after a reason and a
@@ -3395,8 +3395,8 @@ to proposed`, `reopen to proposed`, `reopen to the queue`, an epic's `reopen`
 or `retire`), ends with:
 
 ```text
-R turns your reason into a rule the gate enforces: you pick what it matches,
-and see what it would have caught first.
+R turns the reason into a rule the gate enforces: pick its match, and see the
+commits it would have caught first.
 ```
 
 The offer goes with that footer. It is not made after `N` on a held-back card,
@@ -3429,7 +3429,7 @@ Example: apps/example.tsx: + useEffect(() => { · it catches this
   d6bb6c1 One-page landing with a live scheduler hero, plus /docs
   0a0d907 Live watch-agent pane in the Agents detail slot
   e5d636b Agents surface: fleet roster promoted from the header popover
-That is more than a few. If you meant less, Esc and narrow the pattern or its
+That is more than a few. To catch fewer, Esc and narrow the pattern or its
 paths.
 ```
 
@@ -3538,7 +3538,7 @@ the moves back to proposed, retire and an epic's moves), press `n` on the list
 before the number: the number then opens the prompt for it, and Enter sends
 the move. On mark done the note becomes the ticket's result, on mark failed
 the reason it failed; on the others it is kept word for word on the ticket's
-or epic's history, where the next worker reads it.
+or epic's history, for the next worker to read.
 
 Three kinds of move ask before they are sent, and wait for a `y`:
 
@@ -3687,11 +3687,11 @@ however many there are, and sends a desktop notification (OSC 9) per ticket, or
 per repo and branch for a check: 3 at most, the last one counting the rest. A
 check's question reads `Tandem: shop on main wants a new dependency and a new
 secret.`; a refused check names what it refused, never a landing: `Tandem: shop
-on main: commit refused by your rule factory-sdk.` (`uncommitted work` for a
+on main: commit refused by rule factory-sdk.` (`uncommitted work` for a
 working-tree check, `range main..feature` for a range). A plan reads `Tandem:
-plan "Billing" waits on you, 4 tickets.`, a ticket `Tandem: TDM-53 "Send
-receipts" waits on you.` (several at once are one line: `Tandem: 2 tickets wait
-on you: TDM-53 and TDM-54.`), a failure `Tandem: TDM-52 failed.` Each starts
+plan "Billing" waits for approval, 4 tickets.`, a ticket `Tandem: TDM-53 "Send
+receipts" waits for approval.` (several at once are one line: `Tandem: 2 tickets
+wait for approval: TDM-53 and TDM-54.`), a failure `Tandem: TDM-52 failed.` Each starts
 `Tandem:`, has control characters removed and is cut to 120 characters.
 Ghostty, iTerm2, WezTerm and kitty show OSC 9. What rang is marked `new` on
 screen until seen: the plan's and the ticket's rows under Waiting, and a

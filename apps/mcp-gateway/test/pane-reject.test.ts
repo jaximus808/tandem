@@ -118,7 +118,7 @@ test("the reason typed after X goes to the server as {reason}, with the owner co
     assert.equal(post.headers["x-tandem-agent"], undefined, "an agent header would make the server refuse");
     assert.equal(srv.seen[1].headers.cookie, undefined, "the state read carries no cookie");
     assert.ok(!JSON.stringify(out).includes(COOKIE), "the cookie is not kept in the outcome");
-    assert.equal(describeRejection(out), 'Rejected TDM-9 "Send receipts". Your reason: "Belongs in billing, not here."');
+    assert.equal(describeRejection(out), 'Rejected TDM-9 "Send receipts". Reason: "Belongs in billing, not here."');
   } finally {
     await srv.close();
   }
@@ -256,7 +256,7 @@ test("a rejection that went through offers R; R opens the form with the reason t
     assert.equal(opened.ui.mode, "prompt");
     assert.equal(opened.ui.prompt?.text, "No lodash here.");
     const shown = renderFrame(rejectState(), opened.ui, { width: 80, height: 24, color: false }).join("\n");
-    assert.match(shown, /A rule from your rejection of TDM-9\./);
+    assert.match(shown, /A rule from the rejection of TDM-9\./);
     const declined = reduceKey(opened.ui, { name: "escape" });
     assert.equal(declined.ui.mode, "browse");
     assert.equal(declined.ui.ruleForm, undefined);

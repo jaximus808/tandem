@@ -1001,7 +1001,7 @@ function policyLines(ui: PaneUi, width: number, bold: (s: string) => string): st
   if (!c.to) {
     const gateOn = ui.settings?.read?.gateOn === true;
     const list = POLICIES.flatMap((p, i) => wrap(`${bold(String(i + 1))} ${policyLabel(p, gateOn)}${p === c.from ? " (now)" : ""}: ${policySentence(p)}`, width).slice(0, p === "auto" ? 3 : 2));
-    return [fit(`Approval policy now: ${c.from}. Change it to:`, width), ...list, fit(`${bold("1-4 pick one")}  · any other key cancels`, width)];
+    return [fit(`Approval policy now: ${c.from}. Change it to:`, width), ...list, fit(`${bold("1-4 pick one")}  · another key cancels`, width)];
   }
   return [fit(policyAct(c.from, c.to), width), keysLine(width, bold, ["y change"])];
 }
@@ -1076,7 +1076,7 @@ function moveLines(ui: PaneUi, width: number, bold: (s: string) => string): stri
     return [
       ...cap(wrap(oneLine(movePickLine(m.target)), width), 2),
       ...cap(wrap(list, width), 2),
-      fit(`${bold(`${m.moves.length === 1 ? "1" : `1-${m.moves.length}`} ${m.withNote ? "then type the note" : m.moves.some((x) => moveAsks(m.target, x)) ? "then y" : "moves it now"}`)} · ${bold(m.withNote ? "n no note" : "n add a note")}  · any other key cancels`, width),
+      fit(`${bold(`${m.moves.length === 1 ? "1" : `1-${m.moves.length}`} ${m.withNote ? "then type the note" : m.moves.some((x) => moveAsks(m.target, x)) ? "then y" : "moves it now"}`)} · ${bold(m.withNote ? "n no note" : "n add a note")}  · another key cancels`, width),
     ];
   }
   // Two lines: the move, the thing that makes it one to ask about, and the note typed for it; then `y`.
@@ -1089,11 +1089,11 @@ function moveLines(ui: PaneUi, width: number, bold: (s: string) => string): stri
   ];
 }
 
-/** What a correction was: "your rejection of TDM-41", "sending TDM-41 back". */
+/** The correction a rule comes from: "the rejection of TDM-41", "sending TDM-41 back". */
 function correctionWhat(s: CorrectionSource): string {
   const refs = s.items.map((i) => i.ref).join(", ");
   const what = s.kind === "epic" ? `the epic ${s.items[0]?.title ? `"${oneLine(s.items[0].title)}"` : refs}` : refs;
-  return s.from === "reject" ? `your rejection of ${what}` : `sending ${what} back`;
+  return s.from === "reject" ? `the rejection of ${what}` : `sending ${what} back`;
 }
 
 /**
@@ -1105,13 +1105,13 @@ function correctionWhat(s: CorrectionSource): string {
  */
 function ruleFormLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
   const f = ui.ruleForm;
-  const cancelLine = "any other key cancels";
+  const cancelLine = "another key cancels";
   if (!f) return [fit(cancelLine, width)];
   const cap = (lines: string[], n: number) => (lines.length > n ? [...lines.slice(0, n - 1), fit(`${lines[n - 1]} …`, width)] : lines);
   const say = cap(wrap(`Rule: "${oneLine(f.say)}"`, width), 2);
   const kind = ui.prompt?.purpose.kind;
   if (ui.mode === "prompt") {
-    if (kind === "ruleSay") return cap(wrap(`A rule from ${correctionWhat(f.source)}. Its sentence is what an agent it stops reads: edit it, then Enter.`, width), 3);
+    if (kind === "ruleSay") return cap(wrap(`A rule from ${correctionWhat(f.source)}. An agent it stops reads its sentence: edit it, then Enter.`, width), 3);
     if (kind === "rulePattern")
       return [...say, ...cap(wrap("A regular expression an added line must match, as the gate reads it: useEffect\\( matches useEffect(.", width), 2)];
     if (kind === "rulePaths")
@@ -1125,16 +1125,16 @@ function ruleFormLines(ui: PaneUi, width: number, bold: (s: string) => string): 
     const what = (c: (typeof cands)[number]) =>
       c.kind === "deps" ? `the dependency ${c.name}` : c.kind === "env" ? `the env var ${c.name}` : c.kind === "hosts" ? `calls to ${c.name}` : `${c.from === "landing" ? "the landed file" : "the path"} ${c.name}`;
     const list = !f.read
-      ? [fit("Reading what it names…", width)]
+      ? [fit("Reading the things it names…", width)]
       : cands.length
         ? cands.map((c, i) => fit(`  ${bold(String(i + 1))} ${what(c)}`, width))
         : cap(wrap("It names no dependency, env var, host or path to match.", width), 2);
     const notes = (f.read?.notes ?? []).flatMap((n) => cap(wrap(n, width), 2));
     return [
       ...say,
-      fit("What should it match?", width),
+      fit("Match on:", width),
       ...cap(list, CANDIDATES_SHOWN),
-      fit(`  ${bold("l")} a line pattern you type`, width),
+      fit(`  ${bold("l")} a typed line pattern`, width),
       ...notes,
       fit(`${bold(cands.length ? `1-${cands.length} or l` : "l")}  · ${cancelLine}`, width),
     ];
@@ -1142,7 +1142,7 @@ function ruleFormLines(ui: PaneUi, width: number, bold: (s: string) => string): 
   const matched = f.match?.kind === "lines" ? `added lines matching ${f.match.pattern}${f.match.paths ? ` in ${f.match.paths}` : ""}` : f.match ? matchWords(candidateWords(f.match.candidate)).join("; ") : "";
   const head = [...say, ...cap(wrap(`Matches: ${matched}`, width), 2)];
   if (f.step === "verdict")
-    return [...head, fit(`${bold("d")} deny: refuse a landing that has it · ${bold("a")} ask: stop and ask you`, width), fit(`${bold("d or a")}  · ${cancelLine}`, width)];
+    return [...head, fit(`${bold("d")} deny: refuse a landing that has it · ${bold("a")} ask: stop and ask the owner`, width), fit(`${bold("d or a")}  · ${cancelLine}`, width)];
   if (f.step === "scope")
     return [...head, fit(`${bold("h")} only in ${f.repoName ?? "this repo"} · ${bold("e")} in every repo`, width), fit(`${bold("h or e")}  · ${cancelLine}`, width)];
   // The review: the rule in full, its example check, its replay.
@@ -1159,7 +1159,7 @@ function ruleFormLines(ui: PaneUi, width: number, bold: (s: string) => string): 
   else if (rp && "why" in rp) out.push(...cap(wrap(`No replay: ${oneLine(rp.why)}.`, width), 2));
   // A commit is one line, its subject cut; the count and the warning wrap.
   else if (rp) out.push(...rp.lines.flatMap((l) => (l.startsWith("  ") ? [fit(l, width)] : cap(wrap(l, width), 2))));
-  out.push(fit(`${bold(r.caught ? "y saves it" : "y")}${r.caught ? "" : " says why it is not saved"}  · ${cancelLine}`, width));
+  out.push(fit(`${bold(r.caught ? "y saves it" : "y")}${r.caught ? "" : " gives the reason it is not saved"}  · ${cancelLine}`, width));
   return out;
 }
 
@@ -1500,7 +1500,7 @@ export function createLaunchReads(io: LaunchIo): {
  */
 export function stopLaunchFromPane(reads: { stop(code: string, name: string): StopResult }, code: string | undefined, name: string, check: () => string[]): string {
   const refused = check();
-  if (refused.length) return `Not stopped: ${refused.join(", and ")}. Stop it from your own terminal.`;
+  if (refused.length) return `Not stopped: ${refused.join(", and ")}. Stop it from a terminal.`;
   if (!code) return "Not stopped: no board is open here.";
   const out = reads.stop(code, name);
   return out.stopped ? out.detail : `Not stopped: ${out.detail}`;
@@ -2885,10 +2885,10 @@ function runLive(opts: LiveOptions): Promise<number> {
             notice = `Not deleted: ${why.join(", and ")}. Delete it on the web page.`;
             return;
           }
-          notice = `Reading what ${intent.name || intent.code} holds…`;
+          notice = `Reading the contents of ${intent.name || intent.code}…`;
           void loadBoardContents(intent.code, { apiUrl: opts.apiUrl, token: boardToken }).then((read) => {
             if (ended) return;
-            if (!read.ok) notice = `Not deleted: what it holds could not be read: ${read.why}.`;
+            if (!read.ok) notice = `Not deleted: its contents could not be read: ${read.why}.`;
             else {
               const busy = executingRefusal(read);
               if (busy) notice = `Not deleted: ${busy}.`;
@@ -2902,7 +2902,7 @@ function runLive(opts: LiveOptions): Promise<number> {
           return;
         }
         case "deleteMismatch": {
-          notice = `Not deleted: you typed "${oneLine(intent.typed).slice(0, 40)}", not the code ${intent.code}. Nothing was sent.`;
+          notice = `Not deleted: the typed text was "${oneLine(intent.typed).slice(0, 40)}", not the code ${intent.code}. Nothing was sent.`;
           return;
         }
         case "deleteBoard": {
@@ -2964,7 +2964,7 @@ function runLive(opts: LiveOptions): Promise<number> {
           return;
         }
         case "policyMismatch": {
-          notice = `Not changed: you typed "${oneLine(intent.typed).slice(0, 40)}", not "${intent.to}". Nothing was sent.`;
+          notice = `Not changed: the typed text was "${oneLine(intent.typed).slice(0, 40)}", not "${intent.to}". Nothing was sent.`;
           return;
         }
         case "policy": {
@@ -3367,13 +3367,13 @@ function runLive(opts: LiveOptions): Promise<number> {
         if (shown && before.plan?.epicId !== shown.id) {
           plan = { epicId: shown.id };
           readPlan(shown.id);
-          notice = ui.plan?.started ? `Started without you: "${shown.title}". This is its plan. esc for the list.` : `The Board shows the new plan: "${shown.title}". esc for the list.`;
+          notice = ui.plan?.started ? `Started on its own: "${shown.title}". This is its plan. esc for the list.` : `The Board shows the new plan: "${shown.title}". esc for the list.`;
         } else {
           const waiting = arrived.find((e) => e.state === "proposed");
           const started = arrived.filter((e) => e.state === "approved").pop();
           if (waiting && ui.plan?.from === "board") notice = `Another plan is waiting: "${waiting.title}". It is under Waiting.`;
           // A start is announced by its pop-up (keys.ts startedShown); the line is for a start the pop-up does not cover.
-          else if (!waiting && started && !ui.started?.includes(started.id)) notice = `Started without you: "${started.title}". Its plan is on the Board.`;
+          else if (!waiting && started && !ui.started?.includes(started.id)) notice = `Started on its own: "${started.title}". Its plan is on the Board.`;
         }
       }
       // A plan waiting on the owner that this read put on screen by itself (keys.ts withWaitingPlan): read it.

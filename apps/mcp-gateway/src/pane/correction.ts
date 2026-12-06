@@ -120,11 +120,11 @@ export async function correctionCandidates(texts: string[], opts: { repo?: strin
 
   if (opts.sentBackDone) {
     const sha = opts.resultLine ? LANDED_RE.exec(opts.resultLine)?.[1] : undefined;
-    if (!sha) notes.push("Its result names no landing, so only what its text names is offered.");
-    else if (!opts.repo) notes.push(`The pane is not running inside a git repo, so the files landing ${sha} changed cannot be read: only what its text names is offered.`);
+    if (!sha) notes.push("Its result names no landing, so only the things its text names are offered.");
+    else if (!opts.repo) notes.push(`The pane is not running inside a git repo, so the files landing ${sha} changed cannot be read: only the things its text names are offered.`);
     else {
       const files = await git(opts.repo, ["show", "--no-renames", "--name-only", "--format=", sha]);
-      if (files.code !== 0) notes.push(`Commit ${sha} is not in this repo, so the files its landing changed cannot be read: only what its text names is offered.`);
+      if (files.code !== 0) notes.push(`Commit ${sha} is not in this repo, so the files its landing changed cannot be read: only the things its text names are offered.`);
       else for (const f of files.stdout.split("\n").map((l) => l.trim()).filter(Boolean)) add({ kind: "paths", name: f, from: "landing" });
     }
   }
@@ -223,7 +223,7 @@ export function replayLines(rule: Rule, r: Replay): string[] {
   if (!r.matched.length) return [`None of ${window} of ${name} would have been ${did}.`];
   const out = [`${r.matched.length} of ${window} of ${name} would have been ${did}${r.matched.length > 3 ? ", the newest:" : ":"}`];
   for (const m of r.matched.slice(0, 3)) out.push(`  ${m.sha} ${m.subject}`);
-  if (r.matched.length > REPLAY_WARN) out.push(`That is more than a few. If you meant less, Esc and narrow the pattern or its paths.`);
+  if (r.matched.length > REPLAY_WARN) out.push(`That is more than a few. To catch fewer, Esc and narrow the pattern or its paths.`);
   return out;
 }
 
@@ -254,4 +254,4 @@ export function describeCorrection(o: CorrectionSaved): string {
 }
 
 /** The footer line that offers it, under the rejection or the move. */
-export const CORRECTION_OFFER = "R turns your reason into a rule the gate enforces: you pick what it matches, and see what it would have caught first.";
+export const CORRECTION_OFFER = "R turns the reason into a rule the gate enforces: pick its match, and see the commits it would have caught first.";

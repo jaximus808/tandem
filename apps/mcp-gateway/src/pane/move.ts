@@ -70,18 +70,18 @@ const gate = (to: string, label: string, notePrompt: string): MoveOption => ({ t
 const epic = (to: string, label: string, notePrompt: string): MoveOption => ({ to, label, notePrompt, door: "epic" });
 
 const START = board("executing", "start", "Note (optional)");
-const COMPLETE = board("done", "mark done", "What you did (optional)");
-const GIVE_UP = board("failed", "mark failed", "What blocked it (optional)");
+const COMPLETE = board("done", "mark done", "Result (optional)");
+const GIVE_UP = board("failed", "mark failed", "Blocked by (optional)");
 const RELEASE = board("approved", "release", "Note (optional)");
-const REQUEUE = board("approved", "re-queue", "Why it deserves another go (optional)");
-const REOPEN = board("approved", "reopen to the queue", "What is still missing (optional)");
-const REPROPOSE = board("proposed", "re-propose", "What changed your mind (optional)");
-const TASK_UNAPPROVE = gate("proposed", "send back to proposed", "Why it is not ready (optional)");
-const TASK_REOPEN = gate("proposed", "reopen to proposed", "What is still missing (optional)");
-const EPIC_UNAPPROVE = epic("proposed", "send back to proposed", "Why it is not ready (optional)");
-const EPIC_REOPEN = epic("proposed", "reopen", "What is still missing (optional)");
-const EPIC_RETIRE = epic("rejected", "retire", "Why it should not have run (optional)");
-const EPIC_REPROPOSE = epic("proposed", "re-propose", "What changed your mind (optional)");
+const REQUEUE = board("approved", "re-queue", "Reason for another go (optional)");
+const REOPEN = board("approved", "reopen to the queue", "Still missing (optional)");
+const REPROPOSE = board("proposed", "re-propose", "Reason to re-propose (optional)");
+const TASK_UNAPPROVE = gate("proposed", "send back to proposed", "Not ready because (optional)");
+const TASK_REOPEN = gate("proposed", "reopen to proposed", "Still missing (optional)");
+const EPIC_UNAPPROVE = epic("proposed", "send back to proposed", "Not ready because (optional)");
+const EPIC_REOPEN = epic("proposed", "reopen", "Still missing (optional)");
+const EPIC_RETIRE = epic("rejected", "retire", "Reason to retire (optional)");
+const EPIC_REPROPOSE = epic("proposed", "re-propose", "Reason to re-propose (optional)");
 
 /**
  * A ticket's moves out of each state, primary first: the server's
@@ -324,7 +324,7 @@ export function notePromptLine(t: MoveTarget, m: MoveOption): string {
         ? "it becomes the reason it failed, word for word"
         : m.door === "board"
           ? "it is kept word for word on the ticket's history"
-          : `it is kept word for word on the ${t.kind === "epic" ? "epic's" : "ticket's"} history, where the next worker reads it`;
+          : `it is kept word for word on the ${t.kind === "epic" ? "epic's" : "ticket's"} history, for the next worker to read`;
   return `${moveQuestion(t, m).replace(/\?$/, "")}. ${m.door === "board" ? "A note" : "A reason"} is optional: ${where}. ${moveAsks(t, m) ? "Enter with none goes on." : "Enter moves it, with or without one."}`;
 }
 
@@ -354,15 +354,15 @@ function refList(refs: string[]): string {
 export function describeMove(o: MoveOutcome): string {
   if (!o.moved) return `Not moved: ${o.refused ?? "unknown"}.${o.now && movesFor({ kind: o.target.kind, state: o.now.state }).length ? " Its moves now are below." : ""}`;
   const label = moveTargetLabel(o.target);
-  const said = o.note ? ` Your ${o.move.door === "board" ? "note" : "reason"}: "${plain(o.note)}"` : "";
+  const said = o.note ? ` ${o.move.door === "board" ? "Note" : "Reason"}: "${plain(o.note)}"` : "";
   if (o.move.door === "epic") {
     const head =
       o.move.label === "retire"
         ? `Retired ${label}: archived as rejected.`
         : o.move.label === "reopen"
-          ? `Reopened ${label}: it waits on you again.`
+          ? `Reopened ${label}: it waits for approval again.`
           : o.move.label === "re-propose"
-            ? `Re-proposed ${label}: it waits on you again.`
+            ? `Re-proposed ${label}: it waits for approval again.`
             : `Sent ${label} back to proposed.`;
     const n = o.unapproved?.length ?? 0;
     const left = n ? ` ${n} ${n === 1 ? "ticket" : "tickets"} left the ready queue: ${refList(o.unapproved!)}.` : " No ticket left the ready queue.";
@@ -370,7 +370,7 @@ export function describeMove(o: MoveOutcome): string {
   }
   switch (`${o.move.door}:${o.move.label}`) {
     case "board:start":
-      return `Started ${label}: you hold it now.${said}`;
+      return `Started ${label}: the owner holds it now.${said}`;
     case "board:mark done":
       return `Marked ${label} done.${said}`;
     case "board:mark failed":
@@ -384,11 +384,11 @@ export function describeMove(o: MoveOutcome): string {
     case "board:re-propose":
       return o.state === "approved"
         ? `Restored ${label} to approved: it was rejected after its approval.${said}`
-        : `Re-proposed ${label}: it waits on you again.${said}`;
+        : `Re-proposed ${label}: it waits for approval again.${said}`;
     case "gate:send back to proposed":
-      return `Sent ${label} back to proposed: it waits on you again.${said}`;
+      return `Sent ${label} back to proposed: it waits for approval again.${said}`;
     case "gate:reopen to proposed":
-      return `Reopened ${label} to proposed: it waits on you again.${said}`;
+      return `Reopened ${label} to proposed: it waits for approval again.${said}`;
   }
   return `Moved ${label} to ${o.state ?? o.move.to}.${said}`;
 }

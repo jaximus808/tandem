@@ -1580,7 +1580,7 @@ const heldOr = (always: Binding, otherwise: Binding): Binding => (ui, key) => (h
 const answerInWords: Binding = (ui) => {
   const ids = answerIds(ui);
   if (!ids.length) return { ui };
-  return { ui: openPrompt(ui, ids.length === 1 ? "Your answer" : `Your answer, for all ${ids.length}`, { kind: "say", ids }) };
+  return { ui: openPrompt(ui, ids.length === 1 ? "Answer" : `Answer, for all ${ids.length}`, { kind: "say", ids }) };
 };
 
 const undo: Binding = (ui) => (ui.answerBlocked ? { ui } : { ui, intent: { type: "undo" } });

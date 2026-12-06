@@ -103,8 +103,8 @@ export function rejectLeaves(t: RejectTarget): string {
 /** The line over the reason prompt: what is being rejected and who reads the reason. */
 export function reasonPromptLine(t: RejectTarget): string {
   return t.kind === "ticket"
-    ? `Rejecting ${targetLabel(t)}. Type why: the agent that proposed it reads this, word for word.`
-    : `Rejecting ${targetLabel(t)}. Type why: it is kept with the rejection, word for word.`;
+    ? `Rejecting ${targetLabel(t)}. Type the reason: the agent that proposed it reads it, word for word.`
+    : `Rejecting ${targetLabel(t)}. Type the reason: it is kept with the rejection, word for word.`;
 }
 
 /**
@@ -113,8 +113,8 @@ export function reasonPromptLine(t: RejectTarget): string {
  */
 export function describeRejection(o: RejectOutcome): string {
   if (!o.rejected) return `Not rejected: ${o.refused ?? "unknown"}.`;
-  const said = `Rejected ${targetLabel(o.target)}. Your reason: "${plain(o.reason)}"`;
-  return o.target.kind === "ticket" ? said : `${said}\nIts tickets were not touched; the board is what the server now shows.`;
+  const said = `Rejected ${targetLabel(o.target)}. Reason: "${plain(o.reason)}"`;
+  return o.target.kind === "ticket" ? said : `${said}\nIts tickets were not touched; the board shows the server's state now.`;
 }
 
 /**
@@ -140,7 +140,7 @@ export async function rejectBatchFromPane(tickets: BatchTicket[], reasonText: st
   try {
     body = (await res.json()) as { rejected?: unknown; results?: unknown };
   } catch {
-    return { ...out, sent: true, refusedAll: "the server's answer could not be read; the board below shows what landed" };
+    return { ...out, sent: true, refusedAll: "the server's answer could not be read; the board below shows the result" };
   }
   const rejected = new Set(Array.isArray(body.rejected) ? body.rejected.filter((x): x is string => typeof x === "string") : []);
   const results = Array.isArray(body.results) ? (body.results as { id?: unknown; message?: unknown; error?: unknown; outcome?: unknown }[]) : [];

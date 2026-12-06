@@ -311,7 +311,7 @@ export function deleteBoardQuestion(code: string, name: string, c: BoardContents
   return (
     `Delete "${plain(name) || code}" (${code}) and everything on it? This cannot be undone. ` +
     `The server deletes the board with its ${contentsInWords(c)}, and with them every note, progress line, result, registered agent and webhook on it: nothing of it is kept. ` +
-    `Your git commits and files are not touched.`
+    `Git commits and files are not touched.`
   );
 }
 
@@ -337,7 +337,7 @@ export async function deleteBoardFromPane(code: string, name: string, opts: Boar
     cookieOnly: true,
     before: async (base, _token, timeoutMs) => {
       const now = await loadBoardContents(code, { apiUrl: base, token: opts.token, timeoutMs });
-      if (!now.ok) return `what it holds could not be read again first: ${now.why}`;
+      if (!now.ok) return `its contents could not be read again first: ${now.why}`;
       contents = { tickets: now.tickets, epics: now.epics, documents: now.documents, executing: now.executing };
       return executingRefusal(contents);
     },

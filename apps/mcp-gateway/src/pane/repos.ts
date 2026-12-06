@@ -1020,7 +1020,7 @@ export function reposStepLines(v: ReposView, width: number, color: Color | undef
         const what = c.value === "command" ? "a typed command runs instead of the ticket's Check: command." : lowerFirst(meaning(step.key, c.value === "" ? undefined : c.value, e, env));
         return wrapped(`${bold(String(i + 1))} ${c.label}${c.value === "" ? " (default)" : ""}: ${what}`, 2).map((l, j) => fit(j ? `  ${l}` : l, width));
       });
-      return [head, ...rows, fit(`${bold(`1-${listChoices(step.key).length} pick one`)}  · any other key cancels`, width)];
+      return [head, ...rows, fit(`${bold(`1-${listChoices(step.key).length} pick one`)}  · another key cancels`, width)];
     }
     case "type": {
       const label =
@@ -1049,7 +1049,7 @@ export function reposStepLines(v: ReposView, width: number, color: Color | undef
       const more = rows.length > PICKER_ROWS ? paint("dim", `  ${step.at + 1} of ${rows.length}`) : "";
       const keys = step.filtering
         ? fit(`filter: ${docLine(step.filter)}█  enter keeps it · esc clears it`, width)
-        : fit(`${bold("j/k move · enter pick · / filter")}${more}  · any other key cancels`, width);
+        : fit(`${bold("j/k move · enter pick · / filter")}${more}  · another key cancels`, width);
       return [head, ...(rows.length ? shownRows : [fit(paint("dim", `  no branch matches "${docLine(step.filter)}"`), width)]), keys];
     }
     case "confirm": {

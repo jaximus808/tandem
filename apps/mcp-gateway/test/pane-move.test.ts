@@ -135,20 +135,20 @@ test("M lists the moves and a number sends one at once; n takes a note first; a 
 
   // TDM-15, failed: M then 1 re-queues it. Nothing between the number and the request.
   const failed = press(board, "j", "j", "M").ui;
-  assert.match(frame(failed, 80).join("\n"), /Move TDM-15 "Ticket 15", now failed:\n1 re-queue\n1 moves it now · n add a note {2}· any other key cancels$/);
+  assert.match(frame(failed, 80).join("\n"), /Move TDM-15 "Ticket 15", now failed:\n1 re-queue\n1 moves it now · n add a note {2}· another key cancels$/);
   const requeued = press(failed, "1");
   assert.equal(requeued.ui.mode, "browse");
   const sentNow = requeued.intent as Sent;
   assert.deepEqual([sentNow.type, sentNow.target, sentNow.move.label, sentNow.note], ["move", { ...FAILED, title: "Ticket 15" }, "re-queue", ""]);
   // TDM-17, approved: 1 starts it, 2 sends it back, each at once.
   const approved = press(board, "j", "j", "j", "j", "M").ui;
-  assert.match(frame(approved, 80).join("\n"), /1 start · 2 send back to proposed\n1-2 moves it now · n add a note {2}· any other key cancels$/);
+  assert.match(frame(approved, 80).join("\n"), /1 start · 2 send back to proposed\n1-2 moves it now · n add a note {2}· another key cancels$/);
   assert.deepEqual([(press(approved, "1").intent as Sent).move.label, (press(approved, "2").intent as Sent).move.label], ["start", "send back to proposed"]);
 
   // n on the list: the number then opens the note prompt, and Enter sends. n again: no note after all.
   const noting = press(failed, "n").ui;
   assert.deepEqual([noting.mode, noting.moving?.withNote], ["move", true]);
-  assert.match(frame(noting, 80).join("\n"), /1 then type the note · n no note {2}· any other key cancels$/);
+  assert.match(frame(noting, 80).join("\n"), /1 then type the note · n no note {2}· another key cancels$/);
   assert.equal(press(noting, "n").ui.moving?.withNote, false);
   const typing = press(noting, "1");
   assert.deepEqual([typing.ui.mode, typing.intent], ["prompt", undefined]);
@@ -163,7 +163,7 @@ test("M lists the moves and a number sends one at once; n takes a note first; a 
   assert.equal(listed.mode, "move");
   assert.deepEqual(listed.moving?.moves.map((m) => m.label), ["mark done", "mark failed", "release"]);
   for (const w of [80, 140]) for (const u of [listed, failed, noting]) for (const l of frame(u, w)) assert.ok([...l].length <= w, l);
-  assert.match(frame(listed, 80).join("\n"), /Move TDM-14 "Ticket 14", now executing:\n1 mark done · 2 mark failed · 3 release\n1-3 then y · n add a note {2}· any other key cancels$/);
+  assert.match(frame(listed, 80).join("\n"), /Move TDM-14 "Ticket 14", now executing:\n1 mark done · 2 mark failed · 3 release\n1-3 then y · n add a note {2}· another key cancels$/);
 
   // With no note: the number goes straight to the question.
   const bare = press(listed, "3");
@@ -226,7 +226,7 @@ test("release and re-queue post {to, note} to /move after a fresh read, with the
     assert.equal(post.headers.authorization, "Bearer jwt-move");
     assert.equal(post.headers["x-tandem-agent"], undefined);
     assert.ok(!JSON.stringify(released).includes(COOKIE));
-    assert.equal(describeMove(released), 'Released TDM-14 "Refunds": back in the ready queue. Your note: "lease dead"');
+    assert.equal(describeMove(released), 'Released TDM-14 "Refunds": back in the ready queue. Note: "lease dead"');
 
     const requeued = await moveFromPane(FAILED, moveOf("failed", "re-queue"), "", opts(srv.apiUrl));
     assert.equal(describeMove(requeued), 'Re-queued TDM-15 "Invoices": back in the ready queue.');
@@ -295,13 +295,13 @@ test("an epic goes back through /epics/{id}/move with {to, reason}, and the foot
     assert.equal(srv.seen[3].headers["x-tandem-agent"], undefined);
     assert.equal(
       describeMove(out),
-      'Sent epic "Billing" back to proposed. 2 tickets left the ready queue: TDM-17 and TDM-18. Your reason: "Scope is wrong: refunds first."'
+      'Sent epic "Billing" back to proposed. 2 tickets left the ready queue: TDM-17 and TDM-18. Reason: "Scope is wrong: refunds first."'
     );
 
     const ticket = await moveFromPane(APPROVED, moveOf("approved", "send back to proposed"), "", opts(srv.apiUrl));
     assert.equal(srv.seen[7].path, "/api/canvas/tasks/t-17/move", "a ticket's gate move goes to MoveTask");
     assert.deepEqual(JSON.parse(srv.seen[7].body), { to: "proposed" });
-    assert.equal(describeMove(ticket), 'Sent TDM-17 "Receipts" back to proposed: it waits on you again.');
+    assert.equal(describeMove(ticket), 'Sent TDM-17 "Receipts" back to proposed: it waits for approval again.');
   } finally {
     await srv.close();
   }

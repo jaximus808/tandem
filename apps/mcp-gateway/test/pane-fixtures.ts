@@ -44,7 +44,9 @@ export function paneRenderWorking(ticketId: string, holder: string, minutesHeld:
 }
 
 export function paneRenderState(over: Partial<PaneState> = {}): PaneState {
-  return {
+  // The rules file is left unread unless `over` passes one, as the screen allows (it reads `state.rules?.`):
+  // a fire then reads by its rule's id. PaneState types the rules as always read, hence the one cast below.
+  const state: Omit<PaneState, "rules"> & Partial<Pick<PaneState, "rules">> = {
     canvas: { name: "Shop", code: "SHOPCODE", url: "http://127.0.0.1:7891/c/SHOPCODE" },
     code: "SHOPCODE",
     codeSource: { kind: "arg" },
@@ -76,6 +78,7 @@ export function paneRenderState(over: Partial<PaneState> = {}): PaneState {
       paneRenderWorking("TDM-12", "worker-search", 41, true),
     ],
     epics: [],
+    tickets: { epics: [], loose: [] },
     fires: [
       { at: "2026-11-29T11:20:00Z", ruleId: "factory-sdk", verdict: "deny", repo: "/Users/owner/work/shop", taskId: "t-3", ticketId: "TDM-3" },
       { at: "2026-11-29T11:48:00Z", ruleId: "no-new-db", verdict: "ask", repo: "/Users/owner/work/shop", taskId: "t-5", ticketId: "TDM-5" },
@@ -85,6 +88,7 @@ export function paneRenderState(over: Partial<PaneState> = {}): PaneState {
     readAt: NOW,
     ...over,
   };
+  return state as PaneState;
 }
 
 // ── rules and landings ──

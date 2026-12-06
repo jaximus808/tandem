@@ -258,7 +258,7 @@ test("3 picked tickets are approved in one approve-batch call with {ids, approve
     const rejected = await rejectBatchFromPane(PICKED, "  Not this quarter. ", batchOpts(srv.apiUrl));
     assert.deepEqual(JSON.parse(srv.seen.at(-1)!.body), { ids: ["t-1", "t-2", "t-3"], reason: "Not this quarter." });
     assert.equal(srv.seen.at(-1)!.path, "/api/canvas/actions/reject-batch");
-    assert.equal(describeBatch(rejected), 'Rejected 2: TDM-1 and TDM-2. Your reason: "Not this quarter."\nNot rejected: TDM-3. The server said: worker-3 claimed it first.');
+    assert.equal(describeBatch(rejected), 'Rejected 2: TDM-1 and TDM-2. Reason: "Not this quarter."\nNot rejected: TDM-3. The server said: worker-3 claimed it first.');
   } finally {
     await srv.close();
   }
