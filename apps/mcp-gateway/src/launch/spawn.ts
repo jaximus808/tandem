@@ -25,7 +25,8 @@
  *   starting -> running   the spawn succeeded
  *   starting -> exited    the spawn failed (`error` says why)
  *   running  -> exited    the process ended
- *   running  -> stopping  `stopProcess` sent SIGTERM
+ *   running  -> stopping  `stopProcess` sent SIGTERM, or the sampler stopped it over a
+ *                         limit (`overLimit` and `limitLine` say which; TDM-101)
  *   stopping -> exited    the process ended
  *
  * The limits (`canStart`): at most `maxProcesses` live processes on a board, no
@@ -66,8 +67,9 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { defaultDataDir } from "../up.js";
-import { isModelName, launchSpec, type Harness, type LaunchSpec } from "./harness.js";
-import { liveUsagePath, trackUsage, type UsageHandle } from "./usage.js";
+import { cgroupMemoryLimit, type CgroupLimit } from "./cgroup.js";
+import { isModelName, launchSpec, type Harness, type LaunchSpec, type WorkerLimits } from "./harness.js";
+import { liveUsagePath, trackUsage, type LimitExit, type LimitStop, type UsageHandle } from "./usage.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -126,8 +128,12 @@ export type LaunchRow = {
   signal?: string;
   /** When it ended, or when a read first found it gone (so at the latest then). */
   endedAt?: string;
-  /** When `stopProcess` sent SIGTERM. */
+  /** When `stopProcess` sent SIGTERM, or the sampler did over a limit. */
   stopRequestedAt?: string;
+  /** Set when the sampler stopped it over a limit (TDM-101): which one. A keeper counts such a worker as a start. */
+  overLimit?: LimitExit;
+  /** The line the ticket got for that stop: `stopped: memory 4.2 GB over the 4 GB limit`. */
+  limitLine?: string;
   /** Why there is no process: the spawn failed, or the start was lost. */
   error?: string;
 };
@@ -558,6 +564,14 @@ export type StartInput = {
   orchestrates?: string;
   /** This gateway's environment. The child gets it, with the launch values on top. */
   env?: Env;
+  /** What a worker may use (harness.ts `limitsFor`). The sampler stops it past one. Ignored for a child orchestrator. */
+  limits?: WorkerLimits;
+  /**
+   * Told when the sampler stops the worker over a limit, after the row and the
+   * log have it: agent_launch posts `stop.line` to the ticket. Never throws to
+   * the sampler.
+   */
+  onLimit?: (stop: LimitStop, launch: Launch) => void;
 };
 
 export type StartResult =
@@ -750,9 +764,12 @@ export async function startProcess(input: StartInput): Promise<StartResult> {
   child.on("error", () => {}); // a later error event must not end the gateway
   // What it uses, sampled while this gateway runs (usage.ts). Registered once the pid is known.
   let usage: UsageHandle | undefined;
+  // A worker's memory limit in a cgroup, on Linux when one can be made (cgroup.ts).
+  let cgroup: CgroupLimit | undefined;
   // Seen only while this gateway is running. That is the one way an exit code is ever known.
   child.once("exit", (exitCode, signal) => {
-    usage?.end(exitCode, signal);
+    usage?.end(exitCode, signal, { oomKilled: cgroup?.oomKilled() ?? false });
+    cgroup?.remove();
     record((r) => ({
       ...r,
       pid: r.pid ?? child.pid ?? null,
@@ -769,7 +786,27 @@ export async function startProcess(input: StartInput): Promise<StartResult> {
   const pid = child.pid;
   // A process that has already ended keeps what its exit recorded.
   record((r) => (r.status === "exited" ? { ...r, pid } : { ...r, pid, status: "running" }));
+  // Only a worker on a ticket runs under limits.
+  const limits = target.kind === "task" && input.limits && (input.limits.memoryMb !== undefined || input.limits.wallMinutes !== undefined) ? input.limits : undefined;
+  const onLimit = (stop: LimitStop) => {
+    try {
+      fs.appendFileSync(log, `[tandem] ${stop.at} ${stop.line}. Sent SIGTERM to the process group; SIGKILL follows in 10 s if any of it is left.\n`, { mode: 0o600 });
+    } catch {
+      // the row and the usage line carry it
+    }
+    record((r) =>
+      r.status === "exited"
+        ? { ...r, overLimit: stop.exit, limitLine: stop.line }
+        : { ...r, status: "stopping", stopRequestedAt: stop.at, overLimit: stop.exit, limitLine: stop.line }
+    );
+    try {
+      input.onLimit?.(stop, toLaunch(latest));
+    } catch {
+      // the stop stands
+    }
+  };
   if (latest.status !== "exited") {
+    if (limits?.memoryMb !== undefined) cgroup = cgroupMemoryLimit(name, pid, limits.memoryMb);
     usage = trackUsage(
       pid,
       {
@@ -781,7 +818,7 @@ export async function startProcess(input: StartInput): Promise<StartResult> {
         harness: input.harnessName,
         ...(model ? { model } : {}),
       },
-      { env, live: liveUsagePath(dir, name), startedAt: Date.parse(latest.startedAt) },
+      { env, live: liveUsagePath(dir, name), startedAt: Date.parse(latest.startedAt), ...(limits ? { limits, onLimit } : {}) },
     );
   }
   return { started: true, launch: toLaunch(latest), log };

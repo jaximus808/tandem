@@ -40,7 +40,12 @@
  * `refusedAtMinutes`), so such starts are one per lease and not one per tick.
  * A start that took the claim is never taken off, whatever happened to the
  * worker after: the claim's holder or time changed. Nor is a `spawn_failed`,
- * a start for a ready ticket, or a start whose claim had no known time. What
+ * a start for a ready ticket, or a start whose claim had no known time. Nor
+ * is a worker the sampler stopped over a limit (TDM-101: its launch row has
+ * `overLimit`), whatever its claim: a worker that outgrows its limit before
+ * it claims would otherwise be started again once per lease for ever. The
+ * keeper prints one `over limit:` line for such a worker and starts the ticket
+ * again like any dead worker's, within `maxStarts`. What
  * this needs is kept in memory for the run and is not in keep.json: a run that
  * goes on with `--continue` leaves a start the last run made counted.
  *
@@ -335,6 +340,9 @@ export async function runKeep(gateway: Gateway, opts: KeepOptions = {}, deps: Ke
   const restarts = new Map<string, Restart>();
   /** By task id: the last such start that was not counted, while the claim stays the one it found. */
   const refused = new Map<string, Restart>();
+  /** The launches this run started, by name, with their task id; and those whose stop over a limit was printed. */
+  const mine = new Map<string, string>();
+  const limitSaid = new Set<string>();
 
   /** One tick. Changes `keep.starts` and `keep.gaveUp`, and returns `decide`'s `stop`. Throws when the board cannot be read. */
   const tick = async (at: number): Promise<KeepStop | undefined> => {
@@ -344,10 +352,24 @@ export async function runKeep(gateway: Gateway, opts: KeepOptions = {}, deps: Ke
     const launches = readLaunches(code, env);
     const [ready, executing, failed] = await Promise.all([board.ready(epicId), board.executing(epicId), board.failed(epicId)]);
 
+    // A worker the sampler stopped over a limit (TDM-101). It stays counted.
+    for (const l of launches) {
+      const taskId = mine.get(l.name);
+      if (!taskId || !l.overLimit || limitSaid.has(l.name)) continue;
+      limitSaid.add(l.name);
+      const label = (l.for.kind === "task" && l.for.ticketId) || `task ${taskId}`;
+      say(
+        `over limit: ${label}'s worker ${l.name}, ${oneLine(l.limitLine ?? l.overLimit)}. ` +
+          `It counts as start ${keep.starts[taskId] ?? 0} of ${maxStarts}; the keeper starts ${label} again like any dead worker's ticket while starts are left.`
+      );
+    }
+
     // A restart that ended with the claim as it was is not counted. See the top of this file.
     for (const [taskId, r] of restarts) {
       if (launches.some((l) => l.name === r.launch && l.alive)) continue;
       restarts.delete(taskId);
+      // Stopped over a limit: counted, whatever the claim.
+      if (launches.some((l) => l.name === r.launch && l.overLimit)) continue;
       const ticket = executing.find((t) => t.id === taskId);
       if (!ticket || !sameClaim(ticket, r)) continue;
       const n = Math.max(0, (keep.starts[taskId] ?? 0) - 1);
@@ -423,6 +445,7 @@ export async function runKeep(gateway: Gateway, opts: KeepOptions = {}, deps: Ke
         continue;
       }
       keep.starts[e.taskId] = (keep.starts[e.taskId] ?? 0) + 1;
+      mine.set(answer.name, e.taskId);
       // A worker for a ticket left executing is remembered with the claim it was started to take over. A claim with no time is not: nothing could show it unchanged.
       const before = decision.startAgain.includes(e) ? inFlight.find((f) => f.ticket.id === e.taskId) : undefined;
       if (before?.ticket.claimedAt && before.lease.ageMinutes !== undefined) {

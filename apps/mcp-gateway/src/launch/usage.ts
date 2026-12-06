@@ -38,8 +38,23 @@
  * board_status's `launched` (status.ts) reads both; `tdmcli usage [TDM-n]`
  * (`runUsageCli`) prints the lines.
  *
- * Nothing here limits anything. It measures and records. Never throws to its
- * caller: a failed `ps` call skips a sample, a failed write loses that write.
+ * Limits (TDM-101): a process registered with `limits` (harness.ts
+ * `WorkerLimits`) is checked at every sample. When its tree's resident memory
+ * is over `memoryMb`, or its wall time over `wallMinutes`, the sampler stops
+ * it: SIGTERM to its process group (the pid alone when the group cannot be
+ * signalled), and SIGKILL to the group KILL_AFTER_MS (10 s) later when any of
+ * it is still there. Its line then records `exit: "over_memory"` or
+ * `"over_wall_time"` and `stoppedOver` (the limit and the reading), and the
+ * `onLimit` callback gets the same with a one-line text for the ticket,
+ * `stopped: memory 4.2 GB over the 4 GB limit`. So a limit is checked every
+ * USAGE_INTERVAL_MS and is not instant: a tree can grow past its memory limit
+ * for up to one interval before it is stopped. On Linux, spawn.ts also puts
+ * the worker in a cgroup v2 with `memory.max` when one can be made
+ * (cgroup.ts); the kernel then ends it at the limit, and `end` with
+ * `oomKilled` records that as `over_memory` too.
+ *
+ * Never throws to its caller: a failed `ps` call skips a sample, a failed
+ * write loses that write.
  */
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -47,6 +62,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { defaultDataDir } from "../up.js";
+import type { WorkerLimits } from "./harness.js";
 
 type Env = Record<string, string | undefined>;
 
@@ -58,6 +74,9 @@ export const USAGE_FILE = "usage.jsonl";
 
 /** A root pid missing from this many samples in a row, with no `end` call, is taken as ended (`exit: "gone"`). */
 const GONE_AFTER_SAMPLES = 3;
+
+/** Time between the SIGTERM a limit sends and the SIGKILL that follows when the group is still there. */
+export const KILL_AFTER_MS = 10_000;
 
 // ── Shapes ───────────────────────────────────────────────────────────────────
 
@@ -103,6 +122,10 @@ export type LiveUsage = UsageNumbers & { pid: number; startedAt: string; sampled
  *   `signal <NAME>` a signal ended it
  *   `gone`          its pid left the process table and nobody saw the code
  *   `unwatched`     the process that sampled it ended first; the numbers stop there
+ *   `over_memory`   the sampler (or the kernel, through a cgroup) stopped it past its memory limit
+ *   `over_wall_time` the sampler stopped it past its wall-time limit
+ * With the last two, `stoppedOver` says which limit and what was read, and
+ * `exitCode` or `signal` is still how the process then ended, when seen.
  */
 export type UsageLine = UsageTarget &
   UsageNumbers & {
@@ -112,7 +135,17 @@ export type UsageLine = UsageTarget &
     exit: string;
     exitCode?: number;
     signal?: string;
+    stoppedOver?: OverLimit;
   };
+
+/** How a process stopped over a limit ended, as `UsageLine.exit` and spawn.ts's row record it. */
+export type LimitExit = "over_memory" | "over_wall_time";
+
+/** Which limit a process was stopped over: its value and the reading past it, in MB for memory and seconds for wall time. */
+export type OverLimit = { limit: "memory" | "wall_time"; max: number; reading: number; unit: "MB" | "s" };
+
+/** What `onLimit` is told when the sampler stops a process. `line` is the ticket's progress line. */
+export type LimitStop = OverLimit & { exit: LimitExit; pid: number; at: string; line: string };
 
 /** One process as `ps` lists it. */
 export type PsRow = { pid: number; ppid: number; rssKb: number; cpuSec: number };
@@ -220,6 +253,11 @@ type Tracked = {
   banked: number;
   missed: number;
   done: boolean;
+  limits?: WorkerLimits;
+  onLimit?: (stop: LimitStop) => void;
+  /** Set once the sampler stopped it over a limit. */
+  stopped?: LimitStop;
+  killTimer?: NodeJS.Timeout;
 };
 
 export type TrackOptions = {
@@ -231,11 +269,16 @@ export type TrackOptions = {
   exclude?: () => Iterable<number>;
   /** When it started, in ms. Default now. */
   startedAt?: number;
+  /** What the tree may use (TDM-101). Past one, the sampler stops the process group. Left out: no limit. */
+  limits?: WorkerLimits;
+  /** Told once, when the sampler stops the process over a limit. Never throws to the sampler. */
+  onLimit?: (stop: LimitStop) => void;
 };
 
 /** What `track` answers with: call `end` when the process exits. */
 export type UsageHandle = {
-  end(exitCode: number | null, signal: string | null): void;
+  /** `oomKilled`: the kernel ended it at the memory limit of its cgroup (cgroup.ts). Recorded as `over_memory`. */
+  end(exitCode: number | null, signal: string | null, how?: { oomKilled?: boolean }): void;
   /** The numbers so far. */
   numbers(): UsageNumbers;
 };
@@ -246,6 +289,8 @@ export type SamplerOptions = {
   ps?: () => Promise<string>;
   /** Install a hook that writes `unwatched` lines when this process exits. Default true. */
   exitHook?: boolean;
+  /** Time from a limit's SIGTERM to its SIGKILL. Default KILL_AFTER_MS. */
+  killAfterMs?: number;
 };
 
 export class UsageSampler {
@@ -256,11 +301,13 @@ export class UsageSampler {
   private readonly ps: () => Promise<string>;
   private hooked = false;
   private readonly exitHook: boolean;
+  private readonly killAfterMs: number;
 
   constructor(options: SamplerOptions = {}) {
     this.intervalMs = options.intervalMs ?? USAGE_INTERVAL_MS;
     this.ps = options.ps ?? psAll;
     this.exitHook = options.exitHook ?? true;
+    this.killAfterMs = options.killAfterMs ?? KILL_AFTER_MS;
   }
 
   /** Change the time between samples. Takes effect at once. */
@@ -284,6 +331,8 @@ export class UsageSampler {
       file: usagePath(options.env),
       ...(options.live ? { live: options.live } : {}),
       ...(options.exclude ? { exclude: options.exclude } : {}),
+      ...(options.limits && (options.limits.memoryMb !== undefined || options.limits.wallMinutes !== undefined) ? { limits: { ...options.limits } } : {}),
+      ...(options.onLimit ? { onLimit: options.onLimit } : {}),
       rssKb: 0,
       peakRssKb: 0,
       processes: 0,
@@ -297,8 +346,12 @@ export class UsageSampler {
     this.arm();
     this.hook();
     return {
-      end: (exitCode, signal) => {
+      end: (exitCode, signal, how) => {
         if (entry.done) return;
+        // The kernel ended it at its cgroup's memory.max: the same limit, enforced sooner than a sample.
+        if (how?.oomKilled && !entry.stopped && entry.limits?.memoryMb !== undefined) {
+          this.overLimit(entry, { limit: "memory", max: entry.limits.memoryMb, reading: Math.max(mb(entry.peakRssKb), entry.limits.memoryMb), unit: "MB" }, false);
+        }
         this.finish(entry, signal ? { exit: `signal ${signal}`, signal } : typeof exitCode === "number" ? { exit: `exit ${exitCode}`, exitCode } : { exit: "gone" });
       },
       numbers: () => this.numbersOf(entry),
@@ -395,6 +448,33 @@ export class UsageSampler {
         const live: LiveUsage = { pid: entry.pid, startedAt: new Date(entry.started).toISOString(), sampledAt: now.toISOString(), ...this.numbersOf(entry) };
         writeAtomic(entry.live, `${JSON.stringify(live)}\n`);
       }
+      const over = entry.stopped ? undefined : overLimitOf(entry.limits, this.numbersOf(entry));
+      if (over) this.overLimit(entry, over, true);
+    }
+  }
+
+  /**
+   * Stop a tree past a limit, once: record why, tell `onLimit`, and with
+   * `signal` send SIGTERM to the process group now and SIGKILL to it
+   * `killAfterMs` later if any of it is left. The pid was in this sample's
+   * process table under this sampler's own registration, so it is the process
+   * that was started, not a later one with the same pid.
+   */
+  private overLimit(entry: Tracked, over: OverLimit, signal: boolean): void {
+    if (entry.stopped || entry.done) return;
+    const stop: LimitStop = { ...over, exit: over.limit === "memory" ? "over_memory" : "over_wall_time", pid: entry.pid, at: new Date().toISOString(), line: limitLine(over) };
+    entry.stopped = stop;
+    if (signal) {
+      signalTree(entry.pid, "SIGTERM");
+      const pid = entry.pid;
+      entry.killTimer = setTimeout(() => {
+        if (groupAlive(pid)) signalTree(pid, "SIGKILL");
+      }, this.killAfterMs);
+    }
+    try {
+      entry.onLimit?.(stop);
+    } catch {
+      // the stop stands; only the report is lost
     }
   }
 
@@ -403,6 +483,9 @@ export class UsageSampler {
     entry.done = true;
     if (this.tracked.get(entry.pid) === entry) this.tracked.delete(entry.pid);
     this.disarm();
+    // The SIGKILL is still owed only while something of the group is left.
+    if (entry.killTimer && !groupAlive(entry.pid)) clearTimeout(entry.killTimer);
+    const stopped = entry.stopped;
     const line: UsageLine = {
       ...entry.target,
       pid: entry.pid,
@@ -410,6 +493,7 @@ export class UsageSampler {
       endedAt: new Date().toISOString(),
       ...this.numbersOf(entry),
       ...how,
+      ...(stopped ? { exit: stopped.exit, stoppedOver: { limit: stopped.limit, max: stopped.max, reading: stopped.reading, unit: stopped.unit } } : {}),
     };
     try {
       fs.mkdirSync(path.dirname(entry.file), { recursive: true });
@@ -424,6 +508,59 @@ export class UsageSampler {
         // a stale live file names a pid that is gone; readers check
       }
     }
+  }
+}
+
+// ── Limits (TDM-101) ─────────────────────────────────────────────────────────
+
+/** The first limit `numbers` is past, or undefined. Memory is the tree's resident memory now; wall time is since the start. */
+export function overLimitOf(limits: WorkerLimits | undefined, numbers: Pick<UsageNumbers, "rssMb" | "wallSec">): OverLimit | undefined {
+  if (!limits) return undefined;
+  if (limits.memoryMb !== undefined && numbers.rssMb > limits.memoryMb) return { limit: "memory", max: limits.memoryMb, reading: numbers.rssMb, unit: "MB" };
+  if (limits.wallMinutes !== undefined && numbers.wallSec > limits.wallMinutes * 60) {
+    return { limit: "wall_time", max: round1(limits.wallMinutes * 60), reading: numbers.wallSec, unit: "s" };
+  }
+  return undefined;
+}
+
+/** MB as `150 MB`, `4 GB`, `4.2 GB`: GB from 1024 MB up, one decimal at most. */
+export function formatMb(value: number): string {
+  const trim = (n: number) => String(Math.round(n * 10) / 10);
+  return value >= 1024 ? `${trim(value / 1024)} GB` : `${trim(value)} MB`;
+}
+
+/** The progress line of a stop: `stopped: memory 4.2 GB over the 4 GB limit`, `stopped: wall time 1h31m over the 1h30m limit`. */
+export function limitLine(over: OverLimit): string {
+  return over.limit === "memory"
+    ? `stopped: memory ${formatMb(over.reading)} over the ${formatMb(over.max)} limit`
+    : `stopped: wall time ${wallText(over.reading)} over the ${wallText(over.max)} limit`;
+}
+
+/** formatWall, with a tenth of a second under a minute, so a short limit and its reading read apart. */
+const wallText = (sec: number) => (sec < 60 ? `${Math.round(sec * 10) / 10}s` : formatWall(sec));
+
+/** Signal a launched process's group, else the pid alone. Never throws. spawn.ts starts every worker detached, so its pid is its group's id. */
+function signalTree(pid: number, signal: NodeJS.Signals): void {
+  if (!Number.isInteger(pid) || pid <= 1) return;
+  try {
+    process.kill(-pid, signal);
+  } catch {
+    try {
+      process.kill(pid, signal);
+    } catch {
+      // already gone
+    }
+  }
+}
+
+/** Whether any process is left in the group `pid` led. */
+function groupAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
   }
 }
 

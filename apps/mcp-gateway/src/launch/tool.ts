@@ -109,8 +109,9 @@ import { selfCommand } from "../pane/open.js";
 import type { RawTaskAction, RawTool } from "../tools.js";
 import { launchDir } from "../workspace.js";
 import { parseAgentLine, type AgentLine } from "./agent-line.js";
-import { harnessesPath, isModelName, orchestratorPrompt, readHarnesses, workerPrompt, type Harness, type WorkerHandoff } from "./harness.js";
+import { harnessesPath, isModelName, limitsFor, orchestratorPrompt, readHarnesses, workerPrompt, type Harness, type WorkerHandoff, type WorkerLimits } from "./harness.js";
 import { canStart, launchDepth, launchEpic, launchLogPath, readLaunches, startProcess, type LaunchFor, type LaunchRefusal } from "./spawn.js";
+import type { LimitStop } from "./usage.js";
 
 type Env = Record<string, string | undefined>;
 type Args = Record<string, unknown>;
@@ -416,7 +417,7 @@ function harnessForEpic(args: Args): { harness: string; model?: string } {
   return { harness: text(args.harness).toLowerCase() || DEFAULT_HARNESS, ...(model ? { model } : {}) };
 }
 
-type FoundHarness = { name: string; harness: Harness; maxProcesses: number };
+type FoundHarness = { name: string; harness: Harness; maxProcesses: number; limits: WorkerLimits };
 
 /**
  * The named harness, from the built-ins and the owner's file only, or the
@@ -424,9 +425,10 @@ type FoundHarness = { name: string; harness: Harness; maxProcesses: number };
  * the name was read from a ticket's `Agent:` line and not given on the call.
  */
 function findHarness(name: string, env: Env, from?: { label: string; line: string }): FoundHarness | AgentLaunchRefused {
-  const { harnesses, maxProcesses, problem } = readHarnesses(env);
+  const read = readHarnesses(env);
+  const { harnesses, maxProcesses, problem } = read;
   const harness = harnesses.get(name);
-  if (harness) return { name, harness, maxProcesses };
+  if (harness) return { name, harness, maxProcesses, limits: limitsFor(read, name) };
   const exist = `The harnesses here: ${[...harnesses.keys()].sort().join(", ")}.${problem ? ` ${problem}` : ""}`;
   const owner = `A new harness is the owner's to define in ${harnessesPath(env)}: an agent names a harness and never supplies a command.`;
   if (from) {
@@ -883,6 +885,9 @@ export async function agentLaunch(gateway: Gateway, args: Args, deps: LaunchDeps
     orchestrates: launchEpic(env),
     // A copy: the process's exit is recorded later, in the data dir this launch was started with.
     env: { ...env },
+    // A worker past one of these is stopped by this gateway's sampler, and its ticket gets the line (TDM-101).
+    limits: plan.found.limits,
+    ...(plan.target.kind === "task" ? { onLimit: limitReporter(gateway, code, plan.target.taskId) } : {}),
   });
   if (!started.started) {
     const holderLog = started.holder ? launchLogPath(code, started.holder.name, env) : undefined;
@@ -907,6 +912,36 @@ export async function agentLaunch(gateway: Gateway, args: Args, deps: LaunchDeps
     ...plan.ids,
     ...(plan.takeover ?? {}),
     _next: plan.next,
+  };
+}
+
+// ── A worker stopped over a limit (TDM-101) ─────────────────────────────────
+
+/**
+ * What tells the ticket that its worker was stopped over a limit: one
+ * progress line, `stopped: memory 4.2 GB over the 4 GB limit`, posted under
+ * the name that holds the ticket's claim (the server takes progress from the
+ * holder only). The worker that held it is gone, so the line is the last thing
+ * on that claim, and like every progress line it renews the claim: a keeper
+ * starts the ticket again one lease after the stop. A ticket nobody holds yet
+ * (the worker was stopped before it claimed) gets no line; the launch's log,
+ * its row and usage.jsonl still say why. Never throws.
+ */
+export function limitReporter(gateway: Gateway, code: string, taskId: string): (stop: LimitStop) => void {
+  return (stop) => {
+    void (async () => {
+      const hit = await gateway.getIfAvailable<{ action?: LaunchTicket }>(`/api/canvas/actions/${encodeURIComponent(taskId)}`);
+      const ticket = hit?.action;
+      const holder = text(ticket?.claimedBy);
+      if (!ticket || ticket.state !== "executing" || !holder) return;
+      await gateway.postWithConflict(`/api/canvas/${encodeURIComponent(code)}/tasks/${encodeURIComponent(taskId)}/status`, {
+        state: "progress",
+        agent: holder,
+        summary: stop.line,
+      });
+    })().catch(() => {
+      // the log, the row and usage.jsonl still have it
+    });
   };
 }
 

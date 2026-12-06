@@ -433,9 +433,11 @@ against your CLI's own help. To raise the limit and change nothing else:
 | Key | Meaning |
 |---|---|
 | `maxProcesses` | How many launched processes may be alive on one board at a time. A whole number of 1 or more. Default 3. |
-| `harnesses` | An object: harness name to `{ command, args }`. |
-| `command` | The program to start. Required. |
+| `limits` | What one launched worker may use, for every harness: `{ "memoryMb": 4096, "wallMinutes": 90 }`, either key optional. See "Per-worker limits". |
+| `harnesses` | An object: harness name to `{ command, args, limits }`. |
+| `command` | The program to start. Required, except in an entry named like a built-in that only sets `limits`. |
 | `args` | A list. An entry is a string (one argument) or a list of strings (a segment: several arguments that belong together). It must use `{prompt}` somewhere. |
+| `limits` (in an entry) | This harness's own limits. A key here wins over the top-level `limits`. |
 
 Names are letters, digits, `.`, `_` and `-`, starting with a letter or a
 digit, and are stored in lower case. A harness named like a built-in replaces
@@ -510,6 +512,75 @@ start no worker. At depth 1 the command is not refused.
 
 These limits stop runaway launching by mistake. They are not a security
 boundary: an agent with a shell can already start any program.
+
+### Per-worker limits: memory and wall time
+
+What one worker may use, set by the owner in `harnesses.json`:
+
+```json
+{
+  "limits": { "memoryMb": 4096, "wallMinutes": 90 },
+  "harnesses": { "claude": { "limits": { "memoryMb": 6144 } } }
+}
+```
+
+| Key | Limit |
+|---|---|
+| `memoryMb` | Resident memory of the worker's whole process tree (the agent, its tool calls, its MCP servers, its builds), in MB. A number above 0. |
+| `wallMinutes` | Time since the worker started, in minutes. A number above 0; a fraction is allowed. |
+
+The top-level `limits` holds for every harness. An entry's own `limits` wins
+key by key, so above a `claude` worker may use 6 GB and every other worker
+4 GB, and every worker 90 minutes. The entry `"claude": { "limits": … }` has
+no `command`: an entry named like a built-in that only sets `limits` keeps the
+built-in's command. A key that is not one of the two, or a value that is not
+a number above 0, leaves that `limits` out (the entry, for an entry's own) and
+is named in the file's problem line. No key, no limit: that is the default.
+
+Limits apply to workers on a ticket only, started by `agent_launch` or by a
+keeper. A child orchestrator and a keeper have none.
+
+Who enforces them: the sampler of the process that started the worker (the
+agent's gateway for `agent_launch`, the keeper for a kept run;
+`apps/mcp-gateway/src/launch/usage.ts`, which also writes `usage.jsonl` that
+`tdmcli usage` prints). It reads the tree once every 5 seconds. Past a limit
+it:
+
+1. sends SIGTERM to the worker's process group, so what the agent started
+   ends with it, and SIGKILL to the group 10 seconds later if any of it is
+   still there;
+2. appends the reason to the launch's log and marks its row `stopping`, with
+   `overLimit` (`over_memory` or `over_wall_time`) and `limitLine`;
+3. posts one progress line to the ticket, naming the limit and the reading:
+   `stopped: memory 4.2 GB over the 4 GB limit`, or
+   `stopped: wall time 1h31m over the 1h30m limit`;
+4. writes the worker's line in `usage.jsonl` with `exit: "over_memory"` or
+   `"over_wall_time"` and `stoppedOver` (`limit`, `max`, `reading`, `unit`).
+   `exitCode` or `signal` still say how the process then ended.
+
+Plainly, what that is and is not:
+
+- On macOS there are no cgroups. The sampler is the only enforcement, and a
+  limit is checked every 5 seconds, not at the instant it is crossed. A tree
+  that grows fast can be well past its memory limit by the next sample.
+- On Linux with cgroup v2, when this user can make a cgroup under the one the
+  gateway runs in and the memory controller is delegated there, the worker
+  is also put in a cgroup `tandem-<launch name>` with `memory.max` at the
+  limit. The kernel then ends it at the limit, and its line still says
+  `over_memory`. Anything the worker started in the moment before it was
+  moved stays outside that cgroup; the sampler still counts and stops it.
+  When the cgroup cannot be made, nothing is said and the sampler alone
+  enforces, as on macOS.
+- The limit holds only while the process that started the worker is running.
+  A worker whose launcher ended is not sampled, and not stopped.
+- The progress line is posted under the name that holds the ticket's claim,
+  because the server takes progress from the holder only. Like every progress
+  line it renews the claim, so a keeper starts the ticket again one lease
+  after the stop. A worker stopped before it claimed leaves no line on the
+  ticket; its log, its row and `usage.jsonl` still say why.
+- A keeper counts a stopped worker as a start toward `maxStarts`, always (see
+  "The starts limit"), and starts the ticket again like any dead worker's
+  while starts are left.
 
 ### Turning it off
 
@@ -805,6 +876,16 @@ first start included. What counts as a start:
   so it is counted as a start for a ready ticket is.
 
 No other refusal counts as a start.
+
+A worker the sampler stopped over a limit (see "Per-worker limits") is
+counted like any other start, and is never taken off the count below, even
+when it was stopped before it took the claim over: a worker that outgrows its
+limit before it claims would otherwise be started again once per lease for
+ever. The keeper prints one line for it:
+
+```text
+2026-12-03T02:01:32Z over limit: TDM-22's worker tdm-22-claude-9c41, stopped: memory 4.2 GB over the 4 GB limit. It counts as start 1 of 3; the keeper starts TDM-22 again like any dead worker's ticket while starts are left.
+```
 
 One start is taken off the count again: a worker started for a ticket left
 `executing` whose process ended with the claim as it was before that start.
@@ -1176,6 +1257,8 @@ Newest first. What a row holds:
 | `signal` | The signal that ended it, when the starting gateway saw that. |
 | `endedAt` | When it ended, or when a read first found it gone. |
 | `stopRequestedAt` | When a stop sent SIGTERM. |
+| `overLimit` | `over_memory` or `over_wall_time`, when the sampler stopped it over a limit. |
+| `limitLine` | The line its ticket got for that stop. |
 | `error` | Why there is no process: the spawn failed, or the start was never finished. |
 
 What is never written:
@@ -1402,7 +1485,7 @@ call `agent_launch`:
   is, and `board_status` reports it as needing its owner.
 - A restart whose worker ended without the claim being taken over is not
   counted, and the keeper waits one more lease before the next one (see "The
-  starts limit").
+  starts limit"). A worker stopped over a limit is always counted.
 - A ticket left `executing` by an agent nobody launched is not started again.
   The keeper reports it and leaves it alone.
 
@@ -1425,6 +1508,7 @@ same machines as `Statechart:` blocks, written by the tickets that built them.
 | `running` | `stalled` | Its ticket's claim has had no heartbeat for 15 minutes, and that claim is not older than the process. |
 | `stalled` | `running` | A heartbeat on the claim, or the claim is no longer its own. |
 | `running`, `stalled` | `stopping` | The owner stopped it (SIGTERM was sent). |
+| `running`, `stalled` | `stopping` | The sampler read memory or wall time past its limit, and sent SIGTERM (SIGKILL after 10 s). `overLimit` says which. |
 | `running`, `stalled`, `stopping` | `exited` | The process ended. |
 
 `exited` is final for the row. A launch for the same ticket after it is a new
