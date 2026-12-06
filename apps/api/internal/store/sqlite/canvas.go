@@ -76,6 +76,12 @@ func getCanvasByCode(ctx context.Context, q dbtx, code string) (*store.Canvas, e
 
 // ── Canvas ────────────────────────────────────────────────────────────────────
 
+// newCanvasApprovalPolicy is the policy a new board is born on (TDM-95): agent
+// plans start at once, and wait only when a rule or detector trips on their
+// text. Plan mode ('epic') is the owner's opt-in per board. Existing boards keep
+// whatever they stored.
+const newCanvasApprovalPolicy = "auto"
+
 func (s *Store) CreateCanvas(ctx context.Context, name string, ownerUserID *uuid.UUID, visibility, publicRole string) (*store.Canvas, error) {
 	// An anonymous create (no owner — the MCP/gateway path) gets a claim token so
 	// a human can later make it theirs; an owned create needs none.
@@ -95,10 +101,13 @@ func (s *Store) CreateCanvas(ctx context.Context, name string, ownerUserID *uuid
 		id := uuid.New()
 		code := store.GenerateCode()
 		now := nowStr()
+		// approval_policy is set here rather than left to the column DEFAULT:
+		// a database created before TDM-95 still carries DEFAULT 'epic', and a
+		// new board has to come out on 'auto' there too.
 		_, err := s.db.ExecContext(ctx, `INSERT INTO canvases
-			(id, code, name, mode, enabled_modes, owner_user_id, claim_token, visibility, public_role, created_at, updated_at)
-			VALUES (?, ?, ?, 'welcome', '[]', ?, ?, ?, ?, ?, ?)`,
-			id.String(), code, name, uuidArg(ownerUserID), claimToken, visibility, publicRole, now, now)
+			(id, code, name, mode, enabled_modes, owner_user_id, claim_token, visibility, public_role, approval_policy, created_at, updated_at)
+			VALUES (?, ?, ?, 'welcome', '[]', ?, ?, ?, ?, ?, ?, ?)`,
+			id.String(), code, name, uuidArg(ownerUserID), claimToken, visibility, publicRole, newCanvasApprovalPolicy, now, now)
 		if err != nil {
 			if isUniqueViolation(err, "canvases.code") {
 				continue
@@ -153,9 +162,9 @@ func (s *Store) CopyCanvas(ctx context.Context, srcID, ownerUserID uuid.UUID, na
 			}
 			now := nowStr()
 			if _, err := tx.ExecContext(ctx, `INSERT INTO canvases
-				(id, code, name, mode, enabled_modes, owner_user_id, visibility, public_role, created_at, updated_at)
-				VALUES (?, ?, ?, ?, ?, ?, 'public', 'write', ?, ?)`,
-				newID.String(), code, name, src.Mode, jsonText(src.EnabledModes), ownerUserID.String(), now, now); err != nil {
+				(id, code, name, mode, enabled_modes, owner_user_id, visibility, public_role, approval_policy, created_at, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, 'public', 'write', ?, ?, ?)`,
+				newID.String(), code, name, src.Mode, jsonText(src.EnabledModes), ownerUserID.String(), newCanvasApprovalPolicy, now, now); err != nil {
 				return err
 			}
 

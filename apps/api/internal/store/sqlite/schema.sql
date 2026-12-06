@@ -35,7 +35,11 @@ CREATE TABLE IF NOT EXISTS canvases (
                              CHECK (visibility IN ('public', 'private')),
   public_role                TEXT NOT NULL DEFAULT 'write'
                              CHECK (public_role IN ('read', 'write')),
-  approval_policy            TEXT NOT NULL DEFAULT 'epic'
+  -- New boards are born on 'auto' (TDM-95); CreateCanvas also sets it
+  -- explicitly, because a database created before that keeps this column's old
+  -- DEFAULT 'epic' (SQLite cannot alter a default) and no step rewrites it.
+  -- Existing boards keep whatever they stored. 'plan' is the API alias for 'epic'.
+  approval_policy            TEXT NOT NULL DEFAULT 'auto'
                              CHECK (approval_policy IN ('strict', 'epic', 'auto', 'peer')),
   require_cross_model_review INTEGER NOT NULL DEFAULT 0,
   briefing_doc_id            TEXT REFERENCES documents(id) ON DELETE SET NULL,

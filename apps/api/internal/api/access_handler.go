@@ -73,7 +73,8 @@ func (h *Handler) SetCanvasVisibility(w http.ResponseWriter, r *http.Request) {
 // PATCH /api/canvases/{code}/approval-policy — body { approvalPolicy }.
 // Owner-only, like the other canvas settings. Sets how much human gating
 // agent-proposed tasks get ('strict' | 'epic' | 'auto', migration 0033; 'peer',
-// migration 0041); the cascade itself is enforced in the action create/approve
+// migration 0041; 'plan' is accepted as the name for 'epic' and stored as
+// 'epic', TDM-95); the cascade itself is enforced in the action create/approve
 // handlers. Reading the policy needs no dedicated endpoint — it rides on the
 // canvas meta (GET /api/canvases/{code} and every WS state push).
 //
@@ -102,9 +103,14 @@ func (h *Handler) SetCanvasApprovalPolicy(w http.ResponseWriter, r *http.Request
 		return
 	}
 	switch body.ApprovalPolicy {
+	case "plan":
+		// Plan mode (TDM-95) is the name the owner sees for the epic gate: one
+		// approval of an agent's plan releases its tickets. Stored as 'epic', so
+		// the cascade code and the CHECK constraint need no second word.
+		body.ApprovalPolicy = "epic"
 	case "strict", "epic", "auto", policyPeer:
 	default:
-		writeError(w, http.StatusBadRequest, "approvalPolicy must be 'strict', 'epic', 'auto', or 'peer'")
+		writeError(w, http.StatusBadRequest, "approvalPolicy must be 'strict', 'plan' (or 'epic'), 'auto', or 'peer'")
 		return
 	}
 	if _, err := h.store.SetCanvasApprovalPolicy(r.Context(), canvas.ID, body.ApprovalPolicy); err != nil {

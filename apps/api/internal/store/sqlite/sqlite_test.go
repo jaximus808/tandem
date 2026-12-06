@@ -88,7 +88,7 @@ func TestCanvasCreateGetStateBump(t *testing.T) {
 	if byCode.ClaimToken != "" {
 		t.Fatal("claim token leaked on a read path")
 	}
-	if byCode.ApprovalPolicy != "epic" || byCode.Visibility != "public" || byCode.PublicRole != "write" {
+	if byCode.ApprovalPolicy != "auto" || byCode.Visibility != "public" || byCode.PublicRole != "write" {
 		t.Fatalf("defaults wrong: %+v", byCode)
 	}
 	v, err := s.BumpCanvasVersion(ctx, c.ID)
