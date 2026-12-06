@@ -604,3 +604,76 @@ test("j on a FLOW taller than the view scrolls through it before it moves to the
   const proposedText = renderPane(planState(), { width: 80, height: 40, section: "board", plan: { epicId: "e-bill" } }).join("\n");
   assert.match(proposedText, /IF APPROVED/);
 });
+
+// ── the cursor line stays on screen (TDM-62) ──
+
+/**
+ * j from the plan's top to its end and k back, drawn as the live pane draws
+ * after each key (the block j is in kept on the plan). After every press the
+ * line carrying the cursor is drawn: at the top the plan's head, at a landmark
+ * the bar in the box's edge, on the tickets the selected one's `›`. Only one of
+ * them is on screen, and a ticket is marked only with the view on the tickets.
+ */
+function cursorWalk(state: PaneState, epicId: string, plan: { epicId: string; read?: PlanRead; decisions: { hits: [] } }, width: number, height: number) {
+  const last = state.tickets!.epics.find((e) => e.id === epicId)!.tickets.length - 1;
+  const draw = (ui: PaneUi) => {
+    const layout: { planBlock?: { more: number; step: number } } = {};
+    const lines = renderFrame(state, ui, { width, height, color: false, frames: true, plan, layout }).map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
+    return { lines, ui: withPlanBlock(ui, layout.planBlock) };
+  };
+  const check = (ui: PaneUi, lines: string[], how: string) => {
+    const p = ui.plan!;
+    const name = `${width}x${height}, ${how}, at ${p.at ?? "the top"}, ticket ${p.selected + 1}, ${p.into ?? 0} lines in\n${lines.join("\n")}`;
+    assert.equal(lines.length, height, name);
+    const arrows = lines.filter((l) => l.includes("›"));
+    const bars = lines.filter((l) => l.includes("┃"));
+    if (!p.at) {
+      assert.ok(lines.some((l) => /┌ PLAN {2}/.test(l)), `the plan's head is drawn: ${name}`);
+      assert.deepEqual([arrows.length, bars.length], [0, 0], `nothing else marked: ${name}`);
+    } else if (p.at === "tickets") {
+      assert.equal(arrows.length, 1, `one cursor: ${name}`);
+      assert.match(arrows[0], new RegExp(`› +${p.selected + 1} {2}TDM-`), `on the selected ticket: ${name}`);
+      assert.equal(bars.length, 0, name);
+    } else {
+      assert.equal(bars.length, 1, `the landmark's bar is drawn: ${name}`);
+      assert.equal(arrows.length, 0, name);
+    }
+  };
+  let { ui, lines } = draw({ ...withState(initialUi(), state), section: "board", plan: { epicId, from: "board", selected: 0 } });
+  check(ui, lines, "opened");
+  let presses = 0;
+  const step = (key: string) => {
+    ({ ui, lines } = draw(press(ui, key).ui));
+    check(ui, lines, `after ${key}`);
+    presses++;
+  };
+  while (!(ui.plan?.at === "tickets" && ui.plan.selected === last) && presses < 300) step("j");
+  step("j");
+  assert.deepEqual([ui.plan?.at, ui.plan?.selected], ["tickets", last], `j reached the last ticket at ${width}x${height}`);
+  while ((ui.plan?.at || (ui.plan?.into ?? 0) > 0) && presses < 600) step("k");
+  step("k");
+  assert.deepEqual([ui.plan?.at, ui.plan?.selected], [undefined, 0], `k came back to the top at ${width}x${height}`);
+}
+
+test("in the largest plan, at 80x24 and 120x40, j from the top to the end and k back keep the line carrying the cursor on screen", () => {
+  const { state, read } = shareState();
+  for (const [width, height] of [[80, 24], [120, 40]]) cursorWalk(state, "e-share", { epicId: "e-share", read, decisions: { hits: [] } }, width, height);
+});
+
+test("in a FLOW taller than the view, j and k scroll it one line at a time and its bar stays on the block's top line drawn", () => {
+  const state = planState(orderedRows(), "approved");
+  for (const [width, height] of [[80, 24], [80, 16], [120, 40]]) cursorWalk(state, "e-bill", { epicId: "e-bill", decisions: { hits: [] } }, width, height);
+  // One j, one line: the block's lines below the view go down by one.
+  let ui = press(withState(initialUi(), state), "tab", "p").ui;
+  const draw = (u: PaneUi) => {
+    const layout: { planBlock?: { more: number; step: number } } = {};
+    renderFrame(state, u, { width: 80, height: 16, color: false, frames: true, plan: { epicId: "e-bill", decisions: { hits: [] } }, layout });
+    return withPlanBlock(u, layout.planBlock);
+  };
+  for (const _ of [1, 2, 3]) ui = draw(press(ui, "j").ui);
+  assert.equal(ui.plan?.at, "FLOW");
+  const more = ui.plan?.block?.more ?? 0;
+  assert.ok(more > 1, "FLOW goes on below the view");
+  const next = draw(press(ui, "j").ui);
+  assert.deepEqual([next.plan?.into, next.plan?.block?.more], [1, more - 1]);
+});

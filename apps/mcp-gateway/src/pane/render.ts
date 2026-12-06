@@ -154,8 +154,8 @@ export type PaneLayout = {
   reposScrollMax?: number;
   /**
    * With a plan open at a landmark: how many lines of that block are still
-   * below the view (`more`), and how far one j scrolls (`step`). j scrolls
-   * through the block before it moves on (keys.ts withPlanBlock).
+   * below the view (`more`), and how far one j scrolls (`step`, one line).
+   * j scrolls through the block before it moves on (keys.ts withPlanBlock).
    */
   planBlock?: { more: number; step: number };
   /** With Behaviour focused: the largest scroll that still shows the machine's last line (0 when it fits). */
@@ -3245,6 +3245,8 @@ type PlanCtx = {
   review?: PlanReview;
   /** The selected ticket's index. */
   sel: number;
+  /** The view is on the tickets: the selected one carries the row cursor. At the plan's top or a landmark the cursor is there instead, and no ticket is marked. */
+  cursor: boolean;
   paint: Paint;
   color: boolean;
   /** The text helpers for a block `width` wide. */
@@ -3622,7 +3624,7 @@ function planTicketsBlock(c: PlanCtx, width: number): string[] {
       read: read?.tickets[t.id],
       num: String(i + 1).padStart(numWidth),
       refWidth,
-      selected: i === c.sel,
+      selected: i === c.sel && c.cursor,
       hits: (view.decisions?.hits ?? []).filter((h) => h.taskId === t.id),
       indent: Math.min(indent, Math.max(2, width - 16)),
       width,
@@ -3704,6 +3706,7 @@ export function renderPlanView(
     tickets,
     ...(view.read ? { read: view.read } : {}),
     sel: clamp(view.selected ?? 0, 0, Math.max(0, tickets.length - 1)),
+    cursor: view.at ? view.at === "tickets" : (view.selected ?? 0) > 0,
     paint,
     color: !!opts.color,
     text,
@@ -3778,6 +3781,8 @@ function planSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLin
   // What `A` will do is pinned under the body, a blank line between; with nothing to approve there is no such row.
   const room = Math.max(1, maxLines - 1 - (action.length ? action.length + 1 : 0));
   let shown = body;
+  // The line of `shown` the landmark's bar goes on: its heading, or with the heading scrolled off, the block's first line drawn.
+  let markAt = at ? at.line : -1;
   if (body.length > room) {
     // Keep the selected ticket's entry in view, from the top while it fits there.
     // Just opened, the plan shows from its top: the title, the intro, the
@@ -3802,8 +3807,10 @@ function planSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLin
       // The block's lines still below the view: j scrolls through them before it moves to the next landmark.
       const next = landmarks.find((m) => m.line > mark.line);
       const blockEnd = next ? next.line - 1 : body.length;
-      opts.layout.planBlock = { more: Math.max(0, blockEnd - end), step: Math.max(1, take - 2) };
+      // One j scrolls one line, so the bar on the block's top line moves with the view and never leaves it.
+      opts.layout.planBlock = { more: Math.max(0, blockEnd - end), step: 1 };
     }
+    if (mark) markAt = (start > 0 ? 1 : 0) + Math.max(mark.line, start) - start;
     shown = [
       ...(start > 0 ? [paint("dim", `↑ ${plural(start, "more line")}${blockAt(start) ? ` · in ${blockAt(start)}` : ""}`)] : []),
       ...body.slice(start, end),
@@ -3812,8 +3819,7 @@ function planSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLin
   }
   const all = action.length ? [...shown, "", ...action] : shown;
   // The landmark the view is at: its heading marked in the box's edge by a heavy bar (not an arrow: the row cursor is the one `›`), so j shows where it went even when all fits.
-  const marked = at ? all.indexOf(body[at.line]) : -1;
-  return [head, ...all.map((l, i) => fit(`  ${i === marked && i > 0 && i < all.length - 1 ? paint("bold", "┃ ") : paint("dim", i === 0 ? "┌ " : i === all.length - 1 ? "└ " : "│ ")}${l}`.trimEnd(), width))];
+  return [head, ...all.map((l, i) => fit(`  ${i === markAt && i > 0 && i < all.length - 1 ? paint("bold", "┃ ") : paint("dim", i === 0 ? "┌ " : i === all.length - 1 ? "└ " : "│ ")}${l}`.trimEnd(), width))];
 }
 
 // ── the board list ──────────────────────────────────────────────────────────
