@@ -191,21 +191,25 @@ export function policyOf(raw?: string | null): ApprovalPolicyName {
   return raw === "strict" || raw === "auto" || raw === "peer" ? raw : "epic";
 }
 
-/** One sentence: what this policy does to agent-proposed tasks. */
+/** One sentence: what this policy does to agent-proposed tasks. The pane's P says the same (apps/mcp-gateway/src/pane/settings.ts policySentence). */
 export function approvalPolicySentence(policy: ApprovalPolicyName): string {
   switch (policy) {
     case "strict":
-      return "Every agent-proposed task waits for your approval.";
+      return "Every agent-proposed task waits for approval.";
     case "auto":
-      return "Agent tasks are ready immediately — no approval gate.";
+      return "Agents start at once. A ticket waits only when it trips a rule or names something new.";
     case "peer":
-      return "Agent tasks wait for approval, but another agent can give it — not just you.";
+      return "Agent tasks wait for approval, and another agent can give it, not only the owner.";
     case "epic":
       return "Approve an epic once; its tasks flow without per-task approval.";
   }
 }
 
-/** Short label for a chip / summary line. */
+/**
+ * Short label for a chip / summary line. `epic` is named plan mode: the
+ * server keeps storing `epic` (and takes `plan` as an alias for it), so only
+ * the name a person reads changes.
+ */
 export function approvalPolicyLabel(policy: ApprovalPolicyName): string {
   switch (policy) {
     case "strict":
@@ -215,9 +219,21 @@ export function approvalPolicyLabel(policy: ApprovalPolicyName): string {
     case "peer":
       return "Peer";
     case "epic":
-      return "Epic";
+      return "Plan";
   }
 }
+
+/**
+ * The policies in the order a picker offers them, as the pane's P lists them:
+ * auto, the default for a new board, then plan, then strict and peer.
+ * `value` is what is sent to the server; plan goes out as `epic`.
+ */
+export const APPROVAL_POLICY_CHOICES: readonly { value: ApprovalPolicyName; label: string }[] = [
+  { value: "auto", label: "Auto (default)" },
+  { value: "epic", label: "Plan" },
+  { value: "strict", label: "Strict" },
+  { value: "peer", label: "Peer" },
+];
 
 /**
  * True when this policy can let agent work through with no human in the loop —

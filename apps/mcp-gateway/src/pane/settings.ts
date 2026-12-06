@@ -41,11 +41,26 @@ import { heading, plural, screenHead } from "./render.js";
 import type { PaneState } from "./state.js";
 import { fit, painter, type Color, type Paint } from "./theme.js";
 
-/** The four approval policies, in the order the web lists them. */
-export const POLICIES = ["strict", "epic", "auto", "peer"] as const;
+/**
+ * The four approval policies, as the server stores them, in the order `P`
+ * lists them and the web's picker offers them (apps/web provenance.ts
+ * APPROVAL_POLICY_CHOICES): auto, the default for a new board, then plan
+ * (`epic` on the wire), then strict and peer.
+ */
+export const POLICIES = ["auto", "epic", "strict", "peer"] as const;
 export type ApprovalPolicy = (typeof POLICIES)[number];
 
 export const isPolicy = (s: unknown): s is ApprovalPolicy => typeof s === "string" && (POLICIES as readonly string[]).includes(s);
+
+/**
+ * Plan mode: what the pane and the web call the `epic` policy. Every write
+ * sends `epic`: the server stores `epic` and, once it takes `plan` as an alias
+ * for it (TDM-95), stores `epic` for that too, so `epic` works on either.
+ */
+export const PLAN = "plan";
+
+/** The policy's name as a person reads it: `epic` is plan, the others their own word. */
+export const policyName = (p: ApprovalPolicy): string => (p === "epic" ? PLAN : p);
 
 /**
  * What the pane calls `auto`: what it does. The server's policy births every
@@ -102,7 +117,7 @@ export type SettingsRead = {
   policy: PolicyRead;
   gate: GateRead;
   webhooks: WebhooksRead;
-  /** The decision gate is on for this machine (`gateOnHere`): approve by exception is marked recommended. */
+  /** The decision gate is on for this machine (`gateOnHere`). */
   gateOn?: boolean;
 };
 
@@ -161,7 +176,7 @@ export async function readPolicy(apiUrl: string, code: string, timeoutMs = 5000)
     return { ok: false, why: "the server's answer was not the board" };
   }
   const p = body.approvalPolicy;
-  if (p === undefined || p === "") return { ok: true, policy: "epic" };
+  if (p === undefined || p === "" || p === PLAN) return { ok: true, policy: "epic" };
   return isPolicy(p) ? { ok: true, policy: p } : { ok: false, why: `the server named a policy the pane does not know ("${plain(String(p))}")` };
 }
 
@@ -290,7 +305,7 @@ export function settingsBody(view: SettingsView, width: number, paint: Paint): {
     return { pinned, body: out };
   }
   const p = read.policy;
-  label("Approval policy", p.ok ? p.policy : "");
+  label("Approval policy", p.ok ? policyName(p.policy) : "");
   said(p.ok ? wrapText(policySentence(p.policy), inner) : wrapText(failed("the approval policy", p.why), inner).map((l) => paint("yellow", l)));
   said([""]);
   into = out;
@@ -353,10 +368,10 @@ export function settingsHint(view: SettingsView, width = Infinity): string {
 export const typedToConfirm = (p: ApprovalPolicy): boolean => p === "auto" || p === "peer";
 
 /** The first line of the `y` confirmation: the change, and that the PATCH touches no ticket. Each policy's sentence is in the list picked from. */
-export const policyAct = (from: ApprovalPolicy, to: ApprovalPolicy) => `Change the approval policy from ${from} to ${to}. No ticket on the board moves.`;
+export const policyAct = (from: ApprovalPolicy, to: ApprovalPolicy) => `Change the approval policy from ${policyName(from)} to ${policyName(to)}. No ticket on the board moves.`;
 
 /** The question before the confirmation. */
-export const policyQuestion = (from: ApprovalPolicy, to: ApprovalPolicy) => `Change this board's approval policy from ${from} to ${to}?`;
+export const policyQuestion = (from: ApprovalPolicy, to: ApprovalPolicy) => `Change this board's approval policy from ${policyName(from)} to ${policyName(to)}?`;
 
 /**
  * What changes, in plain words, for work proposed from now on (the server's
@@ -419,7 +434,7 @@ export async function setPolicyFromPane(from: ApprovalPolicy, to: ApprovalPolicy
 /** The footer after the change. */
 export function describePolicyChange(o: PolicyOutcome): string {
   if (!o.changed) return `Not changed: ${o.refused ?? "unknown"}.`;
-  return `Approval policy changed from ${o.from} to ${o.to}. ${policySentence(o.to)}`;
+  return `Approval policy changed from ${policyName(o.from)} to ${policyName(o.to)}. ${policySentence(o.to)}`;
 }
 
 // ── approve by exception: the gate on this machine, and the offer ───────────
@@ -439,8 +454,8 @@ export function gateOnHere(env: Env = process.env): boolean {
   }
 }
 
-/** The policy's name as the pane's list shows it: `auto` says what it is, and that it is recommended when the gate is on. */
-export const policyLabel = (p: ApprovalPolicy, gateOn = false): string => (p === "auto" ? `auto, ${EXCEPTION_NAME}${gateOn ? ", recommended" : ""}` : p);
+/** The policy's name as `P` lists it: `auto (default)`, the policy a new board starts on, then `plan`, `strict`, `peer`. */
+export const policyLabel = (p: ApprovalPolicy): string => (p === "auto" ? "auto (default)" : policyName(p));
 
 /** The policy as a few words of who decides, for a line about a board (the board list): `auto` is EXCEPTION_NAME. */
 export const POLICY_WORDS: Readonly<Record<ApprovalPolicy, string>> = {

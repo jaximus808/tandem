@@ -25,6 +25,12 @@
  * No canvas, no server, no .mcp.json. With `--pane` it also adds the pane's
  * SessionStart hook, still with no canvas. See docs/DECISIONS.md.
  *
+ * The board init creates starts on the server's default policy, `auto`
+ * (agents start at once; work waits only when it trips a rule), and init says
+ * so in one line with how to switch. `--plan` puts it on plan mode instead
+ * (`epic` on the wire): the owner's PATCH the pane's `P` sends
+ * (pane/settings.ts setPolicyFromPane).
+ *
  * Re-running is a NO-OP: the canvas code lives in `.mcp.json`, so a second run
  * reprints it and touches nothing (exit 0). `--force` creates a fresh canvas.
  *
@@ -39,6 +45,10 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
 import { hooksPlace, runGate } from "./gate-hook.js";
 import { programThere, selfCommand, shellLine, shellQuote } from "./pane/open.js";
+// pane/settings.js is imported when a policy is read or said, not here: it reaches launch/, which imports this file.
+import type { ApprovalPolicy } from "./pane/settings.js";
+
+const policyWords = () => import("./pane/settings.js");
 
 // ── Config shapes ────────────────────────────────────────────────────────────
 
@@ -91,6 +101,8 @@ export interface InitOptions {
    * (`--worker`): written on a rerun too. False (`--no-worker`): never.
    */
   worker?: boolean;
+  /** Put the board init creates on plan mode (`--plan`) instead of the default, auto. */
+  plan?: boolean;
   help: boolean;
 }
 
@@ -150,6 +162,9 @@ export function parseInitArgs(argv: string[], cwd: string): InitOptions {
       case "--no-worker":
         opts.worker = false;
         break;
+      case "--plan":
+        opts.plan = true;
+        break;
       case "--help":
       case "-h":
         opts.help = true;
@@ -163,6 +178,10 @@ export function parseInitArgs(argv: string[], cwd: string): InitOptions {
   if (opts.code === "") delete opts.code;
   if (opts.remove && (!opts.gate || opts.pane)) throw new InitUsageError("--remove goes with --gate alone: init --gate --remove");
   if (opts.gate && opts.worker !== undefined) throw new InitUsageError("--gate only installs hooks: run init --worker without it for the worker agent");
+  if (opts.plan && opts.gate) throw new InitUsageError("--gate only installs hooks, with no board: run init --plan without it");
+  if (opts.plan && opts.code !== undefined) {
+    throw new InitUsageError("--plan sets the policy of the board init creates, not of one given with --code: s then P in tdmcli pane switches that one");
+  }
   if (opts.gate && (opts.name !== undefined || opts.code !== undefined || opts.write || opts.force)) {
     throw new InitUsageError(
       "--gate only installs hooks, with no canvas: run init --gate (or init --pane --gate) without --name, --code, --write or --force, and init without it for the canvas"
@@ -797,6 +816,60 @@ function runGateInit(opts: InitOptions, deps: InitDeps): number {
   return 0;
 }
 
+// ── The board's approval policy ─────────────────────────────────────────────
+
+/** How to switch a board's policy later, in init's lines. */
+export const SWITCH_POLICY = "s then P in tdmcli pane switches it";
+
+/** What putting the new board on plan mode came to. */
+export type PlanModeOutcome = { ok: true } | { ok: false; why: string; policy?: ApprovalPolicy };
+
+/** Reading and setting a board's policy, as init does it. */
+export interface PolicyCalls {
+  /** The board's policy now: `GET /api/canvases/{code}`, no credential. Undefined when it could not be read. */
+  read(code: string): Promise<ApprovalPolicy | undefined>;
+  /** Put the board on plan mode as the local owner. */
+  setPlan(code: string): Promise<PlanModeOutcome>;
+}
+
+/**
+ * The policy calls against the server at `apiUrl`. Plan mode goes out as
+ * `epic`: the server stores `epic`, and once it takes `plan` as an alias for it
+ * (TDM-95) it stores `epic` for that too, so `epic` works on either. A board
+ * already on it is left alone. The PATCH is the pane's owner write (local mode,
+ * the board page's cookie); init runs no terminal check, as moving to plan mode
+ * only adds a gate.
+ */
+export function serverPolicy(apiUrl: string, timeoutMs = 5000): PolicyCalls {
+  return {
+    read: async (code) => {
+      const { readPolicy } = await policyWords();
+      const now = await readPolicy(apiUrl, code, timeoutMs).catch(() => undefined);
+      return now?.ok ? now.policy : undefined;
+    },
+    setPlan: async (code) => {
+      const { readPolicy, setPolicyFromPane } = await policyWords();
+      const now = await readPolicy(apiUrl, code, timeoutMs).catch(() => undefined);
+      if (!now?.ok) return { ok: false, why: `the policy could not be read: ${now?.why ?? "the server did not answer"}` };
+      if (now.policy === "epic") return { ok: true };
+      const set = await setPolicyFromPane(now.policy, "epic", {
+        check: () => [],
+        apiUrl,
+        code,
+        canvasToken: () => Promise.reject(new Error("no canvas token is sent")),
+        timeoutMs,
+      }).catch(() => ({ changed: false, refused: "the server did not answer" }));
+      return set.changed ? { ok: true } : { ok: false, why: set.refused ?? "unknown", policy: now.policy };
+    },
+  };
+}
+
+/** The one line init prints about the new board's policy. */
+export async function policyLine(policy: ApprovalPolicy): Promise<string> {
+  const { policyLabel, policySentence } = await policyWords();
+  return `  Policy  ${policyLabel(policy)}: ${policySentence(policy)} ${SWITCH_POLICY}${policy === "auto" ? " to plan, or run init --plan for a new board" : ""}.`;
+}
+
 // ── Flow ─────────────────────────────────────────────────────────────────────
 
 export interface CanvasHandle {
@@ -829,6 +902,8 @@ export interface InitDeps {
   removeDirIfEmpty?(path: string): void;
   /** The home folder `--gate` never writes settings under. Default: os.homedir(). */
   home?: string;
+  /** Reading and setting the new board's policy (`serverPolicy`). Absent: the policy is taken to be auto, the server's default, and `--plan` cannot be done. */
+  policy?: PolicyCalls;
   out(line: string): void;
 }
 
@@ -875,6 +950,10 @@ export function initHelp(): string {
     "  --gate --remove Take both hooks out again.",
     "  --worker        On a project already set up: write the worker agent (below).",
     "  --no-worker     Do not write the worker agent.",
+    "  --plan          Put the new board on plan mode: an agent's epic waits for",
+    "                  approval, then its tickets start. Without it the board is on",
+    "                  auto: agents start at once and work waits only when it trips",
+    "                  a rule. s then P in tdmcli pane switches either way later.",
     "  --dir <path>    Project directory to configure. Default: cwd.",
     "  -h, --help      Show this help.",
     "",
@@ -916,6 +995,7 @@ export async function runInit(opts: InitOptions, deps: InitDeps): Promise<number
     deps.out("");
     deps.out(`  .mcp.json already points the "${MCP_SERVER_KEY}" MCP server at it — nothing changed.`);
     deps.out("  Re-run with --force to create a NEW canvas, or --code <CODE> to point at another.");
+    if (opts.plan) deps.out(`  --plan sets the policy of a new board only: this board keeps its policy; ${SWITCH_POLICY}.`);
     deps.out("");
     // A rerun changes nothing; --worker adds the agent to a project set up before it existed.
     if (opts.worker === true) applyWorkerAgent(opts.dir, deps);
@@ -934,6 +1014,24 @@ export async function runInit(opts: InitOptions, deps: InitDeps): Promise<number
   const otherServers = Object.keys(merged.mcpServers ?? {}).filter((k) => k !== MCP_SERVER_KEY);
 
   const snippet = agentSnippet({ code: canvas.code, url: canvas.url, canvasName: canvas.name });
+
+  // ── The board's policy: plan mode when asked for, else said as it is.
+  let policy: string;
+  let planFailed = false;
+  if (opts.plan) {
+    const set = deps.policy ? await deps.policy.setPlan(canvas.code) : ({ ok: false, why: "no server to send it to" } as PlanModeOutcome);
+    if (set.ok) policy = await policyLine("epic");
+    else {
+      planFailed = true;
+      const { policyName } = await policyWords();
+      policy = `  Policy  not set to plan: ${set.why.replace(/\.$/, "")}. The board is on ${policyName(set.policy ?? "auto")}; ${SWITCH_POLICY}.`;
+    }
+  } else if (opts.code) {
+    const now = deps.policy ? await deps.policy.read(canvas.code) : undefined;
+    policy = now ? await policyLine(now) : "";
+  } else {
+    policy = await policyLine((deps.policy ? await deps.policy.read(canvas.code) : undefined) ?? "auto");
+  }
 
   // ── Optionally append the snippet to the project's agent docs.
   const written: string[] = [];
@@ -962,6 +1060,7 @@ export async function runInit(opts: InitOptions, deps: InitDeps): Promise<number
     deps.out(`  Claim   ${canvas.claimUrl}`);
     deps.out("          ^ private — open it once while signed in to own this canvas.");
   }
+  if (policy) deps.out(policy);
   deps.out("");
   deps.out(
     `  Wrote ${configPath} (mcpServers.${MCP_SERVER_KEY})` +
@@ -979,5 +1078,5 @@ export async function runInit(opts: InitOptions, deps: InitDeps): Promise<number
   }
   if (opts.worker !== false) applyWorkerAgent(opts.dir, deps);
   if (pane) applyPane(pane, deps);
-  return 0;
+  return planFailed ? 1 : 0;
 }

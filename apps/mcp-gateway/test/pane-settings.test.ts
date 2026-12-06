@@ -142,7 +142,7 @@ test("s opens the view and asks for one read; the caveat and definition print wh
     const lines = frame(ui, w, h);
     for (const l of lines) assert.ok(visibleWidth(l) <= w, `fits ${w}: ${l}`);
     const text = lines.join("\n");
-    assert.match(text, /Approval policy {2}epic/);
+    assert.match(text, /Approval policy {2}plan/);
     assert.match(text, /Approve an epic once; its tasks flow without per-task approval\./);
     if (h === 40) {
       assert.match(text, /23\.5%: 4 of 17 decided tickets were rejected or rewritten before an agent built them\./);
@@ -155,7 +155,7 @@ test("s opens the view and asks for one read; the caveat and definition print wh
   let short = ui;
   for (let i = 0; i < 30; i++) short = press(short, "j").ui;
   const end = frame(short, 80, 16).join("\n");
-  assert.match(end, /Approval policy {2}epic/);
+  assert.match(end, /Approval policy {2}plan/);
   assert.match(end, /2 webhooks/);
   assert.equal(press(ui, "escape").ui.settings, undefined);
   assert.equal(press(ui, "s").ui.settings, undefined);
@@ -230,36 +230,47 @@ test("changing the policy: one PATCH with the cookie and no canvas token, after 
   }
 });
 
-test("P lists the four policies; strict and epic take a y, auto and peer their name typed out", () => {
-  const read: SettingsRead = {
-    policy: { ok: true, policy: "epic" },
-    gate: { ok: false, why: "x" },
-    webhooks: { ok: false, why: "x" },
-  };
-  const ui = withSettings(press(withState(initialUi(), state()), "s").ui, read);
-  const listing = press(ui, "p", "P").ui;
-  assert.equal(listing.mode, "policy");
-  const listed = frame(listing).join("\n");
-  for (const p of ["1 strict", "2 epic \\(now\\)", "3 auto", "4 peer"]) assert.match(listed, new RegExp(p));
-  assert.match(listed, /Approval policy {2}epic/, "the policy in force stays on screen");
+test("P lists auto (default) and plan first, then strict and peer; plan and strict take a y, auto and peer their name typed out", () => {
+  const readOn = (policy: "epic" | "strict"): SettingsRead => ({ policy: { ok: true, policy }, gate: { ok: false, why: "x" }, webhooks: { ok: false, why: "x" } });
+  const open = (policy: "epic" | "strict") => press(withSettings(press(withState(initialUi(), state()), "s").ui, readOn(policy)), "p", "P").ui;
 
-  // strict: a y sends it, with what changes and that the board stays as it is said first.
-  const strict = press(listing, "1").ui;
-  assert.match(frame(strict, 240).join("\n"), /Change the approval policy from epic to strict\. No ticket on the board moves\.\ny change · any key cancels$/);
-  assert.deepEqual(press(strict, "y").intent, { type: "policy", from: "epic", to: "strict" });
-  assert.equal(press(strict, "n").intent, undefined);
+  // The order: auto (default) with its sentence, plan with the epic sentence, then strict and peer.
+  const onStrict = open("strict");
+  assert.equal(onStrict.mode, "policy");
+  const listed = frame(onStrict, 240).join("\n");
+  const at = ["1 auto (default): Agents start at once. A ticket waits only when it trips a rule or names something new.", "2 plan: Approve an epic once; its tasks flow without per-task approval.", "3 strict (now)", "4 peer"].map((p) => {
+    const i = listed.indexOf(p);
+    assert.ok(i >= 0, `listed: ${p}`);
+    return i;
+  });
+  assert.deepEqual([...at].sort((a, b) => a - b), at, "auto, plan, strict, peer, in that order");
+  assert.doesNotMatch(listed, /\bepic \(now\)|\d epic\b/, "the epic policy is named plan");
+
+  // plan: a y sends it, as `epic` on the wire.
+  const plan = press(onStrict, "2").ui;
+  assert.match(frame(plan, 240).join("\n"), /Change the approval policy from strict to plan\. No ticket on the board moves\.\ny change · any key cancels$/);
+  assert.deepEqual(press(plan, "y").intent, { type: "policy", from: "strict", to: "epic" });
+  assert.equal(press(plan, "n").intent, undefined);
   // The one in force picks nothing.
-  assert.equal(press(listing, "2").ui.mode, "browse");
+  assert.equal(press(onStrict, "3").ui.mode, "browse");
+
+  // On plan: the policy in force is named plan, and strict takes a y.
+  const onPlan = open("epic");
+  assert.match(frame(onPlan).join("\n"), /Approval policy {2}plan/, "the policy in force stays on screen");
+  assert.match(frame(onPlan, 240).join("\n"), /2 plan \(now\)/);
+  const strict = press(onPlan, "3").ui;
+  assert.match(frame(strict, 240).join("\n"), /Change the approval policy from plan to strict\. No ticket on the board moves\./);
+  assert.deepEqual(press(strict, "y").intent, { type: "policy", from: "epic", to: "strict" });
 
   // auto: y does nothing; the name typed out does, and anything else is refused.
-  const auto = press(listing, "3").ui;
+  const auto = press(onPlan, "1").ui;
   assert.equal(auto.mode, "prompt");
   assert.match(frame(auto, 240).join("\n"), /work can reach an agent before the owner has seen it/);
   assert.equal(press(auto, "y").intent, undefined);
   const typed = (u: PaneUi, text: string) => [...text].reduce((acc, ch) => press(acc, ch).ui, u);
   assert.deepEqual(press(typed(auto, "Auto"), "return").intent, { type: "policy", from: "epic", to: "auto" });
   assert.deepEqual(press(typed(auto, "yes"), "return").intent, { type: "policyMismatch", typed: "yes", to: "auto" });
-  const peer = press(listing, "4").ui;
+  const peer = press(onPlan, "4").ui;
   assert.deepEqual(press(typed(peer, "peer"), "return").intent, { type: "policy", from: "epic", to: "peer" });
   // Before the policy is read there is nothing to change from.
   assert.equal(press(press(withState(initialUi(), state()), "s").ui, "p", "P").ui.mode, "browse");
@@ -286,7 +297,7 @@ test("approve by exception: offered on an epic board, not on an auto one; P asks
   assert.equal(asked.intent, undefined);
   assert.equal(asked.ui.mode, "prompt");
   const confirm = frame(asked.ui, 80, 24).join(" ");
-  assert.match(confirm, /from epic to auto\?/);
+  assert.match(confirm, /from plan to auto\?/);
   assert.match(confirm, /Not covered: a ticket proposed through a gateway without that check/);
   const typed = (u: PaneUi, text: string) => [...text].reduce((acc, ch) => press(acc, ch).ui, u);
   assert.equal(press(asked.ui, "y").intent, undefined, "y only types");

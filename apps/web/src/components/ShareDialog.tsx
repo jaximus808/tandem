@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ApprovalPolicy, CanvasMeta } from "../types";
-import { approvalPolicySentence, policyIsLoose, policyOf } from "../lib/provenance";
+import { APPROVAL_POLICY_CHOICES, approvalPolicySentence, policyIsLoose, policyOf } from "../lib/provenance";
 import {
   addCanvasAccess,
   listCanvasAccess,
@@ -285,12 +285,7 @@ export default function ShareDialog({ code, canvas, onClose }: Props) {
                 value={approvalPolicy}
                 disabled={savingPolicy}
                 onChange={(p) => persistPolicy(p)}
-                options={[
-                  { value: "strict", label: "Strict" },
-                  { value: "epic", label: "Epic" },
-                  { value: "peer", label: "Peer" },
-                  { value: "auto", label: "Auto" },
-                ]}
+                options={APPROVAL_POLICY_CHOICES.map((c) => ({ ...c }))}
               />
             </div>
             {/* The two settings that can pass agent work with no human in the
@@ -299,8 +294,8 @@ export default function ShareDialog({ code, canvas, onClose }: Props) {
             {policyIsLoose(policyOf(approvalPolicy)) && (
               <p className="mt-2 border-t border-ink/10 pt-2 text-[12px] leading-relaxed text-ink/55">
                 {approvalPolicy === "peer"
-                  ? "A registered agent may approve a task a different agent proposed. Those approvals are stamped with the approving agent's name and show as such on the board — you can always tell one from your own."
-                  : "Nothing waits for you. Every agent-proposed task is ready to work the moment it is created, and the board marks it as never reviewed."}
+                  ? "A registered agent may approve a task a different agent proposed. Those approvals are stamped with the approving agent's name and show as such on the board, apart from the owner's own."
+                  : "Nothing waits for approval unless it trips a rule or names something new. Every other agent-proposed task is ready to work the moment it is created, and the board marks it as never reviewed."}
               </p>
             )}
             {policyError && <p className="mt-2 text-[12px] text-state-failed">{policyError}</p>}

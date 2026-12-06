@@ -635,7 +635,7 @@ test("the sentences rules.ts, answer.ts, settings.ts and repos.ts hand the foote
   // settings.ts: each policy as a sentence, as a label, as a few words, as a question and as a consequence.
   said.push(["approve by exception: its name", EXCEPTION_NAME], ["approve by exception: its sentence", EXCEPTION_SENTENCE], ["approve by exception: its limit", EXCEPTION_LIMIT]);
   for (const p of POLICIES) {
-    said.push([`${p}: sentence`, policySentence(p)], [`${p}: consequence`, policyConsequence(p)], [`${p}: words`, POLICY_WORDS[p]], [`${p}: label`, policyLabel(p, true)]);
+    said.push([`${p}: sentence`, policySentence(p)], [`${p}: consequence`, policyConsequence(p)], [`${p}: words`, POLICY_WORDS[p]], [`${p}: label`, policyLabel(p)]);
     for (const from of POLICIES) {
       if (from === p) continue;
       said.push([`${from} to ${p}: question`, policyQuestion(from, p)], [`${from} to ${p}: confirm`, policyAct(from, p)]);
@@ -658,7 +658,7 @@ test("the sentences rules.ts, answer.ts, settings.ts and repos.ts hand the foote
     "Anything it matches will no longer stop to ask in any repo.",
     "Retire the ask rule in notes-31",
     "Bring back the deny rule in any repo",
-    "Change the approval policy from strict to epic. No ticket on the board moves.",
+    "Change the approval policy from strict to plan. No ticket on the board moves.",
     "Epics and rejecting stay with the owner",
     "each plan needs approval",
   ])

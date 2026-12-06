@@ -143,7 +143,7 @@ export default function SettingsPanel({
           </div>
           <p className="mt-2 text-[12px] leading-relaxed text-ink/45">
             {approvalPolicySentence(policy)}
-            {loose && " Work can reach an agent on this board without you seeing it first."}
+            {loose && " Work can reach an agent on this board before the owner sees it."}
           </p>
           {!isOwner && (
             <p className="mt-1.5 text-[12px] leading-relaxed text-ink/35">

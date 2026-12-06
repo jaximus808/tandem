@@ -477,7 +477,8 @@ test("init without --pane writes and prints exactly what it did before", async (
 
     assert.deepEqual(plain.dirs, []);
     assert.ok(!plain.writes.some((p) => p.includes(".claude")), "no .claude file");
-    assert.doesNotMatch(plain.text(), /\.claude|pane|Codex|statusLine/);
+    // The policy line (TDM-98) names the pane's P as the way to switch; nothing else names the pane.
+    assert.doesNotMatch(plain.text().replace(/^ {2}Policy .*$/m, ""), /\.claude|pane|Codex|statusLine/);
     // --pane only adds its own file and its own lines after the usual output.
     assert.equal(withPane.text().slice(0, plain.text().length), plain.text());
     for (const [p, c] of Object.entries(plain.files)) assert.equal(withPane.files[p], c);

@@ -93,6 +93,7 @@ Then restart your agent CLI so it picks up the new server.
 | `--dir <path>`  | Project directory to configure. Default: cwd.                     |
 | `--worker`      | On a project already set up: write the worker agent, and nothing else. |
 | `--no-worker`   | Do not write the worker agent.                                    |
+| `--plan`        | Put the new board on plan mode: an agent's epic waits for approval, then its tickets start. Without it the board is on `auto` and `init` prints one line saying so; `s` then `P` in `tdmcli pane` switches it later. |
 
 **Re-running is safe.** If `.mcp.json` already points the `tandem` server at a canvas, `init` prints that code and URL, changes nothing, and exits `0`. Use `--force` to create a fresh canvas, or `--code` to repoint.
 

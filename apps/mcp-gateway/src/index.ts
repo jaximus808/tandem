@@ -33,6 +33,7 @@ import {
   InitUsageError,
   parseInitArgs,
   runInit,
+  serverPolicy,
   type CanvasHandle,
 } from "./init.js";
 import { runCheckCli } from "./check-cli.js";
@@ -303,6 +304,8 @@ async function runInitCommand(): Promise<number> {
     apiUrl: API_URL === DEFAULT_API_URL ? undefined : API_URL,
     createCanvas: async (name) => toHandle(await gateway.createCanvas(name)),
     connectCanvas: async (code) => toHandle(await gateway.connectWithCode(code)),
+    // The new board's policy: read to say it, and set by --plan (plan mode, as the local owner).
+    policy: serverPolicy(API_URL),
   });
 }
 

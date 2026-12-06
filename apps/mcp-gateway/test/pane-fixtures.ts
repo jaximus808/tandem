@@ -534,7 +534,7 @@ export function paneConfirms(): PaneConfirm[] {
     },
     { name: "a new task under an epic", kind: "compose", state: board, ui: on(board, { mode: "compose", composing: { title: "Refunds", body: "Refund a charge from the invoice page.", epic: { id: "e-board", title: "The board in the pane" } } }), max: 2, says: ['Add "Refunds" under the epic "The board in the pane"', keys("y add for agents · h add as a todo")] },
     { name: "a new task outside an epic", kind: "compose", state: board, ui: on(board, { mode: "compose", composing: { title: "Call the bank about the card fees before the next invoice run goes out on the first", body: "" } }), max: 2, says: ['Add "Call the bank about the card fees before the next invoice…" outside an epic', keys("y add for agents · h add as a todo")] },
-    { name: "the policy, epic to strict", kind: "policy", state: board, ui: on(board, { mode: "policy", policyChange: { from: "epic", to: "strict" } }), max: 2, says: ["Change the approval policy from epic to strict. No ticket on the board moves.", keys("y change")] },
+    { name: "the policy, plan to strict", kind: "policy", state: board, ui: on(board, { mode: "policy", policyChange: { from: "epic", to: "strict" } }), max: 2, says: ["Change the approval policy from plan to strict. No ticket on the board moves.", keys("y change")] },
     {
       name: "forget a board",
       kind: "board",

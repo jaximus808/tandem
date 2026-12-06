@@ -1503,27 +1503,28 @@ view says so. A private board answers the policy read with `canvas not found`.
 ### Changing the approval policy
 
 `P` in the settings lists the four policies, numbered, one sentence each, the
-one in force marked `now`. The policy in force stays on screen above. `auto` is
-named by what it does, approve by exception, and marked `recommended` when the
-decision gate is on for this machine: `TANDEM_VCS` is not `0` in the pane's
-environment (the default), or a rules file exists.
+one in force marked `now`. The policy in force stays on screen above. `auto`,
+the policy a new board starts on, comes first, marked `default`; then `plan`,
+plan mode, which is the `epic` policy by its name (the pane sends `epic`, which
+the server stores either way); then `strict` and `peer`. The web's picker
+offers them in the same order.
 
 ```text
-Approval policy now: epic. Change it to:
-1 strict: Every agent-proposed task waits for approval.
-2 epic (now): Approve an epic once; its tasks flow without per-task approval.
-3 auto, approve by exception, recommended: Agents start at once. A ticket waits
-only when it trips a rule or names something new.
+Approval policy now: plan. Change it to:
+1 auto (default): Agents start at once. A ticket waits only when it trips a
+rule or names something new.
+2 plan (now): Approve an epic once; its tasks flow without per-task approval.
+3 strict: Every agent-proposed task waits for approval.
 4 peer: Agent tasks wait for approval, and another agent can give it, not only
 the owner.
 ```
 
 The list's last line names its keys, `1-4 pick one`; a key off the list
-cancels. Strict and epic then take a `y`, on the two-line confirm (the server
+cancels. Plan and strict then take a `y`, on the two-line confirm (the server
 stores the policy and moves no ticket):
 
 ```text
-Change the approval policy from epic to strict. No ticket on the board moves.
+Change the approval policy from plan to strict. No ticket on the board moves.
 y change · any key cancels
 ```
 

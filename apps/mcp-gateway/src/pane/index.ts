@@ -252,6 +252,7 @@ import {
   policyAct,
   policyConsequence,
   policyLabel,
+  policyName,
   policyQuestion,
   policySentence,
   POLICIES,
@@ -1007,9 +1008,8 @@ function policyLines(ui: PaneUi, width: number, bold: (s: string) => string): st
   const c = ui.policyChange;
   if (!c) return [fit("any key closes", width)];
   if (!c.to) {
-    const gateOn = ui.settings?.read?.gateOn === true;
-    const list = POLICIES.flatMap((p, i) => wrap(`${bold(String(i + 1))} ${policyLabel(p, gateOn)}${p === c.from ? " (now)" : ""}: ${policySentence(p)}`, width).slice(0, p === "auto" ? 3 : 2));
-    return [fit(`Approval policy now: ${c.from}. Change it to:`, width), ...list, fit(`${bold("1-4 pick one")}  · another key cancels`, width)];
+    const list = POLICIES.flatMap((p, i) => wrap(`${bold(String(i + 1))} ${policyLabel(p)}${p === c.from ? " (now)" : ""}: ${policySentence(p)}`, width).slice(0, p === "auto" ? 3 : 2));
+    return [fit(`Approval policy now: ${policyName(c.from)}. Change it to:`, width), ...list, fit(`${bold("1-4 pick one")}  · another key cancels`, width)];
   }
   return [fit(policyAct(c.from, c.to), width), keysLine(width, bold, ["y change"])];
 }
