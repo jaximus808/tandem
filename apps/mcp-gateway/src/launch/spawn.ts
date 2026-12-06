@@ -561,8 +561,10 @@ const message = (err: unknown) => (err instanceof Error ? err.message : String(e
  * log file. The child gets `TANDEM_LAUNCH_DEPTH` (`childDepthFor`: 2 for a
  * worker, this process's depth + 1 for a child orchestrator),
  * `TANDEM_PARENT_AGENT_ID` and, when it is a child orchestrator,
- * `TANDEM_LAUNCH_EPIC` (its epic's id), all in its Tandem MCP entry and in its
- * own environment.
+ * `TANDEM_LAUNCH_EPIC` (its epic's id), or, when it is a worker,
+ * `TANDEM_LAUNCH_ID` (the launch's name) and `TANDEM_LAUNCH_HARNESS`, which its
+ * gateway writes into the `Tandem-Launch` trailer of the commit it lands, all
+ * in its Tandem MCP entry and in its own environment.
  *
  * The exit code is recorded only if this gateway is still running when the
  * process ends. Otherwise a later read finds the pid gone and marks the row
@@ -584,9 +586,10 @@ export async function startProcess(input: StartInput): Promise<StartResult> {
 
   const parentAgentId = input.parentAgentId?.trim() || null;
   const childDepth = childDepthFor(target, input.depth);
-  let spec: LaunchSpec;
-  try {
-    spec = launchSpec(input.harness, {
+  // `launch`: a worker's own launch name and harness, known once its row is named. The
+  // worker's gateway writes them into the trailers of the commit it lands (vcs.ts `landingProvenance`).
+  const specFor = (launch?: { name: string; harness: string }) =>
+    launchSpec(input.harness, {
       prompt: input.prompt,
       model,
       cwd: input.cwd,
@@ -596,16 +599,15 @@ export async function startProcess(input: StartInput): Promise<StartResult> {
         TANDEM_LAUNCH_DEPTH: String(childDepth),
         ...(target.kind === "epic" ? { TANDEM_LAUNCH_EPIC: target.epicId } : {}),
         ...(parentAgentId ? { TANDEM_PARENT_AGENT_ID: parentAgentId } : {}),
+        ...(launch ? { TANDEM_LAUNCH_ID: launch.name, TANDEM_LAUNCH_HARNESS: launch.harness } : {}),
       },
     });
+  let spec: LaunchSpec;
+  try {
+    spec = specFor();
   } catch (err) {
     return { started: false, refusal: "spawn_failed", reason: `The command for harness ${JSON.stringify(input.harnessName)} could not be built: ${message(err)}` };
   }
-  const childEnv: Env = { ...env, ...spec.env };
-  // Without a parent of its own, the child must not inherit the one this process was launched under.
-  if (!parentAgentId) delete childEnv.TANDEM_PARENT_AGENT_ID;
-  // A worker orchestrates nothing, also when the orchestrator that launches it has an epic of its own.
-  if (target.kind !== "epic") delete childEnv.TANDEM_LAUNCH_EPIC;
 
   // Check and reserve in one write, so a start in progress counts against the limit.
   let row: LaunchRow | undefined;
@@ -677,6 +679,25 @@ export async function startProcess(input: StartInput): Promise<StartResult> {
     record((r) => ({ ...r, status: "exited", exitCode: null, endedAt: new Date().toISOString(), error: reason }));
     return { started: false, refusal: "spawn_failed", reason, launch: toLaunch(latest) };
   };
+
+  // A worker is told its launch. The same template with two more variables builds again.
+  if (target.kind === "task") {
+    try {
+      spec = specFor({ name, harness: input.harnessName });
+    } catch (err) {
+      return failed(err);
+    }
+  }
+  const childEnv: Env = { ...env, ...spec.env };
+  // Without a parent of its own, the child must not inherit the one this process was launched under.
+  if (!parentAgentId) delete childEnv.TANDEM_PARENT_AGENT_ID;
+  // A worker orchestrates nothing, also when the orchestrator that launches it has an epic of its own.
+  if (target.kind !== "epic") delete childEnv.TANDEM_LAUNCH_EPIC;
+  // Only a worker is a launch of its own ticket: a child orchestrator does not inherit one.
+  if (target.kind !== "task") {
+    delete childEnv.TANDEM_LAUNCH_ID;
+    delete childEnv.TANDEM_LAUNCH_HARNESS;
+  }
 
   let child: ChildProcess;
   let fd: number | undefined;

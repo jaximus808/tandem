@@ -337,7 +337,13 @@ test("a ready ticket launches: the worker gets the ticket's handoff with the cal
     assert.ok(text.includes(`TANDEM_LAUNCH_DEPTH=${MAX_LAUNCH_DEPTH}\n`));
     assert.ok(text.includes(`TANDEM_PARENT_AGENT_ID=${PLANNER_TDM12}\n`));
     const mcp = JSON.parse(text.split("\n").find((line) => line.startsWith('{"mcpServers"')) ?? "{}");
-    assert.deepEqual(mcp.mcpServers.tandem.env, { TANDEM_DATA_DIR: dirs.data, TANDEM_LAUNCH_DEPTH: String(MAX_LAUNCH_DEPTH), TANDEM_PARENT_AGENT_ID: PLANNER_TDM12 });
+    assert.deepEqual(mcp.mcpServers.tandem.env, {
+      TANDEM_DATA_DIR: dirs.data,
+      TANDEM_LAUNCH_DEPTH: String(MAX_LAUNCH_DEPTH),
+      TANDEM_PARENT_AGENT_ID: PLANNER_TDM12,
+      TANDEM_LAUNCH_ID: answer.name,
+      TANDEM_LAUNCH_HARNESS: "fake",
+    });
 
     // The session handle is in none of it.
     for (const secret of [handle, TOKEN_TDM12]) {

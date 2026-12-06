@@ -198,7 +198,14 @@ test("a started process writes its log and a state row, and its exit code is rec
   assert.ok(text.includes("on stderr\n"), "stderr goes to the same log");
   // The depth also travels in the child's Tandem MCP entry, which is what its gateway reads.
   const mcp = JSON.parse(text.split("\n").find((line) => line.startsWith('{"mcpServers"')) ?? "{}");
-  assert.deepEqual(mcp.mcpServers.tandem.env, { TANDEM_DATA_DIR: board.dir, TANDEM_LAUNCH_DEPTH: "2", TANDEM_PARENT_AGENT_ID: "agent-main" });
+  // A worker is also told its launch, for the Tandem-Launch trailer of the commit it lands.
+  assert.deepEqual(mcp.mcpServers.tandem.env, {
+    TANDEM_DATA_DIR: board.dir,
+    TANDEM_LAUNCH_DEPTH: "2",
+    TANDEM_PARENT_AGENT_ID: "agent-main",
+    TANDEM_LAUNCH_ID: launch.name,
+    TANDEM_LAUNCH_HARNESS: "fake",
+  });
 });
 
 test("a command that cannot be started is a refusal, an exited row with the reason, and a line in the log", async (t) => {

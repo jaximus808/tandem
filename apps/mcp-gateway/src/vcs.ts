@@ -1208,15 +1208,142 @@ async function diffStat(cwd: string, from: string, to: string): Promise<DiffStat
   return stat;
 }
 
-/** The subject is the ticket title on one line; the body is the agent's result. */
-export function commitMessage(title: string, result?: string): string {
+// ── who wrote it: the trailer block (TDM-82) ────────────────────────────────
+//
+// Every landed commit ends with git trailers naming the ticket, the agent that
+// held the claim, the model it stated on canvas_connect, its planner and, for a
+// worker agent_launch started, the launch. Trailers because `git log` and
+// `git interpret-trailers` read them with no Tandem installed.
+
+/** Who wrote a landed commit, as its trailer block says. */
+export type Provenance = {
+  /** The ticket ref, e.g. TDM-81. Left out when the ticket has none. */
+  ticket?: string;
+  /** The claim holder's name. */
+  agent: string;
+  /** The model the agent stated on canvas_connect; `unknown` when it stated none. */
+  model: string;
+  /** The name of the agent its parentAgentId names. Left out when there is none. */
+  planner?: string;
+  /** The launch, only for a worker agent_launch started. */
+  launch?: { id: string; harness: string };
+};
+
+/** The trailer keys, in the order they are written. */
+export const TRAILER_KEYS = {
+  ticket: "Tandem-Ticket",
+  agent: "Tandem-Agent",
+  model: "Tandem-Model",
+  planner: "Tandem-Planner",
+  launch: "Tandem-Launch",
+} as const;
+
+/** A trailer value is one line. */
+const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
+
+/** The trailer block's lines, `Key: value` each. */
+export function trailerLines(p: Provenance): string[] {
+  const lines: string[] = [];
+  if (p.ticket && oneLine(p.ticket)) lines.push(`${TRAILER_KEYS.ticket}: ${oneLine(p.ticket)}`);
+  lines.push(`${TRAILER_KEYS.agent}: ${oneLine(p.agent) || "unknown"}`);
+  lines.push(`${TRAILER_KEYS.model}: ${oneLine(p.model) || "unknown"}`);
+  if (p.planner && oneLine(p.planner)) lines.push(`${TRAILER_KEYS.planner}: ${oneLine(p.planner)}`);
+  if (p.launch && oneLine(p.launch.id)) {
+    const harness = oneLine(p.launch.harness);
+    lines.push(`${TRAILER_KEYS.launch}: ${oneLine(p.launch.id)}${harness ? ` (${harness})` : ""}`);
+  }
+  return lines;
+}
+
+/**
+ * Read the Tandem trailer block back from a commit message: the keys in its
+ * last paragraph, as `git interpret-trailers --parse` finds trailers. undefined
+ * when that paragraph holds no `Tandem-Agent`. For TDM-83 (a model rule read at
+ * landing) and TDM-84 (`tdmcli trace`).
+ */
+export function readTrailers(message: string): Provenance | undefined {
+  const paragraphs = message.replace(/\r\n/g, "\n").trim().split(/\n\s*\n/);
+  const last = paragraphs[paragraphs.length - 1] ?? "";
+  const found = new Map<string, string>();
+  for (const line of last.split("\n")) {
+    const m = /^([A-Za-z0-9-]+)\s*:\s*(.*)$/.exec(line.trim());
+    if (m) found.set(m[1].toLowerCase(), m[2].trim());
+  }
+  const get = (key: string) => found.get(key.toLowerCase()) || undefined;
+  const agent = get(TRAILER_KEYS.agent);
+  if (agent === undefined) return undefined;
+  const p: Provenance = { agent, model: get(TRAILER_KEYS.model) ?? "unknown" };
+  const ticket = get(TRAILER_KEYS.ticket);
+  if (ticket) p.ticket = ticket;
+  const planner = get(TRAILER_KEYS.planner);
+  if (planner) p.planner = planner;
+  const launch = get(TRAILER_KEYS.launch);
+  if (launch) {
+    const m = /^(.*?)\s*\(([^()]*)\)$/.exec(launch);
+    p.launch = m ? { id: m[1], harness: m[2] } : { id: launch, harness: "" };
+  }
+  return p;
+}
+
+/**
+ * The subject is the ticket title on one line; the body is the agent's result;
+ * the trailer block, when given, is its own last paragraph, so a result that
+ * ends in a trailer-shaped line still gets a blank line before it.
+ */
+export function commitMessage(title: string, result?: string, trailers?: Provenance): string {
   let subject = title.replace(/\s+/g, " ").trim() || "Tandem ticket";
   if (subject.length > 72) {
     const cut = subject.slice(0, 72);
     subject = cut.slice(0, cut.lastIndexOf(" ") > 40 ? cut.lastIndexOf(" ") : 72);
   }
   const body = (result ?? "").trim();
-  return body ? `${subject}\n\n${body}\n` : `${subject}\n`;
+  const block = trailers ? trailerLines(trailers).join("\n") : "";
+  return [subject, body, block].filter(Boolean).join("\n\n") + "\n";
+}
+
+/** One agent of the roster (GET /api/canvas/agents), as far as provenance reads it. */
+type RosterAgent = { id?: string; name?: string; model?: string; parentAgentId?: string; registered?: boolean };
+
+/**
+ * Who wrote this ticket's landing, from what the gateway knows at task_complete:
+ * the claim holder, its roster row (the model it stated, its parentAgentId and
+ * that agent's name) and, for a worker agent_launch started, the launch it was
+ * given in `TANDEM_LAUNCH_ID` and `TANDEM_LAUNCH_HARNESS` (launch/spawn.ts).
+ * A roster that cannot be read gives `unknown` and no planner; nothing is invented.
+ */
+export async function landingProvenance(
+  gateway: Gateway,
+  ticket: { ticketId?: string; claimedBy?: string },
+  env: Env = process.env
+): Promise<Provenance> {
+  const agent = ticket.claimedBy || gateway.claimant();
+  let selfId: string | undefined;
+  try {
+    selfId = gateway.getSession().agentId;
+  } catch {
+    selfId = undefined;
+  }
+  let roster: RosterAgent[] = [];
+  try {
+    const answer = (await gateway.get<{ agents?: RosterAgent[] }>("/api/canvas/agents")) ?? {};
+    roster = Array.isArray(answer.agents) ? answer.agents : [];
+  } catch {
+    roster = [];
+  }
+  const me =
+    (selfId && agent === gateway.claimant() ? roster.find((r) => r.id === selfId) : undefined) ??
+    roster.find((r) => r.name === agent && r.registered !== false) ??
+    roster.find((r) => r.id === agent);
+  const parentId = me?.parentAgentId?.trim();
+  const planner = parentId ? (roster.find((r) => r.id === parentId)?.name ?? parentId) : undefined;
+  const launchId = env.TANDEM_LAUNCH_ID?.trim();
+  return {
+    ...(ticket.ticketId ? { ticket: ticket.ticketId } : {}),
+    agent,
+    model: me?.model?.trim() || "unknown",
+    ...(planner ? { planner } : {}),
+    ...(launchId ? { launch: { id: launchId, harness: env.TANDEM_LAUNCH_HARNESS?.trim() ?? "" } } : {}),
+  };
 }
 
 /** A `Check: \`command\`` line in the ticket body is that ticket's done check. */
@@ -1269,6 +1396,8 @@ type LandInput = {
   checkCommand?: string;
   checkTimeoutMs?: number;
   env?: Env;
+  /** Who wrote it: the trailer block the landed commit ends with (`landingProvenance`). Left out: no block. */
+  trailers?: Provenance;
 };
 
 /** One repo's landing as far as it goes before anything is built: where, onto what, under which settings. */
@@ -1395,7 +1524,7 @@ async function stageLanding(ctx: LandingContext, input: LandInput, repoName?: st
     return { landing: { status: "no_changes", branch: integration, path: wt } };
   }
 
-  const sha = await gitOut(repo.cwd, ["commit-tree", tree, "-p", tip, "-F", "-"], commitMessage(input.title, input.result));
+  const sha = await gitOut(repo.cwd, ["commit-tree", tree, "-p", tip, "-F", "-"], commitMessage(input.title, input.result, input.trailers));
   // A Tandem worktree now holds exactly the tree that would land. An adopted
   // one keeps its branch; it is shown that tree only while the check runs.
   if (!adopted) await gitOut(wt, ["reset", "--hard", "-q", sha]);
@@ -2227,6 +2356,7 @@ export async function vcsComplete(
       ...ticket,
       title: a.payload?.title ?? "",
       result: typeof args.result === "string" ? args.result : undefined,
+      trailers: await landingProvenance(gateway, a),
       body: a.payload?.body,
       epicId: got.epic?.id ?? a.payload?.epicId,
       // A `Check <repo>:` line for this repo, else the plain `Check:` (ticket-repos.ts).
@@ -2325,6 +2455,8 @@ async function completeAcrossRepos(
       ...ticket,
       title: a.payload?.title ?? "",
       result: typeof args.result === "string" ? args.result : undefined,
+      // One block, built once: every repo's commit carries the same trailers.
+      trailers: await landingProvenance(gateway, a),
       body: a.payload?.body,
       epicId: got.epic?.id ?? a.payload?.epicId,
       ...(Number.isFinite(timeout) && timeout > 0 ? { checkTimeoutMs: timeout } : {}),

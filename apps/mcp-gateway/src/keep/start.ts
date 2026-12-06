@@ -15,8 +15,9 @@
  * (`keepArgv`). Nothing of the caller is in it or in the keeper's environment:
  * no session handle and no agent id. The keeper connects and registers by
  * itself (run.ts `runKeepCli`). Its environment is this gateway's own, without
- * `TANDEM_LAUNCH_DEPTH`, `TANDEM_LAUNCH_EPIC` and `TANDEM_PARENT_AGENT_ID`: a
- * keeper runs at depth 0, as the owner's would, so it can start workers.
+ * `TANDEM_LAUNCH_DEPTH`, `TANDEM_LAUNCH_EPIC`, `TANDEM_PARENT_AGENT_ID`,
+ * `TANDEM_LAUNCH_ID` and `TANDEM_LAUNCH_HARNESS`: a keeper runs at depth 0, as
+ * the owner's would, so it can start workers, and is no launch of its own.
  *
  * The keeper is not a row of state.json and takes no place under
  * `maxProcesses`. Its record is keep.json (state.ts), which it writes itself.
@@ -48,7 +49,7 @@ const TAIL_LINE_CHARS = 300;
 const TAIL_BYTES = 16_384;
 
 /** What the keeper inherits from nobody: it is at depth 0, orchestrates no one epic's gateway and registers under no parent. */
-const NOT_INHERITED = ["TANDEM_LAUNCH_DEPTH", "TANDEM_LAUNCH_EPIC", "TANDEM_PARENT_AGENT_ID"];
+const NOT_INHERITED = ["TANDEM_LAUNCH_DEPTH", "TANDEM_LAUNCH_EPIC", "TANDEM_PARENT_AGENT_ID", "TANDEM_LAUNCH_ID", "TANDEM_LAUNCH_HARNESS"];
 
 /** What a keeper is started for. `for` and `maxStarts` are text the command's own parser (args.ts) has accepted. */
 export type KeeperScope = {
