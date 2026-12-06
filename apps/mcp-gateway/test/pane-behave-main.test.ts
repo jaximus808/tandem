@@ -600,8 +600,8 @@ test("a done ticket that stated no chart is drawn solid as planned and says so; 
 test("the Behaviour heading and the plan's HOW IT WILL BEHAVE carry the count over every machine of the plan, in words where they fit", () => {
   const state = behaveMainState({ launch: { 14: "executing", 15: "approved", 16: "approved" } });
   const ui = behaveMainUi(state);
-  // 150 columns: the epic's title whole and the count in words. 130: the shorter count, since the state is on the line too. 60: the title cut, the count short or gone, never the machine count or the key.
-  assert.match(behaveMainHead(behaveMainFrame(state, ui, 150, 50))!, /Launch agents from the board · in motion · TDM-14 · machine 1 of 3 · 0 of 11 transitions built · 5 being built · m next/);
+  // 149 columns (the widest screen without the side column): the epic's title whole and the count in words. 130: the shorter count, since the state is on the line too. 60: the title cut, the count short or gone, never the machine count or the key.
+  assert.match(behaveMainHead(behaveMainFrame(state, ui, 149, 50))!, /Launch agents from the board · in motion · TDM-14 · machine 1 of 3 · 0 of 11 transitions built · 5 being built · m next/);
   assert.match(behaveMainHead(behaveMainFrame(state, ui, 130, 50))!, /Launch agents from the board · in motion · TDM-14 · machine 1 of 3 · 0\/11 built · 5 being built · m next/);
   assert.match(behaveMainHead(behaveMainFrame(state, ui, 60, 60))!, /machine 1 of 3(?: · 0\/11 built(?: · 5 being built)?)? · m next/);
   const model = boardModel(state);

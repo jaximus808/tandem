@@ -135,6 +135,12 @@ export type RenderOptions = {
    * in full. Absent (a snapshot, or a number meaning something else): none.
    */
   numbers?: "sections" | "plan";
+  /**
+   * Set by renderPane on the main column when the side column (SIDE_BLOCKS)
+   * is drawn beside it: a section the side column shows is its heading line
+   * here unless it has the focus, and the two-column screen is not used.
+   */
+  side?: boolean;
 };
 
 /** What renderPane reports back about the frame it drew. */
@@ -4849,15 +4855,27 @@ export function overScreen(screen: string[], popup: string[], o: { width: number
 
 export function renderPane(state: PaneState, opts: RenderOptions): string[] {
   const width = Math.floor(opts.width);
-  if (width <= 0) return [];
+  if (width < SIDE_COLUMN_MIN) return renderMain(state, opts);
+  // From SIDE_COLUMN_MIN columns: the header across the width, then the main column with the side column at its right.
+  const mainW = width - SIDE_COLUMN_WIDTH - SIDE_GAP;
+  const main = renderMain(state, { ...opts, width: mainW, side: true });
+  if (!main.length) return main;
   const paint = painter(opts.color);
-  const framed = opts.frames === true && width >= FRAMES_MIN_WIDTH;
-  // The sections are drawn inside the frame: narrower by its border and padding.
-  const o: RenderOptions = framed ? { ...opts, width: width - BOX_INSET, inset: BOX_INSET } : opts;
-  const lay = (pieces: Piece[]) => layPieces(pieces, framed ? { width, paint } : undefined);
-  const cost = (pieces: Piece[]) => piecesCost(pieces, framed);
-  // A box costs a row more than its lines: the bottom border (the top one is the heading's row).
-  const boxRow = framed ? 1 : 0;
+  const framed = opts.frames === true;
+  const h = opts.height === undefined ? undefined : Math.floor(opts.height);
+  const side = sideColumn(state, opts, paint, h === undefined ? undefined : h - 1);
+  const band = joinColumns(
+    [
+      { lines: main.slice(1), width: mainW },
+      { lines: side, width: SIDE_COLUMN_WIDTH },
+    ],
+    SIDE_GAP
+  );
+  return [screenHeader(state, opts, width, framed, paint), ...(framed ? band : band.map((l) => l.trimEnd()))];
+}
+
+/** The screen's first line: the header bar (framed), or the header line. Framed, the activity strip's next change goes in `opts.layout`. */
+function screenHeader(state: PaneState, opts: RenderOptions, width: number, framed: boolean, paint: Paint): string {
   // The live screen's activity strip: the Fleet's facts of the last minute (an open wait is not an event).
   const nowMs = toMs(opts.now ?? state.readAt);
   const strip =
@@ -4868,13 +4886,24 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
         )
       : undefined;
   if (strip?.wakeInMs !== undefined && opts.layout) opts.layout.wakeInMs = strip.wakeInMs;
-  const pre: Piece[] = [
-    asLine(
-      framed
-        ? headerBar(state, { width, color: opts.color, ...(opts.feed ? { feed: opts.feed } : {}), ...(strip ? { activity: strip.cells } : {}) })
-        : fit(header(state, paint, opts.feed), width)
-    ),
-  ];
+  return framed
+    ? headerBar(state, { width, color: opts.color, ...(opts.feed ? { feed: opts.feed } : {}), ...(strip ? { activity: strip.cells } : {}) })
+    : fit(header(state, paint, opts.feed), width);
+}
+
+/** The pane in one column of `opts.width` (the whole screen under SIDE_COLUMN_MIN, else the main column). */
+function renderMain(state: PaneState, opts: RenderOptions): string[] {
+  const width = Math.floor(opts.width);
+  if (width <= 0) return [];
+  const paint = painter(opts.color);
+  const framed = opts.frames === true && width >= FRAMES_MIN_WIDTH;
+  // The sections are drawn inside the frame: narrower by its border and padding.
+  const o: RenderOptions = framed ? { ...opts, width: width - BOX_INSET, inset: BOX_INSET } : opts;
+  const lay = (pieces: Piece[]) => layPieces(pieces, framed ? { width, paint } : undefined);
+  const cost = (pieces: Piece[]) => piecesCost(pieces, framed);
+  // A box costs a row more than its lines: the bottom border (the top one is the heading's row).
+  const boxRow = framed ? 1 : 0;
+  const pre: Piece[] = [asLine(screenHeader(state, opts, width, framed, paint))];
   const say = (l: string) => pre.push(asLine(l));
 
   if (state.offline) {
@@ -4955,7 +4984,7 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
     return cut(lay([...top, ...asSection([...inBoard, head, ...shown], true, fill, undefined, inner), ...below]), h, width, paint);
   }
 
-  const wide = framed && fleetFull && h !== undefined && width >= TWO_COLUMN_MIN && !planShown ? twoColumns(state, opts, paint, { pre, o, h, ...(behave ? { behave } : {}) }) : undefined;
+  const wide = framed && fleetFull && h !== undefined && width >= TWO_COLUMN_MIN && !planShown && !opts.side ? twoColumns(state, opts, paint, { pre, o, h, ...(behave ? { behave } : {}) }) : undefined;
   if (wide) return wide;
 
   if (planShown) {
@@ -5032,14 +5061,19 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
   }
 
   const focus = opts.section ?? "waiting";
+  // With the side column beside this one (renderPane), the sections it shows are their heading lines here, unless focused.
+  const sideHas = (s: PaneSection) => !!opts.side && focus !== s && SIDE_BLOCKS.some((b) => b.section === s);
+  const fleetHere = sideHas("working") ? undefined : fleetFull;
+  /** Recent in at most `rows` lines; its heading line alone while the side column shows it. */
+  const recentLines = (rows: number) => (sideHas("recent") ? [recentHeading(state, o, paint)] : recentSection(state, o, paint, rows));
   const rulesFull = asSection(rulesSection(state, o, paint));
   const rulesShort = [asHead(rulesHeading(state, false, paint, o.width, "", sectionNum(o, "rules")))];
   // The Board without the focus, with the blank line above it; nothing for a board with no tickets.
   const boardLines = boardSummary(state, o, paint);
   const boardFull = boardLines.length ? [GAP, ...asSection(boardLines)] : [];
   const boardShort = boardLines.length ? [GAP, asHead(boardLines[0])] : [];
-  const workFull = workPieces(fleetFull, focus === "working");
   const workShort = [asHead(workHead)];
+  const workFull = sideHas("working") ? workShort : workPieces(fleetFull, focus === "working");
   // `plan`: Behaviour under the Board, as its box or its heading line; none without a charted plan.
   const screen = (waiting: string[], board: Piece[], recent: string[], rules: Piece[], work: Piece[] = workFull, plan: Piece[] = []) => [
     ...pre,
@@ -5056,20 +5090,20 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
   ];
   if (h === undefined) {
     report(fleetFull);
-    return lay(screen(waitingSection(state, o, paint), boardFull, recentSection(state, o, paint, Infinity), rulesFull, workFull, behave ? [GAP, ...behaveFull] : []));
+    return lay(screen(waitingSection(state, o, paint), boardFull, recentLines(Infinity), rulesFull, workFull, behave ? [GAP, ...behaveFull] : []));
   }
   // A short screen: the card first. Board, Working (the Fleet), Recent and Your
   // rules shrink to their heading line (while Waiting on you has the focus),
   // then the card leaves blocks out.
   const shrink = focus === "waiting" && (state.waitingOnYou.questions.length > 0 || heldCount(state) > 0);
   // The lines one Recent row takes, when there is one.
-  const need = state.fires.length ? (width < RECENT_ONE_LINE ? 2 : 1) : 0;
+  const need = state.fires.length && !sideHas("recent") ? (width < RECENT_ONE_LINE ? 2 : 1) : 0;
   // Before Recent loses rows: Your rules gives way to its heading, then the Board to its,
   // then the Fleet loses lines and cards, then it too is its heading.
   const fallbacks: [Piece[], Piece[], Piece[], FleetSection | undefined][] = [
-    [boardFull, rulesFull, workFull, fleetFull],
-    [boardFull, rulesShort, workFull, fleetFull],
-    [boardShort, rulesShort, workFull, fleetFull],
+    [boardFull, rulesFull, workFull, fleetHere],
+    [boardFull, rulesShort, workFull, fleetHere],
+    [boardShort, rulesShort, workFull, fleetHere],
   ];
   const recentHead = [recentHeading(state, o, paint)];
   /** The screen laid out, the card's level it was drawn at, whether everything under the card is a heading line, whether it had to be cut, and the Fleet drawn. */
@@ -5086,7 +5120,7 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
     for (let level = 0; level < CARD_LEVELS; level++) {
       const waiting = waitingSection(state, o, paint, level);
       const tries = [...fallbacks];
-      if (fleetFull && !whole) {
+      if (fleetHere && !whole) {
         // The rows the Fleet can take and still leave Recent its rows.
         const spare = room(screen(waiting, boardShort, recentHead, rulesShort, workShort, plan)) - need + 1;
         const sized = fleetSection(state, o, paint, spare);
@@ -5106,13 +5140,13 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
       const last = level === CARD_LEVELS - 1;
       if ((left >= need && (level === 0 || !shrink)) || (!shrink && last)) {
         // Rows Recent has nothing for: the Fleet's cards grow into them.
-        const spare = left - (recentSection(state, o, paint, Infinity).length - 1);
-        if (fleet && fleet === fleetFull && spare > 0) {
+        const spare = left - (recentLines(Infinity).length - 1);
+        if (fleet && fleet === fleetHere && spare > 0) {
           const grown = fleetSection(state, o, paint, cost(work) + spare, true);
           const more = workPieces(grown, false);
           if (cost(more) > cost(work)) [work, fleet, left] = [more, grown, left - (cost(more) - cost(work))];
         }
-        const laid = lay(screen(waiting, board, recentSection(state, o, paint, Math.max(1, left)), rules, work, plan));
+        const laid = lay(screen(waiting, board, recentLines(Math.max(1, left)), rules, work, plan));
         return { lines: cut(laid, h, width, paint), level, tight: false, over: laid.length > h, ...(fleet ? { fleet } : {}) };
       }
       const tight = [...pre, GAP, ...asSection(waiting, true), GAP, ...compact];
@@ -5147,6 +5181,94 @@ export function renderPane(state: PaneState, opts: RenderOptions): string[] {
   const without = plain();
   const headed = arrange([GAP, ...behaveHead], false);
   return drawn(headed && (!without || (headed.level <= without.level && headed.tight === without.tight && !headed.over)) ? headed : without);
+}
+
+// ── The side column: from SIDE_COLUMN_MIN columns ──────────────────────────
+//
+// A column SIDE_COLUMN_WIDTH wide at the right of the screen, under the
+// header, that shows its blocks (SIDE_BLOCKS) in their short form whatever the
+// main column holds: a plan open in full, a ticket, the rules list. The main
+// column is the pane as it is drawn in one column, narrower; a section the side
+// column shows is its heading line there unless it has the focus, and Tab and
+// the number keys reach it as before (focused, it opens in the main column).
+// Under SIDE_COLUMN_MIN nothing of this is drawn.
+//
+// Adding a block is one entry in SIDE_BLOCKS: the section it shows (its
+// heading keeps that section's number), `rows`, and `draw`. The order of the
+// list is the order top to bottom.
+
+/** From this many columns the screen has the side column. */
+export const SIDE_COLUMN_MIN = 150;
+/** The side column's width, its frames included. */
+export const SIDE_COLUMN_WIDTH = 48;
+/** Blank columns between the main column and the side column. */
+const SIDE_GAP = 1;
+/** Rows Recent takes in the side column at most, its box's borders included. */
+export const SIDE_RECENT_ROWS = 10;
+
+/** One block of the side column, drawn without the focus. */
+export type SideBlock = {
+  /** The section it shows. While the side column shows it, the main column draws it as its heading line unless it has the focus. */
+  section: PaneSection;
+  /** Rows it takes at most (a box's borders included), the blocks with a number given theirs first; "rest": an equal share of the rows they leave. */
+  rows: number | "rest";
+  /** Its lines, heading first, in at most `rows` rows (undefined: its own size, a snapshot with no height). `o` is the side column's, framed or not as the screen is. */
+  draw: (state: PaneState, o: RenderOptions, paint: Paint, rows: number | undefined) => { lines: string[]; footer?: string; animating?: boolean };
+};
+
+/** Rows of a block's lines inside `rows`: framed, the box's two borders are not lines (its top is the heading's row, so one). */
+const sideLines = (o: RenderOptions, rows: number) => rows - (o.frames ? 2 : 1);
+
+export const SIDE_BLOCKS: readonly SideBlock[] = [
+  {
+    // The Fleet's cards at their own size (Working's rows on a flat screen), the rest counted in the box's bottom border.
+    section: "working",
+    rows: "rest",
+    draw: (state, o, paint, rows) => (o.frames ? fleetSection(state, o, paint, rows) : { lines: rows === undefined ? workingSection(state, o, paint) : workingSection(state, o, paint).slice(0, Math.max(1, rows)) }),
+  },
+  {
+    // The newest landings.
+    section: "recent",
+    rows: SIDE_RECENT_ROWS,
+    draw: (state, o, paint, rows) => ({ lines: recentSection(state, o, paint, sideLines(o, rows ?? SIDE_RECENT_ROWS)) }),
+  },
+];
+
+/**
+ * The side column's lines, in `rows` rows when given: each block of
+ * SIDE_BLOCKS, in order, as a box (framed) or its lines under a blank line
+ * (flat). The blocks with a number of rows are drawn first, each in at most
+ * that many and what is left; the "rest" blocks share the rows left, and the
+ * last of them reaches down to the bottom.
+ */
+function sideColumn(state: PaneState, opts: RenderOptions, paint: Paint, rows: number | undefined): string[] {
+  const framed = opts.frames === true;
+  const { section: _focus, ...unfocused } = opts;
+  const o: RenderOptions = { ...unfocused, width: framed ? SIDE_COLUMN_WIDTH - BOX_INSET : SIDE_COLUMN_WIDTH, ...(framed ? { inset: BOX_INSET } : { inset: 0 }), side: false };
+  const framing = framed ? { width: SIDE_COLUMN_WIDTH, paint } : undefined;
+  const pieceOf = (d: ReturnType<SideBlock["draw"]>, fill?: number): Piece[] => {
+    if (d.animating && opts.layout) opts.layout.fleetTick = true;
+    return asSection(d.lines, false, fill, d.footer);
+  };
+  const withGaps = (blocks: Piece[][]) => blocks.flatMap((p, i) => (i ? [GAP, ...p] : p));
+  if (rows === undefined) return layPieces(withGaps(SIDE_BLOCKS.map((b) => pieceOf(b.draw(state, o, paint, undefined)))), framing);
+  // A flat screen has a blank line between blocks; a framed one none (the borders part them).
+  let left = rows - (framed ? 0 : SIDE_BLOCKS.length - 1);
+  const drawn = new Map<SideBlock, Piece[]>();
+  for (const b of SIDE_BLOCKS) {
+    if (b.rows === "rest") continue;
+    const p = pieceOf(b.draw(state, o, paint, Math.max(1, Math.min(b.rows, left))));
+    drawn.set(b, p);
+    left -= piecesCost(p, framed);
+  }
+  const rest = SIDE_BLOCKS.filter((b) => b.rows === "rest");
+  rest.forEach((b, i) => {
+    const share = Math.max(1, Math.floor(left / (rest.length - i)));
+    const p = pieceOf(b.draw(state, o, paint, share), framed && i === rest.length - 1 ? share : undefined);
+    drawn.set(b, p);
+    left -= piecesCost(p, framed);
+  });
+  return cut(layPieces(withGaps(SIDE_BLOCKS.map((b) => drawn.get(b) ?? [])), framing), rows, SIDE_COLUMN_WIDTH, paint);
 }
 
 /** From this many columns the live screen is laid out in two columns (twoColumns). */
