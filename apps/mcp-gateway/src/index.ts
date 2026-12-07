@@ -43,9 +43,11 @@ import { runReposCli } from "./repos-cli.js";
 import { selfCommand } from "./pane/open.js";
 import { createPaneHost } from "./pane/auto.js";
 import { nodeSetupDeps, parseSetupArgs, runSetup } from "./setup.js";
+import { defaultUpdateCheck, versionLines } from "./update-check.js";
 import {
   UpUsageError,
   autoStartLocal,
+  defaultDataDir,
   isLocalApiUrl,
   nodeDeps,
   nodeRecordDeps,
@@ -161,6 +163,8 @@ function printHelp() {
       `  TANDEM_FULL_TOOLS          Set to 1 for the same effect as --full-tools.\n` +
       `  TANDEM_VCS                 Ticket worktrees, landing and the decision\n` +
       `                             gate. On by default; 0 turns them off.\n` +
+      `  TANDEM_NO_UPDATE_CHECK     Set to 1 to stop asking npm, once a day, for\n` +
+      `                             the latest tdmcli version. Off in CI.\n` +
       `  TANDEM_TOKEN               Personal access token for a SELF-HOSTED Tandem\n` +
       `                             running with sign-in (TANDEM_AUTH=google): lets\n` +
       `                             Claude act as you on private / shared canvases.\n` +
@@ -200,11 +204,9 @@ const USAGE_MODE = cliArgs[0] === "usage";
 const BENCH_MODE = cliArgs[0] === "bench";
 const LAUNCHER_MODE = UP_MODE || OPEN_MODE || DOWN_MODE;
 const SUBCOMMAND = INIT_MODE || LISTEN_MODE || SETUP_MODE || LAUNCHER_MODE || DECISIONS_MODE || RULE_MODE || RULES_MODE || PANE_MODE || CHECK_MODE || CHART_MODE || SHIPPED_MODE || REPOS_MODE || KEEP_MODE || TRACE_MODE || GC_MODE || USAGE_MODE || BENCH_MODE;
-if (!SUBCOMMAND && (cliArgs.includes("--version") || cliArgs.includes("-v"))) {
-  process.stdout.write(`tdmcli ${VERSION}\n`);
-  process.exit(0);
-}
-if (!SUBCOMMAND && (cliArgs.includes("--help") || cliArgs.includes("-h"))) {
+// `--version` runs in main(): its second line may wait on npm (2 s at most).
+const VERSION_MODE = !SUBCOMMAND && (cliArgs.includes("--version") || cliArgs.includes("-v"));
+if (!SUBCOMMAND && !VERSION_MODE && (cliArgs.includes("--help") || cliArgs.includes("-h"))) {
   printHelp();
   process.exit(0);
 }
@@ -239,6 +241,10 @@ const REQUEST_TIMEOUT_MS =
     ? requestTimeoutFromEnv
     : undefined;
 
+// Is this tdmcli behind npm's? Once a day at most, cached in the data dir
+// (update-check.ts). Never under the node test runner.
+const UPDATE_CHECK = defaultUpdateCheck({ version: VERSION, env: process.env, dataDir: defaultDataDir(process.env) });
+
 const gateway = new Gateway({
   apiUrl: API_URL,
   webUrl: WEB_URL,
@@ -264,6 +270,8 @@ const gateway = new Gateway({
         self: selfCommand(),
         log: (line) => process.stderr.write(`${line}\n`),
       }),
+  // canvas_connect's `update` field: the stdio MCP server only.
+  updateCheck: SUBCOMMAND ? undefined : UPDATE_CHECK,
 });
 
 /**
@@ -325,7 +333,18 @@ async function runListenCommand(): Promise<number> {
   return runListen(opts);
 }
 
+/** `--version`: the version, then npm's when it is newer (asking npm first when the cached answer is a day old). */
+async function runVersion(): Promise<number> {
+  process.stdout.write(`${versionLines(VERSION, undefined)[0]}\n`);
+  const note = await UPDATE_CHECK?.fresh().catch(() => undefined);
+  for (const line of versionLines(VERSION, note).slice(1)) process.stdout.write(`${line}\n`);
+  return 0;
+}
+
 async function main() {
+  if (VERSION_MODE) {
+    process.exit(await runVersion());
+  }
   if (LAUNCHER_MODE) {
     process.exit(await runLauncherCommand());
   }

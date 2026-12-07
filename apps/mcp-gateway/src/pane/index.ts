@@ -96,7 +96,8 @@ import { answerRefusals } from "../decisions-cli.js";
 import { boardsForFolder, folderChain, folderRootSync, foldersPath, forgetBoardInFolder, readFolders } from "../folders.js";
 import { Gateway } from "../gateway.js";
 import { VERSION } from "../server.js";
-import { resolveApiUrl } from "../up.js";
+import { defaultDataDir, resolveApiUrl } from "../up.js";
+import { defaultUpdateCheck } from "../update-check.js";
 import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, startedBytes, type PaneMarks } from "./alert.js";
 import { answerHeld, applyAnswer, describeHeld, describeOutcome, describeUndo, heldRules, matchWords, ruleScope, undoAnswer, type AnswerOutcome } from "./answer.js";
 import { acceptSuggestion, describeSuggestion, dismissSuggestion, suggestRules, type Suggestion } from "../suggest.js";
@@ -1934,6 +1935,12 @@ function runLive(opts: LiveOptions): Promise<number> {
     homeReveal = undefined;
   };
   let state: PaneState | null = null;
+  /**
+   * The tdmcli running is behind npm's (update-check.ts): the cached answer
+   * only, read when a frame is drawn; a day-old answer is asked again in the
+   * background, and a changed answer draws again.
+   */
+  const updates = defaultUpdateCheck({ version: VERSION, env: opts.env, dataDir: defaultDataDir(opts.env), onChange: () => draw() });
   let lastFrame = "";
   /** The rows last written, to write only the rows that changed. */
   let lastRows: string[] = [];
@@ -2064,7 +2071,8 @@ function runLive(opts: LiveOptions): Promise<number> {
   /** Home's bottom line: the version, the server and whether it answered, the folder. With a board on screen, its read says; else the last list read. */
   const homeInfo = (): HomeInfo => {
     const onBoard = !!(state?.canvas?.code || state?.code) && !state?.reading;
-    return { version: VERSION, host: apiHost(opts.apiUrl), server: onBoard ? (state?.offline ? "offline" : "live") : listServer, folder: shortFolder(opts.cwd), boardFolder };
+    const update = updates?.note();
+    return { version: VERSION, ...(update ? { latest: update.latest } : {}), host: apiHost(opts.apiUrl), server: onBoard ? (state?.offline ? "offline" : "live") : listServer, folder: shortFolder(opts.cwd), boardFolder };
   };
 
   // Anything else written to stderr while the screen is up (a runtime warning,
@@ -2166,7 +2174,9 @@ function runLive(opts: LiveOptions): Promise<number> {
     behaveReads.sync(state ? behavePlanOf(ui) : undefined, state ? sideBehaveEpic(state) : undefined);
     const behaveRead = behaveReads.data();
     const layout: PaneLayout = {};
-    const lines = renderFrame(state, ui, {
+    // The top line ends `tdmcli 0.5.4 · 0.5.5 on npm` while the tdmcli running is behind npm's.
+    const update = updates?.note();
+    const lines = renderFrame(state && update ? { ...state, update } : state, ui, {
       width: stdout.columns || 80,
       height: stdout.rows || 24,
       color,

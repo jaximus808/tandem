@@ -33,6 +33,7 @@ import type { Gateway } from "../gateway.js";
 import { MCP_SERVER_KEY, mcpConfigPath, parseMcpConfig, readExistingCode } from "../init.js";
 import { parseAfter } from "../order.js";
 import type { Suggestion } from "../suggest.js";
+import type { UpdateNote } from "../update-check.js";
 import { builtVerdict, pairStatecharts, parseStatecharts } from "../statechart.js";
 import { checkFromBody, readFires, vcsProposalCheck, type DecisionQuestion, type RuleFire } from "../vcs.js";
 import { matchWords, ruleScope } from "./answer.js";
@@ -567,6 +568,12 @@ export type PaneState = {
   heldReasons?: Record<string, HeldReason[]>;
   /** The main checkout the held reasons were worked out against; absent outside a repo. */
   repoRoot?: string;
+  /**
+   * The tdmcli running the pane is behind npm's (update-check.ts), set by the
+   * live screen: the top line then ends `tdmcli 0.5.4 · 0.5.5 on npm`, dim.
+   * Absent: same or newer, or not known.
+   */
+  update?: UpdateNote;
 };
 
 export type LoadPaneStateOptions = {

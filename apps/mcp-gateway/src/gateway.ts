@@ -11,6 +11,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
 import type { PaneHost } from "./pane/auto.js";
+import type { UpdateCheck } from "./update-check.js";
 import { recordApiCall } from "./trace.js";
 
 export interface GatewayConfig {
@@ -56,6 +57,10 @@ export interface GatewayConfig {
   // the stdio entrypoint (index.ts) wires it; the HTTP sidecar and the tests
   // leave it unset, so nothing there ever opens a terminal split.
   pane?: PaneHost;
+  // Whether this tdmcli is behind npm's (update-check.ts), for canvas_connect's
+  // `update` field. Only the stdio entrypoint wires it; the HTTP sidecar and
+  // the tests leave it unset, so nothing there asks npm.
+  updateCheck?: UpdateCheck;
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 15000;
@@ -481,6 +486,11 @@ export class Gateway {
 
   get pane(): PaneHost | undefined {
     return this.config.pane;
+  }
+
+  /** The npm version check, on the stdio gateway only (GatewayConfig.updateCheck). */
+  get updateCheck(): UpdateCheck | undefined {
+    return this.config.updateCheck;
   }
 
   /** The shareable web URL for a canvas code (public origin, not the API host). */

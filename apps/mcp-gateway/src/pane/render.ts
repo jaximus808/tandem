@@ -52,6 +52,7 @@ import { POLICY_WORDS, type PolicyOffer } from "./settings.js";
 import { planChartLines, planChartParts, progressWords, type PlanChartTicket } from "./appview.js";
 import { chartStages, drawStatechart, shortChart, STAGE_LEGEND } from "./chartdraw.js";
 import type { StoredAppChart } from "../appchart.js";
+import { paneUpdateText } from "../update-check.js";
 import { flowLines, flowModel, type FlowTask } from "./flow.js";
 import { orderGate, type OrderTask } from "../order.js";
 
@@ -4431,7 +4432,7 @@ export function screenHead(state: PaneState | null, opts: { width: number; color
   const paint = painter(opts.color);
   // No board open (none picked yet, or the one on screen was deleted): the folder the pane is in.
   if (opts.folder !== undefined && !(state?.canvas?.code || state?.code)) {
-    const left = `${opts.frames ? " " : ""}${paint("bold", "Tandem")}  ${paint("mid", clean(opts.folder) || "this folder")}  ${paint("dim", "no board open")}`;
+    const left = `${opts.frames ? " " : ""}${paint("bold", "Tandem")}  ${paint("mid", clean(opts.folder) || "this folder")}  ${paint("dim", "no board open")}${updateWords(state, paint, "  ")}`;
     return fit(left, width);
   }
   return state && opts.frames && width >= FRAMES_MIN_WIDTH
@@ -4729,6 +4730,7 @@ export function headerBar(state: PaneState, opts: { width: number; feed?: "live"
   const parts = {
     strip: !!code && !!opts.activity?.length,
     from: !!from,
+    update: !!state.update,
     word: !!word,
     waiting: waiting > 0,
     stalled: stalled > 0,
@@ -4747,10 +4749,12 @@ export function headerBar(state: PaneState, opts: { width: number; feed?: "live"
     ].filter(Boolean);
     const status = tone ? `${dot(tone, paint)}${parts.word ? ` ${paint("dim", word)}` : ""}` : "";
     const strip = parts.strip ? stripText(opts.activity!, paint) : "";
-    const right = [strip, status, counts.join(paint("dim", " · "))].filter(Boolean).join("  ");
+    // The tdmcli running is behind npm's (update-check.ts), dim, first on the right.
+    const update = parts.update ? updateWords(state, paint, "") : "";
+    const right = [update, strip, status, counts.join(paint("dim", " · "))].filter(Boolean).join("  ");
     return { left, right: right ? `${right} ` : "" };
   };
-  for (const drop of ["strip", "from", "done", "working", "stalled", "failed", "word"] as const) {
+  for (const drop of ["strip", "from", "update", "done", "working", "stalled", "failed", "word"] as const) {
     const { left, right } = draw();
     // The board's name keeps at least 12 columns before anything on the right is given up.
     if (visibleWidth(left) + 2 + visibleWidth(right) <= width) break;
@@ -5109,12 +5113,19 @@ function header(state: PaneState, paint: Paint, feed?: "live" | "polling"): stri
   const word = state.reading ? paint("dim", "  reading…") : feed ? paint("dim", `  ${feed}`) : "";
   // Where the board came from, when it was not passed (--code or .mcp.json).
   const from = state.codeSource.kind === "folder" ? paint("dim", "  this folder") : state.codeSource.kind === "picked" ? paint("dim", "  picked") : "";
+  // The tdmcli running is behind npm's (update-check.ts): last, so a narrow line cuts it first.
+  const update = updateWords(state, paint, "  ");
   if (state.canvas) {
     const name = clean(state.canvas.name) || "canvas";
-    return `${paint("bold", "Tandem")}  ${name}${state.canvas.code ? paint("dim", ` · ${clean(state.canvas.code)}`) : ""}${from}${word}`;
+    return `${paint("bold", "Tandem")}  ${name}${state.canvas.code ? paint("dim", ` · ${clean(state.canvas.code)}`) : ""}${from}${word}${update}`;
   }
-  if (state.code) return `${paint("bold", "Tandem")}  ${paint("dim", clean(state.code))}${from}${word}`;
-  return `${paint("bold", "Tandem")}  ${paint("dim", "no canvas for this folder")}`;
+  if (state.code) return `${paint("bold", "Tandem")}  ${paint("dim", clean(state.code))}${from}${word}${update}`;
+  return `${paint("bold", "Tandem")}  ${paint("dim", "no canvas for this folder")}${update}`;
+}
+
+/** `tdmcli 0.5.4 · 0.5.5 on npm`, dim, after `gap`, when the state says the tdmcli running is behind npm's; else nothing. */
+function updateWords(state: PaneState | null, paint: Paint, gap: string): string {
+  return state?.update ? `${gap}${paint("dim", paneUpdateText(state.update))}` : "";
 }
 
 /** The hint on the screen with no board: how to open one. A snapshot names the live pane's key. */
