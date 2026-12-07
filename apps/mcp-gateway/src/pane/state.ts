@@ -26,7 +26,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { openQuestions, retiredRules, type RetiredRule } from "../decisions-cli.js";
-import { loadRules, proposalReasons, VERDICTS, type ProposalReason, type Provenance, type Rule, type RuleExample, type Verdict } from "../decisions.js";
+import { loadRules, proposalReasons, repoInScope, VERDICTS, type ProposalReason, type Provenance, type Rule, type RuleExample, type Verdict } from "../decisions.js";
 import { handleFacadeTool } from "../facade.js";
 import { boardsForFolder, type FolderBoard } from "../folders.js";
 import type { Gateway } from "../gateway.js";
@@ -105,6 +105,10 @@ export type PaneRules = {
   /** Rules agents proposed (proposed-rules.json, proposed.ts), not in force; and why that file cannot be read. */
   proposed?: PaneProposal[];
   proposedError?: string;
+  /** Set by `withRulesHere`: the repo the lists above were cut to (its main checkout). */
+  here?: string;
+  /** Set by `withRulesHere`: how many rules, retired rules and proposals were left out because they belong to other repos. */
+  elsewhere?: number;
 };
 
 /** What a rule catches, in plain words: `matchWords`, and the commands it names. */
@@ -221,6 +225,31 @@ export function loadPaneRules(env: Env, fires: RuleFire[]): PaneRules {
   }
   const proposals = loadPaneProposals(env, loaded.rules, (r) => paneRuleOf(r, -1, []));
   return { file: loaded.path, active: paneRulesOf(loaded.rules, fires), retired: readRetired(loaded.path, env, fires), rules: loaded.rules, ...proposals };
+}
+
+/**
+ * The Rules section as the pane's own repo sees it. The rules file and the
+ * proposals file are one per machine, so they hold rules for every repo; the
+ * pane lists the rules and proposals that apply in `repoRoot` (unscoped, or
+ * scoped to it) and counts the rest as `elsewhere`. A proposal replayed in
+ * another repo is that repo's, whatever its scope. `rules.rules` stays whole:
+ * question cards preview against every rule. With no repo (a pane outside
+ * git) the state is returned as it is. Applying it twice changes nothing.
+ */
+export function withRulesHere(state: PaneState, repoRoot: string | undefined): PaneState {
+  const book = state.rules;
+  if (!repoRoot || !book || book.here !== undefined) return state;
+  const root = path.resolve(repoRoot);
+  const applies = (r: Pick<Rule, "scope"> | undefined) => !r || repoInScope(r, root);
+  // A retired rule keeps its repos only as folder names (`paneRuleOf`); a name matches the same way a path's folder does.
+  const retiredApplies = (e: PaneRetiredRule) => !e.rule || applies({ scope: e.rule.repos.length ? { repos: e.rule.repos } : {} });
+  const proposalApplies = (p: PaneProposal) => applies(p.rule) && (!p.replay?.repo || path.resolve(p.replay.repo) === root);
+  const active = book.active.filter((r) => applies(book.rules[r.index]));
+  const retired = book.retired.filter(retiredApplies);
+  const proposed = book.proposed?.filter(proposalApplies);
+  const elsewhere = book.active.length - active.length + book.retired.length - retired.length + (book.proposed?.length ?? 0) - (proposed?.length ?? 0);
+  const { proposed: _all, ...rest } = book;
+  return { ...state, rules: { ...rest, active, retired, ...(proposed?.length ? { proposed } : {}), here: root, elsewhere } };
 }
 
 export type PaneCanvas = { name: string; code: string; url: string };
