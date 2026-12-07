@@ -26,13 +26,13 @@ Not the code. Two other things.
 
 ## What Tandem holds to
 
-1. **A decision is made once.** You answer a question one time, in your own words. The answer is saved as a rule and the question is not asked again.
+1. **A decision is made once.** You answer a question one time, in your own words. When you answer with `Y` or `N` in the pane, or with `tdmcli decisions answer`, the answer is saved as a rule and the question is not asked again. `y` or `n` decides one landing and saves nothing.
 2. **A rule has a check, or it is not a rule.** A line in a markdown file is a request. A rule is something a script can match, tested against an example before it is saved.
-3. **No model decides what lands.** The gate is a script. The same commit gets the same answer every time.
+3. **No model decides what lands.** The gate is a script. With the same rules, the same commit gets the same answer every time.
 4. **Done is a check that passed.** An agent's summary is not evidence. Tandem runs the ticket's check on the exact commit that would land, and Tandem writes down the command and the result.
 5. **The person is not the bottleneck.** Work starts without approval. You are asked only when a rule trips or something new appears, about that one ticket, while the rest keep going.
 6. **Large decisions stay with a person.** How a system will be built is yours to decide. Tandem's job is to put that decision in front of you quickly and then make it hold.
-7. **Reversible work never waits.** A worktree and a branch can be thrown away. A push, a deploy and deleted data cannot, and those stay with you.
+7. **Reversible work never waits.** A worktree and a branch can be thrown away. A push, a deploy and deleted data cannot, and those stay with you. The `claude` workers Tandem starts itself cannot run `git push` or `rm`. Any other agent session can do what its own settings allow.
 8. **Any agent, any codebase.** Tandem has no opinion about how your app should be built. The rules are yours, and it can suggest them from what your repo already uses. It works with any agent that speaks MCP, and the same gate runs as a git hook with no board at all.
 9. **Agents carry only what they need.** Tickets are written for agents and kept short. Epics, decisions and behavior are written for you. Nothing should cost tokens when there is nothing to say.
 10. **A run should not need you awake.** The process that keeps a fleet going has no model in it. It starts a worker for each ready ticket and starts a dead worker's ticket again.
@@ -42,7 +42,7 @@ Not the code. Two other things.
 
 - **Not a task board.** It has a board, because a fleet needs one place for its tickets and claims. The board is not what makes the code trustworthy. The rules and checks are.
 - **Not an approval queue.** Approving a plan before every piece of work is the bottleneck Tandem exists to remove.
-- **Not a reviewer agent.** No model supervises another model here.
+- **Not a reviewer agent.** No model is part of the landing check. An optional approval policy, off by default, lets one agent approve another agent's proposals.
 - **Not a style guide.** It holds the line your repo already chose. It does not choose one for you.
 - **Not an agent CLI.** You keep the agent you already use. Tandem runs beside it.
 

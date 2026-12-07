@@ -86,14 +86,9 @@ export function useGateMetrics(
 export function GateRecord({ gate }: { gate: GateMetrics }) {
   return (
     <>
-      <div className="flex items-center gap-2">
-        <p className="text-[11px] font-semibold uppercase tracking-wider text-ink/40">
-          Pre-work intervention
-        </p>
-        <span className="rounded-sm bg-ink/[0.06] px-1.5 py-0.5 text-[10px] font-medium text-ink/50">
-          {gate.windowDays}d
-        </span>
-      </div>
+      <p className="text-[12px] font-medium text-ink/60">
+        Rejected or rewritten before work, last {gate.windowDays} days
+      </p>
 
       {gate.window.hasRate ? (
         <>
@@ -113,7 +108,7 @@ export function GateRecord({ gate }: { gate: GateMetrics }) {
         <p className="mt-2 text-[12px] leading-relaxed text-ink/45">
           Nothing decided in the last {gate.windowDays} days — no rate to report yet.
           {gate.window.pending > 0 &&
-            ` ${gate.window.pending} ticket${gate.window.pending === 1 ? " is" : "s are"} still in the gate.`}
+            ` ${gate.window.pending} ticket${gate.window.pending === 1 ? " is" : "s are"} still waiting for the owner.`}
         </p>
       )}
 

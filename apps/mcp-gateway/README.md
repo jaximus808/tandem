@@ -2,7 +2,7 @@
 
 MCP server, gate and terminal pane for [Tandem](https://github.com/jaximus808/tandem). Agents write code faster than you can read it. Tandem checks every commit an agent finishes by script before it lands: against rules you wrote once, and by the ticket's own check. It keeps the result as proof. Underneath is one queue any session can claim from without colliding, and a board you watch in your terminal or browser.
 
-This is a standard [Model Context Protocol](https://modelcontextprotocol.io) stdio server. It is **not Claude-specific**. Any MCP-aware client — Claude Code, Cursor, Windsurf, Codex CLI, the OpenAI Agents SDK, or a custom orchestrator — can spawn this gateway, connect to a canvas by code, and read or write the same canvas a human is looking at in their browser.
+This is a standard [Model Context Protocol](https://modelcontextprotocol.io) stdio server. It is **not Claude-specific**. Claude Code, Codex and Cursor spawn it with `npx -y tdmcli`, and so can any other MCP client that runs a stdio server. An agent connects to a board by its code and works from the same board the owner watches in the pane or the browser.
 
 ## Ticket worktrees are on by default
 
@@ -23,9 +23,9 @@ Details: [`docs/VCS.md`](https://github.com/jaximus808/tandem/blob/main/docs/VCS
 
 ## What it does
 
-When you connect, you bind the MCP session to one canvas. From then on, every tool call operates on that canvas, and every write is broadcast over WebSocket to every browser and every other agent subscribed to the same canvas code.
+`canvas_connect` binds the MCP session to one board by its code. From then on every tool call works on that board, and every write is sent over WebSocket to the pane, the browser and every other session on the same board.
 
-The core loop is the **task queue**: one session proposes work as tasks (grouped into epics), a human approves it once in the web UI, and any number of parallel sessions pull the approved queue, claim tasks atomically (exactly one winner per task — losers are told who won and move on), and complete them with results. Every task carries a per-canvas ticket ID (`TDM-7`) for commit messages, and every claim shows the claimant's name on the live board.
+The core loop is the **task queue**: a session proposes work as tickets, grouped into epics. On a new board (the `auto` policy) a ticket is approved as it is filed, unless it trips a rule or a built-in detector; that ticket waits for the owner. Any number of parallel sessions pull the ready queue, claim tickets atomically (exactly one winner per ticket; a loser is told who holds it and moves on), and complete them. `task_complete` is the landing: the rules and the ticket's `Check:` line decide whether the commit lands. Every ticket carries a per-board ID (`TDM-7`) for commit messages, and every claim shows the claimant's name on the board.
 
 ## Run it locally
 
@@ -44,7 +44,7 @@ npx -y tdmcli up                       # just the server: downloads the binary o
 claude mcp add --scope user tandem -- npx -y tdmcli                # just the registration
 ```
 
-`up` `up` finds the server via `TANDEM_BIN`, then `tandem` on your `PATH`, then its own cached download in `~/.tandem/bin` — otherwise it fetches this platform's binary from the latest [GitHub release](https://github.com/jaximus808/tandem/releases) (pin one with `TANDEM_VERSION=0.1.0`) and verifies it against the release's `SHA256SUMS`. A server already running on the port is reused, never duplicated.
+`up` finds the server via `TANDEM_BIN`, then `tandem` on your `PATH`, then its own cached download in `~/.tandem/bin` — otherwise it fetches this platform's binary from the latest [GitHub release](https://github.com/jaximus808/tandem/releases) (pin one with `TANDEM_VERSION=0.1.0`) and verifies it against the release's `SHA256SUMS`. A server already running on the port is reused, never duplicated.
 
 | Command                      | Effect                                                                                  |
 | ---------------------------- | --------------------------------------------------------------------------------------- |
@@ -231,7 +231,7 @@ Same fields, one JSON object per line, so the numbers can be scraped straight ou
 - **Off by default, and free when off.** Unset (or `0` / `off` / `false`) allocates no timers, no accumulators and no clock reads, and installs no signal handlers. `TANDEM_MCP_TIMING` still works as an alias for `MCP_TRACE=1`.
 - **`api` measures the round-trip**, request sent → response headers received (including the full wait on a timeout or a connection failure). Reading and parsing the JSON body happens in the handler, so it lands in `overhead`.
 - **The summary prints on the way out**: `SIGINT`, `SIGTERM`, or the client closing stdin — the normal end of an MCP stdio session. A session that made no tool calls prints nothing.
-- The hosted HTTP sidecar honours the same variable; it also keeps its own per-request routing trace, which is on by default there and silenced with `MCP_TRACE=0`.
+- The HTTP gateway (`dist/http.js`) honours the same variable; it also keeps its own per-request routing trace, which is on by default there and silenced with `MCP_TRACE=0`.
 
 ## Tools
 
@@ -250,10 +250,10 @@ The default surface is a **20-tool intent facade** shaped like the work loop, no
 | `task_claim`     | Atomic claim (`approved` → `executing`). Losers get `{ claimed: false, claimedBy }` and move on.             |
 | `task_progress`  | Mid-flight progress on a task you claimed; stored on the task, returned by `task_get`. Also a heartbeat — each report extends your claim, so long work keeps its task. |
 | `task_complete`  | Finish with a `result` (include commit hashes) plus `links` (commit / PR / branch URLs), or `status: "failed"` + `error`. |
-| `task_propose`   | Propose one task or a whole plan (`tasks: [...]`). Lands as `proposed` for human approval. Answers each created ticket as `{ id, ticketId, title, state }`, never its body: a plan's list is `tasks`, as on `epic_propose` (it was `actions`, the whole rows). |
+| `task_propose`   | Propose one task or a whole plan (`tasks: [...]`). On an `auto` board it is approved as it is filed unless it trips a rule or a detector; under the other policies it lands `proposed`. Answers each created ticket as `{ id, ticketId, title, state }`, never its body: a plan's list is `tasks`, as on `epic_propose` (it was `actions`, the whole rows). |
 | `task_amend`     | Correct or withdraw a task YOU proposed — only while it is still `proposed`, unclaimed, and yours.            |
 | `task_review`    | The reviewer's one verb, two outcomes: `pass` approves a task a DIFFERENT agent proposed; `changes_requested` (with a required `reason`) sends a DIFFERENT agent's finished work back to the ready queue. Only on a canvas whose owner turned on the `peer` approval policy. Never your own work, never an epic, and never a rejection — killing work stays human. |
-| `epic_propose`   | Propose an epic, optionally with its whole plan (`tasks: [...]`) in one call. A human approves the epic once and it cascades to every task under it. |
+| `epic_propose`   | Propose an epic, optionally with its whole plan (`tasks: [...]`) in one call. On an `auto` board the plan is approved as it is filed unless it trips a rule or a detector; in plan mode the owner approves the epic once and that releases every ticket under it. |
 | `doc_write`      | Leave context behind as a markdown note; names a tab and creates it if new.                                  |
 | `doc_read`       | Read one document tab back — `document` is the tab's name (case-insensitive) or id; returns its notes with their markdown and `noteId`s, scoped server-side so it never pulls the rest of the canvas. Never creates a tab; an unknown name comes back naming the ones that exist. |
 | `board_status`   | Board-shaped overview — counts by state, epics, and every in-flight task as a report line (holder, claim age, last progress note, `staleClaim` past the lease) — without dumping the canvas. Compact by default: each epic is counts plus the first line of what it achieved, and `doneOmitted` says how many finished-ticket lines it is holding back. Pass `epic` (id, or enough of the title to name it) to expand exactly ONE batch into its per-ticket account. |
@@ -262,7 +262,7 @@ The default surface is a **20-tool intent facade** shaped like the work loop, no
 
 The loop: `canvas_connect` → `queue_next` → `task_get` → `task_claim` → work (`task_progress`, `doc_write`) → `task_complete`.
 
-Every tool but the two connectors (`canvas_connect`, `canvas_create`) takes the `session` handle — pass it on every call, since the hosted connection can reset between calls; the connectors are what RETURN it.
+Every tool but the two connectors (`canvas_connect`, `canvas_create`) takes the `session` handle — pass it on every call, since the MCP connection can reset between calls; the connectors are what RETURN it.
 
 Reading a tab is `doc_read`, not a hand-built HTTP call: `context_get` lists the tabs, `doc_read` returns one tab's notes. Keep the `noteId` of anything you plan to revise — `doc_write` without it appends a second note instead of updating the one you read.
 
@@ -300,9 +300,9 @@ The human watches the board move in the browser — cards flip to *executing* wi
 
 ## Multi-agent
 
-Any number of sessions connect to the same canvas and pull the same queue; claims are atomic, so each task has exactly one winner. For orchestrated swarms, the orchestrator registers as role `planner` and threads its returned `agentId` into each subagent's spawn prompt; each subagent registers as role `executor` with `parentAgentId` set to that id, so the board shows the swarm grouped under its orchestrator.
+Any number of sessions connect to the same board and pull the same queue; claims are atomic, so each ticket has exactly one winner. An agent that dispatches others registers as role `planner` and puts its returned `agentId` in each subagent's prompt; each subagent registers as role `executor` with `parentAgentId` set to that id, so the board shows the workers grouped under the agent that dispatched them.
 
-The canvas is the shared blackboard. Hand-offs happen through canvas state, not a shared prompt — so you can mix vendors (Claude, GPT, local) without rewriting the orchestration.
+Hand-offs go through the board, not a shared prompt, so sessions in different clients and on different models can work the same queue.
 
 ## `listen` — approval-triggered orchestration
 
@@ -351,7 +351,7 @@ On top of your own environment:
 - **Never two at once.** Single-flight: approvals arriving while a command is running merge into exactly one follow-up run that starts when it exits. Nothing is dropped, nothing stacks up.
 - Webhooks are acked immediately — the orchestrator runs detached — and logs (`received` / `ignored` / `deduped` / `triggered` / `exec exited`) go to stderr. `Ctrl-C` shuts down cleanly.
 
-`tdmcli listen --help` prints the same contract. End-to-end wiring — creating the webhook on your canvas, tunnelling, local dev against `tandem-local`, and the orchestrator prompt — is in `docs/ORCHESTRATION.md` in the repo.
+`tdmcli listen --help` prints the same contract. End-to-end wiring (creating the webhook on a board, tunnelling, and the prompt for the agent it starts) is in `docs/ORCHESTRATION.md` in the repo.
 
 ## License
 

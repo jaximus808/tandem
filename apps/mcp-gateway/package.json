@@ -32,12 +32,10 @@
     "tandem",
     "agent",
     "ai",
-    "canvas",
     "claude",
     "openai",
     "codex",
-    "cursor",
-    "collaboration"
+    "cursor"
   ],
   "author": "Jaxon Poentis (https://www.jaxonp.com)",
   "license": "MIT",

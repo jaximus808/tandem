@@ -894,6 +894,13 @@ tdm keep --epic "Refunds" --for 8h    # one epic's tickets, for 8 hours at most
 It runs in the foreground and prints one line for each thing it does. Ctrl-C
 stops it.
 
+Either way, each worker runs the agent CLI its ticket names (`claude` unless
+the `Agent:` line or the repo's `agent` setting says otherwise), so that CLI
+must be installed and signed in on this machine before the keeper starts. A
+CLI that is not signed in ends in under a second (`claude` prints
+`Not logged in · Please run /login`). The keeper prints that line and gives
+the ticket up after two such workers (see "The starts limit").
+
 **An agent calls `agent_launch` with `keep`:**
 
 ```json
@@ -952,21 +959,31 @@ default). In order:
 1. It reads the board's launch rows from `state.json`, then the ready
    tickets, as `queue_next` lists them, the executing tickets and the failed
    tickets, for its scope.
-2. It takes a start off the count again when a worker it started for a ticket
+2. It prints one `ended:` line for each worker it started whose process has
+   ended while its ticket is still ready, executing or failed: the ticket, the
+   worker, its exit code (or the signal that ended it), how long it ran, and
+   the last non-empty line of its log, cut to 200 characters. A worker whose
+   ticket the board no longer lists there (done, or moved by somebody) gets no
+   line.
+3. It takes a start off the count again when a worker it started for a ticket
    left `executing` ended and the claim was not taken over, and prints a
    `start not counted:` line (see "The starts limit").
-3. It decides, with one function that reads nothing else (`decide` in
+4. It decides, with one function that reads nothing else (`decide` in
    `apps/mcp-gateway/src/keep/decide.ts`). Executing tickets are decided
    first, then failed ones, then ready ones, so a ticket a dead worker left
    gets room before a ticket nobody has begun.
-4. It records each ticket it gives up on in `keep.json` and prints a
+5. It records each ticket it gives up on in `keep.json` and prints a
    `gave up:` line.
-5. It calls `agentLaunch` with `task` for each start it planned, restarts
+6. It calls `agentLaunch` with `task` for each start it planned, restarts
    first. A ticket the server failed as quiet is sent back to the ready queue
    before its call (see "A ticket the server failed as quiet"). Each call
    checks everything again on the board as it is by then, so a planned start
    can still be refused.
-6. It writes `keep.json`.
+7. It writes `keep.json`.
+
+```text
+2026-12-07T18:02:31Z ended: TDM-1's worker tdm-1-claude-5be2 exited with code 1 after 0.5s, and TDM-1 is ready. Last log line: Not logged in · Please run /login
+```
 
 What it starts:
 
@@ -1023,9 +1040,26 @@ When it stops:
 | `signal` | It got SIGINT or SIGTERM: Ctrl-C in its terminal, `T` on the keeper line in the pane, or `kill`. |
 | `once` | It was started with `--once` and made its one tick. |
 
-Each of the four is written to `keep.json` as `stopped`. Workers that are
+Each of the four is written to `keep.json` as `stopped`. A keeper that gave
+up on every ticket left also stops as `drained`; its last line and
+`board_status` say tickets were given up on, and it exits 4 (see "Flags and
+exit codes"). Workers that are
 running when the keeper stops are left running: they are detached processes,
 and the keeper signals none of them. A keeper does not wait for an approval.
+
+Its last line counts the workers it started, the tickets it started that
+landed, and the tickets given up on (`keep.json` `gaveUp`, with `--continue`
+also those carried in). A ticket landed when the board has it as done. One
+`landed on <branch>:` line follows per branch, naming its tickets, read from
+the `Landed <sha> on <branch>` line Tandem writes into a ticket's result when
+it lands it (the epic's branch, `tandem/<epic>`: see [VCS.md](VCS.md)). A
+done ticket whose result has no such line, as when it was completed with
+`TANDEM_VCS=0`, is counted and listed as `done with no landing recorded`:
+
+```text
+2026-12-07T19:40:02Z stopped: drained. 4 workers started on 3 tickets, 2 tickets landed, 1 ticket given up (needs the owner). Workers that are running are left running.
+2026-12-07T19:40:02Z landed on tandem/refunds: TDM-12, TDM-13
+```
 When nothing is ready and nothing is in flight the run is drained, also with
 proposed tickets on the board. A keeper is started again when more tickets are
 ready.
@@ -1097,6 +1131,22 @@ first start included. What counts as a start:
   so it is counted as a start for a ready ticket is.
 
 No other refusal counts as a start.
+
+A worker that ends within 10 seconds of its start, with its ticket not done,
+is a quick end. It did no work: an agent CLI that is not signed in, or one
+that cannot start at all, ends that fast. When two workers in a row on the
+same ticket end quickly, the ticket is not started a third time, whatever
+starts are left: it is given up on as below, with a line that says why:
+
+```text
+2026-12-07T18:03:31Z gave up: TDM-1 needs its owner: its last 2 workers each ended within 10 seconds of starting, so it is not started again and is left as it is. An agent CLI that is not signed in ends that fast. The last one was tdm-1-claude-77aa. Its log: /Users/you/.tandem/launches/MRH2JLK8/tdm-1-claude-77aa.log
+```
+
+A worker that ran 10 seconds or more starts the row again. A start that is
+not counted (below) is not a quick end and does not break a row. When the
+ticket has also reached `maxStarts`, the line gives the starts limit as the
+reason. The row is kept in the keeper's memory and not in `keep.json`, so it
+begins again with each keeper.
 
 A worker the sampler stopped over a limit (see "Per-worker limits") is
 counted like any other start, and is never taken off the count below, even
@@ -1188,10 +1238,11 @@ A duration is one or more `<number><unit>` parts with the units `ms`, `s`,
 
 | Exit code | When |
 |---|---|
-| 0 | It stopped as `drained` or `time_up`, or `--once` made its tick. |
+| 0 | It stopped as `drained` or `time_up`, or `--once` made its tick, and gave up on no ticket. |
 | 1 | The board already has a live keeper. |
 | 2 | `--epic` names no epic, or several. |
 | 3 | The board could not be connected, the keeper could not register as a planner, launching is off here, this process is a launched worker, `keep.json` could not be written, or the one tick of `--once` failed. |
+| 4 | As 0, but `keep.json` has a ticket given up on (with `--continue`, also one carried in). Those tickets need the owner. |
 | 64 | Usage: an unknown flag or a bad value, no board, or several boards and no `--code`. |
 | 130 | SIGINT. |
 | 143 | SIGTERM. |
@@ -1246,15 +1297,17 @@ with one line from Tandem, and the rest is what the keeper printed:
 2026-12-03T01:43:32Z keeping board MRH2JLK8, every epic: a tick every 30s, at most 3 starts per ticket. State: /Users/you/.tandem/launches/MRH2JLK8/keep.json
 2026-12-03T01:43:32Z started tdm-12-codex-3f9a (codex) for TDM-12: TDM-12 is ready and there is room. This is start 1 of 3. Log: /Users/you/.tandem/launches/MRH2JLK8/tdm-12-codex-3f9a.log
 2026-12-03T02:01:02Z started tdm-22-claude-9c41 (claude) for TDM-22: TDM-22 was left executing: its launched process tdm-22-claude-e022 exited and its claim by "worker-left" is past the lease. This is start 2 of 3. Log: /Users/you/.tandem/launches/MRH2JLK8/tdm-22-claude-9c41.log
-2026-12-03T02:30:02Z stopped: drained. 2 workers started on 2 tickets. Workers that are running are left running.
+2026-12-03T02:30:02Z stopped: drained. 2 workers started on 2 tickets, 2 tickets landed, 0 tickets given up. Workers that are running are left running.
+2026-12-03T02:30:02Z landed on tandem/refunds: TDM-12, TDM-22
 ```
 
 The other lines a keeper prints: `not started: <ticket>, <refusal>. <reason>`
 for a start `agentLaunch` refused (printed once while the refusal stays the
-same, and each time for `spawn_failed`, with the count), `left alone:`,
-`gave up:`, `start not counted:`, `tick failed:`, and
-`continuing the run that ended …`. A keeper
-the owner starts prints the same lines to its terminal.
+same, and each time for `spawn_failed`, with the count), `ended:`,
+`left alone:`, `gave up:`, `start not counted:`, `tick failed:`,
+`continuing the run that ended …`, and after the last line
+`done with no landing recorded:`. A keeper the owner starts prints the same
+lines to its terminal.
 
 ### `board_status`: the `kept` block
 
@@ -1296,7 +1349,7 @@ exists is `alive` however old its last tick is.
 | The keeper | What `_kept` says |
 |---|---|
 | Alive | It starts a worker for every ready ticket in its scope and starts a ticket again when its worker dies, so dispatch nothing there by hand. |
-| Stopped, with a reason it wrote | Why it stopped, that it starts nothing now, and how a new one is started: with `agent_launch` `keep`, or by the owner with `tdm keep`. With launching off here it names only `tdm keep`. |
+| Stopped, with a reason it wrote | Why it stopped, that it starts nothing now, and how a new one is started: with `agent_launch` `keep`, or by the owner with `tdm keep`. With launching off here it names only `tdm keep`. A keeper that drained with tickets it gave up on that still need the owner: it stopped because it gave up on tickets and nothing else was ready or in flight, and not that nothing was ready. |
 | `died` | It ended without saying why and starts nothing now. The sentence gives the path of `keep.log`, whether or not that keeper wrote one. |
 
 Each ends with the tickets it gave up on, when there are any: up to 4 by name,
@@ -1791,7 +1844,9 @@ stop, stopping. The keys are in [PANE.md](PANE.md).
 | watching | watching | A tick: a ticket is ready and there is room. A worker is started. |
 | watching | watching | A tick: a launched worker exited, its ticket's claim is a minute past the lease, and starts are left. A worker is started again. |
 | watching | watching | A tick: a launched worker exited and no starts are left. The ticket is given up on. |
-| watching | stopped | A tick: nothing is ready and nothing is in flight (`drained`). |
+| watching | watching | A tick: a launched worker exited with its ticket not done. One `ended:` line says how, with its log's last line. |
+| watching | watching | A tick: the second worker in a row on a ticket ended within 10 seconds of its start. The ticket is given up on. |
+| watching | stopped | A tick: nothing is ready and nothing is in flight (`drained`). It exits 4 when a ticket was given up on. |
 | watching | stopped | The time limit is reached (`time_up`). |
 | watching | stopped | The owner stops it (`signal`). |
 
@@ -1808,8 +1863,9 @@ listed under `gaveUp`.
 |---|---|---|
 | ready | launched | The keeper starts a worker: starts are left. |
 | ready | needs owner | A tick finds it ready with no starts left. |
+| ready | needs owner | A tick finds it ready after its last two workers each ended within 10 seconds of their start. |
 | launched | executing | The worker claims it. |
-| launched | ready | The worker exits before claiming. |
+| launched | ready | The worker exits before claiming. The keeper prints an `ended:` line. |
 | executing | done | The worker completes it. |
 | executing | failed | The worker reports failure. |
 | executing | stale | The worker dies. |
@@ -1817,7 +1873,7 @@ listed under `gaveUp`.
 | stale | launched | The lease and a minute have passed and starts are left: the keeper starts a worker again. |
 | launched | executing | The new worker's `task_claim` takes the claim over. The start is counted. |
 | launched | stale | The worker ends and the claim was not taken over: the server refused it, or the worker never asked. The start is not counted. |
-| stale | needs owner | The lease and a minute have passed and no starts are left. |
+| stale | needs owner | The lease and a minute have passed and no starts are left, or its last two workers each ended within 10 seconds of their start. |
 
 `needs owner` is final for the run: that keeper does not start the ticket
 again, and neither does one that continues from it.

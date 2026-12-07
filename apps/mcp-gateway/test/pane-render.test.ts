@@ -693,7 +693,7 @@ for (const [width, height] of [
         for (const top of tops.filter((t) => t !== focused[0])) assert.ok(top.startsWith(PANE_FRAMES_GREY[depth]), `${section}: another box is grey: ${JSON.stringify(top)}`);
         // A section shrunk to its heading is one rule line, in grey.
         for (const [i, l] of strip.entries()) if (l.startsWith("── ")) assert.ok(lines[i].startsWith(PANE_FRAMES_GREY[depth]));
-        assert.match(strip[0], /^ Tandem {2}Shop · SHOPCODE .*● live {2}2 waiting · 1 working · 1 stalled/, "the bar: the board, the feed's dot, the counts");
+        assert.match(strip[0], /^ Tandem {2}Shop · SHOPCODE .*2 waiting · 1 working · 1 stalled/, "the bar: the board, the counts");
       }
     }
     // With no colour the titles carry no mark: the focus is the border's colour alone.
@@ -709,6 +709,28 @@ for (const [width, height] of [
     assert.equal(bottom, height - 5, "the footer line is all that follows them");
   });
 }
+
+test("the header marks the feed only when it is not up: no dot and no `live` for a live feed, `● polling` and `● offline` as before; home's server line the same", () => {
+  const state = paneRenderBoard({ fires: paneRenderState().fires });
+  const ui = withState(initialUi(), state);
+  const head = (s: PaneState, feed: "live" | "polling", frames: boolean) => renderFrame(s, ui, { width: 100, height: 30, color: false, frames, feed, now: Date.parse(NOW) })[0];
+  for (const frames of [true, false]) {
+    const live = head(state, "live", frames);
+    assert.doesNotMatch(live, /\blive\b/, `frames ${frames}: a live feed has no word: ${live}`);
+    assert.ok(!live.includes("●"), `frames ${frames}: a live feed has no dot: ${live}`);
+    assert.match(head(state, "polling", frames), frames ? /● polling/ : / {2}polling/, `frames ${frames}: polling still says so`);
+  }
+  assert.doesNotMatch(headerBar(state, { width: 120, feed: "live" }), /●|\blive\b/);
+  assert.match(headerBar(state, { width: 120, feed: "polling" }), /● polling/);
+  assert.match(headerBar({ ...state, offline: true }, { width: 120, feed: "live" }), /● offline/);
+  // Home: the server line names the server; a dot and a word only for offline or not local.
+  const home = (server: "live" | "offline" | "not local") =>
+    renderHome({ width: 100, height: 30, color: false, boards: [], selected: 0, info: { version: "3.2.0", host: "127.0.0.1:7891", server, folder: "~/work/shop" } }).find((l) => l.includes("127.0.0.1:7891")) ?? "";
+  assert.match(home("live"), /127\.0\.0\.1:7891 {2}· {2}~\/work\/shop/);
+  assert.doesNotMatch(home("live"), /●|\blive\b/);
+  assert.match(home("offline"), /127\.0\.0\.1:7891 {2}● offline {2}· /);
+  assert.match(home("not local"), /127\.0\.0\.1:7891 {2}● not local {2}· /);
+});
 
 test("framed, a short screen keeps the card first: the other sections shrink to one rule line each", () => {
   const state = paneRenderState();
@@ -1027,7 +1049,7 @@ test("home: the title, what Tandem is, the menu with its keys and the bottom lin
     assert.match(text, /████████╗ {2}█████╗ {2}███╗ {3}██╗ ██████╗ {2}███████╗ ███╗ {3}███╗/, "the six-row wordmark");
     assert.match(text, /Trust the code agents write\./);
     assert.match(text, /▸ Garden planner {2}GARD1234 +1\n+ +Kitchen remodel {2}KITC3456 +2\n\n +All boards +b\n+ +New board +n\n+ +Rules +r\n+ +Repos +v\n+ +Quit +q/);
-    assert.match(text, /tdmcli 3\.2\.0 {2}· {2}127\.0\.0\.1:7891 {2}● live {2}· {2}~\/work\/shop/);
+    assert.match(text, /tdmcli 3\.2\.0 {2}· {2}127\.0\.0\.1:7891 {2}· {2}~\/work\/shop/);
     assert.ok(!text.includes("\x1b"), "no colour: no escapes");
   }
   // 80x24: the small mark beside the wordmark; at 120x40 the large mark over it.
@@ -1195,7 +1217,8 @@ test("the activity strip: the last minute in 5-second buckets, fixed to the cloc
   assert.deepEqual(activityStrip([now - 61_000], now), { cells: new Array(12).fill(0) }, "empty: no wake");
   const state = paneRenderBoard();
   const bar = headerBar(state, { width: 140, feed: "live", activity: s.cells });
-  assert.ok(bar.includes("▂▁▁▁▁▁▁▁▁▂▂▄  ● live"), bar);
+  assert.ok(bar.includes("▂▁▁▁▁▁▁▁▁▂▂▄  2 waiting"), bar);
+  assert.ok(headerBar(state, { width: 140, feed: "polling", activity: s.cells }).includes("▂▁▁▁▁▁▁▁▁▂▂▄  ● polling"));
   // On a narrow screen the strip goes first.
   assert.ok(!headerBar(state, { width: 80, feed: "live", activity: s.cells }).includes("▁"));
   // The live screen draws it from the Fleet's facts and asks for the next bucket; with none, no timer.

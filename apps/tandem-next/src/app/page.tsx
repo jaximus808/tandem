@@ -14,9 +14,9 @@ const ext = { target: "_blank", rel: "noopener noreferrer" } as const;
    order of `phases` in scripts/hero-frames.mts. */
 const STEPS: HeroStep[] = [
   { title: "Set the rules once", body: <>Suggested from what the repo already uses.</> },
-  { title: "Understand the build fast", body: <>A state machine shows how it will behave, at a glance. Work starts without you.</> },
-  { title: "A rule trips", body: <>That one ticket waits on you. The rest keep going.</> },
-  { title: "Answer once", body: <>Your answer becomes a rule, and the ticket lands.</> },
+  { title: "See the planned behaviour", body: <>A state machine shows how the feature will behave. Work starts with no approval step.</> },
+  { title: "A rule trips", body: <>That one ticket waits for the owner. The rest keep going.</> },
+  { title: "Answer once", body: <>The answer is saved as a rule, and the ticket lands.</> },
 ];
 
 type Point = { title: string; body: ReactNode };
@@ -89,7 +89,7 @@ export default function Page() {
         <section className="section stage" aria-labelledby="tdm">
           <div className="container">
             <h2 className="rule" id="tdm">
-              /tdm
+              The pane
             </h2>
             <TerminalHero steps={STEPS} />
           </div>
@@ -98,7 +98,7 @@ export default function Page() {
         <section className="section" aria-labelledby="gate">
           <div className="container">
             <h2 className="rule" id="gate">
-              The gate
+              Two checks before a commit lands
             </h2>
             <p className="lede">
               Every commit an agent finishes goes through two deterministic checks before it lands. No model decides.
@@ -135,7 +135,7 @@ export default function Page() {
                 <code>tdm</code>: the board in your terminal.
               </dd>
               <dt>MCP</dt>
-              <dd>19 tools for any MCP client: Claude Code, Codex, Cursor.</dd>
+              <dd>20 tools for any MCP client: Claude Code, Codex, Cursor.</dd>
             </dl>
           </div>
         </section>
@@ -155,9 +155,10 @@ export default function Page() {
               <CopyButton text={SETUP_CMD} />
             </div>
             <p className="note">
-              Adds the MCP server to Claude Code, downloads the binary into <code>~/.tandem</code>, starts it on{" "}
-              <code>127.0.0.1:7891</code> and opens the board; restart Claude Code to pick it up. Other MCP clients run{" "}
-              <code>npx -y tdmcli</code> directly.
+              Adds the MCP server to Claude Code, adds a Tandem section to <code>~/.claude/CLAUDE.md</code>, downloads
+              the binary into <code>~/.tandem</code>, starts it on <code>127.0.0.1:7891</code> and opens the board;
+              restart Claude Code to pick it up. <code>--no-claude-md</code> skips the CLAUDE.md section. Other MCP
+              clients run <code>npx -y tdmcli</code> directly.
             </p>
             <div className="cmd">
               <code>
@@ -174,6 +175,8 @@ export default function Page() {
             </p>
             <p className="stack">
               It all runs on your machine: one Go binary and one SQLite file in <code>~/.tandem</code>. No accounts.
+              It contacts GitHub to download the server on first run, the npm registry once a day to check for a newer
+              tdmcli, and the GitHub API to show the state of GitHub links on tickets.
             </p>
             <p className="credit">
               Several of the ideas on this page come from Lauren Tan&apos;s talk{" "}

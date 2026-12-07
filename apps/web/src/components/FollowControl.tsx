@@ -93,14 +93,7 @@ export default function FollowControl({ agents, prefs, onChange, paused, pending
         ) : paused ? (
           <PauseCircle size={14} className="shrink-0" />
         ) : (
-          <span className="relative flex h-3.5 w-3.5 shrink-0 items-center justify-center">
-            <Eye size={14} />
-            {/* The live tell: following is a thing that's HAPPENING. */}
-            <span className="absolute -right-0.5 -top-0.5 flex h-1.5 w-1.5">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-agent opacity-70" />
-              <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-agent" />
-            </span>
-          </span>
+          <Eye size={14} className="shrink-0" />
         )}
         <span className="hidden lg:inline">{paused && prefs.on ? "Paused" : followSummary(prefs)}</span>
         {pending > 0 && (

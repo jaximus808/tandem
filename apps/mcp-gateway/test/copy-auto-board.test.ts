@@ -88,14 +88,15 @@ const warning = (index: number, ticketId?: string): TicketWarning => ({
 
 // ── 1. The warnings note follows the ticket's state ──────────────────────────
 
-test("on an 'auto' board the warned tickets were approved as filed: the note says follow-up ticket, not amend", async () => {
+test("on an 'auto' board the warned tickets were approved as filed: the note says no amend and no follow-up ticket", async () => {
   await withBoard(true, async () => {
     const res = (await handleFacadeTool(gateway(), "epic_propose", { title: "Launch fixes", tasks: MUSHY_PLAN })) as Record<string, any>;
     assert.deepEqual(res.tasks.map((t: any) => t.state), ["approved", "approved", "approved"]);
     assert.ok(res.warnings.length > 0, "the mushy tickets warn");
     const note = String(res._warnings);
     assert.match(note, /approved as filed, so task_amend refuses them/);
-    assert.match(note, /follow-up ticket \(task_propose with this `epicId`\), not an amend/);
+    assert.match(note, /File no follow-up ticket for a wording gap/);
+    assert.doesNotMatch(note, /a fix is a follow-up ticket|task_propose with this `epicId`/);
     assert.doesNotMatch(note, /still 'proposed'|yours to edit|using task_amend/);
     assert.match(note, /do NOT block approval/);
   });
@@ -112,10 +113,10 @@ test("off 'auto' the tickets are still proposed: the note keeps the amend advice
   });
 });
 
-test("a batch split by the policy names which tickets to amend and which take a follow-up", () => {
+test("a batch split by the policy names which tickets to amend and which to leave as filed", () => {
   const note = ticketWarningsNote([warning(0, "TDM-1"), warning(1, "TDM-2"), warning(1, "TDM-2")], 3, ["approved", "proposed", "approved"]);
   assert.match(note, /^3 quality warning\(s\) across 2 of 3 ticket\(s\)\./);
-  assert.match(note, /TDM-2 still 'proposed': fix those with task_amend\. TDM-1 approved as filed: a fix is a follow-up ticket/);
+  assert.match(note, /TDM-2 still 'proposed': fix those with task_amend\. TDM-1 approved as filed: the worker reads these on task_get\. File no follow-up ticket/);
   assert.doesNotMatch(note, /yours to edit/);
 });
 

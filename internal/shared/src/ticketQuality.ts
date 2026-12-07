@@ -190,6 +190,19 @@ export const NAMES_A_SURFACE: RegExp[] = [
 export const STATES_DONE_CONDITION =
   /\b(?:done when|acceptance|verif(?:y|ies|ied|ication)|pass(?:es|ing)|green|assert\w*|expect\w*|returns?|renders?|succeeds?|exits?|no longer|results in|such that|so that)\b/i;
 
+/**
+ * A line that starts `Check:` (or a repo's `Check <repo>:`) and carries a
+ * command: the check landing runs, which is the strongest done condition a
+ * ticket can state (TDM-136). Backticks optional; a bare `Check:` with no
+ * command is not one.
+ */
+export const CHECK_LINE = /^[ \t]*(?:[-*•>][ \t]+)?check(?:[ \t]+[^\s:`]+)?[ \t]*:[ \t]*`*[ \t]*[^\s`]/im;
+
+/** Whether a body states a done condition: a checkable phrase, or a `Check:` line. */
+export function statesDoneCondition(body: string): boolean {
+  return STATES_DONE_CONDITION.test(body) || CHECK_LINE.test(body);
+}
+
 /** Two clauses of work bolted into one title. */
 export const TITLE_CONJUNCTION = /\s(?:and|&|\+|plus|then)\s/i;
 
@@ -378,7 +391,7 @@ export function ticketQualityWarnings(
           "'Improve auth' is an area, not a ticket."
       );
     }
-    if (!STATES_DONE_CONDITION.test(body)) {
+    if (!statesDoneCondition(body)) {
       add(
         "no_done_condition",
         "No done condition a third party could check — say what is true when it is finished " +
@@ -436,14 +449,16 @@ export function ticketWarningsNote(
   const ref = (i: number) => warnings.find((w) => w.index === i && w.ticketId)?.ticketId ?? `tasks[${i}]`;
   const open = warned.filter((i) => (states[i] ?? "proposed") === "proposed");
   const filed = warned.filter((i) => !open.includes(i));
-  const followUp = "a fix is a follow-up ticket (task_propose with this `epicId`), not an amend";
+  // A wording gap on an approved ticket is not worth a ticket of its own (TDM-136):
+  // the worker reads the same warnings on task_get and settles them there.
+  const asFiled = "the worker reads these on task_get. File no follow-up ticket for a wording gap";
   const fix = !filed.length
     ? `Fix the ones you agree with using task_amend (the tickets are still 'proposed', so they ` +
       `are yours to edit)`
     : !open.length
-      ? `The tickets were approved as filed, so task_amend refuses them: ${followUp}`
+      ? `The tickets were approved as filed, so task_amend refuses them and ${asFiled}`
       : `${open.map(ref).join(", ")} still 'proposed': fix those with task_amend. ` +
-        `${filed.map(ref).join(", ")} approved as filed: ${followUp}`;
+        `${filed.map(ref).join(", ")} approved as filed: ${asFiled}`;
   return (
     `${warnings.length} quality warning(s) across ${warned.length} of ${total} ticket(s). The batch WAS ` +
     `created and these do NOT block approval: they are the slop a rule can see, handed back to ` +
@@ -598,7 +613,7 @@ export function doneCondition(body: string): string | null {
   const strip = (s: string) => s.trim().replace(/^[-*•]\s+/, "").replace(/^\d+[.)]\s+/, "");
   for (const raw of body.split(/\n+/)) {
     const line = strip(raw);
-    if (line && STATES_DONE_CONDITION.test(line)) return line;
+    if (line && statesDoneCondition(line)) return line;
   }
   // Sentence-level fallback. Split by matching runs rather than on a
   // sentinel or a lookbehind, so this stays portable and leaves no stray

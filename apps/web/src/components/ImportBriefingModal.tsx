@@ -123,10 +123,7 @@ export default function ImportBriefingModal({
         className="relative flex max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-md border border-ink/10 bg-surface text-ink shadow-lg"
       >
         <div className="tandem-scroll overflow-y-auto px-5 pb-5 pt-5">
-          <span className="text-xs font-medium uppercase tracking-wide text-ink/50">
-            Briefing · this canvas
-          </span>
-          <h2 id="import-briefing-title" className="mt-1 text-xl font-semibold tracking-tight">
+          <h2 id="import-briefing-title" className="text-xl font-semibold tracking-tight">
             Import AGENTS.md
           </h2>
           <p className="mt-1.5 text-sm leading-relaxed text-ink/60">

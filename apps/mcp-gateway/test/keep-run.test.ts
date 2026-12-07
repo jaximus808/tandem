@@ -23,6 +23,15 @@
  *     a server that refuses the takeover does not get the ticket given up on,
  *     and the next one waits one more lease
  *
+ * TDM-135, what a run says about how it went:
+ *   - a worker that ends with its ticket not done is one `ended:` line with
+ *     its exit code and its log's last non-empty line, cut to 200 characters
+ *   - two workers in a row on one ticket that each end within 10 seconds get
+ *     the ticket given up on, and a slower end in between starts the row again
+ *   - the last lines count tickets landed and given up, one line per branch
+ *   - a run with a ticket given up on exits 4, and board_status `_kept` says
+ *     tickets were given up on, not that nothing was ready
+ *
  * No network: fetch is a fake API that serves a board of tickets, and it
  * throws on every write but the keeper's own registration, so a keeper that
  * claimed, completed or released anything fails its test. No agent is started:
@@ -46,10 +55,11 @@ import { fileURLToPath } from "node:url";
 import { keepReads, type KeepReads } from "../src/facade.js";
 import { settleBoardNotes } from "../src/folders.js";
 import { Gateway } from "../src/gateway.js";
-import { DEFAULT_KEEP_INTERVAL_MS, DEFAULT_MAX_STARTS, KEEP_CONTINUE_MS, KEEP_EXIT, carriedFrom, parseDuration, parseKeepArgs, runKeep, runKeepCli, KeepUsageError, type KeepCliDeps, type KeepSignal } from "../src/keep/run.js";
+import { DEFAULT_KEEP_INTERVAL_MS, DEFAULT_MAX_STARTS, KEEP_CONTINUE_MS, KEEP_EXIT, LOG_LINE_CHARS, carriedFrom, lastLogLine, parseDuration, parseKeepArgs, runKeep, runKeepCli, KeepUsageError, type KeepCliDeps, type KeepSignal } from "../src/keep/run.js";
 import { keepPath, readKeep, writeKeep, type KeepFile } from "../src/keep/state.js";
+import { keptForBoard } from "../src/keep/status.js";
 import { harnessesPath } from "../src/launch/harness.js";
-import { launchLogPath, readLaunches } from "../src/launch/spawn.js";
+import { launchLogPath, launchStatePath, readLaunches } from "../src/launch/spawn.js";
 import type { ClaimLease, LaunchTicket } from "../src/launch/tool.js";
 import { SUBCOMMANDS, tdmArgs } from "../src/tdm-args.js";
 
@@ -255,6 +265,9 @@ const keep48Rows = (env: Record<string, string | undefined>, n: number) => readL
 /** The keys keep.json may have, as the epic lists them. */
 const KEEP48_KEYS = ["gaveUp", "lastTickAt", "pid", "scope", "startedAt", "starts", "stopped", "until"];
 
+/** TDM-135: the lines with how long each worker ran as `after T`, which the machine's clock decides and the test does not. */
+const keep135Timeless = (lines: string[]) => lines.map((line) => line.replace(/^(ended: .*?) after [0-9.hms]+, /, "$1 after T, "));
+
 // ── A dead worker is started again, then given up on ─────────────────────────
 
 test("a worker that exits without completing is started again once its claim is stale, given up on after maxStarts with its log, and not started after that", async (t) => {
@@ -312,7 +325,7 @@ test("a worker that exits without completing is started again once its claim is 
   run.ages.set(tickets[1].id, 2);
 
   const exit = await runKeepCli(["--code", KEEP48_CODE.toLowerCase(), "--max-starts", "2"], run.deps);
-  assert.equal(exit, KEEP_EXIT.ok, run.lines.join("\n") + run.errors.join(""));
+  assert.equal(exit, KEEP_EXIT.gaveUp, run.lines.join("\n") + run.errors.join(""));
   assert.deepEqual(run.errors, []);
   assert.deepEqual(run.slept, Array(6).fill(DEFAULT_KEEP_INTERVAL_MS));
 
@@ -324,12 +337,14 @@ test("a worker that exits without completing is started again once its claim is 
 
   // One line per action, each with decide's reason.
   const [first, second] = [...keep48Rows(dirs.env, 1)].reverse();
-  assert.deepEqual(run.lines, [
+  assert.deepEqual(keep135Timeless(run.lines), [
     `keeping board ${KEEP48_CODE}, every epic: a tick every 30s, at most 2 starts per ticket. State: ${keepPath(KEEP48_CODE, dirs.env)}`,
     `started ${first.name} (fake) for TDM-1: TDM-1 is ready and there is room. This is start 1 of 2. Log: ${launchLogPath(KEEP48_CODE, first.name, dirs.env)}`,
+    `ended: TDM-1's worker ${first.name} exited with code 0 after T, and TDM-1 is still executing. Last log line: started`,
     `started ${second.name} (fake) for TDM-1: TDM-1 was left executing: its launched process ${first.name} exited and its claim by "worker-a" is past the lease. This is start 2 of 2. Log: ${launchLogPath(KEEP48_CODE, second.name, dirs.env)}`,
+    `ended: TDM-1's worker ${second.name} exited with code 0 after T, and TDM-1 is still executing. Last log line: started`,
     `gave up: TDM-1 needs its owner: its 2 starts did not finish it and the limit is 2, so it is left as it is. The last one was ${second.name}. Its log: ${launchLogPath(KEEP48_CODE, second.name, dirs.env)}`,
-    "stopped: drained. 2 workers started on 1 ticket, 1 ticket needs the owner. Workers that are running are left running.",
+    "stopped: drained. 2 workers started on 1 ticket, 0 tickets landed, 1 ticket given up (needs the owner). Workers that are running are left running.",
   ]);
 
   // keep.json: what the epic lists and nothing else, mode 0600, and no session in it.
@@ -369,7 +384,7 @@ test("a board with nothing left exits 0 with stopped.reason drained, with --code
 
   const run = keep48Run(dirs.work);
   assert.equal(await runKeepCli(["--code", KEEP48_CODE], run.deps), KEEP_EXIT.ok);
-  assert.deepEqual(run.lines.slice(1), ["stopped: drained. 0 workers started on 0 tickets. Workers that are running are left running."]);
+  assert.deepEqual(run.lines.slice(1), ["stopped: drained. 0 workers started on 0 tickets, 0 tickets landed, 0 tickets given up. Workers that are running are left running."]);
   assert.deepEqual(run.slept, [], "it stopped on its first tick");
   assert.deepEqual(readKeep(KEEP48_CODE, dirs.env)?.stopped, { at: new Date(KEEP48_T0).toISOString(), reason: "drained" });
   assert.deepEqual(readLaunches(KEEP48_CODE, dirs.env), []);
@@ -432,7 +447,7 @@ test("a second keeper on the same board is refused while the first is alive, and
   first.signal("SIGTERM");
   assert.equal(await running, KEEP_EXIT.sigterm);
   assert.equal(readKeep(KEEP48_CODE, dirs.env)?.stopped?.reason, "signal");
-  assert.equal(first.lines.at(-1), "stopped: signal (SIGTERM). 0 workers started on 0 tickets. Workers that are running are left running.");
+  assert.equal(first.lines.at(-1), "stopped: signal (SIGTERM). 0 workers started on 0 tickets, 0 tickets landed, 0 tickets given up. Workers that are running are left running.");
 
   // Now the board is free: a keeper started with --once makes its one tick and exits 0.
   const next = keep48Run(dirs.work);
@@ -476,7 +491,7 @@ test("--for stops the run at the limit: the last sleep is cut to it, nothing is 
   assert.deepEqual(keep.stopped, { at: new Date(KEEP48_T0 + 60 * KEEP48_MIN).toISOString(), reason: "time_up" });
   assert.deepEqual(run.lines, [
     `keeping board ${KEEP48_CODE}, epic "Cut the reel": a tick every 25m, at most ${DEFAULT_MAX_STARTS} starts per ticket, until 2026-12-02T21:00:00.000Z. State: ${keepPath(KEEP48_CODE, dirs.env)}`,
-    "stopped: time_up. 0 workers started on 0 tickets. Workers that are running are left running.",
+    "stopped: time_up. 0 workers started on 0 tickets, 0 tickets landed, 0 tickets given up. Workers that are running are left running.",
   ]);
 
   // An epic that is not on the board is said before anything is kept.
@@ -518,7 +533,7 @@ test("a failed tick and a refused start are one line each and count no start, an
   assert.deepEqual(run.lines.slice(2), [
     `started ${worker.name} (slow) for TDM-1: TDM-1 is ready and there is room. This is start 1 of 3. Log: ${launchLogPath(KEEP48_CODE, worker.name, dirs.env)}`,
     `not started: TDM-3, unknown_harness. No harness is named "nosuch": the name is from TDM-3's Agent: line ("Agent: nosuch"), not from this call. The harnesses here: claude, codex, fake, slow.`,
-    "stopped: signal (SIGINT). 1 worker started on 1 ticket. Workers that are running are left running.",
+    "stopped: signal (SIGINT). 1 worker started on 1 ticket, 0 tickets landed, 0 tickets given up. Workers that are running are left running.",
   ]);
   assert.deepEqual(state().starts, { [keep48Uuid(1)]: 1 }, "a refusal is not a start, and neither is a failed tick");
   assert.deepEqual(state().stopped, { at: new Date(KEEP48_T0 + 3 * DEFAULT_KEEP_INTERVAL_MS).toISOString(), reason: "signal" });
@@ -587,7 +602,7 @@ test("TDM-49: a start whose command could not be started counts as a start, so a
   ]);
 
   const exit = await runKeepCli(["--code", KEEP48_CODE, "--max-starts", "2"], run.deps);
-  assert.equal(exit, KEEP_EXIT.ok, run.lines.join("\n") + run.errors.join(""));
+  assert.equal(exit, KEEP_EXIT.gaveUp, run.lines.join("\n") + run.errors.join(""));
 
   const rows = keep48Rows(dirs.env, 1);
   assert.deepEqual(rows.map((l) => [l.alive, l.pid]), [[false, null], [false, null]], "each try is a row with no process");
@@ -607,7 +622,7 @@ test("TDM-49: a start whose command could not be started counts as a start, so a
   assert.match(run.lines[2], /^not started: TDM-3, unknown_harness\./);
   // No worker was ever started for it, and the sentence is the one a dead worker's ticket gets.
   assert.ok(run.lines[4].startsWith(`gave up: TDM-1 needs its owner: its 2 starts did not finish it and the limit is 2, so it is left as it is. The last one was ${rows[0].name}.`), run.lines[4]);
-  assert.equal(run.lines[5], "stopped: drained. 0 workers started on 0 tickets, 1 ticket needs the owner. Workers that are running are left running.");
+  assert.equal(run.lines[5], "stopped: drained. 0 workers started on 0 tickets, 0 tickets landed, 1 ticket given up (needs the owner). Workers that are running are left running.");
 });
 
 // ── TDM-49: --continue ───────────────────────────────────────────────────────
@@ -639,8 +654,10 @@ test("TDM-49: --continue goes on from the counts of the run it replaces when tha
     fs.writeFileSync(file, JSON.stringify(before));
     const run = keep48Run(dirs.work);
     run.ages.set(keep48Uuid(2), 3);
-    assert.equal(await runKeepCli(["--code", KEEP48_CODE, "--once", ...flags], run.deps), KEEP_EXIT.ok, run.lines.join("\n") + run.errors.join(""));
+    const exit = await runKeepCli(["--code", KEEP48_CODE, "--once", ...flags], run.deps);
     const keep = readKeep(KEEP48_CODE, dirs.env) as KeepFile;
+    // TDM-135: a run whose keep.json has a ticket given up on, carried ones included, exits 4.
+    assert.equal(exit, keep.gaveUp.length ? KEEP_EXIT.gaveUp : KEEP_EXIT.ok, run.lines.join("\n") + run.errors.join(""));
     assert.equal(keep.pid, process.pid, "the new keeper's file replaced the earlier one");
     return { keep, lines: run.lines };
   };
@@ -655,7 +672,7 @@ test("TDM-49: --continue goes on from the counts of the run it replaces when tha
   ]);
   assert.equal(carried.lines[1], `continuing the run that ended ${at(-HOUR)}: 4 starts on 2 tickets and 1 ticket given up on are counted on.`);
   assert.match(carried.lines[2], /^gave up: TDM-1 needs its owner: its 3 starts did not finish it and the limit is 3/);
-  assert.equal(carried.lines.at(-1), "stopped: once. 0 workers started on 0 tickets, 2 tickets need the owner. Workers that are running are left running.");
+  assert.equal(carried.lines.at(-1), "stopped: once. 0 workers started on 0 tickets, 0 tickets landed, 2 tickets given up (need the owner). Workers that are running are left running.");
 
   // A keeper that was killed wrote no `stopped`: its last tick is when it ended.
   const { stopped: _stopped, ...killed } = earlier({ lastTickAt: at(-23 * HOUR) });
@@ -739,7 +756,9 @@ test("TDM-57: no restart at the lease plus 29 seconds, and one at the lease plus
 
   assert.equal(await runKeepCli(["--code", KEEP48_CODE], run.deps), KEEP_EXIT.ok, run.lines.join("\n") + run.errors.join(""));
   assert.deepEqual(state().starts, { [one.id]: 2 }, "a restart that took the claim over stays counted");
-  assert.deepEqual(run.lines.map((line) => line.split(" ")[0]), ["keeping", "started", "started", "stopped:"], "one line per start, and no start was taken off");
+  // TDM-135: the first worker's end is a line; the second finished the ticket, which is done with no landing in its result.
+  assert.deepEqual(run.lines.map((line) => line.split(" ")[0]), ["keeping", "started", "ended:", "started", "stopped:", "done"], "one line per start, and no start was taken off");
+  assert.equal(run.lines.at(-1), "done with no landing recorded: TDM-1");
 });
 
 // ── TDM-57: a refused takeover is not a start ────────────────────────────────
@@ -806,7 +825,7 @@ test("TDM-57: a restart that ended with the claim as it was is not counted, thre
   ]);
 
   const exit = await runKeepCli(["--code", KEEP48_CODE, "--max-starts", "2"], run.deps);
-  assert.equal(exit, KEEP_EXIT.ok, run.lines.join("\n") + run.errors.join(""));
+  assert.equal(exit, KEEP_EXIT.gaveUp, run.lines.join("\n") + run.errors.join(""));
 
   // Tick 12 gave it up: two counted starts, the first worker and the one that took the claim over.
   const names = keep48Rows(dirs.env, 1).map((l) => l.name).reverse();
@@ -821,16 +840,139 @@ test("TDM-57: a restart that ended with the claim as it was is not counted, thre
     "TDM-1 is back at 1 of 2 starts. The keeper starts it again when the claim is 15 minutes older.";
   const again = (name: string, before: string) =>
     `started ${name} (fake) for TDM-1: TDM-1 was left executing: its launched process ${before} exited and its claim by "worker-a" is past the lease. This is start 2 of 2. Log: ${launchLogPath(KEEP48_CODE, name, dirs.env)}`;
-  assert.deepEqual(run.lines.slice(1), [
+  // TDM-135: each end is a line, and the refused ones are no quick end: five quick workers, and the ticket is given up on its starts.
+  const ended = (name: string) => `ended: TDM-1's worker ${name} exited with code 0 after T, and TDM-1 is still executing. Last log line: started`;
+  assert.deepEqual(keep135Timeless(run.lines.slice(1)), [
     `started ${names[0]} (fake) for TDM-1: TDM-1 is ready and there is room. This is start 1 of 2. Log: ${launchLogPath(KEEP48_CODE, names[0], dirs.env)}`,
+    ended(names[0]),
     again(names[1], names[0]),
+    ended(names[1]),
     refused(names[1]),
     again(names[2], names[1]),
+    ended(names[2]),
     refused(names[2]),
     again(names[3], names[2]),
+    ended(names[3]),
     refused(names[3]),
     again(names[4], names[3]),
+    ended(names[4]),
     `gave up: TDM-1 needs its owner: its 2 starts did not finish it and the limit is 2, so it is left as it is. The last one was ${names[4]}. Its log: ${launchLogPath(KEEP48_CODE, names[4], dirs.env)}`,
-    "stopped: drained. 5 workers started on 1 ticket, 1 ticket needs the owner. Workers that are running are left running.",
+    "stopped: drained. 5 workers started on 1 ticket, 0 tickets landed, 1 ticket given up (needs the owner). Workers that are running are left running.",
   ]);
+});
+
+// ── TDM-135: why a worker ended, two quick ends, what landed ────────────────
+
+/** A harness like an agent CLI that is not signed in: one line on stderr, an empty line, exit 1, well inside a second. */
+function keep135NoLogin(env: Record<string, string | undefined>): void {
+  const file = harnessesPath(env);
+  const owner = JSON.parse(fs.readFileSync(file, "utf8")) as { harnesses: Record<string, unknown> };
+  owner.harnesses.nologin = { command: process.execPath, args: [KEEP48_FAKE, "{prompt}", "--err", "Not logged in · Please run /login", "--print", "", "--exit", "1"] };
+  fs.writeFileSync(file, JSON.stringify(owner));
+}
+
+/** The launch row `name` reads as a process that ran `ms` before it ended: a worker that did some work. */
+function keep135RanFor(env: Record<string, string | undefined>, name: string, ms: number): void {
+  const file = launchStatePath(KEEP48_CODE, env) as string;
+  const doc = JSON.parse(fs.readFileSync(file, "utf8")) as { launches: Array<{ name: string; startedAt: string; endedAt?: string }> };
+  for (const row of doc.launches) if (row.name === name) row.startedAt = new Date(Date.parse(row.endedAt as string) - ms).toISOString();
+  fs.writeFileSync(file, JSON.stringify(doc));
+}
+
+test("TDM-135: an ended worker is one line with its exit code and its log's last line; two quick ends in a row give the ticket up with starts left, a slower end starts the row again, and the run exits 4", async (t) => {
+  const dirs = keep48Dirs(t);
+  keep135NoLogin(dirs.env);
+  const tickets = [keep48Ticket(1, "approved", { harness: "nologin" })];
+  keep48Api(t, tickets);
+  const one = tickets[0];
+  const state = () => readKeep(KEEP48_CODE, dirs.env) as KeepFile;
+  const names = () => keep48Rows(dirs.env, 1).map((l) => l.name).reverse();
+
+  const run = keep48Run(dirs.work, [
+    // After tick 1 started the first worker: it ended at once, and here it reads as one that ran 20 seconds.
+    async () => {
+      await keep48Ended(dirs.env);
+      keep135RanFor(dirs.env, names()[0], 20_000);
+    },
+    // After tick 2 started the second: it ends at once, the first quick end in a row.
+    () => keep48Ended(dirs.env),
+    // After tick 3 started the third: it ends at once too, and the tick that sees it gives the ticket up.
+    async () => {
+      await keep48Ended(dirs.env);
+      assert.deepEqual(state().gaveUp, []);
+    },
+  ]);
+
+  const exit = await runKeepCli(["--code", KEEP48_CODE, "--max-starts", "5"], run.deps);
+  assert.equal(exit, KEEP_EXIT.gaveUp, run.lines.join("\n") + run.errors.join(""));
+  assert.deepEqual([KEEP_EXIT.gaveUp, Object.values(KEEP_EXIT).filter((code) => code === KEEP_EXIT.gaveUp).length], [4, 1], "a code of its own, and not 3, which means refused");
+
+  const [a, b, c] = names();
+  assert.equal(names().length, 3, "not started a fourth time, with two of five starts left");
+  const log = (name: string) => launchLogPath(KEEP48_CODE, name, dirs.env);
+  const ended = (name: string) => `ended: TDM-1's worker ${name} exited with code 1 after T, and TDM-1 is ready. Last log line: Not logged in · Please run /login`;
+  assert.deepEqual(keep135Timeless(run.lines.slice(1)), [
+    `started ${a} (nologin) for TDM-1: TDM-1 is ready and there is room. This is start 1 of 5. Log: ${log(a)}`,
+    ended(a),
+    `started ${b} (nologin) for TDM-1: TDM-1 is ready again after 1 start: no worker holds it. The last one was ${a}. This is start 2 of 5. Log: ${log(b)}`,
+    ended(b),
+    `started ${c} (nologin) for TDM-1: TDM-1 is ready again after 2 starts: no worker holds it. The last one was ${b}. This is start 3 of 5. Log: ${log(c)}`,
+    ended(c),
+    `gave up: TDM-1 needs its owner: its last 2 workers each ended within 10 seconds of starting, so it is not started again and is left as it is. An agent CLI that is not signed in ends that fast. The last one was ${c}. Its log: ${log(c)}`,
+    "stopped: drained. 3 workers started on 1 ticket, 0 tickets landed, 1 ticket given up (needs the owner). Workers that are running are left running.",
+  ]);
+  assert.match(run.lines[2], / after 20s, /, "the first worker ran 20 seconds: no quick end, so the row began again");
+  assert.match(run.lines[4], / after \d\.\ds, /);
+  assert.deepEqual(state().gaveUp, [{ taskId: one.id, ticketId: "TDM-1", starts: 3, log: log(c) }]);
+
+  // board_status: the keeper drained with a ticket given up on, and `_kept` says so rather than "nothing was ready".
+  const block = keptForBoard({ code: KEEP48_CODE, launchOn: true, env: dirs.env, tasks: [{ id: one.id, state: "approved" }], epicTitle: () => undefined });
+  assert.equal(block?.kept.stopped?.reason, "drained");
+  assert.equal(
+    block?._kept,
+    "The keeper for this board stopped because it gave up on tickets and nothing else was ready or in flight, and it starts nothing now: a new one is started with agent_launch `keep`, or by the owner with `tdm keep`; it gave up on TDM-1, which needs the owner."
+  );
+});
+
+test("TDM-135: the last non-empty line of a log, cut to 200 characters", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tandem-keep-135-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = (name: string, text: string) => {
+    const p = path.join(dir, name);
+    fs.writeFileSync(p, text);
+    return p;
+  };
+  assert.equal(LOG_LINE_CHARS, 200);
+  assert.equal(lastLogLine(file("long.log", `first\n${"x".repeat(300)}\n\n   \n`)), "x".repeat(200));
+  assert.equal(lastLogLine(file("tabs.log", "a\n\tError:\tnot signed in\r\n")), "Error: not signed in");
+  assert.equal(lastLogLine(file("empty.log", "\n \n")), undefined);
+  assert.equal(lastLogLine(path.join(dir, "missing.log")), undefined);
+  assert.equal(lastLogLine(undefined), undefined);
+});
+
+test("TDM-135: the last lines count the tickets landed and given up, and name each branch the landed ones are on; with none given up the run exits 0", async (t) => {
+  const dirs = keep48Dirs(t);
+  const tickets = [1, 2, 3, 4].map((n) => keep48Ticket(n, "approved"));
+  keep48Api(t, tickets);
+  const landed = (sha: string, branch: string) => `Did the work.\n\nLanded ${sha} on ${branch} (1 file(s), +3 -1, check \`true\` passed).`;
+  const run = keep48Run(dirs.work, [
+    // After tick 1 started all four: their workers finished them. Three landed on two branches, and one is done with no landing in its result.
+    async () => {
+      await keep48Ended(dirs.env);
+      Object.assign(tickets[0], { state: "done", result: landed("0123abcd01", "tandem/cut-the-reel") });
+      Object.assign(tickets[1], { state: "done", result: landed("4567abcd45", "tandem/sound-pass") });
+      Object.assign(tickets[2], { state: "done", result: landed("89abcdef89", "tandem/cut-the-reel") });
+      Object.assign(tickets[3], { state: "done", result: "Did the work." });
+    },
+  ]);
+
+  const exit = await runKeepCli(["--code", KEEP48_CODE], run.deps);
+  assert.equal(exit, KEEP_EXIT.ok, run.lines.join("\n") + run.errors.join(""));
+  assert.deepEqual(run.lines.slice(-4), [
+    "stopped: drained. 4 workers started on 4 tickets, 3 tickets landed, 1 ticket done with no landing recorded, 0 tickets given up. Workers that are running are left running.",
+    "landed on tandem/cut-the-reel: TDM-1, TDM-3",
+    "landed on tandem/sound-pass: TDM-2",
+    "done with no landing recorded: TDM-4",
+  ]);
+  assert.equal(run.lines.some((line) => line.startsWith("ended:")), false, "a worker that finished its ticket gets no ended line");
 });

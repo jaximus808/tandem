@@ -1,5 +1,7 @@
 # Tandem — Product truth
 
+This page describes the product before September 2026. README.md is current.
+
 One line: **the shared state layer for teams running parallel agent sessions** — a durable
 task queue every session claims from without colliding, approval granted once per epic,
 a live board of who's doing what, and every task traceable to a commit. The spec stays

@@ -116,7 +116,7 @@ export default function SettingsPanel({
           <p className="mt-0.5 font-code text-[11px] tracking-[0.14em] text-ink/40">{canvas.code}</p>
         </div>
 
-        {/* Approval gate (TDM-147) — READ-ONLY, and shown to everyone who can
+        {/* Approval policy (TDM-147) — READ-ONLY, and shown to everyone who can
             open this canvas, not just the owner.
 
             The control that CHANGES this lives in the Share dialog, which is
@@ -131,7 +131,7 @@ export default function SettingsPanel({
         <div className="mt-6 border-t border-ink/10 pt-4">
           <div className="flex items-center gap-2">
             <p className="text-[11px] font-semibold uppercase tracking-wider text-ink/40">
-              Approval gate
+              Approval policy
             </p>
             <span
               className={`rounded-sm px-1.5 py-0.5 text-[10px] font-medium ${

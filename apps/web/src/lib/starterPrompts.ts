@@ -3,7 +3,6 @@
    agent to build — each capability doubles as a copyable example prompt. */
 
 export interface Capability {
-  emoji: string;
   /** What kind of thing the agent can build. */
   title: string;
   /** One line on what it's good for. */
@@ -12,23 +11,20 @@ export interface Capability {
   prompt: string;
 }
 
-// The breadth of the canvas — "stuff it can do." Each card is also a prompt you
+// The breadth of the canvas — "stuff it can do." Each row is also a prompt you
 // can copy and paste to your agent to try it.
 export const CAPABILITIES: Capability[] = [
   {
-    emoji: "🗂️",
     title: "Task board",
-    blurb: "Epics and tickets your agents propose, you approve, and they work in parallel.",
+    blurb: "Epics and tickets that agents file and work in parallel.",
     prompt: "Break the auth refactor into an epic with one ticket per file it touches, then wait for my approval.",
   },
   {
-    emoji: "🧭",
     title: "Roadmaps",
-    blurb: "Kanban goals and tasks you can drag around.",
+    blurb: "Goals grouped into Now, Next and Later.",
     prompt: "Outline a product roadmap with goals grouped into Now, Next, and Later.",
   },
   {
-    emoji: "📝",
     title: "Notes",
     blurb: "Free-form markdown docs alongside everything else.",
     prompt: "Write up the design decisions from this session as a notes tab.",

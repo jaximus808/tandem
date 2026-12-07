@@ -47,6 +47,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { Gateway } from "./gateway.js";
 import { hooksPlace, runGate } from "./gate-hook.js";
 import { programThere, selfCommand, shellLine, shellQuote } from "./pane/open.js";
+import { parseTraceMode } from "./trace.js";
 import { DEFAULT_PORT, isLocalApiUrl, localUrl, resolveApiUrl, type RecordDeps } from "./up.js";
 // pane/settings.js is imported when a policy is read or said, not here: it reaches launch/, which imports this file.
 import type { ApprovalPolicy } from "./pane/settings.js";
@@ -187,7 +188,7 @@ export function parseInitArgs(argv: string[], cwd: string): InitOptions {
   }
   if (opts.gate && (opts.name !== undefined || opts.code !== undefined || opts.write || opts.force)) {
     throw new InitUsageError(
-      "--gate only installs hooks, with no canvas: run init --gate (or init --pane --gate) without --name, --code, --write or --force, and init without it for the canvas"
+      "--gate only installs hooks, with no board: run init --gate (or init --pane --gate) without --name, --code, --write or --force, and init without it for the board"
     );
   }
   return opts;
@@ -196,7 +197,7 @@ export function parseInitArgs(argv: string[], cwd: string): InitOptions {
 /** Canvas name to use when `--name` wasn't given: the project folder's name. */
 export function defaultCanvasName(dir: string): string {
   const base = basename(resolve(dir)).trim();
-  return base && base !== "/" && base !== "." ? base : "Untitled canvas";
+  return base && base !== "/" && base !== "." ? base : "Untitled board";
 }
 
 // ── .mcp.json: read / decide / merge ─────────────────────────────────────────
@@ -323,7 +324,7 @@ export function agentSnippet(opts: { code: string; url: string; canvasName?: str
     SNIPPET_MARKER,
     title,
     "",
-    `This project's work queue is a Tandem canvas: ${opts.url}`,
+    `This project's work queue is a Tandem board: ${opts.url}`,
     "Start every session from the queue — never by reading the whole board.",
     "",
     `1. \`canvas_connect\` with code \`${opts.code}\` — returns a \`session\` handle; pass it on every later call.`,
@@ -392,7 +393,7 @@ export function planAgentDocs(
   const said: string[] = [];
   const section = (file: AgentDocWrite["file"], existing: string | null) => {
     const next = appendSnippet(existing ?? "", snippet, code);
-    if (next === null) said.push(`${file} already mentions this canvas: left alone.`);
+    if (next === null) said.push(`${file} already mentions this board: left alone.`);
     else {
       const line = existing === null ? `Wrote ${file} with the queue section.` : `Appended the queue section to ${file}.`;
       writes.push({ file, content: withNewline(next), said: line });
@@ -984,25 +985,43 @@ export interface InitDeps {
   out(line: string): void;
 }
 
+/** A line from the server's start-up (up.ts), as init prints it: indented like init's own, without the `[tandem]` tag. */
+export function initErrLine(line: string): string {
+  return `  ${line.replace(/^\[tandem\] /, "")}`;
+}
+
 /**
  * init's network half, as index.ts wires it: a Gateway on the server
  * `resolveApiUrl` names (API_URL, else the running server `up` recorded, else
  * 7891), which `autoStart` starts on that URL's port when nothing answers.
  * API_URL is pinned into .mcp.json only when it is set and not the default: a
  * local port is read from the record each time, never written down.
+ *
+ * The Gateway's request log ("[tandem] POST /api/canvases -> 201 (9ms)", the
+ * "Connected to canvas" line) goes to `err` only with MCP_TRACE on, the switch
+ * the per-call trace already uses; otherwise init prints none of it. The
+ * auto-start's own lines go to `autoStart` as `err`, through initErrLine.
  */
 export function initNetDeps(
   env: NodeJS.ProcessEnv,
-  opts: { autoStart?: (apiUrl: string) => Promise<boolean>; record?: RecordDeps; home?: string } = {}
+  opts: {
+    autoStart?: (apiUrl: string, err: (line: string) => void) => Promise<boolean>;
+    record?: RecordDeps;
+    home?: string;
+    /** Where the request log (MCP_TRACE on) and the auto-start's lines go. Default: stderr. */
+    err?: (line: string) => void;
+  } = {}
 ): Pick<InitDeps, "webUrl" | "apiUrl" | "createCanvas" | "connectCanvas" | "policy"> {
   const apiUrl = resolveApiUrl(env, opts.record, opts.home);
   const webUrl = (env.PUBLIC_URL?.trim() || apiUrl).replace(/\/$/, "");
   const start = opts.autoStart;
+  const err = opts.err ?? ((line: string) => void process.stderr.write(`${line}\n`));
   const gateway = new Gateway({
     apiUrl,
     webUrl,
     userToken: env.TANDEM_TOKEN?.trim() || undefined,
-    autoStart: start && isLocalApiUrl(apiUrl) ? () => start(apiUrl) : undefined,
+    autoStart: start && isLocalApiUrl(apiUrl) ? () => start(apiUrl, (line) => err(initErrLine(line))) : undefined,
+    log: parseTraceMode(env) === "off" ? () => {} : (line) => err(line.replace(/\n$/, "")),
   });
   const toHandle = (s: { canvasCode: string; canvasName: string; claimToken?: string }): CanvasHandle => ({
     code: s.canvasCode,
@@ -1048,23 +1067,23 @@ export function fsDeps(): Pick<InitDeps, "readFile" | "writeFile" | "exists" | "
 
 export function initHelp(): string {
   return [
-    "tdmcli init — create a canvas, wire it into this project, print the agent snippet.",
+    "tdmcli init: create a board, wire it into this project, print the agent snippet.",
     "",
     "Usage:",
     "  npx tdmcli init [options]",
     "",
     "Options:",
-    "  --name <name>   Name for the new canvas. Default: this folder's name.",
-    "  --code <CODE>   Use an EXISTING canvas instead of creating one.",
+    "  --name <name>   Name for the new board. Default: this folder's name.",
+    "  --code <CODE>   Use an EXISTING board instead of creating one.",
     "  --write         Append the agent section to AGENTS.md and import it from",
     "                  CLAUDE.md (@AGENTS.md), so Codex and Claude Code both read",
     "                  it. A repo with only a CLAUDE.md gets the section there.",
-    "  --force         Create a new canvas even if this project is already wired.",
+    "  --force         Create a new board even if this project is already wired.",
     "  --pane          Also open `tdmcli pane` when a Claude Code session starts",
     "                  (a hook in .claude/settings.json) and add the /tdm skill that",
     "                  opens it again (.claude/skills/tdm/SKILL.md); prints the Codex",
     "                  hook and a status line to add yourself.",
-    "  --gate          Only install the decision gate's hooks, with no canvas: a git",
+    "  --gate          Only install the decision gate's hooks, with no board: a git",
     "                  pre-commit hook (check --staged before every commit) and a",
     "                  Claude Code turn-end hook in .claude/settings.json (check",
     "                  --worktree when a turn ends); prints the Codex hook to add",
@@ -1079,12 +1098,13 @@ export function initHelp(): string {
     "  --dir <path>    Project directory to configure. Default: cwd.",
     "  -h, --help      Show this help.",
     "",
-    "Writes .mcp.json (merged — other MCP servers are left alone) with the canvas",
+    "Writes .mcp.json (merged: other MCP servers are left alone) with the board's",
     `code in env.${CANVAS_CODE_ENV}, and .claude/agents/${WORKER_AGENT_NAME}.md: the`,
     "Claude Code agent an orchestrator spawns each worker as, limited to the file",
     "tools and the five Tandem tools a ticket takes, so a worker starts with a",
     "smaller context. A file already there is never overwritten. Re-running prints",
-    "the existing code and changes nothing.",
+    "the existing code and changes nothing. Ticket worktrees start from HEAD, so",
+    "commit the files init writes. MCP_TRACE=1 prints each request to the server.",
   ].join("\n");
 }
 
@@ -1106,6 +1126,21 @@ export async function runInit(opts: InitOptions, deps: InitDeps): Promise<number
   // Read and check .claude/settings.json before anything is created or written.
   const pane = opts.pane ? planPane(opts, deps) : null;
 
+  // Every file this run writes, for the last line (commitLine).
+  const wrote: string[] = [];
+  const real = deps;
+  deps = {
+    ...real,
+    writeFile: (path, content) => {
+      real.writeFile(path, content);
+      wrote.push(path);
+    },
+  };
+  const sayCommit = () => {
+    const line = commitLine(opts.dir, wrote);
+    if (line) deps.out(line);
+  };
+
   // ── Already wired: print and get out without touching disk or the network.
   if (decision.action === "reuse") {
     const code = decision.existingCode!;
@@ -1115,13 +1150,14 @@ export async function runInit(opts: InitOptions, deps: InitDeps): Promise<number
     deps.out(`  Code    ${code}`);
     deps.out(`  Board   ${deps.webUrl}/c/${code}`);
     deps.out("");
-    deps.out(`  .mcp.json already points the "${MCP_SERVER_KEY}" MCP server at it — nothing changed.`);
-    deps.out("  Re-run with --force to create a NEW canvas, or --code <CODE> to point at another.");
+    deps.out(`  .mcp.json already points the "${MCP_SERVER_KEY}" MCP server at it. Nothing changed.`);
+    deps.out("  Re-run with --force to create a new board, or --code <CODE> to point at another.");
     if (opts.plan) deps.out(`  --plan sets the policy of a new board only: this board keeps its policy; ${SWITCH_POLICY}.`);
     deps.out("");
     // A rerun changes nothing; --worker adds the agent to a project set up before it existed.
     if (opts.worker === true) applyWorkerAgent(opts.dir, deps);
     if (pane) applyPane(pane, deps);
+    sayCommit();
     return 0;
   }
 
@@ -1169,20 +1205,20 @@ export async function runInit(opts: InitOptions, deps: InitDeps): Promise<number
 
   // ── Report.
   deps.out("");
-  deps.out(`  Canvas  ${canvas.name}`);
+  deps.out(`  Name    ${canvas.name}`);
   deps.out(`  Code    ${canvas.code}`);
   deps.out(`  Board   ${canvas.url}`);
   if (canvas.claimUrl) {
     deps.out(`  Claim   ${canvas.claimUrl}`);
-    deps.out("          ^ private — open it once while signed in to own this canvas.");
+    deps.out("          ^ private: open it once while signed in to own this board.");
   }
   if (policy) deps.out(policy);
   deps.out("");
   deps.out(
     `  Wrote ${configPath} (mcpServers.${MCP_SERVER_KEY})` +
-      (otherServers.length ? ` — left ${otherServers.length} other server(s) untouched.` : ".")
+      (otherServers.length ? `; left ${otherServers.length} other server(s) untouched.` : ".")
   );
-  deps.out("  Restart your agent CLI (Claude Code, Cursor, …) so it picks up the new MCP server.");
+  deps.out("  Restart the agent CLI (Claude Code, Cursor, …) so it picks up the new MCP server.");
   for (const line of docsSaid) deps.out(`  ${line}`);
   deps.out("");
 
@@ -1193,5 +1229,21 @@ export async function runInit(opts: InitOptions, deps: InitDeps): Promise<number
   }
   if (opts.worker !== false) applyWorkerAgent(opts.dir, deps);
   if (pane) applyPane(pane, deps);
+  sayCommit();
   return planFailed ? 1 : 0;
+}
+
+/**
+ * init's last line: the files it wrote, to commit. Ticket worktrees start from
+ * HEAD, so a worker sees .mcp.json, the agent docs and the worker agent only
+ * once they are committed. The pane's hook and /tdm skill are left out: they
+ * name this machine's program path, and a worker needs neither. Null when no
+ * such file was written.
+ */
+export function commitLine(dir: string, wrote: string[]): string | null {
+  const machineOnly = new Set([claudeSettingsPath(dir), tdmSkillPath(dir)]);
+  const files = [...new Set(wrote.filter((p) => !machineOnly.has(p)).map((p) => relative(dir, p) || p))];
+  if (!files.length) return null;
+  const list = files.length === 1 ? files[0] : `${files.slice(0, -1).join(", ")} and ${files[files.length - 1]}`;
+  return `  Commit ${list}: ticket worktrees start from HEAD, so workers see only committed files.`;
 }

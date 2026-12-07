@@ -587,13 +587,13 @@ const STEP = 125;
 /** The slide is looked at more often, so the pane moves a few columns a frame. */
 const SLIDE_STEP = 35;
 
-/** What the owner presses in the pane, and when: `a` then `y` takes each suggested rule, and `n` refuses what the rule asked about. Every key goes through the pane's own key handling. */
+/** What the owner presses in the pane, and when: `a` then `y` takes each suggested rule, and `N` refuses what the rule asked about and saves that as a rule (`n` would refuse this one landing and save nothing). Every key goes through the pane's own key handling. */
 const KEYS: { t: number; key: PaneKey }[] = [
   ...Array.from({ length: RULE_COUNT }, (_, i) => [
     { t: RULES_FROM + i * RULE_GAP, key: { name: "a" } },
     { t: RULES_FROM + i * RULE_GAP + RULE_YES, key: { name: "y" } },
   ]).flat(),
-  { t: STORY.answerAt, key: { name: "n" } },
+  { t: STORY.answerAt, key: { name: "n", sequence: "N", shift: true } },
 ];
 
 /** The session and the pane on one grid. `paneLines` is null until the pane is open. */
@@ -691,6 +691,7 @@ function framesFor(size: Size): { t: number; rows: Cell[][] }[] {
         if (r.intent?.type === "suggestion") notice = describeSuggestion({ action: r.intent.action, suggestion: r.intent.suggestion, done: true });
         // The answer is written as a rule, and the footer says so in the pane's own words.
         if (r.intent?.type === "answer") {
+          if (r.intent.answer.once) throw new Error("hero-frames: the owner's answer would refuse this landing once and save no rule");
           notice = describeOutcome({
             answer: r.intent.answer,
             refused: [],

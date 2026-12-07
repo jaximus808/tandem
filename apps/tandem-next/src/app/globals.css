@@ -445,14 +445,15 @@ li code {
   color: var(--amber);
 }
 
-/* what breaks: five across, numbered in the failure colour */
+/* what breaks: five across; the numbers are faint, since a state colour here
+   would mark a state that never changes */
 .method.breaks {
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 30px 3ch;
 }
 
 .method.breaks h3 span {
-  color: var(--st-failed);
+  color: var(--fg-faint);
 }
 
 .method p {

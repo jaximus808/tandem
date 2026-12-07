@@ -155,7 +155,8 @@ test("b reads the board list as the local owner and renders each board's name an
     }
     // The filter narrows by name or code as it is typed.
     const typed = press(ui, k("/", "/"), k("b"), k("i"), k("r"));
-    assert.doesNotMatch(frame(state, typed).join("\n"), /GARD1234\n/);
+    // The header (line 0) names the board on screen; the list under it does not.
+    assert.doesNotMatch(frame(state, typed).slice(1).join("\n"), /GARD1234\n/);
     assert.match(frame(state, typed).join("\n"), /1 of 2 match "bir"/);
   } finally {
     await srv.close();

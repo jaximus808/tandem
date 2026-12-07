@@ -22,6 +22,10 @@ import {
   agentSnippet,
   appendSnippet,
   claudePaneHookCommand,
+  commitLine,
+  initErrLine,
+  initHelp,
+  initNetDeps,
   planTdmSkill,
   tdmSkill,
   TDM_SKILL_MARKER,
@@ -80,7 +84,7 @@ test("parseInitArgs: --remove needs --gate alone, --gate takes no canvas flag, a
   assert.throws(() => parseInitArgs(["--remove"], "/p"), /--remove goes with --gate/);
   assert.throws(() => parseInitArgs(["--pane", "--gate", "--remove"], "/p"), /--remove goes with --gate alone/);
   for (const other of [["--write"], ["--force"], ["--code", "ABCD1234"], ["--name", "x"]]) {
-    assert.throws(() => parseInitArgs(["--gate", ...other], "/p"), /--gate only installs hooks, with no canvas/, other.join(" "));
+    assert.throws(() => parseInitArgs(["--gate", ...other], "/p"), /--gate only installs hooks, with no board/, other.join(" "));
   }
   const both = parseInitArgs(["--pane", "--gate"], "/p");
   assert.deepEqual([both.pane, both.gate, both.remove], [true, true, false]);
@@ -95,7 +99,7 @@ test("parseInitArgs: unknown flags and missing values are usage errors", () => {
 test("defaultCanvasName is the folder name", () => {
   assert.equal(defaultCanvasName("/home/me/my-project"), "my-project");
   assert.equal(defaultCanvasName("/home/me/my-project/"), "my-project");
-  assert.equal(defaultCanvasName("/"), "Untitled canvas");
+  assert.equal(defaultCanvasName("/"), "Untitled board");
 });
 
 // ── .mcp.json merge ──────────────────────────────────────────────────────────
@@ -347,7 +351,7 @@ test("runInit --write appends to the agent docs that exist, twice safely", async
   await runInit(opts({ write: true, force: true }), h2.deps);
   const occurrences = h2.files["/proj/my-app/CLAUDE.md"].split(SNIPPET_MARKER).length - 1;
   assert.equal(occurrences, 1, "snippet appears exactly once");
-  assert.match(h2.text(), /already mentions this canvas/);
+  assert.match(h2.text(), /already mentions this board/);
 });
 
 test("runInit --write with no agent doc starts AGENTS.md", async () => {
@@ -483,8 +487,12 @@ test("init without --pane writes and prints exactly what it did before", async (
     assert.ok(!plain.writes.some((p) => p.includes(".claude")), "no .claude file");
     // The policy line (TDM-98) names the pane's P as the way to switch; nothing else names the pane.
     assert.doesNotMatch(plain.text().replace(/^ {2}Policy .*$/m, ""), /\.claude|pane|Codex|statusLine/);
-    // --pane only adds its own file and its own lines after the usual output.
-    assert.equal(withPane.text().slice(0, plain.text().length), plain.text());
+    // --pane only adds its own file and its own lines after the usual output, before
+    // the last line, which names the files to commit (TDM-141) and is the same in both.
+    const plainBody = plain.out.slice(0, -1).join("\n");
+    assert.equal(withPane.text().slice(0, plainBody.length), plainBody);
+    assert.equal(withPane.out[withPane.out.length - 1], plain.out[plain.out.length - 1]);
+    assert.match(plain.out[plain.out.length - 1], /^ {2}Commit \.mcp\.json/);
     for (const [p, c] of Object.entries(plain.files)) assert.equal(withPane.files[p], c);
   }
 });
@@ -763,4 +771,86 @@ test("a worker agent file that is there is never overwritten; --no-worker writes
   assert.equal(parseInitArgs(["--no-worker"], "/proj/my-app").worker, false);
   assert.equal(parseInitArgs([], "/proj/my-app").worker, undefined);
   assert.throws(() => parseInitArgs(["--gate", "--worker"], "/proj/my-app"), InitUsageError);
+});
+
+// ── TDM-141: init and --help say board, and keep the request lines to themselves ──
+
+/** runInit over the fake fs, with the real network deps against a faked fetch; what went to stderr is kept apart. */
+async function tdm141Init(env: NodeJS.ProcessEnv, over: Partial<InitOptions> = {}) {
+  const h = harness();
+  const err: string[] = [];
+  const realFetch = globalThis.fetch;
+  const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+    const method = init?.method ?? "GET";
+    if (method === "POST" && url.pathname === "/api/canvases") return json(201, { code: "QUIETONE" });
+    if (method === "POST" && url.pathname === "/api/mcp/auth") return json(200, { token: "jwt", canvasId: "c-1", canvasName: "repo", canvasCode: "QUIETONE" });
+    if (url.pathname === "/api/canvases/QUIETONE") return json(200, { approvalPolicy: "auto" });
+    return json(404, { error: "not found" });
+  }) as typeof fetch;
+  try {
+    const code = await runInit(opts({ dir: "/proj/repo", write: true, worker: undefined, ...over }), {
+      ...h.deps,
+      ...initNetDeps({ API_URL: "http://127.0.0.1:7891", ...env }, { err: (line) => void err.push(line) }),
+    });
+    assert.equal(code, 0);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  return { out: h.out, err, text: h.text() };
+}
+
+test("init prints no [tandem] request line and no Canvas label; MCP_TRACE=1 puts the request lines on stderr", async () => {
+  const quiet = await tdm141Init({});
+  for (const line of [...quiet.out, ...quiet.err]) assert.doesNotMatch(line, /^\s*\[tandem\]/, line);
+  assert.deepEqual(quiet.err, [], "nothing on stderr");
+  assert.doesNotMatch(quiet.text, /Canvas/);
+  assert.match(quiet.text, /^ {2}Name {4}repo$/m);
+  assert.match(quiet.text, /^ {2}Board {3}http:\/\/127\.0\.0\.1:7891\/c\/QUIETONE$/m);
+
+  const traced = await tdm141Init({ MCP_TRACE: "1" });
+  assert.ok(traced.err.some((l) => /^\[tandem\] POST \/api\/canvases -> 201 \(\d+ms\)$/.test(l)), traced.err.join("\n"));
+  for (const line of traced.out) assert.doesNotMatch(line, /^\s*\[tandem\]/, line);
+  assert.equal(initErrLine("[tandem] started the local Tandem server (pid 7) at http://127.0.0.1:7891"), "  started the local Tandem server (pid 7) at http://127.0.0.1:7891");
+});
+
+test("init --write ends with one line naming the files it wrote, to commit for ticket worktrees", async () => {
+  const { out } = await tdm141Init({});
+  assert.equal(
+    out[out.length - 1],
+    "  Commit .mcp.json, AGENTS.md, CLAUDE.md and .claude/agents/tandem-worker.md: ticket worktrees start from HEAD, so workers see only committed files."
+  );
+  // With --pane the hook and the /tdm skill are written too, after the rest; they name this machine's program, so the line leaves them out and still comes last.
+  const pane = await tdm141Init({}, { pane: true });
+  assert.match(pane.out[pane.out.length - 1], /^ {2}Commit \.mcp\.json, AGENTS\.md, CLAUDE\.md and \.claude\/agents\/tandem-worker\.md: /);
+  assert.equal(commitLine("/p", ["/p/.claude/settings.json", "/p/.claude/skills/tdm/SKILL.md"]), null);
+
+  // A rerun that writes nothing says nothing about committing; --worker on a rerun names the one file.
+  const set = { "/proj/my-app/.mcp.json": serializeMcpConfig(mergeMcpConfig(null, { code: "K3P9TQXR" })) };
+  const rerun = harness({ ...set });
+  await runInit(opts({ worker: undefined }), rerun.deps);
+  assert.doesNotMatch(rerun.text(), /Commit/);
+  const asked = harness({ ...set });
+  await runInit(opts({ worker: true }), asked.deps);
+  assert.match(asked.out[asked.out.length - 1], /^ {2}Commit \.claude\/agents\/tandem-worker\.md: /);
+});
+
+test("tdmcli --help says board, not canvas, outside tool and variable names, and its columns line up", () => {
+  const pkg = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const ran = spawnSync(join(pkg, "node_modules", ".bin", "tsx"), ["src/index.ts", "--help"], { cwd: pkg, encoding: "utf8" });
+  assert.equal(ran.status, 0, ran.stderr);
+  const help = ran.stdout;
+  assert.match(help, /create a board/);
+  // canvas_connect (a tool) and TANDEM_CANVAS_CODE (a variable) keep their names.
+  assert.doesNotMatch(help.replace(/\b[a-z]+_[a-z_]+\b/g, "").replace(/\b[A-Z][A-Z_]+\b/g, ""), /canvas/i);
+  assert.doesNotMatch(help, /launches your/);
+  for (const line of help.split("\n")) {
+    const row = /^ {2}\S(?:.*?\S)? {2,}(?=\S)/.exec(line);
+    if (row) assert.equal(row[0].length, 29, `description column: ${line}`);
+    const more = /^( {3,})\S/.exec(line);
+    if (more) assert.equal(more[1].length, 29, `continuation indent: ${line}`);
+  }
+  // And `init --help` says board too.
+  assert.doesNotMatch(initHelp().replace(/\b[A-Z][A-Z_]+\b/g, ""), /canvas/i);
 });

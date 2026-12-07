@@ -123,7 +123,7 @@ test("a re-run changes nothing, from each of the four starting points", async ()
     await runInit(writeOpts({ force: true }), again.deps);
     assert.deepEqual(again.writes, [`${DIR}/.mcp.json`], name);
     assert.deepEqual({ [AGENTS]: again.files[AGENTS], [CLAUDE]: again.files[CLAUDE] }, docs, name);
-    assert.match(again.text(), /already mentions this canvas: left alone\./, name);
+    assert.match(again.text(), /already mentions this board: left alone\./, name);
     assert.doesNotMatch(again.text(), /Wrote (AGENTS|CLAUDE)\.md|Appended|Added `@AGENTS/, name);
 
     // And a plain rerun (already set up) touches no file at all.

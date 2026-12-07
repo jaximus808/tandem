@@ -4694,8 +4694,8 @@ function stripText(cells: number[], paint: Paint): string {
 /**
  * The header as one bar, `width` columns: `Tandem`, the board's name and code
  * and where it came from on the left; on the right the activity strip (the
- * board's last minute, activityStrip), a dot for the feed (green live, amber
- * polling, red offline) and the counts: what waits on the owner, the claims
+ * board's last minute, activityStrip), a dot for the feed only when it is not
+ * live (amber polling, red offline) and the counts: what waits on the owner, the claims
  * working and stalled, the failed tickets, the tickets done out of all of them.
  * On a narrow screen the parts least needed go first: the strip, the
  * board's source, the done count, the working count, the stalled count, the
@@ -4715,11 +4715,9 @@ export function headerBar(state: PaneState, opts: { width: number; feed?: "live"
       ? ["failed", "offline"]
       : state.reading
         ? ["dim", "reading…"]
-        : opts.feed === "live"
-          ? ["done", "live"]
-          : opts.feed === "polling"
-            ? ["accent", "polling"]
-            : [undefined, ""];
+        : opts.feed === "polling"
+          ? ["accent", "polling"]
+          : [undefined, ""];
   const tickets = allTickets(boardModel(state));
   const done = tickets.filter((t) => t.state === "done").length;
   const waiting = waitingCount(state);
@@ -5109,8 +5107,8 @@ function behaveCut(behave: BehaveSection, rows: number, opts: RenderOptions, pai
 // ── the screen ──────────────────────────────────────────────────────────────
 
 function header(state: PaneState, paint: Paint, feed?: "live" | "polling"): string {
-  // With no canvas there is no board feed to name; a board just switched to is being read.
-  const word = state.reading ? paint("dim", "  reading…") : feed ? paint("dim", `  ${feed}`) : "";
+  // With no canvas there is no board feed to name; a board just switched to is being read. A live feed is the normal state: no word.
+  const word = state.reading ? paint("dim", "  reading…") : feed === "polling" ? paint("dim", "  polling") : "";
   // Where the board came from, when it was not passed (--code or .mcp.json).
   const from = state.codeSource.kind === "folder" ? paint("dim", "  this folder") : state.codeSource.kind === "picked" ? paint("dim", "  picked") : "";
   // The tdmcli running is behind npm's (update-check.ts): last, so a narrow line cuts it first.

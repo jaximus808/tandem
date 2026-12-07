@@ -1425,8 +1425,8 @@ export default function App() {
     return (
       <div className="relative flex h-app flex-col items-center justify-center overflow-hidden bg-paper text-ink">
         <TandemLogo size={56} />
-        <p className="relative mt-6 text-sm font-medium text-ink/70">Joining canvas</p>
-        <p className="relative mt-2 rounded border border-ink/10 bg-surface px-2.5 py-1 font-code text-xs tracking-[0.3em] text-ink/50">
+        <p className="relative mt-6 text-sm font-medium text-ink/70">Opening board</p>
+        <p className="relative mt-2 font-code text-xs text-ink/50">
           {canvasCode}
         </p>
       </div>

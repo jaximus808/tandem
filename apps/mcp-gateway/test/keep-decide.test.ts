@@ -259,6 +259,30 @@ test("TDM-47 a worker that exited before claiming counts as a start", () => {
   assert.equal(whyTdm47(third, 1), "giveUp:no_starts_left");
 });
 
+test("TDM-135 two quick ends in a row give a ticket up with starts left; one does not, the starts limit is said first, and a fresh claim still waits", () => {
+  const id = uuidTdm47(1);
+  const ready = (quick: number, starts = 2) => ({ ready: [readyTdm47(1)], launches: [rowTdm47(1, "exited", 10)], starts: { [id]: starts }, quickEnds: { [id]: quick } });
+
+  assert.equal(whyTdm47(decide(snapshotTdm47(ready(1))), 1), "start:ready_again", "one quick end is not two");
+  const two = decide(snapshotTdm47(ready(2)));
+  assert.deepEqual([two.start, two.stop], [[], "drained"], "not started a third time, and a ticket given up on holds nothing open");
+  const gone = whereTdm47(two, 1);
+  assert.equal(`${gone.list}:${gone.entry.why}`, "giveUp:quick_ends");
+  assert.equal(
+    gone.entry.reason,
+    "TDM-1 needs its owner: its last 2 workers each ended within 10 seconds of starting, so it is not started again and is left as it is. An agent CLI that is not signed in ends that fast. The last one was tdm-1-fake-10m."
+  );
+  assert.equal(gone.entry.launch, "tdm-1-fake-10m");
+  // Out of starts too: the starts limit is the reason given.
+  assert.equal(whyTdm47(decide(snapshotTdm47(ready(2, 3))), 1), "giveUp:no_starts_left");
+  // Another ticket's quick ends are not this one's.
+  assert.equal(whyTdm47(decide(snapshotTdm47({ ...ready(0), quickEnds: { [uuidTdm47(2)]: 2 } })), 1), "start:ready_again");
+  // A ticket a quick worker claimed and left executing is decided when its claim is past the wait, as any other.
+  const flight = (age: number) => ({ inFlight: [flightTdm47(1, age)], launches: [rowTdm47(1, "exited", 45)], starts: { [id]: 2 }, quickEnds: { [id]: 2 } });
+  assert.equal(whyTdm47(decide(snapshotTdm47(flight(3))), 1), "leftAlone:claim_fresh");
+  assert.equal(whyTdm47(decide(snapshotTdm47(flight(40))), 1), "giveUp:quick_ends");
+});
+
 test("TDM-47 drained only when nothing is ready, nothing is in flight and no process is alive", () => {
   assert.equal(decide(snapshotTdm47({})).stop, "drained");
   assert.equal(decide(snapshotTdm47({ launches: [rowTdm47(1, "exited"), rowTdm47(2, "exited")], starts: { [uuidTdm47(1)]: 1 } })).stop, "drained", "processes that ended do not hold it open");

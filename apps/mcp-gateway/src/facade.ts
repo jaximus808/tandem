@@ -3050,6 +3050,8 @@ export type KeepReads = {
   executing(epicId?: string): Promise<LaunchTicket[]>;
   /** The failed tickets for an agent, each with the `error` it failed with. With `epicId`, that epic's only. */
   failed(epicId?: string): Promise<LaunchTicket[]>;
+  /** One ticket with its state and `result`, for the keeper's last lines: where a done ticket landed (TDM-135). Undefined when the board has none. */
+  task(id: string): Promise<LaunchTicket | undefined>;
   /**
    * The keeper's one write to a ticket (TDM-67): send a failed ticket back to
    * the ready queue through the server's requeue call, `POST
@@ -3080,6 +3082,7 @@ export function keepReads(gateway: Gateway): KeepReads {
       const res = (await gateway.get("/api/canvas/actions?type=task&assignee=agent&state=failed")) as { actions?: LaunchTicket[] };
       return (res.actions ?? []).filter((t) => t.state === "failed").filter(inEpic(epicId));
     },
+    task: async (id) => ((await gateway.get(`/api/canvas/actions/${encodeURIComponent(id)}`)) as { action?: LaunchTicket }).action,
     requeue: async (ticket, note) => {
       const holder = typeof ticket.claimedBy === "string" ? ticket.claimedBy.trim() : "";
       await gateway.post(`/api/canvas/actions/${encodeURIComponent(ticket.id)}/requeue`, { note, ...(holder ? { agent: holder } : {}) });

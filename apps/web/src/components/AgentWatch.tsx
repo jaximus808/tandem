@@ -11,7 +11,7 @@ import { fullDate } from "../lib/relativeTime";
 
 /* ─────────────────────────────────────────────────────────────────────────────
    AgentWatch — the live Claude Code transcript of ONE agent (TDM-19), rendered
-   into FleetView's "Live session" slot.
+   into FleetView's "Session" slot.
 
    THE READ. GET /api/canvas/agents/{id}/transcript (TDM-18) pages the agent's
    newest Claude Code .jsonl by BYTE OFFSET. We open with `tail=100`, then follow
@@ -451,14 +451,15 @@ function formatBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+// Following is the normal state and draws nothing; only a pause is shown.
 function LiveDot({ live }: { live: boolean }) {
+  if (live) return null;
   return (
     <span
-      className="ml-auto flex shrink-0 items-center gap-1 font-code text-[10.5px] text-ink/45"
-      title={live ? "Following the session live" : "Paused while this tab or surface is hidden"}
+      className="ml-auto shrink-0 font-code text-[10.5px] text-ink/45"
+      title="Paused while this tab or surface is hidden"
     >
-      <span className={`h-1.5 w-1.5 rounded-full ${live ? "animate-pulse bg-state-executing" : "bg-ink/25"}`} />
-      {live ? "live" : "paused"}
+      paused
     </span>
   );
 }

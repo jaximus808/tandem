@@ -489,7 +489,7 @@ func WithVersion(v string) RouterOption {
 // spaHandler serves static files and falls back to index.html for SPA routing.
 //
 // The web app is a single static index.html whose <head> hard-codes a canonical
-// of https://tandemcanvas.com/ and never rewrites it client-side. That's fine for
+// of https://tdmcli.dev/ and never rewrites it client-side. That's fine for
 // the landing page, but crawlable routes that are also listed in the sitemap (e.g.
 // /mcp) would otherwise serve that same canonical and get folded into "/" by Google
 // — so the extra pages never get indexed. For those routes we serve a variant of
@@ -563,7 +563,8 @@ func buildRouteVariants(base []byte) map[string][]byte {
 	if len(base) == 0 {
 		return nil
 	}
-	const origin = "https://tandemcanvas.com"
+	// Must match the canonical in apps/web/index.html, or nothing is rewritten.
+	const origin = "https://tdmcli.dev"
 	rewrite := func(path, title, desc string) []byte {
 		html := string(base)
 		// Point the canonical + og:url at this route instead of the apex.

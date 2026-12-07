@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -149,8 +150,9 @@ func main() {
 	router := api.NewRouter(db, hub, authSvc, googleVerifier, cfg.CookieSecure, cfg.WebDistPath, cfg.ImageDir, cfg.PublicBaseURL, metricsReg, emitter,
 		api.WithAuthMode(cfg.AuthMode), api.WithVersion(version))
 
+	addr := cfg.ListenAddr()
 	srv := &http.Server{
-		Addr:    fmt.Sprintf(":%s", cfg.Port),
+		Addr:    addr,
 		Handler: router,
 		// WriteTimeout is intentionally NOT set: it would kill long-lived
 		// WebSocket upgrades (gorilla hijacks the conn but Go still enforces
@@ -163,7 +165,11 @@ func main() {
 
 	serverErr := make(chan error, 1)
 	go func() {
-		log.Printf("Tandem listening on http://127.0.0.1:%s", cfg.Port)
+		if strings.HasPrefix(addr, ":") {
+			log.Printf("Tandem listening on %s (all interfaces)", addr)
+		} else {
+			log.Printf("Tandem listening on http://%s", addr)
+		}
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serverErr <- err
 		}

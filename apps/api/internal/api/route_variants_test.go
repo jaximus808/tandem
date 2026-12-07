@@ -44,13 +44,13 @@ func assertVariants(t *testing.T, base []byte) {
 		got := string(html)
 
 		// Self-referencing canonical + og:url, or Google folds the page into "/".
-		if !strings.Contains(got, `<link rel="canonical" href="https://tandemcanvas.com`+path+`" />`) {
+		if !strings.Contains(got, `<link rel="canonical" href="https://tdmcli.dev`+path+`" />`) {
 			t.Errorf("%s: canonical not rewritten", path)
 		}
-		if !strings.Contains(got, `<meta property="og:url" content="https://tandemcanvas.com`+path+`" />`) {
+		if !strings.Contains(got, `<meta property="og:url" content="https://tdmcli.dev`+path+`" />`) {
 			t.Errorf("%s: og:url not rewritten", path)
 		}
-		if strings.Contains(got, `href="https://tandemcanvas.com/" />`) {
+		if strings.Contains(got, `href="https://tdmcli.dev/" />`) {
 			t.Errorf("%s: apex canonical still present", path)
 		}
 

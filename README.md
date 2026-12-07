@@ -12,7 +12,7 @@ npx -y tdmcli setup
 
 [tdmcli.dev](https://tdmcli.dev) · [Manifesto](MANIFESTO.md) · [Gate reference](docs/DECISIONS.md) · [Releases](https://github.com/jaximus808/tandem/releases) · [npm: tdmcli](https://www.npmjs.com/package/tdmcli)
 
-Tandem runs on one machine: a Go binary, a SQLite file in `~/.tandem`, and no accounts. Agents reach it over MCP, so Claude Code, Codex, Cursor and any other MCP client can work from it. It keeps a board of tickets, claims and results because a fleet needs one place to take work from and report to, but it is not a task board: the rules and the checks decide what lands. No model is called anywhere in the gate, and an agent's report of its own work is never used to decide. The reasons are in the [manifesto](MANIFESTO.md).
+Tandem runs on one machine: a Go binary, a SQLite file in `~/.tandem`, and no accounts. It contacts three outside services: GitHub, to download the server on first run; the npm registry, once a day, to check for a newer `tdmcli` (`TANDEM_NO_UPDATE_CHECK=1` turns that off); and the GitHub API, for the state of GitHub links on tickets. Agents reach it over MCP, so Claude Code, Codex, Cursor and any other MCP client can work from it. It keeps a board of tickets, claims and results because a fleet needs one place to take work from and report to, but it is not a task board: the rules and the checks decide what lands. No model is called anywhere in the gate, and an agent's report of its own work is never used to decide. The reasons are in the [manifesto](MANIFESTO.md).
 
 ## How a ticket lands
 
@@ -57,7 +57,7 @@ tdmcli rule "Use the Factory SDK, not the Claude API." --deny \
   --example 'import Anthropic from "@anthropic-ai/sdk";'
 ```
 
-A rule is saved only if its patterns catch its example, and only after it has been replayed over the repo's last 300 non-merge commits so the owner sees what it would have stopped. Saving a rule and answering a question both refuse to run inside an agent's session, and there is no MCP tool for either.
+A rule is saved only if its patterns catch its example, and only after it has been replayed over the repo's last 300 non-merge commits so the owner sees what it would have stopped. Saving a rule and answering a question both refuse to run when stdin is not a terminal or inside a Claude Code session, and there is no MCP tool for either.
 
 In the pane, `y` or `n` allows or refuses that one landing and saves nothing. A question about a new thing, such as a dependency, also offers `Y` or `N`, which save the answer as a rule so the same thing is not asked again. `tdmcli decisions answer <id> allow|deny|use <text>` always saves a rule.
 
@@ -67,7 +67,7 @@ Three things ask even when no rule names them: a dependency no manifest in the r
 
 Three more leave a note on the landing and never block: a new outside host, a weakened test or CI file, and a shortcut marker such as `TODO` or "for now".
 
-Replayed over 634 commits from two repos (340 in this one, 294 in anybench), the three detectors asked on 23, about one in 28.
+Measured on 2026-11-21 with the detectors of that date: replayed over 634 commits from two repos (340 in this one, 294 in a second repo), the three detectors asked on 23, about one in 28. It has not been measured again since.
 
 ### Limits
 
@@ -75,6 +75,9 @@ Replayed over 634 commits from two repos (340 in this one, 294 in anybench), the
 - The gate does not judge the check. A weak check written by the same fleet that does the work can pass wrong work.
 - A bad choice that leaves no pattern is invisible to a script: the wrong algorithm, a second copy of a helper, a design that works and ages badly.
 - How often the detectors miss has not been measured.
+- A ticket with no `Check:` line lands after the rule check alone.
+- Worktrees and the landing check need the MCP server started inside the git repo.
+- An agent session that can write files outside the repo can edit `~/.tandem/decisions.json`.
 - Landing runs in the gateway on the owner's machine. Agents on other machines are not covered.
 
 ### Without a board
@@ -87,7 +90,7 @@ The same gate runs on a diff with no ticket, whichever agent wrote it: `tdmcli c
 - A new board is on the `auto` approval policy: tickets are approved as they are filed, and only one that trips a rule or detector waits. `strict`, `epic` and `peer` put a human or a reviewer agent in front of the queue; `s` then `P` in the pane changes it. [docs/ORCHESTRATION.md](docs/ORCHESTRATION.md)
 - `tdm keep` keeps a run going with no agent session alive. It has no model in it: it starts a worker for each ready ticket, and again for one a dead worker left executing, until the board drains. [docs/LAUNCH.md](docs/LAUNCH.md)
 - An agent can start workers with `agent_launch` in `claude`, `codex`, or a harness defined in `~/.tandem/harnesses.json`. A ticket or a repo can never define a command.
-- Every session on the machine reads one queue. A claim nobody heartbeats for about 15 minutes can be taken over.
+- Every session on the machine reads one queue. A claim nobody heartbeats for about 15 minutes can be taken over. After 30 minutes with no report the server marks the task failed.
 - A ticket that changes behaviour can carry a small state machine, drawn in the pane's Behaviour section. This is an experiment. [docs/STATECHART.md](docs/STATECHART.md)
 - When an epic finishes, Tandem computes what changed from git history and writes it to the board. `tdmcli shipped` recomputes it.
 
@@ -135,11 +138,12 @@ stateDiagram-v2
   executing --> executing: claim expires (~15 min, no heartbeat), another session may take it over
   executing --> done: landed
   executing --> failed: task_complete (failed)
+  executing --> failed: no report for 30 min, the server fails it
   approved --> proposed: title or body edited
   done --> approved: reviewer requests changes
 ```
 
-The browser and the pane are the owner of every board in local mode. Anything that connects with a board code over MCP is an agent. Agents can propose work and rules, and claim. Only the owner can approve, reject, delete, or save a rule.
+The browser and the pane are the owner of every board in local mode. Anything that connects with a board code over MCP is an agent. Agents can propose work and rules, and claim. Only the owner can reject a ticket or save a rule.
 
 ### Claims
 
@@ -268,7 +272,7 @@ The MCP server also starts the backend the first time a tool call finds nothing 
 | `~/.tandem/images/`, `~/.tandem/logs/` | Uploaded images; the detached server's log. |
 | `~/.tandem/bin/tandem` | The downloaded binary. `TANDEM_BIN` or a `tandem` on the `PATH` takes precedence. |
 
-`TANDEM_DATA_DIR` moves the whole directory; `PORT` moves the port. The server answers `GET /healthz` and `GET /api/config` (`{auth, local, version}`). Every server setting is in [`apps/api/.env.example`](apps/api/.env.example), and none is required.
+`TANDEM_DATA_DIR` moves the whole directory; `PORT` moves the port. In local mode the server listens on 127.0.0.1 only; under `TANDEM_AUTH=google` it listens on all interfaces. `TANDEM_BIND=<host>` sets the host in either mode. In local mode anyone who can reach that host opens the board as owner. The server answers `GET /healthz` and `GET /api/config` (`{auth, local, version}`). Every server setting is in [`apps/api/.env.example`](apps/api/.env.example), and none is required.
 
 ## Run from source
 

@@ -71,7 +71,7 @@ export function PlanDigest({
   const flagged = review.flagged.size;
   const codes = WARNING_ORDER.filter((c) => (review.counts.get(c) ?? 0) > 0);
   return (
-    <div className="mt-2 rounded-md border border-ink/10 bg-ink/[0.02] px-2.5 py-2">
+    <div className="mt-2 border-t border-ink/10 pt-2">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <span className="text-[11px] font-medium uppercase tracking-wide text-ink/50">
           Plan review

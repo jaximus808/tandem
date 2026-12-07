@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -43,6 +44,9 @@ type Config struct {
 	JWTSecret   string
 	JWTTokenTTL time.Duration
 	Port        string
+	// Bind is TANDEM_BIND: the host the server listens on. Empty = the mode's
+	// default (see ListenAddr).
+	Bind string
 	// WebDistPath overrides the embedded web bundle with a directory (the dev
 	// loop). Empty = serve the bundle compiled into the binary.
 	WebDistPath string
@@ -106,6 +110,22 @@ const (
 
 // Local reports whether this process runs in local mode (no sign-in).
 func (c *Config) Local() bool { return c.AuthMode == AuthModeNone }
+
+// ListenAddr is the address the HTTP server listens on, and the only place it
+// is decided. TANDEM_BIND, when set, wins in either mode. Otherwise local mode
+// listens on 127.0.0.1 only, because there every browser that loads the board
+// is handed the owner's session (api/local.go); TANDEM_AUTH=google listens on
+// all interfaces.
+func (c *Config) ListenAddr() string {
+	switch {
+	case c.Bind != "":
+		return net.JoinHostPort(c.Bind, c.Port)
+	case c.Local():
+		return net.JoinHostPort("127.0.0.1", c.Port)
+	default:
+		return ":" + c.Port
+	}
+}
 
 // Load reads the environment. Nothing is required: a bare `tandem` starts in
 // local mode with everything under ~/.tandem.
@@ -199,7 +219,8 @@ func Load() (*Config, error) {
 		ClaimTTL:                    claimTTL,
 		StaleGrace:                  staleGrace,
 		Port:                        port,
-		WebDistPath:                 os.Getenv("WEB_DIST_PATH"),
+		Bind:                        strings.Trim(strings.TrimSpace(os.Getenv("TANDEM_BIND")), "[]"),
+		WebDistPath:                os.Getenv("WEB_DIST_PATH"),
 		ImageDir:                    imageDir,
 		GoogleClientID:              googleClientID,
 		CookieSecure:                os.Getenv("COOKIE_SECURE") == "true",
