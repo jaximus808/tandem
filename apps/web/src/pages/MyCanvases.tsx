@@ -196,13 +196,13 @@ export default function MyCanvases({ onOpenCanvas, onHome, onOpenMCP, onShowSett
     return sortCanvases(list, sortKey);
   }, [owned, query, modeFilter, sortKey]);
 
-  // The local user is a placeholder ("You"), so the page speaks in the second
-  // person rather than possessive-ing a placeholder.
+  // The local user is a placeholder ("You"), so the heading is plain "Boards"
+  // rather than possessive-ing a placeholder.
   const firstName = !config.local && user?.displayName ? user.displayName.split(" ")[0] : null;
 
   return (
     <div className="flex min-h-screen flex-col bg-paper text-ink">
-      {/* Top chrome — breadcrumb, inbox, account, primary "New canvas" CTA. */}
+      {/* Top chrome — breadcrumb, inbox, account, primary "New board" CTA. */}
       <header className="sticky top-0 z-40 flex items-center gap-2 border-b border-ink/10 bg-paper px-4 py-3 sm:px-6">
         <button
           onClick={onHome}
@@ -215,7 +215,7 @@ export default function MyCanvases({ onOpenCanvas, onHome, onOpenMCP, onShowSett
           </span>
         </button>
         <span className="text-ink/20">/</span>
-        <span className="text-sm font-medium">{config.local ? "Canvases" : "Dashboard"}</span>
+        <span className="text-sm font-medium">{config.local ? "Boards" : "Dashboard"}</span>
         <div className="ml-auto flex items-center gap-2">
           {load.status === "ready" && (
             <button
@@ -223,7 +223,7 @@ export default function MyCanvases({ onOpenCanvas, onHome, onOpenMCP, onShowSett
               className="inline-flex h-8 items-center gap-1.5 rounded bg-primary px-3 text-[13px] font-medium text-primary-fg transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">New canvas</span>
+              <span className="hidden sm:inline">New board</span>
             </button>
           )}
           <AccountMenu onShowSettings={onShowSettings} onShowAbout={onShowAbout} onUserChange={setUser} onOpenCanvas={onOpenCanvas} />
@@ -246,9 +246,9 @@ export default function MyCanvases({ onOpenCanvas, onHome, onOpenMCP, onShowSett
 
         {load.status === "signedOut" && (
           <div className="mx-auto max-w-md rounded-md border border-ink/10 bg-surface px-6 py-8 text-center">
-            <p className="text-base font-semibold tracking-tight">Sign in to see your canvases</p>
+            <p className="text-base font-semibold tracking-tight">Sign in to see your boards</p>
             <p className="mt-1.5 text-sm text-ink/55">
-              Canvases you create while signed in are saved to your account and show up here on every
+              Boards you create while signed in are saved to your account and show up here on every
               device.
             </p>
             <button
@@ -269,11 +269,11 @@ export default function MyCanvases({ onOpenCanvas, onHome, onOpenMCP, onShowSett
             {/* Title + count */}
             <div className="mb-4 flex items-baseline gap-2">
               <h1 className="text-xl font-semibold tracking-tight">
-                {firstName ? `${firstName}'s canvases` : "Your canvases"}
+                {firstName ? `${firstName}'s boards` : "Boards"}
               </h1>
               <p className="text-[13px] tabular-nums text-ink/55">
-                {owned.length} {owned.length === 1 ? "canvas" : "canvases"}
-                {config.local ? " on this machine" : " saved to your account"}
+                {owned.length} {owned.length === 1 ? "board" : "boards"}
+                {config.local ? "" : " saved to your account"}
               </p>
             </div>
 
@@ -295,7 +295,7 @@ export default function MyCanvases({ onOpenCanvas, onHome, onOpenMCP, onShowSett
 
                 {visible.length === 0 ? (
                   <div className="rounded-md border border-dashed border-ink/20 bg-surface px-6 py-10 text-center">
-                    <p className="text-sm font-semibold tracking-tight">No canvases match</p>
+                    <p className="text-sm font-semibold tracking-tight">No boards match</p>
                     <p className="mt-1 text-[13px] text-ink/55">Try a different search or filter.</p>
                     <button
                       onClick={() => {
@@ -310,11 +310,22 @@ export default function MyCanvases({ onOpenCanvas, onHome, onOpenMCP, onShowSett
                 ) : view === "grid" ? (
                   <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
                     {visible.map((c) => (
-                      <CanvasCard key={c.id} c={c} onOpen={onOpenCanvas} onDelete={setPendingDelete} />
+                      <CanvasCard
+                        key={c.id}
+                        c={c}
+                        onOpen={onOpenCanvas}
+                        onDelete={setPendingDelete}
+                        showAccess={!config.local}
+                      />
                     ))}
                   </ul>
                 ) : (
-                  <CanvasTable canvases={visible} onOpen={onOpenCanvas} onDelete={setPendingDelete} />
+                  <CanvasTable
+                    canvases={visible}
+                    onOpen={onOpenCanvas}
+                    onDelete={setPendingDelete}
+                    showAccess={!config.local}
+                  />
                 )}
               </>
             )}
@@ -325,7 +336,7 @@ export default function MyCanvases({ onOpenCanvas, onHome, onOpenMCP, onShowSett
                 <div className="mb-3 flex items-baseline gap-2">
                   <h2 className="text-base font-semibold tracking-tight">Shared with you</h2>
                   <p className="text-[13px] tabular-nums text-ink/55">
-                    {load.shared.length} {load.shared.length === 1 ? "canvas" : "canvases"} others gave
+                    {load.shared.length} {load.shared.length === 1 ? "board" : "boards"} others gave
                     you access to
                   </p>
                 </div>
@@ -338,7 +349,7 @@ export default function MyCanvases({ onOpenCanvas, onHome, onOpenMCP, onShowSett
 
       {config.local && (
         <footer className="mx-auto w-full max-w-6xl px-4 pb-6 text-[11px] text-ink/50 sm:px-6">
-          Tandem{config.version ? ` v${config.version}` : ""} · running locally
+          Tandem{config.version ? ` v${config.version}` : ""}
         </footer>
       )}
 
@@ -545,21 +556,17 @@ function Select({
 
 /* ── empty state ────────────────────────────────────────────────────────────── */
 
-// Local mode has no accounts (one owner, everything on this machine), so its
-// empty state can't talk about signing in or copying a canvas "to my account".
+// Local mode has no accounts (one owner, every board stored locally), so its
+// empty state can't talk about signing in or copying a board "to my account",
+// and the button below says the rest.
 function EmptyState({ local, onCreate }: { local: boolean; onCreate: () => void }) {
   return (
     <div className="rounded-md border border-dashed border-ink/20 bg-surface px-6 py-10 text-center">
-      <p className="text-base font-semibold tracking-tight">No canvases yet</p>
-      {local ? (
+      <p className="text-base font-semibold tracking-tight">No boards.</p>
+      {!local && (
         <p className="mx-auto mt-1.5 max-w-md text-[13px] text-ink/60">
-          Canvases are saved on this machine and listed here. Create one, or have an agent start one
-          with <span className="font-code text-[12px]">canvas_create</span>.
-        </p>
-      ) : (
-        <p className="mx-auto mt-1.5 max-w-md text-[13px] text-ink/60">
-          Create a canvas while signed in and it’ll live here. Already have an anonymous canvas? Open
-          it and hit <span className="font-medium">Copy to my account</span>.
+          A board made while signed in is listed here. An anonymous board can be added with{" "}
+          <span className="font-medium">Copy to my account</span> once it is open.
         </p>
       )}
       <button
@@ -567,7 +574,7 @@ function EmptyState({ local, onCreate }: { local: boolean; onCreate: () => void 
         className="mt-4 inline-flex h-8 items-center gap-1.5 rounded bg-primary px-3.5 text-[13px] font-medium text-primary-fg transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
       >
         <Plus className="h-3.5 w-3.5" />
-        Create a canvas
+        New board
       </button>
     </div>
   );
@@ -575,6 +582,8 @@ function EmptyState({ local, onCreate }: { local: boolean; onCreate: () => void 
 
 /* ── visibility chip ────────────────────────────────────────────────────────── */
 
+// Hosted mode only (TANDEM_AUTH=google): in local mode every board has the same
+// visibility, so the chip and the Access column carry no information there.
 function VisibilityBadge({ c }: { c: CanvasMeta }) {
   const isPrivate = c.visibility === "private";
   return (
@@ -632,11 +641,13 @@ function CanvasCard({
   onOpen,
   role,
   onDelete,
+  showAccess = true,
 }: {
   c: CanvasMeta;
   onOpen: (code: string) => void;
   role?: "read" | "write" | "none";
   onDelete?: (c: CanvasMeta) => void;
+  showAccess?: boolean;
 }) {
   const modes = modesOf(c);
   return (
@@ -644,7 +655,7 @@ function CanvasCard({
       {/* Stretched click target — transparent, covers the whole tile. */}
       <button
         onClick={() => onOpen(c.code)}
-        aria-label={`Open ${c.name || "canvas"}`}
+        aria-label={`Open ${c.name || "board"}`}
         className="absolute inset-0 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/40"
       />
       {/* Content sits above the stretched button (same stacking level, later in
@@ -652,7 +663,7 @@ function CanvasCard({
       <div className="pointer-events-none relative p-3">
         <div className="flex items-start justify-between gap-3">
           <span className="text-sm font-semibold leading-snug tracking-tight text-ink">
-            {c.name || "Untitled canvas"}
+            {c.name || "Untitled board"}
           </span>
           <div className="flex shrink-0 items-center gap-1">
             {role ? (
@@ -662,13 +673,13 @@ function CanvasCard({
             ) : (
               <ModeBadges modes={modes} />
             )}
-            {onDelete && <CanvasMenu label={c.name || "canvas"} onDelete={() => onDelete(c)} />}
+            {onDelete && <CanvasMenu label={c.name || "board"} onDelete={() => onDelete(c)} />}
           </div>
         </div>
         <div className="mt-2 flex items-center justify-between gap-2 text-xs text-ink/55">
           <span className="font-code">{c.code}</span>
           <div className="flex items-center gap-2">
-            {!role && <VisibilityBadge c={c} />}
+            {!role && showAccess && <VisibilityBadge c={c} />}
             <span>{timeAgo(c.updatedAt)}</span>
           </div>
         </div>
@@ -688,15 +699,20 @@ function CanvasTable({
   onOpen,
   onDelete,
   shared = false,
+  showAccess = true,
 }: {
   canvases: CanvasMeta[];
   onOpen: (code: string) => void;
   onDelete?: (c: CanvasMeta) => void;
   shared?: boolean;
+  showAccess?: boolean;
 }) {
-  // The modes column is wide enough for two chips + a "+N" overflow.
-  const cols =
-    "sm:grid-cols-[minmax(0,1fr)_6rem_9.5rem_5rem_2rem] lg:grid-cols-[minmax(0,1fr)_6rem_9.5rem_5rem_7rem_5rem_2rem]";
+  // The modes column is wide enough for two chips + a "+N" overflow. Without
+  // the Access column (local mode) the template drops its 5rem track; both are
+  // spelled out in full so Tailwind sees the class names.
+  const cols = showAccess
+    ? "sm:grid-cols-[minmax(0,1fr)_6rem_9.5rem_5rem_2rem] lg:grid-cols-[minmax(0,1fr)_6rem_9.5rem_5rem_7rem_5rem_2rem]"
+    : "sm:grid-cols-[minmax(0,1fr)_6rem_9.5rem_2rem] lg:grid-cols-[minmax(0,1fr)_6rem_9.5rem_7rem_5rem_2rem]";
   return (
     <div className="overflow-hidden rounded-md border border-ink/10 bg-surface">
       {/* header row (desktop only) */}
@@ -706,7 +722,7 @@ function CanvasTable({
         <span>Name</span>
         <span>Code</span>
         <span>Modes</span>
-        <span>Access</span>
+        {showAccess && <span>Access</span>}
         <span className="hidden lg:block">Created</span>
         <span className="hidden text-right lg:block">Updated</span>
         <span aria-hidden />
@@ -724,29 +740,31 @@ function CanvasTable({
               {/* Stretched click target so the options menu can sit above it. */}
               <button
                 onClick={() => onOpen(c.code)}
-                aria-label={`Open ${c.name || "canvas"}`}
+                aria-label={`Open ${c.name || "board"}`}
                 className="absolute inset-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/40"
               />
               <div
                 className={`pointer-events-none relative grid grid-cols-1 gap-1 px-3 py-2 sm:min-h-10 sm:items-center sm:gap-3 sm:py-1.5 ${cols}`}
               >
                 <span className="truncate text-[13px] font-medium text-ink">
-                  {c.name || "Untitled canvas"}
+                  {c.name || "Untitled board"}
                 </span>
                 <span className="hidden font-code text-[11px] text-ink/50 sm:block">{c.code}</span>
                 <span className="hidden sm:block">
                   <ModeBadges modes={modes} />
                 </span>
-                <span className="hidden sm:block">
-                  {shared ? <RoleLabel role={c.yourRole} /> : <VisibilityBadge c={c} />}
-                </span>
+                {showAccess && (
+                  <span className="hidden sm:block">
+                    {shared ? <RoleLabel role={c.yourRole} /> : <VisibilityBadge c={c} />}
+                  </span>
+                )}
                 <span className="hidden text-xs tabular-nums text-ink/55 lg:block">{shortDate(c.createdAt)}</span>
                 <span className="hidden text-right text-xs tabular-nums text-ink/55 lg:block">
                   {timeAgo(c.updatedAt)}
                 </span>
                 {/* options menu (owned canvases) — trailing column on desktop */}
                 <div className="hidden justify-end sm:flex">
-                  {onDelete && <CanvasMenu label={c.name || "canvas"} onDelete={() => onDelete(c)} />}
+                  {onDelete && <CanvasMenu label={c.name || "board"} onDelete={() => onDelete(c)} />}
                 </div>
                 {/* mobile meta line */}
                 <div className="flex items-center gap-2 text-xs text-ink/55 sm:hidden">
@@ -755,7 +773,7 @@ function CanvasTable({
                   <span>{timeAgo(c.updatedAt)}</span>
                   {onDelete ? (
                     <div className="ml-auto">
-                      <CanvasMenu label={c.name || "canvas"} onDelete={() => onDelete(c)} />
+                      <CanvasMenu label={c.name || "board"} onDelete={() => onDelete(c)} />
                     </div>
                   ) : (
                     <ArrowRight className="ml-auto h-3.5 w-3.5 text-ink/40" />
