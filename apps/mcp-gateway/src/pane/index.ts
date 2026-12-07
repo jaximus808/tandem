@@ -737,7 +737,7 @@ export function renderDetail(state: PaneState, ui: PaneUi, width: number, at?: n
         ...card.questions.flatMap((q): [string, string | undefined][] => [
           ["Question", `${q.id}  ${q.question}`],
           // A line pattern's catch is the whole line at its place; the fragment it matched names nothing.
-          q.about.source === "rule" && q.about.kind === "lines"
+          q.about.source === "rule" && (q.about.kind === "lines" || q.about.kind === "blocks")
             ? ["Found", `${q.about.file}${q.about.line ? `:${q.about.line}` : ""}: ${(q.about.text ?? "").trim()}`]
             : ["Found", `${q.about.kind} ${q.about.name} in ${q.about.file}${q.about.line ? `:${q.about.line}` : ""}`],
           ["Repo has", (q.has ?? []).join(", ")],

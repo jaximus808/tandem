@@ -78,6 +78,7 @@ export function matchWords(match: RuleMatch): string[] {
   for (const p of match.paths ?? []) out.push(`any change to ${p}`);
   for (const h of match.hosts ?? []) out.push(`calls to the host ${h}`);
   for (const l of match.lines ?? []) out.push(`added lines matching ${l}`);
+  for (const b of match.blocks ?? []) out.push(`blocks of added lines matching ${b}`);
   if (match.usage) out.push(...usageWords(match.usage));
   return out;
 }

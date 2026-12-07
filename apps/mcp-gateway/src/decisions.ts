@@ -20,10 +20,15 @@
  *       "verdict": "deny",                       // deny | ask | allow
  *       "scope": { "repos": ["hackathon"], "paths": ["src/**"], "except": ["scripts/**"] },
  *       "match": { "deps": ["@anthropic-ai/sdk"], "imports": [...], "hosts": [...],
- *                  "env": [...], "commands": [...], "paths": [...], "lines": [...] },
+ *                  "env": [...], "commands": [...], "paths": [...], "lines": [...], "blocks": [...] },
  *       "example": "import Anthropic from \"@anthropic-ai/sdk\"",   // or { "file", "text" }
  *       "provenance": { "by": "jaxon", "at": "2026-11-21", "ticket": "TDM-8" }
  *   } ] }
+ *
+ * `lines` is a regex run over each added line. `blocks` is a regex run over each
+ * block: a run of added lines in one file with consecutive line numbers, joined
+ * with "\n". `.` stops at a line end there as anywhere, so a pattern that spans
+ * lines says so (`[\s\S]`). A block hit is placed at the line its match starts on.
  *
  * Which rule wins at one place (one added line, or one changed file):
  * the most specific scope wins first (a rule scoped to paths beats one scoped
@@ -52,7 +57,7 @@ export const VERDICTS: readonly Verdict[] = ["deny", "ask", "allow"];
  * `models` is not matched against a diff either: it globs the model an agent
  * states (`matchModel`), read at agent_launch, at task_claim and at landing.
  */
-export const MATCH_KINDS = ["deps", "imports", "hosts", "env", "commands", "paths", "lines", "models"] as const;
+export const MATCH_KINDS = ["deps", "imports", "hosts", "env", "commands", "paths", "lines", "blocks", "models"] as const;
 export type MatchKind = (typeof MATCH_KINDS)[number];
 
 /**
@@ -231,12 +236,12 @@ export function parseRules(text: string, file = "decisions.json"): Rule[] {
         bad(`unknown match kind "${key}" (use ${[...MATCH_KINDS, "usage"].join(", ")})`);
       }
       const list = strings(m[key], `match.${key}`);
-      if (key === "lines") {
+      if (key === "lines" || key === "blocks") {
         for (const re of list) {
           try {
             new RegExp(re);
           } catch (err) {
-            bad(`match.lines has a bad regex ${JSON.stringify(re)}: ${(err as Error).message}`);
+            bad(`match.${key} has a bad regex ${JSON.stringify(re)}: ${(err as Error).message}`);
           }
         }
       }
@@ -388,6 +393,82 @@ function envRe(pattern: string): RegExp {
   return new RegExp(`(?<![A-Za-z0-9_])(${pattern.split("*").map(escape).join("[A-Za-z0-9_]*")})(?![A-Za-z0-9_])`);
 }
 
+/** One block of a change: a run of added lines in one file with consecutive line numbers, in order. */
+export type AddedBlock = { file: string; lines: AddedLine[] };
+
+/**
+ * The blocks of a change's added lines. A line whose number does not follow the
+ * one before it in the same file starts a new block, so two hunks with any line
+ * between them are never one block.
+ */
+export function addedBlocks(added: readonly AddedLine[]): AddedBlock[] {
+  const byFile = new Map<string, AddedLine[]>();
+  for (const l of added) byFile.set(l.file, [...(byFile.get(l.file) ?? []), l]);
+  const out: AddedBlock[] = [];
+  for (const [file, lines] of byFile) {
+    let run: AddedLine[] = [];
+    for (const l of [...lines].sort((a, b) => a.line - b.line)) {
+      if (run.length && l.line !== run[run.length - 1].line + 1) {
+        out.push({ file, lines: run });
+        run = [];
+      }
+      run.push(l);
+    }
+    if (run.length) out.push({ file, lines: run });
+  }
+  return out;
+}
+
+/** What a block match shows: its first line, and "…" when it goes on past it. */
+const blockFound = (matched: string) => {
+  const cut = matched.indexOf("\n");
+  return cut < 0 ? matched : `${matched.slice(0, cut)}…`;
+};
+
+/**
+ * Every place in the block where one of the rule's `blocks` patterns starts a
+ * match, keyed by the line it starts on. At one line the first pattern wins.
+ */
+function matchBlock(rule: Rule, block: AddedBlock): Map<AddedLine, Pick<Hit, "kind" | "pattern" | "found">> {
+  const out = new Map<AddedLine, Pick<Hit, "kind" | "pattern" | "found">>();
+  const text = block.lines.map((l) => l.text).join("\n");
+  const starts: number[] = [];
+  let at = 0;
+  for (const l of block.lines) {
+    starts.push(at);
+    at += l.text.length + 1;
+  }
+  const lineAt = (index: number) => {
+    let i = 0;
+    while (i + 1 < starts.length && starts[i + 1] <= index) i++;
+    return block.lines[i];
+  };
+  for (const pattern of rule.match.blocks ?? []) {
+    for (const m of text.matchAll(new RegExp(pattern, "g"))) {
+      const l = lineAt(m.index ?? 0);
+      if (!out.has(l)) out.set(l, { kind: "blocks", pattern, found: blockFound(m[0]) });
+    }
+  }
+  return out;
+}
+
+/** The block hits of each rule with `blocks` patterns, in the files in its scope, by the added line each starts on. */
+function blockHits(rules: Rule[], change: Change): Map<Rule, Map<AddedLine, Pick<Hit, "kind" | "pattern" | "found">>> {
+  const out = new Map<Rule, Map<AddedLine, Pick<Hit, "kind" | "pattern" | "found">>>();
+  const withBlocks = rules.filter((r) => r.match.blocks?.length);
+  if (!withBlocks.length) return out;
+  const blocks = addedBlocks(change.added);
+  for (const rule of withBlocks) {
+    const found = new Map<AddedLine, Pick<Hit, "kind" | "pattern" | "found">>();
+    for (const b of blocks) {
+      if (!inScope(rule, b.file, change.repo)) continue;
+      for (const [l, m] of matchBlock(rule, b)) found.set(l, m);
+    }
+    if (found.size) out.set(rule, found);
+  }
+  return out;
+}
+
 /** The first thing on this line the rule's `kind` patterns match, if any. */
 function matchLine(rule: Rule, l: AddedLine): Pick<Hit, "kind" | "pattern" | "found"> | undefined {
   const { match } = rule;
@@ -466,13 +547,15 @@ function winners<T extends { rule: Rule }>(candidates: T[]): T[] {
  * Match rules against a change. Pure: no IO, no model.
  *
  * Returns the winning hits at each place (an added line, or a changed file for
- * `paths` rules), in the order of the change. At one place the most specific
+ * `paths` rules), in the order of the change. A `blocks` hit is at the line its
+ * match starts on. At one place the most specific
  * scope wins, then deny > ask > allow; several rules that tie all come back.
  * An `allow` hit means an owner exception won there: the gate ignores it, and
  * a caller can use it to silence a built-in detector at the same place.
  */
 export function matchRules(rules: Rule[], change: Change): Hit[] {
   const hits: Hit[] = [];
+  const blocks = blockHits(rules, change);
   const settle = (candidates: { rule: Rule; hit: Hit }[]) => {
     for (const c of winners(candidates)) hits.push(c.hit);
   };
@@ -496,7 +579,7 @@ export function matchRules(rules: Rule[], change: Change): Hit[] {
     const candidates: { rule: Rule; hit: Hit }[] = [];
     for (const rule of rules) {
       if (!inScope(rule, l.file, change.repo)) continue;
-      const m = matchLine(rule, l);
+      const m = matchLine(rule, l) ?? blocks.get(rule)?.get(l);
       if (m) {
         candidates.push({
           rule,
@@ -800,7 +883,7 @@ export function replayUsage(rule: Rule, runs: readonly UsageRun[]): { tickets: n
 //   lines          the regex, over each line of the text
 //
 // `paths` and `commands` are not read: a path a ticket mentions is not a file
-// the change touches.
+// the change touches. Nor is `blocks`: prose is not a block of added code.
 //
 // Where a rule is in force. A ticket has no diff, so the paths its text names
 // (`pathsNamedIn`) stand in for the files it will change. Each line of the text

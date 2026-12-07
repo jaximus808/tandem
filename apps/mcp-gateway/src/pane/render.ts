@@ -536,6 +536,7 @@ const KIND_NAME: Record<string, [string, string]> = {
   hosts: ["host", "hosts"],
   paths: ["path", "paths"],
   lines: ["line", "lines"],
+  blocks: ["block", "blocks"],
 };
 function kindName(q: DecisionQuestion): [string, string] {
   if (q.about.kind === "env") return q.about.source === "detector" ? ["secret", "secrets"] : ["env var", "env vars"];
