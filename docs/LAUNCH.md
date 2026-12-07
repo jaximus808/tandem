@@ -470,7 +470,7 @@ against your CLI's own help. To raise the limit and change nothing else:
 | Key | Meaning |
 |---|---|
 | `maxProcesses` | How many launched processes may be alive on one board at a time. A whole number of 1 or more. Default 3. |
-| `room` | How much of the machine a new process must leave: `{ "minFreeMb": 2048, "maxLoadPerCore": 1.0 }`. Either key may be left out for its default. See "Room on the machine" below. |
+| `room` | How much of the machine a new process must leave: `{ "minFreeMb": 2048, "maxLoadPerCore": 2.0 }`. Either key may be left out for its default. See "Room on the machine" below. |
 | `limits` | What one launched worker may use, for every harness: `{ "memoryMb": 4096, "wallMinutes": 90 }`, either key optional. See "Per-worker limits". |
 | `harnesses` | An object: harness name to `{ command, args, limits }`. |
 | `command` | The program to start. Required, except in an entry named like a built-in that only sets `limits`. |
@@ -604,7 +604,7 @@ carries the numbers it was made with:
   "refusal": "no_room",
   "reason": "The machine has no room for one more claude process: 1.1 GB free, needs 1.5 GB and keeps 2.0 GB free.",
   "_next": "Wait for a launched worker to finish, or for the machine to free up, then call agent_launch again. The room is the owner's (`room` in harnesses.json): do not work around it.",
-  "room": { "freeMb": 1126, "needMb": 1536, "plannedMb": 0, "minFreeMb": 2048, "loadPerCore": 0.42, "maxLoadPerCore": 1, "short": "memory" }
+  "room": { "freeMb": 1126, "needMb": 1536, "plannedMb": 0, "minFreeMb": 2048, "loadPerCore": 0.42, "maxLoadPerCore": 2, "short": "memory" }
 }
 ```
 

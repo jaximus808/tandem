@@ -1,5 +1,32 @@
 # Changelog — tdmcli
 
+## 0.5.1 (2026-12-06)
+
+What Tandem costs an agent is smaller, and the pane fixes three things found
+while making the launch pictures. Pairs with server v0.2.5 (unchanged).
+
+- **12.5% less fixed cost per session.** The first token-loop session (TDM-93):
+  14 rounds, 12 kept, measured by `pnpm token-round`. The instructions plus the
+  tool list went from 57,408 to 50,229 characters; the whole benched loop from
+  269,026 to 238,726 (-11.3%). No rule, refusal, tool, parameter, enum or
+  answer key changed. A real Sonnet worker on the shortened text landed its
+  ticket on the first try (`bench/live.tsv`).
+- **Plain held-plan messages.** The approval and held lines name what waits,
+  then where to approve; no capitals, no em dash. `queue_next` says a plan on
+  auto is born approved unless held.
+- **Behaviour counts the machine it draws.** The side column and strip read the
+  app chart for the epic they draw, so a finished plan shows `7/8 built`, not
+  `0/7`.
+- **A Fleet card shows the commit that landed**, taken from the `Landed` line,
+  not the first hash-like word of the result.
+- **Room default `maxLoadPerCore` is 2.0** (was 1.0): builds beside the fleet no
+  longer hold every new worker back.
+- **Board creation in the pane** reads `y create on auto · e create on plan`.
+- **`token-round` prints whole paths** in its revert command for a discarded
+  round.
+- Docs: LAUNCH.md says real `claude -p` workers have run (2026-12-06) and what
+  is still unrun; PANE.md agrees with itself on Ghostty.
+
 ## 0.5.0 (2026-12-06)
 
 New boards run on auto: an agent's plan starts at once and waits for a person
