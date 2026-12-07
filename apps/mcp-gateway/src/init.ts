@@ -9,7 +9,8 @@
  * in a project-scoped `.mcp.json` (merged, never clobbered) with the canvas
  * code in `env.TANDEM_CANVAS_CODE`, (3) prints the share code + board URL, and
  * (4) prints an AGENTS.md/CLAUDE.md snippet teaching the queue-first workflow
- * (`--write` appends it for you).
+ * (`--write` appends it to AGENTS.md and imports that from CLAUDE.md, so Codex
+ * and Claude Code both read it: planAgentDocs).
  *
  * `--pane` also adds a SessionStart hook that opens `tdmcli pane` to the
  * project's `.claude/settings.json` (merged, never under the home folder),
@@ -61,7 +62,7 @@ export const CANVAS_CODE_ENV = "TANDEM_CANVAS_CODE";
 /** Marker that makes the AGENTS.md/CLAUDE.md snippet idempotently detectable. */
 export const SNIPPET_MARKER = "<!-- tandem:queue -->";
 
-/** Files `--write` appends the snippet to, in preference order. */
+/** The agent docs `--write` writes: AGENTS.md (Codex reads it), then CLAUDE.md (Claude Code). See planAgentDocs. */
 export const AGENT_DOC_FILES = ["AGENTS.md", "CLAUDE.md"] as const;
 
 export interface McpServerEntry {
@@ -330,7 +331,8 @@ export function agentSnippet(opts: { code: string; url: string; canvasName?: str
     "4. `task_progress` with one line whenever long work moves or changes direction.",
     "5. `task_complete` with what you did and where (files / commit) when it's done.",
     "",
-    "New work goes through `task_propose`; it lands as `proposed` for a human to approve.",
+    "New work goes through `epic_propose` (an epic and its tickets in one call) or `task_propose`; on an `auto` board it starts at once.",
+    "A ticket the answer lists under `held` waits for the owner: relay the answer's `tellHuman` line, then call `queue_wait`.",
     "When the owner describes a rule, or corrects the same thing twice, call `rule_propose` and relay",
     "its `tellHuman` line. Never hand the owner a `tdmcli rule` command to type, and never write decisions.json.",
     "",
@@ -346,6 +348,77 @@ export function appendSnippet(existing: string, snippet: string, code: string): 
   if (existing.includes(SNIPPET_MARKER) || existing.includes(code)) return null;
   const body = existing.replace(/\s*$/, "");
   return body ? `${body}\n\n${snippet}` : snippet;
+}
+
+/** The CLAUDE.md line that makes Claude Code read AGENTS.md too (a Claude Code import). */
+export const CLAUDE_IMPORT_LINE = "@AGENTS.md";
+
+/** True when a CLAUDE.md already imports AGENTS.md: `@AGENTS.md` or `@./AGENTS.md`, on its own line or in a sentence. */
+export function importsAgentsMd(claude: string): boolean {
+  return /(^|\s)@(\.\/)?AGENTS\.md(?![\w/-])/m.test(claude);
+}
+
+/** One agent doc `--write` writes, and the line init prints about it. */
+export type AgentDocWrite = { file: (typeof AGENT_DOC_FILES)[number]; content: string; said: string };
+
+/** What `--write` does to AGENTS.md and CLAUDE.md: the files to write, and every line to print, in order. */
+export type AgentDocsPlan = { writes: AgentDocWrite[]; said: string[] };
+
+const withNewline = (text: string) => (text.endsWith("\n") ? text : `${text}\n`);
+
+/**
+ * Where `--write` puts the section (TDM-127). Codex reads AGENTS.md and Claude
+ * Code reads CLAUDE.md, so the section goes in AGENTS.md and CLAUDE.md imports
+ * it with `@AGENTS.md`:
+ *
+ *   - neither file: AGENTS.md is started, and CLAUDE.md holding only the import;
+ *   - only AGENTS.md: appended there, and CLAUDE.md is created with the import;
+ *   - only CLAUDE.md: appended there, and no AGENTS.md is started;
+ *   - both: appended to AGENTS.md, and the import added to CLAUDE.md unless it is there.
+ *
+ * A file that already carries the section (marker, or the code) is not written
+ * again, and a CLAUDE.md that carries it gets no import, which would show the
+ * section twice. `same`: CLAUDE.md is AGENTS.md (a link), so only AGENTS.md is
+ * written. Pure: a second run over its own output writes nothing.
+ */
+export function planAgentDocs(
+  docs: { agents: string | null; claude: string | null; same?: boolean },
+  snippet: string,
+  code: string
+): AgentDocsPlan {
+  const writes: AgentDocWrite[] = [];
+  const said: string[] = [];
+  const section = (file: AgentDocWrite["file"], existing: string | null) => {
+    const next = appendSnippet(existing ?? "", snippet, code);
+    if (next === null) said.push(`${file} already mentions this canvas: left alone.`);
+    else {
+      const line = existing === null ? `Wrote ${file} with the queue section.` : `Appended the queue section to ${file}.`;
+      writes.push({ file, content: withNewline(next), said: line });
+      said.push(line);
+    }
+  };
+  const importLine = (content: string, line: string) => {
+    writes.push({ file: "CLAUDE.md", content, said: line });
+    said.push(line);
+  };
+
+  if (docs.agents === null && docs.claude !== null) {
+    section("CLAUDE.md", docs.claude);
+    return { writes, said };
+  }
+  section("AGENTS.md", docs.agents);
+  if (docs.same && docs.agents !== null) {
+    said.push(`CLAUDE.md and AGENTS.md are the same file: no \`${CLAUDE_IMPORT_LINE}\` needed.`);
+  } else if (docs.claude === null) {
+    importLine(`${CLAUDE_IMPORT_LINE}\n`, `Wrote CLAUDE.md holding \`${CLAUDE_IMPORT_LINE}\`: Claude Code reads AGENTS.md through it.`);
+  } else if (!importsAgentsMd(docs.claude) && appendSnippet(docs.claude, snippet, code) !== null) {
+    const body = docs.claude.replace(/\s*$/, "");
+    importLine(
+      body ? `${body}\n\n${CLAUDE_IMPORT_LINE}\n` : `${CLAUDE_IMPORT_LINE}\n`,
+      `Added \`${CLAUDE_IMPORT_LINE}\` to CLAUDE.md: Claude Code reads AGENTS.md through it.`
+    );
+  }
+  return { writes, said };
 }
 
 // ── --pane: the session-start hook, the Codex block, the status line ─────────
@@ -892,6 +965,8 @@ export interface InitDeps {
   readFile(path: string): string | null;
   writeFile(path: string, content: string): void;
   exists(path: string): boolean;
+  /** A path with its links resolved, so `--write` sees a CLAUDE.md that links to AGENTS.md. Absent: no file is taken for another. */
+  realPath?(path: string): string;
   /** Create a directory and its parents (`--pane`'s `.claude/`). */
   makeDir?(path: string): void;
   /** How the hook starts this program again (`--pane`, `--gate`). Default: selfCommand(). */
@@ -908,11 +983,18 @@ export interface InitDeps {
 }
 
 /** Real deps backed by node:fs + stdout. Network deps are supplied by index.ts. */
-export function fsDeps(): Pick<InitDeps, "readFile" | "writeFile" | "exists" | "makeDir" | "removeFile" | "removeDirIfEmpty" | "out"> {
+export function fsDeps(): Pick<InitDeps, "readFile" | "writeFile" | "exists" | "realPath" | "makeDir" | "removeFile" | "removeDirIfEmpty" | "out"> {
   return {
     readFile: (p) => (existsSync(p) ? readFileSync(p, "utf8") : null),
     writeFile: (p, c) => writeFileSync(p, c, "utf8"),
     exists: (p) => existsSync(p),
+    realPath: (p) => {
+      try {
+        return realpathSync(p);
+      } catch {
+        return resolve(p);
+      }
+    },
     makeDir: (p) => mkdirSync(p, { recursive: true }),
     removeFile: (p) => rmSync(p),
     removeDirIfEmpty: (p) => {
@@ -936,7 +1018,9 @@ export function initHelp(): string {
     "Options:",
     "  --name <name>   Name for the new canvas. Default: this folder's name.",
     "  --code <CODE>   Use an EXISTING canvas instead of creating one.",
-    "  --write         Append the agent snippet to AGENTS.md / CLAUDE.md.",
+    "  --write         Append the agent section to AGENTS.md and import it from",
+    "                  CLAUDE.md (@AGENTS.md), so Codex and Claude Code both read",
+    "                  it. A repo with only a CLAUDE.md gets the section there.",
     "  --force         Create a new canvas even if this project is already wired.",
     "  --pane          Also open `tdmcli pane` when a Claude Code session starts",
     "                  (a hook in .claude/settings.json) and add the /tdm skill that",
@@ -1033,22 +1117,16 @@ export async function runInit(opts: InitOptions, deps: InitDeps): Promise<number
     policy = await policyLine((deps.policy ? await deps.policy.read(canvas.code) : undefined) ?? "auto");
   }
 
-  // ── Optionally append the snippet to the project's agent docs.
-  const written: string[] = [];
-  const skipped: string[] = [];
+  // ── Optionally write the snippet where Claude Code and Codex both read it (planAgentDocs).
+  let docsSaid: string[] = [];
   if (opts.write) {
-    const targets = AGENT_DOC_FILES.filter((f) => deps.exists(join(opts.dir, f)));
-    // No agent doc yet? `--write` is explicit consent, so start AGENTS.md.
-    const files = targets.length ? targets : [AGENT_DOC_FILES[0]];
-    for (const file of files) {
-      const path = join(opts.dir, file);
-      const next = appendSnippet(deps.readFile(path) ?? "", snippet, canvas.code);
-      if (next === null) skipped.push(file);
-      else {
-        deps.writeFile(path, next.endsWith("\n") ? next : `${next}\n`);
-        written.push(file);
-      }
-    }
+    const [agentsPath, claudePath] = AGENT_DOC_FILES.map((f) => join(opts.dir, f));
+    const agents = deps.readFile(agentsPath);
+    const claude = deps.readFile(claudePath);
+    const same = agents !== null && claude !== null && !!deps.realPath && deps.realPath(agentsPath) === deps.realPath(claudePath);
+    const docs = planAgentDocs({ agents, claude, same }, snippet, canvas.code);
+    for (const w of docs.writes) deps.writeFile(join(opts.dir, w.file), w.content);
+    docsSaid = docs.said;
   }
 
   // ── Report.
@@ -1067,8 +1145,7 @@ export async function runInit(opts: InitOptions, deps: InitDeps): Promise<number
       (otherServers.length ? ` — left ${otherServers.length} other server(s) untouched.` : ".")
   );
   deps.out("  Restart your agent CLI (Claude Code, Cursor, …) so it picks up the new MCP server.");
-  if (written.length) deps.out(`  Appended the queue snippet to ${written.join(", ")}.`);
-  if (skipped.length) deps.out(`  ${skipped.join(", ")} already mentions this canvas — left alone.`);
+  for (const line of docsSaid) deps.out(`  ${line}`);
   deps.out("");
 
   if (!opts.write) {
