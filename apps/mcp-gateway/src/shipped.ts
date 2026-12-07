@@ -126,6 +126,21 @@ export function trailerNames(values: string, ref: string): boolean {
   return !!want && values.split(",").some((v) => v.trim().toLowerCase() === want);
 }
 
+/**
+ * Every landing note in a board result: `Landed <sha> on <branch> (`, with its
+ * repo when there are several (`repo: Landed ...`). Every landing writes one
+ * (vcs.ts), also those made before commits carried the `Tandem-Ticket` trailer
+ * (TDM-82). `tdmcli trace` reads them too (trace-cli.ts).
+ */
+export function landedFrom(result: string | undefined): { repo?: string; sha: string; branch: string; checkPassed: boolean }[] {
+  const out: { repo?: string; sha: string; branch: string; checkPassed: boolean }[] = [];
+  for (const line of (result ?? "").split("\n")) {
+    const m = /^(?:([\w.-]+): )?Landed ([0-9a-f]{7,40}) on (\S+) \((.*)$/.exec(line.trim());
+    if (m) out.push({ ...(m[1] ? { repo: m[1] } : {}), sha: m[2], branch: m[3], checkPassed: /check `[^`]*` passed/.test(m[4]) });
+  }
+  return out;
+}
+
 /** The commit hashes a completion's links name: the hex after `/commit/`. */
 export function linkedHashes(links: string[] | undefined): string[] {
   return (links ?? []).flatMap((l) => /\/commits?\/([0-9a-f]{7,40})(?:[/?#]|$)/i.exec(l)?.[1].toLowerCase() ?? []);
@@ -221,10 +236,13 @@ function checkOf(body: string | undefined): string | undefined {
 }
 
 /**
- * The map. Commits are found three ways and only these three: a completion
- * link that names a commit this repo has; and, in HEAD's history and not older
- * than the ticket, a subject that carries the ticket's ref or a
- * `Tandem-Ticket` trailer that names it (a commit Tandem landed).
+ * The map. Commits are found four ways and only these four: in HEAD's history
+ * and not older than the ticket, a subject that carries the ticket's ref or a
+ * `Tandem-Ticket` trailer that names it (a commit Tandem landed); a completion
+ * link that names a commit this repo has; and the result's `Landed <sha>` line
+ * (TDM-119), when HEAD's history has that commit, or when nothing else found
+ * one. That last condition keeps a landing that was later cherry-picked from
+ * counting twice, and still shows a landing that is not merged yet.
  */
 export async function shippedMap(git: GitRun, input: ShippedInput): Promise<ShippedMap> {
   const tickets = [...input.tickets].sort((a, b) => byNatural(a.ref ?? a.id, b.ref ?? b.id));
@@ -246,6 +264,17 @@ export async function shippedMap(git: GitRun, input: ShippedInput): Promise<Ship
       if (!full || mine.some((c) => c.hash === full)) continue;
       const meta = known.get(full) ?? (await out(git, ["show", "-s", `--format=${COMMIT_FORMAT}`, full]).then((s) => logEntry((s ?? "").trim())));
       if (meta) mine.push(meta);
+    }
+    const before = mine.length;
+    for (const { sha } of landedFrom(t.result)) {
+      const full = (await out(git, ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`]))?.trim();
+      if (!full || mine.some((c) => c.hash === full)) continue;
+      const inHistory = known.get(full);
+      if (inHistory) mine.push(inHistory);
+      else if (!before) {
+        const meta = await out(git, ["show", "-s", `--format=${COMMIT_FORMAT}`, full]).then((s) => logEntry((s ?? "").trim()));
+        if (meta) mine.push(meta);
+      }
     }
     mine.sort((a, b) => byText(a.date, b.date) || byText(a.hash, b.hash));
     for (const c of mine) if (!commits.has(c.hash)) commits.set(c.hash, await readCommit(git, c.hash, c.date, c.subject));

@@ -24,6 +24,7 @@ import {
   shippedMap,
   shippedMarker,
   shippedTicketsOf,
+  landedFrom,
   subjectNames,
   trailerNames,
   writeShipped,
@@ -158,6 +159,55 @@ test("TDM-116: commits Tandem landed are found by their Tandem-Ticket trailer; t
   assert.equal(map.tickets[0].commits[0].subject, "Pane state keeps only this repo's rules and proposals");
   assert.deepEqual(map.totals, { commits: 3, files: 4, added: 4, removed: 0, testCases: 1 });
   assert.doesNotMatch(renderShipped(map), /no commit found/);
+});
+
+test("TDM-119: the Landed line of a result finds a landing that carries no ref; a cherry-picked one counts once", async (t) => {
+  const f = fixtureRepo(t);
+  const write = (rel: string, text: string) => {
+    fs.mkdirSync(path.dirname(path.join(f.dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(f.dir, rel), text);
+  };
+  const commit = (subject: string, date: string, body?: string) => {
+    f.sh(["add", "-A"]);
+    f.sh(["commit", "-q", "-m", subject, ...(body ? ["-m", body] : [])], date);
+    return f.sh(["rev-parse", "HEAD"]);
+  };
+  const landedLine = (sha: string, branch: string) => `Done.\n\nLanded ${sha.slice(0, 10)} on ${branch} (1 file(s), +1 -0).\nWorked in /wt on branch tandem-wip/x.`;
+
+  // On main, landed before trailers existed: a plain subject and nothing else.
+  write("pane/a.ts", "a\n");
+  const inHistory = commit("The pane drops the words", "2026-12-06T01:00:00Z");
+  // On an epic branch not merged yet.
+  f.sh(["checkout", "-q", "-b", "tandem/epic"]);
+  write("pane/b.ts", "b\n");
+  const unmerged = commit("The headline is the same everywhere", "2026-12-06T02:00:00Z");
+  // Landed on the epic branch with a trailer, then cherry-picked onto main.
+  write("pane/c.ts", "c\n");
+  const landed = commit("A strip keeps Behaviour on screen", "2026-12-06T03:00:00Z", "Tandem-Ticket: TDM-32");
+  f.sh(["checkout", "-q", "main"]);
+  f.sh(["cherry-pick", "-x", landed], "2026-12-06T04:00:00Z");
+  const picked = f.sh(["rev-parse", "HEAD"]);
+  assert.notEqual(picked, landed);
+
+  const ticket = (ref: string, result: string): ShippedTicket => ({ id: ref, ref, title: ref, state: "done", createdAt: "2026-12-06T00:00:00Z", updatedAt: "2026-12-06T05:00:00Z", result });
+  const map = await shippedMap(f.git, {
+    epic: { id: "epic-words", title: "Fewer words" },
+    tickets: [
+      ticket("TDM-30", landedLine(inHistory, "tandem/epic")),
+      ticket("TDM-31", landedLine(unmerged, "tandem/epic")),
+      ticket("TDM-32", landedLine(landed, "tandem/epic")),
+      // A sha this repo does not have: nothing.
+      ticket("TDM-33", landedLine("0123456789abcdef0123456789abcdef01234567", "tandem/epic")),
+    ],
+  });
+  assert.deepEqual(map.tickets.map((k) => [k.ref, k.commits.map((c) => c.hash)]), [
+    ["TDM-30", [inHistory]],
+    ["TDM-31", [unmerged]],
+    ["TDM-32", [picked]],
+    ["TDM-33", []],
+  ]);
+  assert.equal(map.totals.commits, 3);
+  assert.deepEqual(landedFrom("api: Landed abcdef1234 on main (2 file(s)).\nnot a landing"), [{ repo: "api", sha: "abcdef1234", branch: "main", checkPassed: false }]);
 });
 
 test("the map of an epic: each ticket's commits, areas, shared files, behaviour, tests, docs and checks, from the history", async (t) => {
