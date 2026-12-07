@@ -1,5 +1,17 @@
 # Changelog — tdmcli
 
+## 0.5.6 (2026-12-07)
+
+tdmcli says when a newer version is on npm. Pairs with server v0.5.6
+(unchanged since v0.2.5).
+
+- **A newer tdmcli is named** (TDM-129). tdmcli asks npm for its latest
+  version at most once a day, cached in the data folder, and never makes a
+  tool call or the pane wait on it. When the running version is behind,
+  `canvas_connect` answers with an `update` field, the pane's header ends with
+  `tdmcli 0.5.5 · 0.5.6 on npm`, and `tdmcli --version` prints the install
+  command. `TANDEM_NO_UPDATE_CHECK=1` turns it off; CI never asks.
+
 ## 0.5.5 (2026-12-07)
 
 Fixes from building Cut Sheet with Tandem (11 tickets, TDM-121..128 and
