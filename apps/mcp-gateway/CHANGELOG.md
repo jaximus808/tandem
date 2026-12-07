@@ -1,5 +1,31 @@
 # Changelog — tdmcli
 
+## 0.5.2 (2026-12-07)
+
+Launched workers can run and test their own ticket, and the pane lists only
+its own repo's rules. Pairs with server v0.2.5 (unchanged).
+
+- **A launched worker can work in its worktree** (TDM-115). A worker starts in
+  the main checkout, and its claim makes the worktree in `<repo>-tandem/`
+  beside it: outside the folders claude lets it use. Every `cd`, git and Python
+  call there waited on an approval nobody gives, so the five OneCopy workers
+  landed code nobody had run. The `claude` and `codex` built-ins now pass
+  `--add-dir` with that folder (new placeholder `{worktrees}`).
+- **Python and Rust test runners are allowed**: `pytest`, `python -m pytest`,
+  `python3 -m pytest`, `uv run pytest`, `uv sync`, `cargo build/test/check`. A
+  bare `python` or `node` from the PATH still is not.
+- **The repo's own Python environments come with the worker.** A `.venv` or
+  `venv` at the repo root or one folder down is allowed by full path (new list
+  placeholder `{tools}`), and the worker's prompt names each one, since git
+  does not track them and the worktree has none.
+- **The pane's Rules list only this repo's rules and proposals** (TDM-113,
+  TDM-114). The heading and a closing line count the rules for other repos.
+  Enforcement was already per repo and is unchanged.
+- The live bench (`scripts/token-live.ts`) uses the built-in's `--add-dir`
+  instead of adding its own, which had hidden the bug. LAUNCH.md documents the
+  flags, the placeholders and the trade-off: a worker may also edit another
+  ticket's worktree in that folder.
+
 ## 0.5.1 (2026-12-06)
 
 What Tandem costs an agent is smaller, and the pane fixes three things found
