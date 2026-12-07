@@ -114,8 +114,8 @@ test("proposing in a workspace of several repos warns on a ticket that names non
         { title: "Gripper", body: "Repo: LARP, VRTeleop" },
         { title: "Typo", body: "Repo: Larpp" },
       ],
-    })) as { actions: unknown[]; repoWarnings?: Array<{ ticketId: string; problems: string[] }>; _repoWarnings?: string };
-    assert.equal(out.actions.length, 3, "every ticket was proposed");
+    })) as { tasks: unknown[]; repoWarnings?: Array<{ ticketId: string; problems: string[] }>; _repoWarnings?: string };
+    assert.equal(out.tasks.length, 3, "every ticket was proposed");
     assert.deepEqual(out.repoWarnings?.map((w) => w.ticketId), ["TDM-1", "TDM-3"]);
     assert.match(out.repoWarnings?.[1].problems[0] ?? "", /"Larpp", which is not a repo in this workspace\. Its repos: LARP, VRTeleop\./);
     assert.match(out._repoWarnings ?? "", /holds 2 repos \(LARP, VRTeleop\)/);

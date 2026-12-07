@@ -2113,7 +2113,21 @@ const RELAY_FIRST =
   "what nobody told them about. ";
 
 /** Rows as the task POST / batch POST hands them back. */
-type ProposedRow = { ticketId?: string; state?: string; payload?: { title?: string } };
+type ProposedRow = { id?: string; ticketId?: string; state?: string; payload?: { title?: string } };
+
+/**
+ * A created ticket as a propose answer lists it (TDM-128): what a session needs
+ * to refer back to it. The body, payload, proposer and timestamps are what it
+ * just wrote, so they are not echoed. `title` falls back to the request's.
+ */
+function proposedTicket(row: ProposedRow | undefined, title?: unknown): Record<string, unknown> {
+  return {
+    ...(typeof row?.id === "string" ? { id: row.id } : {}),
+    ...(typeof row?.ticketId === "string" ? { ticketId: row.ticketId } : {}),
+    title: row?.payload?.title ?? (typeof title === "string" ? title : ""),
+    ...(typeof row?.state === "string" ? { state: row.state } : {}),
+  };
+}
 
 /**
  * The `tellHuman` / `url` / `_next` block for a bare task proposal (task_propose).
@@ -4019,7 +4033,8 @@ async function dispatchFacadeTool(
         const decided = decisionAnswer(check, batch.actions ?? [], ask.tellHuman, ask.held);
         const proposed = (many as Args[]).map((t, i) => ({ ...(batch.actions?.[i] as Record<string, unknown> | undefined), title: t.title, body: t.body }));
         return {
-          ...batch,
+          // Each ticket compact, as epic_propose lists them (TDM-128): not the rows the server echoed.
+          tasks: (batch.actions ?? []).map((a, i) => proposedTicket(a, (many as Args[])[i]?.title)),
           ...ask,
           ...decided,
           ...(ignoreFlag ? ignoredFlagAnswer(args, many as Args[], batch.actions ?? []) : {}),
@@ -4043,7 +4058,7 @@ async function dispatchFacadeTool(
       const decided = decisionAnswer(check, [task], ask.tellHuman, ask.held);
       const proposed = [{ ...(task as Record<string, unknown>), title: args.title, body: args.body }];
       return {
-        ...task,
+        ...proposedTicket(task, args.title),
         ...ask,
         ...decided,
         ...(ignoreFlag ? ignoredFlagAnswer(args, [], []) : {}),
@@ -4511,15 +4526,10 @@ async function dispatchFacadeTool(
             epicId: epic.id,
             ...(heldAt(i) ? { requiresApproval: true } : {}),
           })),
-        })) as { actions?: Array<{ id: string; ticketId?: string; state: string; payload?: { title?: string } }> };
+        })) as { actions?: ProposedRow[] };
         // Project: ids and titles are what a session needs to refer back to
         // these; the bodies it just wrote are not.
-        tasks = (batch.actions ?? []).map((a) => ({
-          id: a.id,
-          ...(a.ticketId ? { ticketId: a.ticketId } : {}),
-          title: a.payload?.title ?? "",
-          state: a.state,
-        }));
+        tasks = (batch.actions ?? []).map((a, i) => proposedTicket(a, many[i]?.title));
         // The warnings were computed off the REQUEST, so they only know a
         // ticket's position. Now that the batch has landed, point each one at
         // the ticket it is about — without an id there is nothing to amend.
