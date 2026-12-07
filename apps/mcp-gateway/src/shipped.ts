@@ -67,9 +67,25 @@ export type ShippedMap = {
   totals: { commits: number; files: number; added: number; removed: number; testCases: number };
 };
 
+/**
+ * The trailer Tandem's landing writes into each commit it lands (vcs.ts
+ * `landingProvenance`): `Tandem-Ticket: TDM-45`. Those commits' subjects do not
+ * carry the ref, so without it an epic landed by Tandem finds no commit (TDM-116).
+ */
+export const TICKET_TRAILER = "Tandem-Ticket";
+
 /** How far back the history is read for ticket refs. */
 const LOG_LIMIT = 5000;
 const SEP = "\x1f";
+/** One commit as the log reads it: hash, committer date, its `Tandem-Ticket` values, then the subject last (it may hold anything). */
+const COMMIT_FORMAT = `%H${SEP}%cI${SEP}%(trailers:key=${TICKET_TRAILER},valueonly,separator=%x2C)${SEP}%s`;
+
+type LogEntry = { hash: string; date: string; tickets: string; subject: string };
+
+const logEntry = (line: string): LogEntry | undefined => {
+  const [hash, date, tickets, ...subject] = line.split(SEP);
+  return hash ? { hash, date: date ?? "", tickets: tickets ?? "", subject: subject.join(SEP) } : undefined;
+};
 
 const lines = (s: string) => s.split("\n").map((l) => l.replace(/\r$/, "")).filter(Boolean);
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -102,6 +118,12 @@ export function areaOf(path: string): string {
 export function subjectNames(subject: string, ref: string): boolean {
   const esc = ref.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(`(^|[^A-Za-z0-9-])${esc}:`, "i").test(subject);
+}
+
+/** Do a commit's `Tandem-Ticket` values (comma-separated, as the log reads them) name this ticket, and not a longer ref (`TDM-450`)? */
+export function trailerNames(values: string, ref: string): boolean {
+  const want = ref.trim().toLowerCase();
+  return !!want && values.split(",").some((v) => v.trim().toLowerCase() === want);
 }
 
 /** The commit hashes a completion's links name: the hex after `/commit/`. */
@@ -199,32 +221,30 @@ function checkOf(body: string | undefined): string | undefined {
 }
 
 /**
- * The map. Commits are found two ways and only these two: a completion link
- * that names a commit this repo has, and a subject in HEAD's history that
- * carries the ticket's ref and is not older than the ticket.
+ * The map. Commits are found three ways and only these three: a completion
+ * link that names a commit this repo has; and, in HEAD's history and not older
+ * than the ticket, a subject that carries the ticket's ref or a
+ * `Tandem-Ticket` trailer that names it (a commit Tandem landed).
  */
 export async function shippedMap(git: GitRun, input: ShippedInput): Promise<ShippedMap> {
   const tickets = [...input.tickets].sort((a, b) => byNatural(a.ref ?? a.id, b.ref ?? b.id));
-  const log = lines((await out(git, ["log", `--max-count=${LOG_LIMIT}`, `--format=%H${SEP}%cI${SEP}%s`, "HEAD"])) ?? "").map((l) => {
-    const [hash, date, ...subject] = l.split(SEP);
-    return { hash, date, subject: subject.join(SEP) };
-  });
+  const log = lines((await out(git, ["log", `--max-count=${LOG_LIMIT}`, `--format=${COMMIT_FORMAT}`, "HEAD"])) ?? "").flatMap((l) => logEntry(l) ?? []);
   const known = new Map(log.map((c) => [c.hash, c]));
   const commits = new Map<string, ShippedCommit>();
   const ofTicket = new Map<string, string[]>();
 
   for (const t of tickets) {
     const ref = t.ref ?? t.id;
-    const mine: Array<{ hash: string; date: string; subject: string }> = [];
+    const mine: LogEntry[] = [];
     const since = t.createdAt ? Date.parse(t.createdAt) : NaN;
-    if (t.ref) for (const c of log) if (subjectNames(c.subject, t.ref) && !(Date.parse(c.date) < since)) mine.push(c);
+    if (t.ref) {
+      const ref = t.ref;
+      for (const c of log) if ((subjectNames(c.subject, ref) || trailerNames(c.tickets, ref)) && !(Date.parse(c.date) < since)) mine.push(c);
+    }
     for (const short of linkedHashes(t.links)) {
       const full = (await out(git, ["rev-parse", "--verify", "--quiet", `${short}^{commit}`]))?.trim();
       if (!full || mine.some((c) => c.hash === full)) continue;
-      const meta = known.get(full) ?? (await out(git, ["show", "-s", `--format=%H${SEP}%cI${SEP}%s`, full]).then((s) => {
-        const [hash, date, ...subject] = (s ?? "").trim().split(SEP);
-        return hash ? { hash, date, subject: subject.join(SEP) } : undefined;
-      }));
+      const meta = known.get(full) ?? (await out(git, ["show", "-s", `--format=${COMMIT_FORMAT}`, full]).then((s) => logEntry((s ?? "").trim())));
       if (meta) mine.push(meta);
     }
     mine.sort((a, b) => byText(a.date, b.date) || byText(a.hash, b.hash));

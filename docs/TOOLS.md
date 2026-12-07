@@ -673,7 +673,7 @@ the HTTP gateway does; the folder is in no git repository; a read failed).
 | Part | Computed from |
 |---|---|
 | Ship state | One of `not committed`, `committed, not pushed`, `pushed, in no release`, `released in <tags>`. Pushed means every commit is an ancestor of the remote's default branch as this checkout last fetched it. Released means one tag contains every commit. |
-| Tickets | Ref, title, state, commits. A commit is a ticket's when its subject carries the ref before a colon (`TDM-45: …`, `launch/TDM-45: …`) and it is not older than the ticket, or when one of the completion's `links` names it (`…/commit/<hash>`). A done ticket with none reads `no commit found`. |
+| Tickets | Ref, title, state, commits. A commit is a ticket's when its subject carries the ref before a colon (`TDM-45: …`, `launch/TDM-45: …`) or its `Tandem-Ticket` trailer names the ticket (a commit Tandem landed), and it is not older than the ticket, or when one of the completion's `links` names it (`…/commit/<hash>`). A done ticket with none reads `no commit found`. |
 | What changed, by area | `git show --numstat` of those commits. An area is a file's top two folders. Files, lines added and removed, new and deleted files, and the tickets that touched the area. A file that two or more tickets changed is listed by itself. |
 | Behaviour | The `Statechart:` blocks in each ticket's result against the ones in its body: `built as planned`, `built, differs from the plan` with the counts, `built, not in the plan`, or `planned, not stated as built`. |
 | Tests and docs | Test files changed, with the test cases the commits add (added lines that open `test(`, `it(`, `func Test…` or `def test_…`). Doc files changed (`.md`, `.mdx`), as paths. |
