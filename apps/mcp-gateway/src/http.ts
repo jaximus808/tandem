@@ -22,10 +22,12 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import { Gateway } from "./gateway.js";
-import { createTandemServer, VERSION, DEFAULT_API_URL, DEFAULT_WEB_URL } from "./server.js";
+import { createTandemServer, VERSION, DEFAULT_WEB_URL } from "./server.js";
 import { installSessionSummary, isOffValue } from "./trace.js";
+import { resolveApiUrl } from "./up.js";
 
-const API_URL = (process.env.API_URL ?? DEFAULT_API_URL).replace(/\/$/, "");
+// API_URL, else the running local server `up` recorded, else 7891 (up.ts resolveApiUrl).
+const API_URL = resolveApiUrl(process.env);
 // User-facing share/claim links must use the public domain, NOT the internal
 // API_URL (http://tandem:7891) this sidecar talks to over the docker network.
 const WEB_URL = (process.env.PUBLIC_URL ?? DEFAULT_WEB_URL).replace(/\/$/, "");

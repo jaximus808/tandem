@@ -95,8 +95,8 @@ import { Gateway } from "../gateway.js";
 import { readHarnesses } from "../launch/harness.js";
 import { canStart, launchDepth, launchLogPath, readLaunches } from "../launch/spawn.js";
 import { agentLaunch, launchEnabled, type LaunchTicket } from "../launch/tool.js";
-import { DEFAULT_API_URL } from "../server.js";
 import { handleTool } from "../tools.js";
+import { resolveApiUrl } from "../up.js";
 import { DEFAULT_KEEP_INTERVAL_MS, DEFAULT_MAX_STARTS, KeepUsageError, parseKeepArgs, type KeepArgs } from "./args.js";
 import { decide, type KeepEntry, type KeepInFlight, type KeepStop } from "./decide.js";
 import { keepRoomNow, type KeepRoom } from "./room.js";
@@ -592,12 +592,13 @@ export type KeepCliDeps = KeepDeps & {
 
 /**
  * The Gateway a keeper reads and launches through: API_URL, else the local
- * server, which is what a worker it starts is given (harness.ts `PASSED_ENV`).
+ * server on the port `up` recorded (up.ts resolveApiUrl), which is what a
+ * worker it starts finds too (harness.ts `PASSED_ENV` carries the data dir).
  * It starts no server: a server that is down is a failed tick. Its request log
  * goes nowhere, so the keeper's output is its own lines only.
  */
 function keepGateway(env: Env): Gateway {
-  const apiUrl = (env.API_URL?.trim() || DEFAULT_API_URL).replace(/\/$/, "");
+  const apiUrl = resolveApiUrl(env);
   const timeout = Number(env.REQUEST_TIMEOUT_MS);
   return new Gateway({
     apiUrl,

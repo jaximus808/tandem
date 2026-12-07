@@ -44,8 +44,10 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync, w
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
+import { Gateway } from "./gateway.js";
 import { hooksPlace, runGate } from "./gate-hook.js";
 import { programThere, selfCommand, shellLine, shellQuote } from "./pane/open.js";
+import { DEFAULT_PORT, isLocalApiUrl, localUrl, resolveApiUrl, type RecordDeps } from "./up.js";
 // pane/settings.js is imported when a policy is read or said, not here: it reaches launch/, which imports this file.
 import type { ApprovalPolicy } from "./pane/settings.js";
 
@@ -982,7 +984,43 @@ export interface InitDeps {
   out(line: string): void;
 }
 
-/** Real deps backed by node:fs + stdout. Network deps are supplied by index.ts. */
+/**
+ * init's network half, as index.ts wires it: a Gateway on the server
+ * `resolveApiUrl` names (API_URL, else the running server `up` recorded, else
+ * 7891), which `autoStart` starts on that URL's port when nothing answers.
+ * API_URL is pinned into .mcp.json only when it is set and not the default: a
+ * local port is read from the record each time, never written down.
+ */
+export function initNetDeps(
+  env: NodeJS.ProcessEnv,
+  opts: { autoStart?: (apiUrl: string) => Promise<boolean>; record?: RecordDeps; home?: string } = {}
+): Pick<InitDeps, "webUrl" | "apiUrl" | "createCanvas" | "connectCanvas" | "policy"> {
+  const apiUrl = resolveApiUrl(env, opts.record, opts.home);
+  const webUrl = (env.PUBLIC_URL?.trim() || apiUrl).replace(/\/$/, "");
+  const start = opts.autoStart;
+  const gateway = new Gateway({
+    apiUrl,
+    webUrl,
+    userToken: env.TANDEM_TOKEN?.trim() || undefined,
+    autoStart: start && isLocalApiUrl(apiUrl) ? () => start(apiUrl) : undefined,
+  });
+  const toHandle = (s: { canvasCode: string; canvasName: string; claimToken?: string }): CanvasHandle => ({
+    code: s.canvasCode,
+    name: s.canvasName,
+    url: gateway.canvasUrl(s.canvasCode),
+    claimUrl: s.claimToken ? gateway.canvasClaimUrl(s.canvasCode, s.claimToken) : undefined,
+  });
+  return {
+    webUrl,
+    apiUrl: env.API_URL?.trim() && apiUrl !== localUrl(DEFAULT_PORT) ? apiUrl : undefined,
+    createCanvas: async (name) => toHandle(await gateway.createCanvas(name)),
+    connectCanvas: async (code) => toHandle(await gateway.connectWithCode(code)),
+    // The new board's policy: read to say it, and set by --plan (plan mode, as the local owner).
+    policy: serverPolicy(apiUrl),
+  };
+}
+
+/** Real deps backed by node:fs + stdout. Network deps come from initNetDeps. */
 export function fsDeps(): Pick<InitDeps, "readFile" | "writeFile" | "exists" | "realPath" | "makeDir" | "removeFile" | "removeDirIfEmpty" | "out"> {
   return {
     readFile: (p) => (existsSync(p) ? readFileSync(p, "utf8") : null),

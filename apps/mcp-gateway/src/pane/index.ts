@@ -95,7 +95,8 @@ import readline from "node:readline";
 import { answerRefusals } from "../decisions-cli.js";
 import { boardsForFolder, folderChain, folderRootSync, foldersPath, forgetBoardInFolder, readFolders } from "../folders.js";
 import { Gateway } from "../gateway.js";
-import { DEFAULT_API_URL, VERSION } from "../server.js";
+import { VERSION } from "../server.js";
+import { resolveApiUrl } from "../up.js";
 import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, startedBytes, type PaneMarks } from "./alert.js";
 import { answerHeld, applyAnswer, describeHeld, describeOutcome, describeUndo, heldRules, matchWords, ruleScope, undoAnswer, type AnswerOutcome } from "./answer.js";
 import { acceptSuggestion, describeSuggestion, dismissSuggestion, suggestRules, type Suggestion } from "../suggest.js";
@@ -660,8 +661,8 @@ export function paneHelp(): string {
 
 /**
  * The Gateway the pane reads through, built the way the MCP server builds its
- * own: API_URL, else the .mcp.json entry's API_URL, else the local default.
- * Two differences: no auto-start (a viewer must not start a server), and the
+ * own: API_URL, else the .mcp.json entry's API_URL, else the local server
+ * (paneApiUrl). Two differences: no auto-start (a viewer must not start a server), and the
  * request log goes nowhere, so it never lands on the screen or in a snapshot.
  */
 export function paneGateway(env: Env, cwd: string, code?: string): Gateway {
@@ -678,15 +679,19 @@ export function paneGateway(env: Env, cwd: string, code?: string): Gateway {
   });
 }
 
-/** The server the pane talks to: API_URL, else the .mcp.json entry's API_URL, else the local default. */
 /** A path with the home directory as `~`: `~/code/shop`. */
 export function shortFolder(p: string, home: string = os.homedir()): string {
   return home && (p === home || p.startsWith(`${home}${path.sep}`)) ? `~${p.slice(home.length)}` : p;
 }
 
+/**
+ * The server the pane talks to: API_URL, else the .mcp.json entry's API_URL,
+ * else the running server `up` recorded, else 7891 (up.ts resolveApiUrl).
+ */
 export function paneApiUrl(env: Env, cwd: string, code?: string): string {
   const found = code ? null : findCanvasCode(cwd);
-  return (env.API_URL?.trim() || found?.apiUrl || DEFAULT_API_URL).replace(/\/$/, "");
+  const pinned = env.API_URL?.trim() || found?.apiUrl;
+  return pinned ? pinned.replace(/\/$/, "") : resolveApiUrl(env);
 }
 
 // ── the frame ───────────────────────────────────────────────────────────────

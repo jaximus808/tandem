@@ -85,7 +85,12 @@ export interface SetupOptions {
  * off first; the rest are `up`'s (--port, --data-dir, --no-open, …) so the
  * server half accepts exactly what `tdmcli up` does.
  */
-export function parseSetupArgs(argv: string[], env: NodeJS.ProcessEnv, home: string = homedir()): SetupOptions {
+export function parseSetupArgs(
+  argv: string[],
+  env: NodeJS.ProcessEnv,
+  home: string = homedir(),
+  recorded?: (dataDir: string) => number | null
+): SetupOptions {
   const own = { project: false, claudeMd: true, help: false };
   const rest: string[] = [];
   for (const arg of argv) {
@@ -106,7 +111,7 @@ export function parseSetupArgs(argv: string[], env: NodeJS.ProcessEnv, home: str
   }
   let up: UpOptions;
   try {
-    up = parseUpArgs(rest, env, "up", home);
+    up = parseUpArgs(rest, env, "up", home, recorded);
   } catch (err) {
     if (err instanceof UpUsageError) {
       throw new UpUsageError(err.message.replace("`tdmcli up`", "`tdmcli setup`"));
@@ -142,7 +147,7 @@ export function setupHelp(): string {
     `  --no-claude-md   Skip the CLAUDE.md snippet.\n` +
     `  --web            Open the board in the browser, not the pane.\n` +
     `  --no-open        Open neither.\n` +
-    `  --port N         Server port (default $PORT, else 7891).\n` +
+    `  --port N         Server port (default $PORT, else the running server's, else 7891).\n` +
     `  --data-dir P     Data directory (default $TANDEM_DATA_DIR, else ~/.tandem).\n` +
     `  -h, --help       This help.\n` +
     `\n` +
