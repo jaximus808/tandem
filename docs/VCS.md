@@ -258,15 +258,28 @@ per row dispatches a wave at a time. The answer says what was left out:
 | Everything approved is held on a ticket still in flight | It keeps waiting. The server answers at once while any ticket is approved, so the gateway re-reads the queue every 2 seconds (`TANDEM_ORDER_POLL_MS`) until one can start or the timeout runs out, then answers `timeout` with `held`. |
 | Everything approved is blocked | `blocked` at once, telling the agent to tell the human instead of waiting. |
 
-`task_propose` and `epic_propose` answer with `orderWarnings` when an `After:`
-ref names nothing on the board or the lines form a cycle.
+A ticket of an epic can also name its predecessors by position:
 
-A ref may point into another epic. Positions (`After: 1, 2`, meaning tickets of
-the same propose call) are parsed but not kept, and the propose answer warns.
-The board stores the body as written, and the gateway cannot rewrite it to refs
-afterwards: under `auto` the tickets are born approved, and an agent's edit to
-an approved ticket's text sends it back to `proposed`. Propose the earlier
-tickets first and name them by ref.
+```text
+After: 1, 2
+```
+
+`After: 1` means the first ticket of the same epic, `After: 2` the second, in
+creation order (ticket number ascending, counting from 1). So one
+`epic_propose` call can order its own tickets before any of them has a ref:
+tickets `[a, b, c]` with `After: 1` on `b` and `After: 1, 2` on `c` run `a`,
+then `b`, then `c`. Refs and positions mix on one line (`After: TDM-4, 2`).
+The board keeps the body as written; the gateway resolves a position at every
+read, so a ticket added to the epic later with `task_propose` counts too.
+
+`task_propose` and `epic_propose` answer with `orderWarnings` when an `After:`
+ref names nothing on the board, a position is past the epic's last ticket, a
+position is on a ticket in no epic, or the lines form a cycle. A position past
+the last ticket blocks the ticket like a ref that names nothing, and its
+`blockedBy` row carries a `reason` (`its epic has 2 tickets`). A position on a
+ticket in no epic names nothing and the queue ignores it.
+
+A ref may point into another epic; a position never does.
 
 This is the gateway's view. A session on a gateway with `TANDEM_VCS=0`,
 or the web board, sees every approved ticket as ready.

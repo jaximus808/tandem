@@ -57,7 +57,7 @@ import {
   storedMachinesFor,
   type AppChartIO,
 } from "./appchart.js";
-import { orderGate, orderWarnings, parseAfter, type BlockedTask, type HeldTask, type OrderTask, type Predecessor } from "./order.js";
+import { declaresOrder, orderGate, orderWarnings, parseAfter, type BlockedTask, type HeldTask, type OrderTask, type Predecessor } from "./order.js";
 import {
   VCS_CLAIM_STEP,
   VCS_COMPLETE_STEP,
@@ -2672,6 +2672,7 @@ const orderTaskOf = (a: BodyAction): OrderTask => ({
   state: a.state,
   ...(a.payload?.title ? { title: a.payload.title } : {}),
   body: a.payload?.body,
+  ...(typeof a.payload?.epicId === "string" && a.payload.epicId ? { epicId: a.payload.epicId } : {}),
 });
 
 type OrderedQueue = {
@@ -2680,14 +2681,14 @@ type OrderedQueue = {
   blocked: Array<Record<string, unknown>>;
 };
 
-const predRow = (p: Predecessor) => ({ ref: p.ref, state: p.state, ...(p.title ? { title: p.title } : {}) });
+const predRow = (p: Predecessor) => ({ ref: p.ref, state: p.state, ...(p.title ? { title: p.title } : {}), ...(p.reason ? { reason: p.reason } : {}) });
 
 /**
  * Split approved tasks by their After: lines. Reads the board only when one of
  * them has such a line, so a queue with no order costs nothing extra.
  */
 async function orderQueue(gateway: Gateway, approved: RawTaskAction[], epicId?: string): Promise<OrderedQueue> {
-  if (!approved.some((a) => parseAfter((a as BodyAction).payload?.body)?.refs.length)) {
+  if (!approved.some((a) => declaresOrder(orderTaskOf(a)))) {
     return { ready: approved, held: [], blocked: [] };
   }
   const gate = orderGate(
@@ -2712,8 +2713,8 @@ const ORDER_LISTED = 8;
 /** "TDM-5 waits on TDM-3 (executing)", at most ORDER_LISTED, then a count. */
 function orderLines(rows: Array<Record<string, unknown>>, key: "waitsOn" | "blockedBy"): string {
   const lines = rows.slice(0, ORDER_LISTED).map((r) => {
-    const preds = (r[key] as Array<{ ref: string; state: string }>).map((p) =>
-      p.state === "missing" ? `${p.ref} (names nothing)` : `${p.ref} (${p.state})`
+    const preds = (r[key] as Array<{ ref: string; state: string; reason?: string }>).map((p) =>
+      p.state === "missing" ? `${p.ref} (names nothing${p.reason ? `: ${p.reason}` : ""})` : `${p.ref} (${p.state})`
     );
     return `${(r.ticketId as string | undefined) ?? `"${r.title}"`} waits on ${preds.join(", ")}${r.cycle ? " in a cycle" : ""}`;
   });
@@ -2745,10 +2746,15 @@ function orderAnswer(q: OrderedQueue): Record<string, unknown> {
   };
 }
 
-/** Warnings for After: lines in freshly proposed tickets (TANDEM_VCS only). Empty when there are none. */
+/**
+ * Warnings for After: lines in freshly proposed tickets (TANDEM_VCS only).
+ * Empty when there are none. `epicId`: the call's epic, for a row that does
+ * not carry its own (positions count in it).
+ */
 async function proposalOrderAnswer(
   gateway: Gateway,
-  proposed: Array<{ id?: unknown; ticketId?: unknown; title?: unknown; body?: unknown }>
+  proposed: Array<{ id?: unknown; ticketId?: unknown; title?: unknown; body?: unknown; epicId?: unknown; payload?: unknown }>,
+  epicId?: unknown
 ): Promise<Record<string, unknown>> {
   if (!vcsEnabled() || !proposed.some((p) => parseAfter(p.body))) return {};
   let board: OrderTask[] = [];
@@ -2758,13 +2764,18 @@ async function proposalOrderAnswer(
     // The tickets are already written; a failed read only costs the warnings.
     return {};
   }
+  const str = (x: unknown) => (typeof x === "string" && x ? x : undefined);
   const warnings = orderWarnings(
-    proposed.map((p) => ({
-      ...(typeof p.id === "string" ? { id: p.id } : {}),
-      ...(typeof p.ticketId === "string" ? { ticketId: p.ticketId } : {}),
-      title: typeof p.title === "string" ? p.title : "",
-      body: p.body,
-    })),
+    proposed.map((p) => {
+      const epic = str(p.epicId) ?? str((p.payload as { epicId?: unknown } | undefined)?.epicId) ?? str(epicId);
+      return {
+        ...(typeof p.id === "string" ? { id: p.id } : {}),
+        ...(typeof p.ticketId === "string" ? { ticketId: p.ticketId } : {}),
+        title: typeof p.title === "string" ? p.title : "",
+        body: p.body,
+        ...(epic ? { epicId: epic } : {}),
+      };
+    }),
     board
   );
   return warnings.length
@@ -4039,7 +4050,7 @@ async function dispatchFacadeTool(
           ...decided,
           ...(ignoreFlag ? ignoredFlagAnswer(args, many as Args[], batch.actions ?? []) : {}),
           ...statechartAnswer((many as Args[]).map((t, i) => ({ who: chartWho(batch.actions?.[i], t.title), body: t.body }))),
-          ...(await proposalOrderAnswer(gateway, proposed)),
+          ...(await proposalOrderAnswer(gateway, proposed, args.epicId)),
           ...proposalAgentAnswer(proposed),
           ...(await proposalAppChartAnswer(gateway, proposed, (decided.tellHuman as string | undefined) ?? ask.tellHuman)),
           ...proposalRepoAnswer(proposed),
@@ -4063,7 +4074,7 @@ async function dispatchFacadeTool(
         ...decided,
         ...(ignoreFlag ? ignoredFlagAnswer(args, [], []) : {}),
         ...statechartAnswer([{ who: chartWho(task, args.title), body: args.body }]),
-        ...(await proposalOrderAnswer(gateway, proposed)),
+        ...(await proposalOrderAnswer(gateway, proposed, args.epicId)),
         ...proposalAgentAnswer(proposed),
         ...(await proposalAppChartAnswer(gateway, proposed, (decided.tellHuman as string | undefined) ?? ask.tellHuman)),
         ...proposalRepoAnswer(proposed),
@@ -4608,7 +4619,7 @@ async function dispatchFacadeTool(
         ...(tellHuman ? { tellHuman } : {}),
         ...decided,
         ...(ignoreFlag ? ignoredFlagAnswer(args, many, tasks) : {}),
-        ...(await proposalOrderAnswer(gateway, proposed)),
+        ...(await proposalOrderAnswer(gateway, proposed, epic.id)),
         ...proposalAgentAnswer(proposed),
         ...(await proposalAppChartAnswer(gateway, proposed, (decided.tellHuman as string | undefined) ?? tellHuman)),
         ...proposalRepoAnswer(proposed),
@@ -5166,18 +5177,18 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
     description:
       SESSION_CONVENTION +
       " " +
-      "Propose work for LATER sessions — one task, or a whole plan at once via `tasks` (strongly " +
-      "preferred over calling this repeatedly). On 'auto', the default, a proposal is born " +
+      "Propose work for LATER sessions: one task, or a whole plan at once via `tasks` (preferred " +
+      "over repeated calls). On 'auto', the default, a proposal is born " +
       "approved unless an owner rule or detector trips on its text; in plan mode it waits as " +
-      "'proposed' for a human. Keep `body` a tight brief (what to do, acceptance criteria) and put " +
-      "the heavy context in notes/roadmap items referenced by `linkedIds` — task_get hydrates " +
-      "those for whoever picks it up. For a whole plan, prefer epic_propose: it creates the epic " +
+      "'proposed' for a human. Keep `body` a tight brief (what to do, acceptance criteria); put " +
+      "heavy context in notes referenced by `linkedIds`, which task_get hydrates. For a whole " +
+      "plan, prefer epic_propose: it creates the epic " +
       "AND its tasks in one call (in plan mode, one approval for the batch). " +
       "A ticket that changes how something behaves says so as a `Statechart: region / machine` " +
       "block with one `from -> to : event` line per transition, which the owner's pane draws. " +
+      "`After: 1` in a body waits on the first ticket of the same epic; `After: TDM-12` names one by ref. " +
       "Anything that waits comes back under `held`, with `tellHuman`, a paste-ready line naming " +
-      "it and the board URL: RELAY IT in your very next message, then queue_wait. A gate nobody " +
-      "was told about is just a stall. " +
+      "it and the board URL: RELAY IT in your very next message, then queue_wait. " +
       PEER_APPROVAL_CLAUSE,
     inputSchema: {
       type: "object" as const,
@@ -5369,10 +5380,11 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
       "reviews: (1) NAME THE SURFACE (a file, package, endpoint, component, never 'improve " +
       "auth'); (2) a DONE CONDITION someone else could check (a test, a build, an observable " +
       "behaviour); (3) ONE SITTING (split bigger work into its own epic); (4) LINK heavy " +
-      "context with `linkedIds` rather than pasting it into every body. A plan that changes how " +
+      "context with `linkedIds`. A plan that changes how " +
       "something BEHAVES carries a `Statechart: region / machine` block, one `from -> to : " +
       "event` line per transition, in the epic body or the tickets that change it; the owner's " +
-      "pane draws it and fills it in as tickets finish. REFUSED, nothing written: a ticket with " +
+      "pane draws it. ORDER: `After: 1, 2` in a ticket's body waits on this epic's 1st and 2nd " +
+      "tickets, `After: TDM-12` on one by ref. REFUSED, nothing written: a ticket with " +
       "no real body, a title that restates the epic's, an epic with one ticket; fix them all " +
       "and call again. Other gaps come back as non-blocking `warnings`, each naming a ticket: " +
       "amend with task_amend while 'proposed'. NEXT is the board's policy. On 'auto', the " +
@@ -5384,7 +5396,7 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
       "that ticket and the epic. Either way ONE approval of the epic releases everything held: " +
       "never flag every ticket one by one. The answer's `state`, each task's `state` and `held` " +
       "say what the server did. Never approve it yourself: the server refuses agent approval of " +
-      "an epic on every canvas, even where task_review allows peer review of a task. AFTER " +
+      "an epic on every canvas. AFTER " +
       "PROPOSING, follow `_next`. Born approved: work the tickets this turn and say `tellHuman` " +
       "once, as news. Held, or a plan-mode epic: relay `tellHuman` in your very next message, " +
       "then queue_wait with the returned `epicId` instead of ending your turn; the human's " +

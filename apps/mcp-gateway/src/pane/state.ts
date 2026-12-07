@@ -363,7 +363,7 @@ export type PaneTicketRow = {
   createdAt?: string;
   /** When the server last wrote it (ISO): a claim, a progress note, an edit, a completion. What is open in full is read again only when this moves (reread.ts). */
   updatedAt?: string;
-  /** The refs its `After:` lines name (order.ts `parseAfter`), upper-cased; absent for none. The plan's FLOW draws them. */
+  /** The refs its `After:` lines name (order.ts `parseAfter`), upper-cased, then its positions as digits ("1": its epic's first ticket); absent for none. The plan's FLOW draws them. */
   after?: string[];
   /**
    * While approved and kept out of the ready queue by its `After:` lines: the
@@ -1008,7 +1008,8 @@ function ticketRowOf(t: TaskListRow & { id: string }, working: Map<string, PaneW
   const stopped = state === "failed" ? quietStopOf(t.error) : undefined;
   const charts = chartCount(t.payload?.body);
   const built = state === "done" && charts ? builtOf(t.payload?.body, t.result) : undefined;
-  const after = parseAfter(t.payload?.body)?.refs;
+  const parsed = parseAfter(t.payload?.body);
+  const after = parsed ? [...parsed.refs, ...parsed.positions.map(String)] : undefined;
   const said = (x: string | undefined) => !!x && /state[\s-]?chart/i.test(x);
   const chartText =
     said(t.payload?.body) || said(t.result)

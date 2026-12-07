@@ -2137,8 +2137,8 @@ function byProgress(epics: BoardEpic[]): BoardEpic[] {
   return epics.map((e, i) => ({ e, i, rank: epicRank(e) })).sort((a, b) => a.rank - b.rank || a.i - b.i).map((x) => x.e);
 }
 
-/** A ticket as order.ts takes it: its `After:` refs as the one line they were read from. */
-const asOrderTask = (t: PaneTicketRow): OrderTask => ({ id: t.id, ...(t.ticketId ? { ticketId: t.ticketId } : {}), state: clean(t.state), title: clean(t.title), ...(t.after?.length ? { body: `After: ${t.after.join(", ")}` } : {}) });
+/** A ticket as order.ts takes it: its `After:` refs and positions as the one line they were read from, and its epic, which the positions count in. */
+const asOrderTask = (t: PaneTicketRow): OrderTask => ({ id: t.id, ...(t.ticketId ? { ticketId: t.ticketId } : {}), state: clean(t.state), title: clean(t.title), ...(t.after?.length ? { body: `After: ${t.after.join(", ")}` } : {}), ...(t.epicId ? { epicId: t.epicId } : {}) });
 
 /**
  * The approved agent tickets the gateway keeps out of the ready queue, by id:
