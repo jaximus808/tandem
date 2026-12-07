@@ -35,7 +35,7 @@ interface Frame {
 
 const FRAMES: Frame[] = [
   { ms: 1100, attempt: 1, nodes: { agent: "on" }, crossed: 0, tone: "plain", log: <>worker-hooks completes TDM-13 from its worktree.</> },
-  { ms: 1000, attempt: 1, nodes: { agent: "pass", rules: "on" }, crossed: 1, tone: "plain", log: <>Your rules are read over the commit, by script.</> },
+  { ms: 1000, attempt: 1, nodes: { agent: "pass", rules: "on" }, crossed: 1, tone: "plain", log: <>The owner&apos;s rules are read over the commit by a script.</> },
   {
     ms: 2400,
     attempt: 1,
@@ -48,7 +48,7 @@ const FRAMES: Frame[] = [
       </>
     ),
   },
-  { ms: 1500, attempt: 1, nodes: { agent: "on", rules: "fail" }, crossed: 0, back: "rules", tone: "fail", log: <>Refused. Nothing landed. The agent is shown your sentence and fixes the commit.</> },
+  { ms: 1500, attempt: 1, nodes: { agent: "on", rules: "fail" }, crossed: 0, back: "rules", tone: "fail", log: <>Refused. Nothing landed. The agent is shown the rule&apos;s sentence and fixes the commit.</> },
 
   { ms: 1000, attempt: 2, nodes: { agent: "on" }, crossed: 0, tone: "plain", log: <>worker-hooks completes TDM-13 again.</> },
   { ms: 900, attempt: 2, nodes: { agent: "pass", rules: "pass", check: "on" }, crossed: 2, tone: "plain", log: <>No rule is broken. The ticket&apos;s check runs on the exact commit that would land.</> },
@@ -144,7 +144,7 @@ export default function GateDiagram() {
       ref={rootRef}
       className={styles.root}
       role="img"
-      aria-label="A diagram of a commit's path. An agent completes a ticket from its own git worktree. A script reads your rules over the commit: a deny rule refuses it and sends it back to the agent, an ask rule parks it with a question for you. If no rule is broken, the ticket's check command runs on the exact commit that would land; if it fails, the commit is refused and goes back. If it passes, the commit lands as one commit on the epic's branch, and Tandem records the commit, its size, the command and its result."
+      aria-label="A diagram of a commit's path. An agent completes a ticket from its own git worktree. A script reads the owner's rules over the commit: a deny rule refuses it and sends it back to the agent, an ask rule parks it with a question. If no rule is broken, the ticket's check command runs on the exact commit that would land; if it fails, the commit is refused and goes back. If it passes, the commit lands as one commit on the epic's branch, and Tandem records the commit, its size, the command and its result."
     >
       <p className={styles.head} aria-hidden="true">
         <span className={styles.ticket}>TDM-13</span> Refund webhook marks the order
@@ -157,7 +157,7 @@ export default function GateDiagram() {
           <p className={styles.sub}>in its own git worktree</p>
         </Node>
         <span className={styles.wire} data-on={f.crossed >= 1} />
-        <Node tone={tone("rules")} title="your rules">
+        <Node tone={tone("rules")} title="rules">
           <p className={styles.main}>
             <span className={styles.deny}>deny</span> <span className={styles.ask}>ask</span> <span className={styles.allow}>allow</span>
           </p>

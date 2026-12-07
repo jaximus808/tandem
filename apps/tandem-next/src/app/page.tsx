@@ -14,9 +14,9 @@ const ext = { target: "_blank", rel: "noopener noreferrer" } as const;
    order of `phases` in scripts/hero-frames.mts. */
 const STEPS: HeroStep[] = [
   { title: "Set the rules once", body: <>Suggested from what the repo already uses.</> },
-  { title: "Understand the build fast", body: <>A state machine shows how it will behave, at a glance. Work starts without you.</> },
-  { title: "A rule trips", body: <>That one ticket waits on you. The rest keep going.</> },
-  { title: "Answer once", body: <>Your answer becomes a rule, and the ticket lands.</> },
+  { title: "See the planned behaviour", body: <>A state machine shows how the feature will behave. Work starts with no approval step.</> },
+  { title: "A rule trips", body: <>That one ticket waits for the owner. The rest keep going.</> },
+  { title: "Answer once", body: <>The answer is saved as a rule, and the ticket lands.</> },
 ];
 
 type Point = { title: string; body: ReactNode };
@@ -89,7 +89,7 @@ export default function Page() {
         <section className="section stage" aria-labelledby="tdm">
           <div className="container">
             <h2 className="rule" id="tdm">
-              /tdm
+              The pane
             </h2>
             <TerminalHero steps={STEPS} />
           </div>
@@ -98,7 +98,7 @@ export default function Page() {
         <section className="section" aria-labelledby="gate">
           <div className="container">
             <h2 className="rule" id="gate">
-              The gate
+              Two checks before a commit lands
             </h2>
             <p className="lede">
               Every commit an agent finishes goes through two deterministic checks before it lands. No model decides.
