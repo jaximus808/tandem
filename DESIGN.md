@@ -9,6 +9,8 @@
 > Where a v2 rule below conflicts with a v3 rule, v3 wins.
 
 The sections below are the current rules (v2 text kept where v3 did not change it).
+The UI commandments (the first section after this introduction) rank above all
+of them.
 
 Replaces the v1 world (cream paper / Fraunces display serif / terracotta-forward /
 dotted grids / hard offset shadows). That world was consistently read as AI-generated
@@ -26,6 +28,52 @@ recognizability claim of its own; if a screen is memorable, it should be because
 "these people sweat details, my agents' work is safe here" → create a canvas. FIRST
 VIEWPORT (landing): headline + subhead left, live terminals+board demo right, one
 filled primary button. FORM: canon, user-pinned; no seed roll.
+
+## UI commandments
+
+Adopted 2026-12-07. Source: "LLM UI Smells & How to Avoid Them" by birep,
+https://gist.github.com/birep/bb865b2799d3f86d55fde62d7911afbb. They cover the
+site (`apps/tandem-next`), the browser board (`apps/web`), the pane
+(`apps/mcp-gateway/src/pane`), CLI output and public copy. They rank above every
+other rule in this file: where a rule below contradicts one, the commandment
+wins.
+
+**The test for every element:** it helps the reader see what the tool does, where they are, or what to do next. Otherwise it is cut. "It looked too plain without it" is not a reason.
+
+1. **Every move is motivated.** An animation, a gradient, a border or a badge exists to show a state change or the page's hierarchy. If it does neither, delete it.
+2. **No eyebrows.** No small uppercase, letter-spaced or monospace label stamped above a heading or a card. Monospace and numbering are for real terminal output and real identifiers (a ticket ref, a commit hash, a command). A heading that says what the section is needs nothing above it.
+3. **Copy is about the reader's task.** No sentence about how the tool was built, what it was prompted with, or the server's internal state. A database field is not a label. A fact about where the software runs (one binary, one SQLite file, no accounts) is the reader's business and stays; "built with" is not.
+4. **A badge is for a state that changed.** No badge or dot for a state that is normal and permanent (live, synced, ready, verified). A dot pulses only while a process is in flight right now.
+5. **Colour comes from the tokens.** High-contrast neutrals and the one accent in `DESIGN.md`. No indigo, violet or purple, no diagonal gradient, no blurred glow. A flat solid colour where it works.
+6. **Space and type make the structure.** No card inside a card, no grid of identical bordered boxes, no tab or notch on a card's edge. The main work area is large; secondary detail is compact.
+7. **No emoji in the interface.** If a control needs an icon, it comes from the one icon set in use and it adds meaning.
+8. **Copy is literal.** Nouns and verbs that say what the thing does. Not: elevate, supercharge, unleash, streamline, empower, unlock, transform, seamless, intuitive, cutting-edge. No "it's not X, it's Y". No hint that repeats its button. No disabled button whose label is an instruction.
+9. **No costume.** The answer to generic purple is not cream paper, an editorial serif, terracotta and decorative `//`. Tandem looks like what it is: a developer tool in a terminal and a browser, set in Inter and JetBrains Mono on the token grounds.
+10. **If a design choice only exists to announce that its maker knew how to make it, delete it.**
+
+### Checklist before a screen or a string ships
+
+| Check | Passes when | Red flag |
+|---|---|---|
+| Motivation | every animation, gradient and border shows state or hierarchy | "it looked too plain" |
+| Eyebrows | mono tags and numbers only for terminal output and identifiers | `01 // OVERVIEW` above a heading |
+| Telemetry | badges only for a changed, critical or non-default state | a pulsing dot on something static |
+| Leakage | copy is about the reader's task | "built with", the stack, the prompt |
+| Copy voice | plain nouns and verbs | elevate, unleash, seamless, intuitive |
+| Containers | space and type contrast structure the layout | twelve identical bordered cards |
+| Iconography | one icon set, each icon has a meaning | emoji on headings and buttons |
+
+### How they are enforced
+
+Seven are held by `ask` rules for this repo, proposed 2026-12-07 and in force
+only once the owner saves them in the pane: `ui-eyebrows` (2), `ui-leakage`
+(3), `ui-pulse` (4), `ui-hues` (5), `ui-emoji` (7), `ui-copy-verbs` (8) and
+`ui-display-fonts` (9). A landing whose diff matches one parks the ticket until
+the owner answers. They are `ask`, not `deny`, because each has real
+exceptions: a loading skeleton pulses, a pane heading is terminal output.
+Commandments 1, 6 and 10 leave no pattern a script can match, so they are held
+only by review: this file, the "UI commandments" note on the board, and
+whoever reviews the screen.
 
 ## Tokens (the retheme lever — semantic names KEEP, values change)
 
@@ -61,9 +109,10 @@ in new markup.
   card-landed ring, attribution. Never a ground, heading or CTA.
   DECIDED (TDM-19): agent ACTIVITY is terracotta EVERYWHERE — the live
   cursor/halo, the header "editing {mode}" chip, and the reading chip all draw
-  from this token. The per-mode hues (`lib/modeTheme.ts`) are content-level
-  semantics only (e.g. docTypes icon tints) and never colour chrome or agent
-  presence.
+  from this token. The per-mode hues in `lib/modeTheme.ts` (Docs violet,
+  Roadmap rose) are not tokens and break commandment 5: they are debt, never
+  colour chrome or agent presence, and no new markup uses them. What they tint
+  today moves to neutral ink or a token.
 - **State hues** — a CLOSED set of six, one per lifecycle state, muted (no
   neon, no 500-level saturation). Text and dots use the token at full strength
   (`text-state-done`, `bg-state-done`); a chip ground is `/10`
@@ -81,9 +130,9 @@ in new markup.
   Fraunces + Hanken Grotesk imports.
 - **JetBrains Mono** stays, strictly for machine text: tickets (TDM-n), commit
   hashes, terminal content, canvas codes, keyboard hints. Never for labels,
-  eyebrows, or nav. (Tracked-mono eyebrow labels are a named slop tell — retire
-  the pattern; section eyebrows become 12px Inter 500 uppercase tracking-wide
-  in ink/50, used sparingly.)
+  eyebrows, or nav. No eyebrow labels at all (commandment 2): no small
+  uppercase, letter-spaced or mono label above a heading or a card, in any
+  face. A heading that says what the section is needs nothing above it.
 - Scale: 12 / 13 / 14 (body) / 16 / 20 / 24 / 32 / 44-56 (landing hero only).
   Line-height 1.5 body, 1.2 headings.
 - **Metadata contrast floor**: any text set BELOW 12px (ages, counts, tickets,
@@ -91,8 +140,7 @@ in new markup.
   minimum** — small + faint is unreadable, especially on dark paper. Sub-12px
   text may be quiet; it may not be both tiny and ghosted. (De-emphasis at these
   sizes comes from weight/size, not alpha below 50.) Placeholders, disabled
-  states, and icon-only controls with hover/focus states are exempt. The 12px
-  eyebrow spec above (ink/50) already sits on the floor.
+  states, and icon-only controls with hover/focus states are exempt.
 - Size floor for labels: nothing below 10px.
 
 ## Radius (v3 — the scale is REPLACED in `tailwind.config.js`)
@@ -119,18 +167,20 @@ pill tabs, no pill inputs. Arbitrary radii (`rounded-[10px]`) are banned.
 - **BAN**: gradients of any kind (backgrounds, text, borders), glows / bloom
   (`box-shadow` with a blur radius used as decoration), coloured shadows, hard
   offset "brutalist" shadows, glassmorphism / `backdrop-blur` panels,
-  decorative blurred blobs, dotted/grid pattern backgrounds, emoji in UI
-  chrome. A transient highlight is a 1–2px ring (`box-shadow: 0 0 0 2px …`),
+  decorative blurred blobs, dotted/grid pattern backgrounds, emoji anywhere in
+  the interface (commandment 7). A transient highlight is a 1–2px ring (`box-shadow: 0 0 0 2px …`),
   never a blur — see `tandem-card-land` / `tandem-card-bounce` in index.css.
 - Density (Operate surfaces): 8px base grid; panel padding 12–16px; table/board
   rows compact. Landing sections: 96–128px vertical rhythm, max-w-6xl.
 
 ## Motion
 
-150ms ease-out for hover/focus, 200ms for panels. One pulse allowed: live
-"working" indicators. No entrance animations on Operate surfaces; landing keeps
-the hero demo timeline + at most a single fade-up per section (no staggered
-letter/word animations).
+150ms ease-out for hover/focus, 200ms for panels. One pulse allowed: the dot on
+work in flight right now (an agent holding a ticket); it stops when the work
+stops, and nothing static pulses (commandment 4). No entrance animations
+anywhere (commandment 1): the landing keeps only the hero demo timeline, which
+shows the product's state changes. No fade-up per section, no staggered
+letter/word animations.
 
 ## Components (canon specs)
 
@@ -198,5 +248,6 @@ never invent new hues/faces/radii; (3) grep your diff for banned patterns before
 committing — raw hues (`violet-`, `indigo-`, `purple-`, `fuchsia-`), pills
 (`rounded-full` on anything that is not an avatar or dot), arbitrary radii
 (`rounded-[`), `bg-gradient`, `shadow-[`, `backdrop-blur`, Fraunces,
-`surface-grid-faint`, tracked mono labels; (4) both themes verified; (5)
-`pnpm build` green.
+`surface-grid-faint`, eyebrow labels (uppercase, tracked or mono text above a
+heading or card), emoji; (4) the UI commandments checklist passes; (5) both
+themes verified; (6) `pnpm build` green.
