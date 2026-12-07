@@ -25,15 +25,17 @@
  *     makes a board, proposes the fixture ticket, which this script approves
  *     as the board's local owner, and reads the ticket's `handoff`;
  *   - `claude -p <workerPrompt> --permission-mode acceptEdits --model M
- *     --allowedTools mcp__tandem <worker tools> --mcp-config <this tree's
- *     dist/index.js>`, the built-in harness as it stands (its worker tools
- *     let the worker edit the file, commit and run the check), plus
+ *     --add-dir <the ticket worktrees folder> --allowedTools mcp__tandem
+ *     <worker tools> --mcp-config <this tree's dist/index.js>`, the built-in
+ *     harness as it stands (its worker tools let the worker edit the file,
+ *     commit and run the check; until TDM-115 this script added the --add-dir
+ *     itself, which hid that the built-in did not), plus
  *     `--output-format stream-json --verbose`
  *     (the last line is the `--output-format json` object; the lines before it
  *     are what the Tandem calls are counted from), `--strict-mcp-config` (no
  *     other MCP server, the global tdmcli included), `--setting-sources
- *     project` (no user hooks), `--no-session-persistence`, `--add-dir` for the
- *     ticket worktrees folder, and `--max-budget-usd`.
+ *     project` (no user hooks), `--no-session-persistence` and
+ *     `--max-budget-usd`.
  *
  * The row (tab-separated, bench/live.tsv): date, commit (HEAD, "+dirty" when
  * apps/mcp-gateway/src or apps/api has uncommitted changes), model,
@@ -378,11 +380,13 @@ async function main(): Promise<number> {
       prompt: workerPrompt(handoff),
       model: opts.model,
       cwd: repo,
+      // As agent_launch gives it (launch/workdirs.ts): the harness's own --add-dir, not one added here (TDM-115).
+      worktrees,
       self: [process.execPath, ENTRY],
       env: tandemEnv,
       mcpEnv: { TANDEM_PANE_AUTO: "0" },
     });
-    // The built-in harness as it stands: its own --allowedTools list lets the worker edit, commit and run the check.
+    // The built-in harness as it stands: its --add-dir and --allowedTools let the worker edit, commit and run the check.
     const args = [...spec.args];
     args.push(
       "--output-format",
@@ -392,8 +396,6 @@ async function main(): Promise<number> {
       "--setting-sources",
       "project",
       "--no-session-persistence",
-      "--add-dir",
-      worktrees,
       "--max-budget-usd",
       String(opts.budget)
     );

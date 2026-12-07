@@ -210,6 +210,21 @@ function worktreeRoot(repo: Repo, env: Env): string {
   return path.join(path.dirname(repo.mainRoot), `${path.basename(repo.mainRoot)}-tandem`);
 }
 
+/**
+ * The folder a claim in this repo makes ticket worktrees in, picked as
+ * `prepareWorkspace` picks it: the repo's `worktrees` setting (repos.json),
+ * else TANDEM_VCS_WORKTREES, else `<repo>-tandem` beside the repo. Undefined
+ * when no claim here makes one: TANDEM_VCS off, or `land: off` for the repo.
+ * agent_launch names it to the agent it starts (launch/workdirs.ts), which
+ * starts in the main checkout and may use only the folders it is given.
+ */
+export function ticketWorktreeFolder(repo: Repo, env: Env = process.env): string | undefined {
+  if (!vcsEnabled(env)) return undefined;
+  const s = claimSettings(repo.mainRoot, env);
+  if (s?.land === "off") return undefined;
+  return s?.worktrees ?? worktreeRoot(repo, env);
+}
+
 const branchExists = async (cwd: string, branch: string) =>
   (await git(cwd, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).code === 0;
 

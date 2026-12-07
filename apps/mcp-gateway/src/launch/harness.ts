@@ -48,11 +48,19 @@
  *       {mcp_command}  that server's command, as a TOML string
  *       {mcp_args}     that server's arguments, as a TOML array of strings
  *       {mcp_env}      that server's environment, as a TOML inline table
- *     {model} has no value when no model was named, and {mcp_env} has none when
- *     there is no environment to pass.
+ *       {worktrees}    the folder the repo's ticket worktrees are made in, when
+ *                      it is outside {cwd} (launch/workdirs.ts)
+ *       {tools}        a LIST: what this launch allows besides the template's
+ *                      own entries, the repo's Python environments by full path
+ *     {model} has no value when no model was named, {mcp_env} has none when
+ *     there is no environment to pass, {worktrees} has none when the
+ *     worktrees are inside {cwd} or no claim here makes one, and {tools} has
+ *     none when the list is empty.
  *   - A segment is left out whole when a placeholder in it has no value. That
  *     is how `["--model", "{model}"]` disappears. Outside a segment, a
  *     placeholder with no value becomes empty text.
+ *   - {tools} standing as a whole argument becomes one argument per entry, or
+ *     none. Inside a longer string it becomes the entries joined by ",". 
  *   - Any other text in braces is left as it is. Replaced text is never read
  *     again, so a prompt that contains `{model}` stays as written.
  *   - A harness must use {prompt} somewhere: there is no other way for the
@@ -83,7 +91,7 @@ export type Harness = { command: string; args: HarnessArg[]; limits?: WorkerLimi
 export type WorkerLimits = { memoryMb?: number; wallMinutes?: number };
 
 /** The placeholder names a template may use. */
-export const HARNESS_PLACEHOLDERS = ["prompt", "model", "cwd", "mcp_json", "mcp_command", "mcp_args", "mcp_env"] as const;
+export const HARNESS_PLACEHOLDERS = ["prompt", "model", "cwd", "mcp_json", "mcp_command", "mcp_args", "mcp_env", "worktrees", "tools"] as const;
 type Placeholder = (typeof HARNESS_PLACEHOLDERS)[number];
 
 /** Live launched processes allowed per board when the owner's file sets no `maxProcesses`. */
@@ -120,12 +128,17 @@ function ownerRoom(raw: unknown): { room: Room; problems: string[] } {
  * No built-in passes a flag that starts with `--dangerously`. An owner who
  * wants one writes his own entry in harnesses.json.
  *
- * claude: `--mcp-config` and `--allowedTools` each take a list of values, so
- * the prompt stands before them (after one of them it would be read as one
- * more value) and each list is ended by the next flag or the end of the line.
- * `--allowedTools` lists what the agent may do without a permission prompt,
- * which nobody could answer in a headless run: `mcp__tandem` (that one
- * server's tools) and CLAUDE_WORKER_TOOLS (below).
+ * claude: `--mcp-config`, `--add-dir` and `--allowedTools` each take a list of
+ * values, so the prompt stands before them (after one of them it would be read
+ * as one more value) and each list is ended by the next flag or the end of the
+ * line. `--allowedTools` lists what the agent may do without a permission
+ * prompt, which nobody could answer in a headless run: `mcp__tandem` (that one
+ * server's tools), CLAUDE_WORKER_TOOLS (below) and {tools}.
+ *
+ * Both built-ins pass `--add-dir {worktrees}` (TDM-115). The process starts in
+ * the repo's main checkout, and its claim makes the ticket's worktree in
+ * `<repo>-tandem/` beside it: outside the folder the agent may use, so without
+ * the flag every command and edit there waits on an approval nobody gives.
  *
  * codex: `-c key=value` sets one config value and reads the value as TOML. The
  * three `-c` flags write the `[mcp_servers.tandem]` table for this run only.
@@ -143,11 +156,19 @@ function ownerRoom(raw: unknown): { room: Room; problems: string[] } {
  * test. Each `Bash(<prefix>:*)` allows the commands that start with that
  * prefix; claude checks each part of a compound command (`a && b`) on its own.
  *
+ * The test runners of the usual stacks are here (TDM-115): pytest, `python -m
+ * pytest`, `uv run pytest`, cargo. A bare system `python`, `node` or shell is
+ * not: those run any code given on the line. A repo's own Python environments
+ * come in by full path through {tools} (launch/workdirs.ts), because git does
+ * not track them and so the ticket's worktree has none.
+ *
  * Not in the list, so refused in a headless run: `git push`, `git fetch`,
  * `git pull`, `git reset`, `git checkout`, any other git subcommand, `curl`,
  * `wget`, `npm publish`, `npx`, `pnpm exec` (it runs any command on the
- * PATH), `rm`, and every other command. The package runners and `go` are the
- * only network access, to fetch dependencies. An owner who wants more writes
+ * PATH), `rm`, and every other command. The package runners, `go`, `uv` and
+ * `cargo` are the only network access, to fetch dependencies. An owner who
+ * wants more adds allow rules to the repo's `.claude/settings.local.json`
+ * (the process starts in the main checkout, so claude reads it), or writes
  * his own `claude` entry in harnesses.json, which replaces this one.
  */
 export const CLAUDE_WORKER_TOOLS: readonly string[] = [
@@ -169,6 +190,14 @@ export const CLAUDE_WORKER_TOOLS: readonly string[] = [
   "Bash(npm test:*)",
   "Bash(go build:*)",
   "Bash(go test:*)",
+  "Bash(pytest:*)",
+  "Bash(python -m pytest:*)",
+  "Bash(python3 -m pytest:*)",
+  "Bash(uv run pytest:*)",
+  "Bash(uv sync:*)",
+  "Bash(cargo build:*)",
+  "Bash(cargo test:*)",
+  "Bash(cargo check:*)",
   "Bash(ls:*)",
   "Bash(cat:*)",
   "Bash(grep:*)",
@@ -183,9 +212,11 @@ export const BUILTIN_HARNESSES: Readonly<Record<string, Harness>> = {
       "--permission-mode",
       "acceptEdits",
       ["--model", "{model}"],
+      ["--add-dir", "{worktrees}"],
       "--allowedTools",
       `mcp__${MCP_SERVER_KEY}`,
       ...CLAUDE_WORKER_TOOLS,
+      "{tools}",
       "--mcp-config",
       "{mcp_json}",
     ],
@@ -195,6 +226,7 @@ export const BUILTIN_HARNESSES: Readonly<Record<string, Harness>> = {
     args: [
       "exec",
       ["-m", "{model}"],
+      ["--add-dir", "{worktrees}"],
       "-c",
       `mcp_servers.${MCP_SERVER_KEY}.command={mcp_command}`,
       "-c",
@@ -399,6 +431,10 @@ export type LaunchInput = {
   env: Env;
   /** Extra environment for the child's Tandem MCP server, for example `TANDEM_LAUNCH_DEPTH`. */
   mcpEnv?: Record<string, string>;
+  /** The folder the repo's ticket worktrees are made in, when it is outside `cwd` (launch/workdirs.ts). Fills {worktrees}. */
+  worktrees?: string;
+  /** What this launch allows besides the template's own entries (launch/workdirs.ts `pythonTools`). Fills {tools}. */
+  tools?: string[];
 };
 
 /** What to start: `spawn(command, args, { env: { ...process.env, ...env } })`, never through a shell. */
@@ -423,6 +459,7 @@ export function launchSpec(harness: Harness, input: LaunchInput): LaunchSpec {
   const model = input.model?.trim() || undefined;
   if (model !== undefined && !isModelName(model)) throw new Error(`launchSpec: ${JSON.stringify(model)} is not a model name`);
 
+  const tools = (input.tools ?? []).filter((t) => isToolRule(t));
   const mcp = childMcpEntry(input.self, input.env, input.mcpEnv);
   const hasEnv = Object.keys(mcp.env).length > 0;
   const entry = { command: mcp.command, args: mcp.args, ...(hasEnv ? { env: mcp.env } : {}) };
@@ -434,6 +471,8 @@ export function launchSpec(harness: Harness, input: LaunchInput): LaunchSpec {
     mcp_command: tomlString(mcp.command),
     mcp_args: tomlArray(mcp.args),
     mcp_env: hasEnv ? tomlTable(mcp.env) : undefined,
+    worktrees: input.worktrees?.trim() || undefined,
+    tools: tools.length ? tools.join(",") : undefined,
   };
 
   // One pass over the template text, so nothing a value contains is replaced again.
@@ -447,16 +486,29 @@ export function launchSpec(harness: Harness, input: LaunchInput): LaunchSpec {
     return { text: filled, missing };
   };
 
+  // {tools} as a whole argument is a list: one argument per entry, none for an empty one.
+  const TOOLS = "{tools}";
   const args: string[] = [];
   for (const arg of harness.args) {
     if (typeof arg === "string") {
-      args.push(fill(arg).text);
+      if (arg === TOOLS) args.push(...tools);
+      else args.push(fill(arg).text);
       continue;
     }
-    const segment = arg.map(fill);
+    if (arg.includes(TOOLS) && !tools.length) continue;
+    const segment = arg.flatMap((a) => (a === TOOLS ? tools.map((t) => ({ text: t, missing: false })) : [fill(a)]));
     if (!segment.some((s) => s.missing)) args.push(...segment.map((s) => s.text));
   }
   return { command: harness.command, args, env: mcp.env };
+}
+
+/**
+ * An entry {tools} may carry: one tool rule, never a flag. It starts with a
+ * letter, so the agent CLI cannot read it as an option, and has no control
+ * character or comma, so it stays one rule.
+ */
+export function isToolRule(rule: string): boolean {
+  return /^[A-Za-z]/.test(rule) && !/[\x00-\x1f\x7f,]/.test(rule);
 }
 
 // ── The two prompts ──────────────────────────────────────────────────────────
@@ -548,6 +600,22 @@ export function workerPrompt(handoff: WorkerHandoff, takeover?: WorkerTakeover):
       "Do this one ticket only, and never a different one. When it is complete or failed, or task_claim answered claimed:false, end your turn.",
     ])}`,
   ].join("\n\n");
+}
+
+/**
+ * The paragraph agent_launch adds to a worker's prompt when the repo has
+ * Python environments (launch/workdirs.ts): git does not track them, so the
+ * ticket's worktree has none, and their full paths are what the built-in
+ * claude harness allows without an approval. Empty for none.
+ */
+export function pythonParagraph(pythons: { bin: string; folder: string }[]): string {
+  if (!pythons.length) return "";
+  const lines = pythons.map(({ bin, folder }) => `- ${bin}/python, for ${folder ? `${folder}/` : "the repo root"} (python3 and pytest are in the same folder)`);
+  return (
+    "Python: git does not track the repo's environments, so the ticket's worktree has none. " +
+    "Run Python and pytest from the worktree with the repo's own, by full path (for example `<path> -m pytest -q`). These run without an approval:\n" +
+    lines.join("\n")
+  );
 }
 
 export type OrchestratorScope = {

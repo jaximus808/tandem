@@ -552,6 +552,10 @@ export type StartInput = {
   model?: string;
   /** The folder the process starts in. */
   cwd: string;
+  /** The folder the repo's ticket worktrees are made in, when it is outside `cwd` (launch/workdirs.ts). The harness's {worktrees}. */
+  worktrees?: string;
+  /** What this launch allows besides the harness's own entries (launch/workdirs.ts `pythonTools`). The harness's {tools}. */
+  tools?: string[];
   /** How this gateway was started: the node binary and its script (pane/open.ts `selfCommand`). */
   self: string[];
   /** The registered agent that launches. The child registers under it. */
@@ -631,6 +635,8 @@ export async function startProcess(input: StartInput): Promise<StartResult> {
       prompt: input.prompt,
       model,
       cwd: input.cwd,
+      ...(input.worktrees ? { worktrees: input.worktrees } : {}),
+      ...(input.tools?.length ? { tools: input.tools } : {}),
       self: input.self,
       env,
       mcpEnv: {

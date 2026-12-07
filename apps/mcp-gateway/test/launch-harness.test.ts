@@ -22,6 +22,7 @@ import {
   isModelName,
   launchSpec,
   orchestratorPrompt,
+  pythonParagraph,
   readHarnesses,
   workerPrompt,
   type Harness,
@@ -42,7 +43,7 @@ function harnessFileTdm10(content?: string) {
   return { dir, env, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 
-/** TDM-107: what the built-in claude harness allows besides the Tandem tools, as the ticket states it. */
+/** TDM-107, TDM-115: what the built-in claude harness allows besides the Tandem tools, as the tickets state it. */
 const WORKER_TOOLS_TDM107 = [
   "Read",
   "Edit",
@@ -62,6 +63,15 @@ const WORKER_TOOLS_TDM107 = [
   "Bash(npm test:*)",
   "Bash(go build:*)",
   "Bash(go test:*)",
+  // TDM-115: the test runners of the usual stacks, so a Python or Rust worker can test its own work.
+  "Bash(pytest:*)",
+  "Bash(python -m pytest:*)",
+  "Bash(python3 -m pytest:*)",
+  "Bash(uv run pytest:*)",
+  "Bash(uv sync:*)",
+  "Bash(cargo build:*)",
+  "Bash(cargo test:*)",
+  "Bash(cargo check:*)",
   "Bash(ls:*)",
   "Bash(cat:*)",
   "Bash(grep:*)",
@@ -120,13 +130,16 @@ test("claude: a worker may edit, commit, build and test in its worktree, and not
   assert.deepEqual(allowed, ["mcp__tandem", ...WORKER_TOOLS_TDM107]);
   assert.deepEqual([...CLAUDE_WORKER_TOOLS], WORKER_TOOLS_TDM107);
   // Every entry is one argv element, a tool name or Bash(<prefix>:*), never a flag.
-  for (const tool of allowed) assert.match(tool, /^(mcp__tandem|Read|Edit|Write|Bash\([a-z]+( [a-z]+)?:\*\))$/, tool);
+  for (const tool of allowed) assert.match(tool, /^(mcp__tandem|Read|Edit|Write|Bash\([a-z0-9]+( -?[a-z0-9]+)*:\*\))$/, tool);
 
   const bash = allowed.filter((t) => t.startsWith("Bash(")).map((t) => t.slice(5, -3));
   // No way off the machine but the package runners: no push, fetch, pull or HTTP client.
   for (const prefix of bash) {
     assert.ok(!/^git (push|fetch|pull|remote|clone|reset|checkout)\b/.test(prefix), prefix);
-    assert.ok(!["git", "npm", "pnpm", "go", "npx", "curl", "wget", "ssh", "rm", "sh", "bash", "env", "node"].includes(prefix), `${prefix} alone allows too much`);
+    assert.ok(
+      !["git", "npm", "pnpm", "go", "npx", "curl", "wget", "ssh", "rm", "sh", "bash", "env", "node", "python", "python3", "uv", "uv run", "cargo", "make", "pip"].includes(prefix),
+      `${prefix} alone allows too much`
+    );
     assert.ok(!/^(npm|pnpm) (publish|exec|dlx)\b/.test(prefix), prefix);
   }
   assert.ok(!allowed.some((t) => t.includes("push")));
@@ -156,6 +169,47 @@ test("codex: the argv with and without a model", () => {
     'mcp_servers.tandem.args=["/opt/tandem/dist/index.js"]',
     "Do TDM-12.",
   ]);
+});
+
+test("TDM-115: claude is given the worktrees' folder before --allowedTools, and the launch's tools after its own", () => {
+  const tools = ["Bash(/repo/.venv/bin/python:*)", "Bash(/repo/.venv/bin/pytest:*)"];
+  const { args } = specTdm10(BUILTIN_HARNESSES.claude, { model: "sonnet", worktrees: "/work/repo-tandem", tools });
+  const at = args.indexOf("--add-dir");
+  assert.deepEqual(args.slice(at, at + 3), ["--add-dir", "/work/repo-tandem", "--allowedTools"]);
+  // The prompt still stands before every flag that takes a list.
+  assert.equal(args.indexOf("Do TDM-12."), 1);
+  const allowed = args.slice(args.indexOf("--allowedTools") + 1, args.indexOf("--mcp-config"));
+  assert.deepEqual(allowed, ["mcp__tandem", ...WORKER_TOOLS_TDM107, ...tools]);
+  assert.equal(args.indexOf("--mcp-config"), args.length - 2);
+});
+
+test("TDM-115: codex is given the worktrees' folder only when there is one", () => {
+  const { args } = specTdm10(BUILTIN_HARNESSES.codex, { worktrees: "/work/repo-tandem" });
+  assert.deepEqual(args.slice(0, 3), ["exec", "--add-dir", "/work/repo-tandem"]);
+  assert.equal(args.at(-1), "Do TDM-12.");
+  assert.ok(!specTdm10(BUILTIN_HARNESSES.codex, { worktrees: "  " }).args.includes("--add-dir"));
+});
+
+test("TDM-115: {tools} never carries a flag, and joins with commas inside a longer argument", () => {
+  const tools = ["--dangerously-skip-permissions", "Bash(/a/bin/python:*)", "Bash(x,y)", "Read\nWrite", " Edit", "Bash(/b/bin/pytest:*)"];
+  const harness: Harness = { command: "agent", args: ["{prompt}", "{tools}", "--allowed={tools}", ["--one", "{tools}"]] };
+  const { args } = specTdm10(harness, { tools });
+  const kept = ["Bash(/a/bin/python:*)", "Bash(/b/bin/pytest:*)"];
+  assert.deepEqual(args, ["Do TDM-12.", ...kept, `--allowed=${kept.join(",")}`, "--one", ...kept]);
+  // None to give: the whole argument and the segment go, and the joined form is empty text.
+  assert.deepEqual(specTdm10(harness, { tools: ["-x"] }).args, ["Do TDM-12.", "--allowed="]);
+});
+
+test("TDM-115: the Python paragraph names each environment by full path, and is empty for none", () => {
+  assert.equal(pythonParagraph([]), "");
+  const text = pythonParagraph([
+    { bin: "/r/.venv/bin", folder: "" },
+    { bin: "/r/final-project/.venv/bin", folder: "final-project" },
+  ]);
+  assert.match(text, /^Python: git does not track the repo's environments, so the ticket's worktree has none\./);
+  assert.ok(text.includes("\n- /r/.venv/bin/python, for the repo root (python3 and pytest are in the same folder)"));
+  assert.ok(text.endsWith("\n- /r/final-project/.venv/bin/python, for final-project/ (python3 and pytest are in the same folder)"));
+  assert.doesNotMatch(text, /\u2014/);
 });
 
 test("codex: the env flag is there only when there is an environment to pass", () => {
@@ -233,8 +287,10 @@ test("a segment disappears when a placeholder in it has no value, and other brac
 
 test("every documented placeholder is filled", () => {
   const harness: Harness = { command: "agent", args: HARNESS_PLACEHOLDERS.map((p) => `{${p}}`) };
-  const { args } = specTdm10(harness, { model: "opus", mcpEnv: { K: 'v "q"' } });
-  assert.equal(args.length, HARNESS_PLACEHOLDERS.length);
+  const { args } = specTdm10(harness, { model: "opus", mcpEnv: { K: 'v "q"' }, worktrees: "/work/repo-tandem", tools: ["Bash(/v/bin/python:*)", "Bash(/v/bin/pytest:*)"] });
+  // {tools} is a list: two entries, two arguments.
+  assert.equal(args.length, HARNESS_PLACEHOLDERS.length + 1);
+  assert.deepEqual(args.slice(-3), ["/work/repo-tandem", "Bash(/v/bin/python:*)", "Bash(/v/bin/pytest:*)"]);
   assert.deepEqual(args.slice(0, 3), ["Do TDM-12.", "opus", "/work/repo"]);
   assert.deepEqual(JSON.parse(args[3]), {
     mcpServers: { tandem: { command: SELF_TDM10[0], args: [SELF_TDM10[1]], env: { K: 'v "q"' } } },
