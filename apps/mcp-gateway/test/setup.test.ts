@@ -208,10 +208,25 @@ test("snippet: appended once to an existing file, created when missing, never tw
 
 test("snippet content: the marker, the vocabulary, the loop, and short", () => {
   assert.ok(SETUP_SNIPPET.startsWith(SETUP_MARKER));
-  for (const word of ['"sprint board"', '"task board"', '"canvas"', "`canvas_create`", "`epic_propose`", "`queue_wait`", "`queue_next`", "`task_claim`", "`task_complete`", "`rule_propose`", "markdown file"]) {
+  for (const word of ["board", "`epic_propose`", "`queue_wait`", "`queue_next`", "`task_claim`", "`task_complete`", "`rule_propose`", "markdown file"]) {
     assert.ok(SETUP_SNIPPET.includes(word), `snippet is missing ${word}`);
   }
   assert.ok(SETUP_SNIPPET.trim().split("\n").length <= 15, "snippet must stay short — it lands in a file the user owns");
+});
+
+test("the written section matches a board on auto: work starts at once, only `held` tickets wait (TDM-134)", async () => {
+  const f = fake();
+  await runSetup(opts(), f.deps);
+  const md = f.files.get("/home/u/.claude/CLAUDE.md")!;
+  assert.ok(md.includes(SETUP_MARKER));
+  assert.doesNotMatch(md, /do not start before it/);
+  assert.doesNotMatch(md, /canvas/i);
+  assert.doesNotMatch(md, /sprint board/i);
+  assert.match(md, /`held`/);
+  assert.match(md, /On an `auto`\s+board it starts at once/);
+  assert.match(md, /`tellHuman`/);
+  // setup's own output says board, never canvas.
+  assert.doesNotMatch(f.out.join("\n"), /canvas/i);
 });
 
 test("the snippet lands in ~/.claude/CLAUDE.md exactly once across two runs", async () => {

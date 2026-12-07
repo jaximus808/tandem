@@ -7,8 +7,8 @@
  * It (1) registers this package as the `tandem` MCP server with Claude Code at
  * USER scope (`claude mcp add --scope user …`), so the tools exist in every
  * project without per-repo config; (2) appends a short, idempotent snippet to
- * `~/.claude/CLAUDE.md` teaching sessions that "sprint board" / "task board" /
- * "canvas" mean a Tandem canvas and how the queue loop goes; (3) starts the
+ * `~/.claude/CLAUDE.md` teaching sessions what a Tandem board is and how the
+ * queue loop goes; (3) starts the
  * local server and opens the board, via the same `up` logic as `tdmcli up`.
  *
  * `--project` does the same for ONE repo instead: `.mcp.json` (merged, never
@@ -48,24 +48,26 @@ export const CLAUDE_MCP_ADD_ARGS = ["mcp", "add", "--scope", "user", MCP_SERVER_
 export const CLAUDE_MCP_ADD_COMMAND = `claude ${CLAUDE_MCP_ADD_ARGS.join(" ")}`;
 
 /**
- * The lines that make "make me a sprint board" land on Tandem instead of a
+ * The lines that make "make a Tandem board" land on Tandem instead of a
  * markdown file. Short on purpose: it is appended to a file the user owns.
+ * What it says about starting matches init.ts's agentSnippet (TDM-134): on an
+ * `auto` board a plan starts at once; only tickets listed under `held` wait.
  */
 export const SETUP_SNIPPET = `${SETUP_MARKER}
 ## Tandem
 
-"sprint board", "agent board", "task board", "canvas" and "tandem" all mean a
-Tandem board on the \`tandem\` MCP server: it holds the agents' tickets, and a
-script checks each commit a ticket finishes against my rules before it lands.
-Never plan work in a markdown file instead.
+"Tandem" and "agent board" mean a board on the \`tandem\` MCP server: it holds the
+agents' tickets, and a script checks each commit a ticket finishes against my
+rules before it lands. Never plan work in a markdown file instead.
 
-- Create one with \`canvas_create\` and give me the board URL it returns.
-- Plan work on it with \`epic_propose\` (one task per unit of work), then
-  \`queue_wait\` for my approval on the board — do not start before it.
-- Working the queue: \`canvas_connect\` → \`queue_next\` → \`task_claim\` →
+- Make one with the \`tandem\` server's create tool and give me the board URL it returns.
+- Plan work on it with \`epic_propose\` (one task per unit of work). On an \`auto\`
+  board it starts at once. A ticket the answer lists under \`held\` waits for me:
+  relay the answer's \`tellHuman\` line, then call \`queue_wait\`.
+- Working the queue: connect with the board's code → \`queue_next\` → \`task_claim\` →
   \`task_progress\` → \`task_complete\`. Only work a task you claimed.
 - A rule I describe in chat: call \`rule_propose\`, never give me a \`tdmcli rule\` command to type.
-- \`tdmcli init --write\` in a repo pins it to its own canvas.
+- \`tdmcli init --write\` in a repo pins it to its own board.
 `;
 
 // ── Args ─────────────────────────────────────────────────────────────────────
@@ -133,16 +135,15 @@ export function setupHelp(): string {
     `  1. Registers the \`tandem\` MCP server with Claude Code at USER scope\n` +
     `     (\`${CLAUDE_MCP_ADD_COMMAND}\`), so the tools\n` +
     `     exist in every repo. Prints the command instead if \`claude\` isn't on PATH.\n` +
-    `  2. Appends a short snippet to ~/.claude/CLAUDE.md teaching sessions that\n` +
-    `     "sprint board" / "task board" / "canvas" mean a Tandem canvas, and the\n` +
-    `     queue loop. Idempotent (marker ${SETUP_MARKER}).\n` +
+    `  2. Appends a short section to ~/.claude/CLAUDE.md teaching sessions what a\n` +
+    `     Tandem board is and the queue loop. Idempotent (marker ${SETUP_MARKER}).\n` +
     `  3. Starts the local server and opens the board (same as \`tdmcli up\`):\n` +
     `     the pane beside this terminal when a split can be opened here, else\n` +
     `     the browser.\n` +
     `\n` +
     `Options:\n` +
     `  --project        Do this for the current repo only: ./.mcp.json (merged,\n` +
-    `                   never clobbered) and ./CLAUDE.md. Creates no canvas —\n` +
+    `                   never clobbered) and ./CLAUDE.md. Creates no board:\n` +
     `                   \`tdmcli init\` does that.\n` +
     `  --no-claude-md   Skip the CLAUDE.md snippet.\n` +
     `  --web            Open the board in the browser, not the pane.\n` +
