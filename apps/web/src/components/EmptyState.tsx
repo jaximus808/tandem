@@ -22,9 +22,7 @@ export default function EmptyState({ title, hint, action }: Props) {
             {action.label}
           </button>
         )}
-        <p className="mt-3 text-[11px] uppercase tracking-wide text-ink/50">
-          Nothing placed here yet
-        </p>
+        <p className="mt-3 text-[11px] text-ink/50">Empty</p>
       </div>
     </div>
   );

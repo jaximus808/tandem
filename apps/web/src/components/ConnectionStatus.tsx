@@ -60,7 +60,7 @@ export default function ConnectionStatus() {
     <div
       role="status"
       aria-live="polite"
-      className="tandem-toast-in fixed left-1/2 z-[90] flex -translate-x-1/2 items-center gap-2 rounded-md border border-ink/10 bg-surface/95 px-3 py-1.5 text-[12px] font-medium text-ink/80 shadow-lg backdrop-blur"
+      className="tandem-toast-in fixed left-1/2 z-[90] flex -translate-x-1/2 items-center gap-2 rounded-md border border-ink/10 bg-surface/95 px-3 py-1.5 text-[12px] font-medium text-ink/80 shadow-lg"
       style={{ bottom: "calc(var(--tandem-float-gap) + var(--tandem-safe-b))" }}
     >
       <span
