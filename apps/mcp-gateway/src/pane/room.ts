@@ -97,10 +97,27 @@ export function nearLimit(u: PaneLaunchUsage | undefined): boolean {
   return false;
 }
 
-/** The usage words painted: the warning colour near a limit, else quiet. */
+/**
+ * The colour of a worker's memory. With a memory limit, by its share of the
+ * limit: green under 70%, yellow up to the limit, red at or over it. With
+ * none, by size: green under 1 GB, yellow under 3 GB, red from 3 GB.
+ */
+export function memoryTone(u: PaneLaunchUsage): Tone {
+  const mem = u.rssMb ?? u.peakRssMb;
+  const limit = u.limit?.memoryMb;
+  if (typeof limit === "number" && limit > 0) return mem >= limit ? "failed" : mem >= 0.7 * limit ? "yellow" : "green";
+  return mem >= 3072 ? "failed" : mem >= 1024 ? "yellow" : "green";
+}
+
+/** The colour of a worker's CPU, in percent of one core: green under 50%, yellow under 100%, red from a full core. */
+export function cpuTone(pct: number): Tone {
+  return pct >= 100 ? "failed" : pct >= 50 ? "yellow" : "green";
+}
+
+/** The usage words painted: memory and CPU each in its own colour (`memoryTone`, `cpuTone`). */
 export function paintUsage(u: PaneLaunchUsage, paint: Paint): string {
-  const tone: Tone = nearLimit(u) ? "yellow" : "dim";
-  return paint(tone, usageWords(u));
+  const mem = paint(memoryTone(u), memoryWords(u.rssMb ?? u.peakRssMb));
+  return typeof u.cpuPct === "number" ? `${mem}  ${paint(cpuTone(u.cpuPct), `${Math.round(u.cpuPct)}%`)}` : mem;
 }
 
 /** The room line's texts, fullest first: `room 6.2 GB free · load 0.4/core · 2 of 3 running`. */

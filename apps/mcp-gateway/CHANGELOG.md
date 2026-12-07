@@ -1,5 +1,17 @@
 # Changelog — tdmcli
 
+## 0.5.4 (2026-12-07)
+
+Worker memory and CPU are colour-coded in the pane. Pairs with server v0.2.5
+(unchanged).
+
+- **Usage colours.** Each launched worker's memory and CPU, on its Fleet card
+  and on its Fleet row, now carry their own colour. Memory with a limit in
+  `harnesses.json`: green under 70% of the limit, yellow up to it, red at or
+  over it. Memory with no limit: green under 1 GB, yellow under 3 GB, red from
+  3 GB. CPU, in percent of one core: green under 50%, yellow under 100%, red
+  from a full core.
+
 ## 0.5.3 (2026-12-07)
 
 Rules can match across lines, `tdmcli shipped` finds every landed commit, and

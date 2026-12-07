@@ -622,11 +622,12 @@ const firstFit = (texts: string[], width: number) => texts.find((t) => visibleWi
 /** The card's bottom border for the process launched for its agent: `codex · alive 3m · 1.3 GB  42%`, `claude sonnet 5.5 · exit 1 · exited without completing`. The model goes first when it does not fit, then the state, so the usage stays. */
 function launchFooter(v: LaunchView, width: number, paint: Paint): string {
   const tail = launchSaid(v);
-  const used = v.usage ? usageWords(v.usage) : "";
-  const texts = used
-    ? [`${harnessWords(v.launch, true)} · ${tail} · ${used}`, `${harnessWords(v.launch, false)} · ${tail} · ${used}`, `${harnessWords(v.launch, false)} · ${used}`]
-    : [`${harnessWords(v.launch, true)} · ${tail}`, `${harnessWords(v.launch, false)} · ${tail}`];
-  return paint(launchTone(v), firstFit(texts, width));
+  if (!v.usage) return paint(launchTone(v), firstFit([`${harnessWords(v.launch, true)} · ${tail}`, `${harnessWords(v.launch, false)} · ${tail}`], width));
+  // The usage keeps its own colours (memory, CPU), so the lead is painted apart from it.
+  const used = usageWords(v.usage);
+  const leads = [`${harnessWords(v.launch, true)} · ${tail} · `, `${harnessWords(v.launch, false)} · ${tail} · `, `${harnessWords(v.launch, false)} · `];
+  const lead = leads.find((l) => visibleWidth(l + used) <= width) ?? leads[leads.length - 1];
+  return `${paint(launchTone(v), lead)}${paintUsage(v.usage, paint)}`;
 }
 
 /** A launched process with no card, as one row of exactly `width` columns: its mark, what it is for, its harness, its state. */
