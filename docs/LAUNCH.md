@@ -65,7 +65,8 @@ parameters, its answer and its refusals are in "Keeping a run going".
 
 `model` is in the answer when the launch has one. `chosenBy` is there only when
 the ticket has an `Agent:` line. A task with no ticket id answers `taskId` in
-place of `ticketId`.
+place of `ticketId`. `folder` and `warning` are there only when the process
+does not simply start in the launch folder (see "The folder it starts in").
 
 What the orchestrator does next: nothing for this ticket. It does not claim it
 and does not complete it. It launches or dispatches its other ready tickets,
@@ -210,6 +211,43 @@ lines are in `keep.log`.
 
 Every code is in "Refusals". Anything else that goes wrong (the API is down,
 the token expired) throws, as in every other tool.
+
+### The folder it starts in
+
+The gateway runs in whatever folder its agent session started in: the launch
+folder. A session started in repo X can launch a ticket of a board that
+belongs to repo Y, and a worker started in X would make Y's worktrees beside
+X. So before it starts anything, the launch finds the board's own repo.
+
+A folder is wired to a board when its `.mcp.json` names the board's code as
+`mcpServers.tandem.env.TANDEM_CANVAS_CODE`, the entry `tdmcli init` writes.
+The code is compared without case. The folders looked at, in this order:
+
+1. The launch folder: the nearest `.mcp.json` with a canvas code at or above
+   the folder the gateway runs in, or at or above its repo's main checkout.
+   When it names the board, nothing changes: the process starts in the root
+   of the launch folder, and the answer has no `folder` and no `warning`.
+2. The other folders `folders.json` (in the Tandem data dir) records this
+   board as used from, each by its own `.mcp.json` only. A folder that is
+   gone, has no `.mcp.json`, or has one that is not JSON is not wired.
+
+| Wired | Where it starts | What the answer adds |
+|---|---|---|
+| The launch folder | The launch folder, as before. | Nothing. |
+| Exactly one other folder | That folder. | `folder`, its path, and one line first in `_next`: "The process starts in `<folder>`, the board's repo (its .mcp.json names `<CODE>`), not in `<launch folder>`, where this session runs." |
+| None | The launch folder, as before. | `warning`: the board is not wired to this folder, and `tdmcli init --code <CODE>` in the board's repo wires it. |
+| Several other folders | The launch folder, as before. | `warning`: the board is not wired to this folder, naming up to four of the folders that are. |
+
+A process started in another folder gets that folder as `TANDEM_VCS_REPO`, so
+its claims, and a child orchestrator's own launches, stay there. The owner's
+model rules scoped to repos are read for the folder the process starts in.
+
+The keeper is started by the same choice: `agent_launch` with `keep` starts it
+in the board's folder and answers `folder` or `warning` the same way, with
+"The keeper starts in ..." first in `_next`. `tdm keep` run by hand starts
+each worker through the same code, so its workers start in the board's folder
+whichever folder the command runs in. It prints one `folder:` or `warning:`
+line the first time a start answers with one.
 
 ## Who decides what
 
@@ -776,7 +814,7 @@ Every environment value the feature reads or sets.
 | `TANDEM_PARENT_AGENT_ID` | The launching gateway. | The agent id of the launcher. Nothing in the gateway reads it: the prompt carries the same id as `parentAgentId`. It is removed when the launcher has no agent id. |
 | `TANDEM_CLAIM_LEASE_MINUTES` | The owner, in the gateway's environment. | The claim lease the gateway assumes: a whole number of minutes, 1 or more. Not set, or anything else: 15. Read once, when the gateway starts. It changes what this gateway calls a stale claim (`staleClaim`, `stalled`, a relaunch, a keeper's restart) and nothing on the server. It is not written into a child's MCP entry. |
 | `TANDEM_DATA_DIR` | The owner. | Where `harnesses.json` and `launches/` are. Default `~/.tandem`. Passed on to the child. |
-| `TANDEM_VCS_REPO` | The owner. | The launch folder, when set. Otherwise the gateway's working directory. The process starts in that folder's root (see "Where state lives"). |
+| `TANDEM_VCS_REPO` | The owner. | The launch folder, when set. Otherwise the gateway's working directory. The process starts in that folder's root (see "Where state lives"), or in the board's own folder when another one is wired to the board (see "The folder it starts in"). |
 | `API_URL`, `PUBLIC_URL`, `TANDEM_VCS` | The owner. | Copied into the child's Tandem MCP entry when set, so the child's gateway talks to the same server with the same settings. |
 | `TANDEM_TOKEN` | The owner. | Never copied into the MCP entry. The child process inherits it with the rest of the gateway's environment. |
 
@@ -850,7 +888,8 @@ stops it.
 
 - It starts `<the gateway's own command> keep --code <CODE> [--epic <id>]
   [--for=<duration>] [--max-starts=<n>] --continue`, from an argv array and
-  with no shell, in the root of the launch folder, as a worker is started.
+  with no shell, in the folder a worker would start in (see "The folder it
+  starts in").
 - The process is detached, in its own session and process group, with no
   stdin. Its stdout and stderr are appended to `keep.log`.
 - Nothing of the caller is in the command line or the environment: no
@@ -1429,7 +1468,8 @@ How the process is started:
 - Detached, in its own session and process group, so it outlives the gateway
   that started it. Another gateway or the pane can read and stop it.
 - In the root of the launch folder: the main checkout of the repo the gateway
-  runs in, else the launch folder itself. With ticket worktrees on
+  runs in, else the launch folder itself. When another folder is the board's
+  own, there instead (see "The folder it starts in"). With ticket worktrees on
   ([VCS.md](VCS.md)), the worker's own `task_claim` makes its worktree. The
   launcher makes none.
 - With no stdin, and with stdout and stderr appended to the log.

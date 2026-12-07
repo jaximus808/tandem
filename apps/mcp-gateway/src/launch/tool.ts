@@ -85,6 +85,11 @@
  * The caller's `session` handle and agent id are not given to the keeper: it
  * connects and registers by itself.
  *
+ * Where a process starts is launch/board-folder.ts `boardFolder` (TDM-126):
+ * the launch folder when it is wired to the board, else the one other folder
+ * whose `.mcp.json` names the board (the answer's `folder`), else the launch
+ * folder with a `warning`. The keeper is started by the same choice.
+ *
  * Which harness a worker runs in is `harnessForTicket`: the call's `harness`,
  * else the ticket's `Agent:` line (launch/agent-line.ts), else DEFAULT_HARNESS.
  * A ticket with no such line is answered exactly as before the line existed.
@@ -115,6 +120,7 @@ import { selfCommand } from "../pane/open.js";
 import type { RawTaskAction, RawTool } from "../tools.js";
 import { launchDir } from "../workspace.js";
 import { parseAgentLine, type AgentLine } from "./agent-line.js";
+import { boardFolder, movedLine, type BoardFolder } from "./board-folder.js";
 import { harnessesPath, isModelName, limitsFor, orchestratorPrompt, pythonParagraph, readHarnesses, workerPrompt, type Harness, type WorkerHandoff, type WorkerLimits } from "./harness.js";
 import { canStart, launchDepth, launchEpic, launchLogPath, readLaunches, startProcess, type LaunchFor, type LaunchRefusal } from "./spawn.js";
 import type { LimitStop } from "./usage.js";
@@ -314,6 +320,10 @@ export type AgentLaunchStarted = {
   /** For a child orchestrator: the epic it dispatches, as `epic` was resolved. */
   epicId?: string;
   epicTitle?: string;
+  /** Only when the process starts in the board's own repo and not in the launch folder (launch/board-folder.ts). */
+  folder?: string;
+  /** Only when no folder, or several, is wired to the board and the process starts in the launch folder. */
+  warning?: string;
   _next: string;
 };
 
@@ -328,6 +338,10 @@ export type AgentLaunchKept = {
   log: string;
   /** What the keeper keeps, as keep.json has it: one epic's tickets, or with no `epicId` the whole board. */
   scope: { epicId?: string };
+  /** As on a launch: the board's own repo, when the keeper starts there and not in the launch folder. */
+  folder?: string;
+  /** As on a launch: no folder, or several, is wired to the board. */
+  warning?: string;
   _next: string;
 };
 
@@ -748,7 +762,7 @@ async function orchestratorPlan(args: Args, code: string, parentAgentId: string,
  * rule exists, since the harness's default is not known here); an ask parks a
  * question for the owner (`model_parked`). A child orchestrator writes no code
  * and is not read: the rules are for who writes. Rules scoped to repos are read
- * for the repo the launch folder is in. A rules file that cannot be used stops
+ * for the repo the process starts in. A rules file that cannot be used stops
  * nothing here; the landing refuses on it.
  */
 async function modelHold(plan: LaunchPlan, cwd: string, env: Env): Promise<AgentLaunchRefused | undefined> {
@@ -880,8 +894,10 @@ export async function agentLaunch(gateway: Gateway, args: Args, deps: LaunchDeps
   const plan = wantsEpic ? await orchestratorPlan(args, code, parentAgentId, deps, env) : await workerPlan(gateway, args, code, parentAgentId, deps, env);
   if ("launched" in plan) return plan;
 
-  // The folder this board is used from: the same root folders.ts records the board against.
-  const cwd = await folderRoot(launchDir(env));
+  // The board's own repo when another folder is wired to it, else the folder this board is used from (TDM-126).
+  const launchFolder = await folderRoot(launchDir(env));
+  const where = await boardFolder(code, launchFolder, env, launchDir(env));
+  const { cwd } = where;
   const byModel = await modelHold(plan, cwd, env);
   if (byModel) return byModel;
 
@@ -919,7 +935,7 @@ export async function agentLaunch(gateway: Gateway, args: Args, deps: LaunchDeps
     // Set when this gateway is itself a child orchestrator's: it alone launches its epic's tickets.
     orchestrates: launchEpic(env),
     // A copy: the process's exit is recorded later, in the data dir this launch was started with.
-    env: { ...env },
+    env: childEnv(env, where),
     // A worker past one of these is stopped by this gateway's sampler, and its ticket gets the line (TDM-101).
     limits: plan.found.limits,
     ...(plan.target.kind === "task" ? { onLimit: limitReporter(gateway, code, plan.target.taskId) } : {}),
@@ -946,9 +962,22 @@ export async function agentLaunch(gateway: Gateway, args: Args, deps: LaunchDeps
     log,
     ...plan.ids,
     ...(plan.takeover ?? {}),
-    _next: plan.next,
+    ...folderFields(where),
+    _next: where.folder ? `${movedLine("The process", code, where.folder, launchFolder)} ${plan.next}` : plan.next,
   };
 }
+
+/**
+ * The environment a process started in `where` gets: this gateway's, copied.
+ * Started in the board's own repo, it is told that folder as TANDEM_VCS_REPO,
+ * so neither its claims nor its own launches go back to the launch folder.
+ */
+function childEnv(env: Env, where: BoardFolder): Env {
+  return where.folder ? { ...env, TANDEM_VCS_REPO: where.folder } : { ...env };
+}
+
+/** The answer's `folder` and `warning`, each only when there is one. */
+const folderFields = (where: BoardFolder) => ({ ...(where.folder ? { folder: where.folder } : {}), ...(where.warning ? { warning: where.warning } : {}) });
 
 // ── A worker stopped over a limit (TDM-101) ─────────────────────────────────
 
@@ -1089,14 +1118,16 @@ export async function agentKeep(gateway: Gateway, args: Args, deps: LaunchDeps, 
   const holder = readKeep(code, env);
   if (holder && keeperAlive(holder)) return alreadyKept(holder);
 
+  // The folder a worker would start in (TDM-126): the keeper's workers start in its repo.
+  const launchFolder = await folderRoot(launchDir(env));
+  const where = await boardFolder(code, launchFolder, env, launchDir(env));
   const started = await startKeeper({
     code,
     argv: keepArgv({ code, ...(epic ? { epicId: epic.id } : {}), ...limits }),
-    // The folder this board is used from, as for a worker: the keeper's workers start in its repo.
-    cwd: await folderRoot(launchDir(env)),
+    cwd: where.cwd,
     self,
     // A copy: the keeper outlives this call.
-    env: { ...env },
+    env: childEnv(env, where),
     ...(start.waitMs === undefined ? {} : { waitMs: start.waitMs }),
   });
   if (!started.started) {
@@ -1115,16 +1146,18 @@ export async function agentKeep(gateway: Gateway, args: Args, deps: LaunchDeps, 
     `It starts a worker for ${what} while there is room, and starts one again for a ticket a dead worker left executing, ` +
     `at most ${limits.maxStarts ?? DEFAULT_MAX_STARTS} times per ticket. It stops by itself when nothing is ready and nothing is in flight` +
     `${limits.for ? `, or after ${limits.for}` : ""}, and it does not wait for an approval: start it again when more tickets are ready.`;
+  const next = stopped
+    ? `The keeper started and has already stopped (${stopped.reason}): nothing is being kept now. ` +
+      (stopped.reason === "drained" ? "Nothing was ready and nothing was in flight. " : "") +
+      "Call agent_launch with `keep` again when tickets are ready (queue_wait returns then). Its own lines are in `log`."
+    : `${started.keep ? "The keeper runs on its own, with no agent session." : "The keeper process is running, but had not written keep.json yet when this answer was made: if board_status does not show it, read `log`."} ` +
+      `${runs} You may end your turn: the run goes on without you. board_status shows the run, and the keeper's own lines are in \`log\`. ${KEEP_RULES}`;
   return {
     kept: true,
     pid: started.pid,
     log: started.log,
     scope: epic ? { epicId: epic.id } : {},
-    _next: stopped
-      ? `The keeper started and has already stopped (${stopped.reason}): nothing is being kept now. ` +
-        (stopped.reason === "drained" ? "Nothing was ready and nothing was in flight. " : "") +
-        "Call agent_launch with `keep` again when tickets are ready (queue_wait returns then). Its own lines are in `log`."
-      : `${started.keep ? "The keeper runs on its own, with no agent session." : "The keeper process is running, but had not written keep.json yet when this answer was made: if board_status does not show it, read `log`."} ` +
-        `${runs} You may end your turn: the run goes on without you. board_status shows the run, and the keeper's own lines are in \`log\`. ${KEEP_RULES}`,
+    ...folderFields(where),
+    _next: where.folder ? `${movedLine("The keeper", code, where.folder, launchFolder)} ${next}` : next,
   };
 }

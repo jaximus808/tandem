@@ -394,6 +394,8 @@ function dirsTdm14(t: TestContext): DirsTdm14 {
     args: [FAKE_TDM14, "{prompt}", "--print", `harness=${name}`, ["--print", "model={model}"], "--print", "ready", "--sleep", "60000"],
   });
   fs.writeFileSync(harnessesPath(env), JSON.stringify({ maxProcesses: 30, harnesses: { claude: fake("claude"), codex: fake("codex") } }));
+  // TDM-126: the folder is wired to the board, as `tdmcli init` does, so a launch starts in it with no warning.
+  fs.writeFileSync(path.join(work, ".mcp.json"), JSON.stringify({ mcpServers: { tandem: { env: { TANDEM_CANVAS_CODE: CODE_TDM14 } } } }));
   // No real agent CLI can start from here: both names are the node script, and the file was read whole.
   const read = readHarnesses(env);
   assert.equal(read.problem, undefined);
