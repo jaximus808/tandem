@@ -55,6 +55,7 @@ test("no file is no settings: every setting at its default", () => {
     checkTimeout: null,
     gate: "on",
     adopt: "ask",
+    agent: null,
     defaults: [...SETTING_KEYS],
   });
   assert.match(settingsText({ name: "larp", mainRoot: repo, branch: "v1.2" }, undefined, env), /base\s+the checked-out branch \(v1\.2\)\s+\(default\)/);
@@ -71,6 +72,7 @@ test("each setting round-trips; ~ is stored expanded; key= goes back to the defa
     "checkTimeout=900",
     "gate=off",
     "adopt=never",
+    "agent=Codex gpt-5",
   ]);
   writeRepoSettings(repo, set, env);
   const back = settingsFor(repo, env);
@@ -83,6 +85,7 @@ test("each setting round-trips; ~ is stored expanded; key= goes back to the defa
     checkTimeout: 900,
     gate: "off",
     adopt: "never",
+    agent: "codex gpt-5",
   });
   assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(file, "utf8")).repos), [repo], "keyed by the main checkout root");
   assert.deepEqual(effectiveSettings(back).defaults, []);

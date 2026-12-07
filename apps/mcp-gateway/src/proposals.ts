@@ -18,6 +18,10 @@
  *       "replay": { "repo", "scanned", "total", "caught", "newest": [ up to 5 ] }
  *   } ] }
  *
+ * The replay is over the repo the rule names (`repo`), else the gateway's
+ * folder. A rule naming several repos keeps `replays`, one per git checkout,
+ * instead of `replay`; `noReplay` says which named folder is not one.
+ *
  * Nothing here writes the rules file except `takeProposal`, which saves
  * through `saveRule` after the terminal check, like every other way a rule is
  * written. A proposal is not read by the gate.
@@ -36,6 +40,7 @@ import {
   catchExample,
   DecisionsUsageError,
   formatRule,
+  mainRoot,
   parseRuleArgs,
   REPLAY_LIMIT,
   replayRule,
@@ -44,7 +49,7 @@ import {
   saveRule,
   usageReplayText,
 } from "./decisions-cli.js";
-import { decisionsPath, loadRules, matchRules, parseRules, pathMatches, RulesFileError, VERDICTS, type Rule, type Verdict } from "./decisions.js";
+import { decisionsPath, loadRules, matchRules, parseRules, pathMatches, repoInScope, RulesFileError, VERDICTS, type Rule, type Verdict } from "./decisions.js";
 import type { Gateway } from "./gateway.js";
 import type { RawTool } from "./tools.js";
 
@@ -89,8 +94,11 @@ export type RuleProposal = {
   proposedAt: string;
   /** One line: the owner's words, or the event that led to it. */
   reason: string;
+  /** The replay, when one repo was replayed: the one the rule names, else the gateway's. */
   replay?: ProposalReplay;
-  /** Why there is no replay (no git repo there). */
+  /** One replay per repo, when the rule names several that are git checkouts (no `replay` then). */
+  replays?: ProposalReplay[];
+  /** Why there is no replay, or none in a repo the rule names (not a git repo there). */
   noReplay?: string;
   /** Rules in force that outrank this one at its example. */
   outrankedBy?: string[];
@@ -160,6 +168,7 @@ function parseEntry(entry: unknown, file: string): RuleProposal | undefined {
     return undefined;
   }
   const replay = parseReplay(entry.replay);
+  const replays = (Array.isArray(entry.replays) ? entry.replays : []).map(parseReplay).filter((r): r is ProposalReplay => !!r);
   const outranked = Array.isArray(entry.outrankedBy) ? entry.outrankedBy.filter((s): s is string => typeof s === "string") : [];
   return {
     rule,
@@ -169,6 +178,7 @@ function parseEntry(entry: unknown, file: string): RuleProposal | undefined {
     proposedAt: text(entry.proposedAt) ?? "",
     reason: text(entry.reason) ?? "",
     ...(replay ? { replay } : {}),
+    ...(replays.length ? { replays } : {}),
     ...(text(entry.noReplay) ? { noReplay: text(entry.noReplay) } : {}),
     ...(outranked.length ? { outrankedBy: outranked } : {}),
   };
@@ -280,6 +290,7 @@ export type ProposeAnswer =
       /** What in the example the rule caught, and where. */
       caught: string;
       replay?: ProposalReplay;
+      replays?: ProposalReplay[];
       noReplay?: string;
       outrankedBy?: string[];
       file: string;
@@ -349,11 +360,38 @@ function folderGlobs(v: unknown, field: string): string[] {
 
 const VERDICT_DONE: Record<Verdict, string> = { deny: "refused", ask: "parked with a question", allow: "let through" };
 
-/** "3 of the last 300 commits of app would have been refused", or "none of ...". */
-export function replaySentence(verdict: Verdict, r: ProposalReplay): string {
-  const window = r.scanned < r.total ? `the last ${r.scanned} commits` : `all ${r.scanned} commits`;
-  const count = r.caught === 0 ? "none" : String(r.caught);
-  return `${count} of ${window} of ${path.basename(r.repo)} would have been ${VERDICT_DONE[verdict]}`;
+/**
+ * "3 of the last 300 commits of app would have been refused", or "none of ...".
+ * Several replays give the count per repo: "1 of all 4 commits of app and none of all 2 commits of api would ...".
+ */
+export function replaySentence(verdict: Verdict, r: ProposalReplay | ProposalReplay[]): string {
+  const each = (Array.isArray(r) ? r : [r]).map((x) => {
+    const window = x.scanned < x.total ? `the last ${x.scanned} commits` : `all ${x.scanned} commits`;
+    return `${x.caught === 0 ? "none" : String(x.caught)} of ${window} of ${path.basename(x.repo)}`;
+  });
+  const counts = each.length > 1 ? `${each.slice(0, -1).join(", ")} and ${each[each.length - 1]}` : each[0];
+  return `${counts} would have been ${VERDICT_DONE[verdict]}`;
+}
+
+/**
+ * The folders a proposal's rule is replayed over: each repo the rule names, else
+ * the gateway's folder `dir`. A named path is replayed where it is; a name (no
+ * path) only when it names the gateway's own repo, since a name gives no folder
+ * to read. `missing` says why a named repo has no replay.
+ */
+async function replayFolders(rule: Rule, dir: string): Promise<{ folders: string[]; missing: string[] }> {
+  const named = rule.scope.repos ?? [];
+  if (!named.length) return { folders: [dir], missing: [] };
+  const here = await mainRoot(dir);
+  const folders: string[] = [];
+  const missing: string[] = [];
+  for (const r of named) {
+    // The gateway's own repo is read from its folder, as with no `repo`: a linked worktree there keeps its HEAD.
+    if (here && (r === here || (!path.isAbsolute(r) && repoInScope({ scope: { repos: [r] } }, here)))) folders.push(dir);
+    else if (path.isAbsolute(r)) folders.push(r);
+    else missing.push(`${r} is a repo name, not a folder, so there is no history to replay; \`repo\` takes its path`);
+  }
+  return { folders: [...new Set(folders)], missing };
 }
 
 function safeUser(): string {
@@ -369,8 +407,8 @@ function safeUser(): string {
  *
  * The check is `tdmcli rule --dry-run`'s: the input is read by `parseRuleArgs`
  * (the same validation, bad regexes included), the example must be caught
- * (`catchExample`), and the rule is replayed over the last 300 commits of the
- * repo at `dir` (`replayRule`). `in` and `notIn` are the rule's `scope.paths`
+ * (`catchExample`), and the rule is replayed over the last 300 commits of each
+ * repo it names, else of the repo at `dir` (`replayRule`, `replayFolders`). `in` and `notIn` are the rule's `scope.paths`
  * and `scope.except`, and the example's file must be inside them.
  *
  * Never throws for a rule that does not pass: the answer is `proposed: false`
@@ -451,31 +489,40 @@ export async function proposeRule(
     const winners = [...new Set(matchRules([...rules, rule], caught.change).map((h) => h.ruleId))];
     const outrankedBy = winners.includes(rule.id) ? [] : winners;
 
-    let replay: ProposalReplay | undefined;
+    const runs: ProposalReplay[] = [];
     let noReplay: string | undefined;
     if (rule.match.usage) {
       // No diff to replay it over: the tickets usage.jsonl records stand in for the history.
       noReplay = usageReplayText(rule, env);
-    } else try {
-      const r = await replayRule(rule, ctx.dir, { limit: REPLAY_LIMIT });
-      replay = {
-        repo: r.repo,
-        scanned: r.scanned,
-        total: r.total,
-        caught: r.matched.length,
-        newest: r.matched.slice(0, REPLAY_NEWEST).map((m) => ({
-          sha: m.sha,
-          date: m.date,
-          subject: m.subject,
-          kind: m.hit.kind,
-          found: m.hit.found,
-          file: m.hit.file,
-          ...(m.hit.line ? { line: m.hit.line } : {}),
-        })),
-      };
-    } catch (err) {
-      noReplay = err instanceof Error ? err.message : String(err);
+    } else {
+      const { folders, missing } = await replayFolders(rule, ctx.dir);
+      for (const folder of folders) {
+        try {
+          const r = await replayRule(rule, folder, { limit: REPLAY_LIMIT });
+          if (runs.some((x) => x.repo === r.repo)) continue;
+          runs.push({
+            repo: r.repo,
+            scanned: r.scanned,
+            total: r.total,
+            caught: r.matched.length,
+            newest: r.matched.slice(0, REPLAY_NEWEST).map((m) => ({
+              sha: m.sha,
+              date: m.date,
+              subject: m.subject,
+              kind: m.hit.kind,
+              found: m.hit.found,
+              file: m.hit.file,
+              ...(m.hit.line ? { line: m.hit.line } : {}),
+            })),
+          });
+        } catch (err) {
+          missing.push(err instanceof Error ? err.message : String(err));
+        }
+      }
+      if (missing.length) noReplay = missing.join("; ");
     }
+    const replay = runs.length === 1 ? runs[0] : undefined;
+    const replays = runs.length > 1 ? runs : undefined;
 
     const proposal: RuleProposal = {
       rule,
@@ -485,6 +532,7 @@ export async function proposeRule(
       proposedAt: now.toISOString(),
       reason,
       ...(replay ? { replay } : {}),
+      ...(replays ? { replays } : {}),
       ...(noReplay ? { noReplay } : {}),
       ...(outrankedBy.length ? { outrankedBy } : {}),
     };
@@ -497,12 +545,10 @@ export async function proposeRule(
     }
 
     const at = caught.example.file ? ` in ${caught.example.file}` : "";
-    const sentence = replay ? replaySentence(rule.verdict, replay) : "";
-    const replayed = replay
-      ? `${sentence[0].toUpperCase()}${sentence.slice(1)}.`
-      : rule.match.usage
-        ? (noReplay ?? "").split("\n")[0]
-        : `No replay: ${noReplay}.`;
+    const sentence = runs.length ? replaySentence(rule.verdict, runs) : "";
+    const replayed = rule.match.usage
+      ? (noReplay ?? "").split("\n")[0]
+      : [...(sentence ? [`${sentence[0].toUpperCase()}${sentence.slice(1)}.`] : []), ...(noReplay ? [`No replay: ${noReplay}.`] : [])].join(" ");
     return {
       proposed: true,
       replaced: written.replaced,
@@ -510,12 +556,13 @@ export async function proposeRule(
       rule: ruleToJson(rule),
       caught: `${caught.hit.kind} ${caught.hit.found}${at}`,
       ...(replay ? { replay } : {}),
+      ...(replays ? { replays } : {}),
       ...(noReplay ? { noReplay } : {}),
       ...(outrankedBy.length ? { outrankedBy } : {}),
       file: written.path,
       tellHuman:
         `A proposed rule waits in the pane's Rules: ${rule.verdict} "${rule.say}" (${rule.id}). ${replayed} ` +
-        `It is not in force until the owner saves it: a then y in the pane, or \`tdmcli rules take ${rule.id}\` in a terminal.`,
+        `It is not in force until the owner saves it: a then y in the pane.`,
       _next:
         "Relay `tellHuman` to the human in the next message. The rule is not in force and no tool saves it: only the owner does, " +
         "in the pane or a terminal. Do not wait on that, carry on with the work. To change the proposal, call rule_propose again with the same `id`." +
@@ -589,7 +636,7 @@ export const RULE_PROPOSE_TOOL: RawTool = {
   },
 };
 
-/** `rule_propose`: any connected agent may propose. The gateway's project folder is the repo the rule is replayed in. */
+/** `rule_propose`: any connected agent may propose. The rule is replayed in the repos it names, else in the gateway's project folder. */
 export async function ruleProposeTool(gateway: Gateway, args: Record<string, unknown>, env: Env = process.env): Promise<ProposeAnswer> {
   const s = gateway.getSession();
   return proposeRule(args as RuleProposalInput, {
@@ -650,7 +697,8 @@ export function formatProposal(p: RuleProposal): string {
   if (p.replay) {
     const newest = p.replay.newest[0];
     lines.push(`    replay: ${replaySentence(p.rule.verdict, p.replay)}${newest ? `; newest ${newest.sha} ${newest.date} ${newest.subject.slice(0, 60)}` : ""}`);
-  } else if (p.noReplay) lines.push(`    no replay: ${p.noReplay}`);
+  } else if (p.replays) lines.push(`    replay: ${replaySentence(p.rule.verdict, p.replays)}`);
+  if (p.noReplay) lines.push(`    no replay: ${p.noReplay}`);
   if (p.outrankedBy?.length) lines.push(`    at its example, the rule in force ${p.outrankedBy.join(", ")} outranks it`);
   return lines.join("\n");
 }

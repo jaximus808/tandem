@@ -116,8 +116,10 @@ sentence and a blank line above the chart).
 | `rename: old -> new` | As a change to a machine: renames a state everywhere it is used. |
 | `# ...` or `// ...` | A comment, skipped. |
 
-Also forgiven: indentation depth, a list marker (`- `) before a line, backticks
-around names, and a trailing period.
+Indentation is optional: the lines can sit flush under the header, or be
+indented under it (below, where a block ends). Also forgiven: indentation
+depth, a list marker (`- `) before a line, backticks around names, and a
+trailing period.
 
 State and event names are free text without `->`, `:` or square brackets. They
 are trimmed and compared case-sensitively, so `Sending` and `sending` are two
@@ -127,7 +129,8 @@ states (and a warning, below).
 
 | The header is | The block is |
 |---|---|
-| Outside a fenced code block | The lines below it indented deeper than the header. It ends at the first blank line or the first line not indented deeper. Blank lines between the header and its first line are skipped. |
+| Outside a fenced code block, first line indented deeper than the header | The lines below it indented deeper than the header. It ends at the first blank line or the first line not indented deeper. Blank lines between the header and its first line are skipped. |
+| Outside a fenced code block, first line not indented | The lines below it that read as one of the forms above, plus any line indented deeper than the header. It ends at the first blank line or the first line not indented deeper that does not read as one (a line of prose, a `#` heading). Blank lines between the header and its first line are skipped. |
 | Inside a fenced code block | Every line after it to the closing fence, indentation free, blank lines skipped. |
 | Followed by a fence (blank lines allowed between) | Every line inside that fence. |
 

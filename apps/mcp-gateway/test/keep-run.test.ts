@@ -159,6 +159,8 @@ function keep48Dirs(t: TestContext): { data: string; work: string; env: Record<s
   const env = { TANDEM_DATA_DIR: data };
   const harness = (...more: string[]) => ({ command: process.execPath, args: [KEEP48_FAKE, "{prompt}", "--print", "started", ...more] });
   fs.writeFileSync(harnessesPath(env), JSON.stringify({ maxProcesses: 8, harnesses: { fake: harness(), slow: harness("--sleep", "60000") } }));
+  // TDM-126: the folder is wired to the board, as `tdmcli init` does, so workers start in it with no warning line.
+  fs.writeFileSync(path.join(work, ".mcp.json"), JSON.stringify({ mcpServers: { tandem: { env: { TANDEM_CANVAS_CODE: KEEP48_CODE } } } }));
   const before = { TANDEM_DATA_DIR: process.env.TANDEM_DATA_DIR, TANDEM_VCS_REPO: process.env.TANDEM_VCS_REPO };
   process.env.TANDEM_DATA_DIR = data;
   process.env.TANDEM_VCS_REPO = work;

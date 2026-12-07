@@ -27,15 +27,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { Gateway } from "./gateway.js";
 import { createTandemServer, VERSION, DEFAULT_API_URL } from "./server.js";
 import { installSessionSummary } from "./trace.js";
-import {
-  CANVAS_CODE_ENV,
-  fsDeps,
-  InitUsageError,
-  parseInitArgs,
-  runInit,
-  serverPolicy,
-  type CanvasHandle,
-} from "./init.js";
+import { CANVAS_CODE_ENV, fsDeps, initNetDeps, InitUsageError, parseInitArgs, runInit } from "./init.js";
 import { runCheckCli } from "./check-cli.js";
 import { runChartCli } from "./chart-cli.js";
 import { runShippedCli } from "./shipped-cli.js";
@@ -56,7 +48,10 @@ import {
   autoStartLocal,
   isLocalApiUrl,
   nodeDeps,
+  nodeRecordDeps,
   parseUpArgs,
+  recordedPort,
+  resolveApiUrl,
   runDown,
   runOpen,
   runUp,
@@ -143,6 +138,7 @@ function printHelp() {
       `\n` +
       `Environment:\n` +
       `  API_URL                    Tandem API base URL. Default: the local server,\n` +
+      `                             on the port \`up\` started it on, else\n` +
       `                             ${DEFAULT_API_URL}. Set it only for a\n` +
       `                             self-hosted instance.\n` +
       `  TANDEM_DATA_DIR            Where the local server keeps its database,\n` +
@@ -224,8 +220,9 @@ if (FULL_TOOLS) process.env.TANDEM_FULL_TOOLS = "1";
 // (e.g. 0.1.0).
 const BINARY_VERSION = process.env.TANDEM_VERSION?.trim() || "latest";
 
-const apiUrlFromEnv = process.env.API_URL;
-const API_URL = (apiUrlFromEnv ?? DEFAULT_API_URL).replace(/\/$/, "");
+// API_URL, else the port the running server `up` started is recorded on, else
+// 7891 (up.ts resolveApiUrl). Every other command resolves it the same way.
+const API_URL = resolveApiUrl(process.env);
 // Public origin for share/claim links. Defaults to the API base, which is
 // correct for the common stdio case (API_URL = public domain) and for local
 // dev (links point at the same local instance the canvas lives in).
@@ -276,7 +273,7 @@ const gateway = new Gateway({
  */
 async function runLauncherCommand(): Promise<number> {
   const command = UP_MODE ? "up" : OPEN_MODE ? "open" : "down";
-  const opts = parseUpArgs(cliArgs.slice(1), process.env, command);
+  const opts = parseUpArgs(cliArgs.slice(1), process.env, command, undefined, onRecordedPort);
   const deps = nodeDeps(BINARY_VERSION);
   if (UP_MODE) return runUp(opts, deps);
   if (OPEN_MODE) return runOpen(opts, deps);
@@ -289,38 +286,28 @@ async function runLauncherCommand(): Promise<number> {
  * local one" is.
  */
 async function runSetupCommand(): Promise<number> {
-  const opts = parseSetupArgs(cliArgs.slice(1), process.env);
+  const opts = parseSetupArgs(cliArgs.slice(1), process.env, undefined, onRecordedPort);
   return runSetup(opts, nodeSetupDeps(nodeDeps(BINARY_VERSION)));
 }
 
+/** The port of the running server `up` recorded in a data dir: `up`, `open`, `down` and `setup` default to it. */
+function onRecordedPort(dataDir: string): number | null {
+  return recordedPort(nodeRecordDeps(), dataDir);
+}
+
 /**
- * `init` (TDM-33): one command from nothing to a wired-up project. Uses the
- * same Gateway plumbing as the server path, so it inherits API_URL, the
- * personal access token, and the claim-link behaviour of canvas_create.
+ * `init` (TDM-33): one command from nothing to a wired-up project. Its Gateway
+ * is built the way the server path's is (init.ts initNetDeps): the same
+ * resolved API URL, the personal access token, the claim-link behaviour of
+ * canvas_create, and the auto-start on that URL's port.
  */
 async function runInitCommand(): Promise<number> {
-  const toHandle = (
-    s: { canvasCode: string; canvasName: string; claimToken?: string }
-  ): CanvasHandle => ({
-    code: s.canvasCode,
-    name: s.canvasName,
-    url: gateway.canvasUrl(s.canvasCode),
-    claimUrl: s.claimToken ? gateway.canvasClaimUrl(s.canvasCode, s.claimToken) : undefined,
-  });
-
   const opts = parseInitArgs(cliArgs.slice(1), process.cwd());
   return runInit(opts, {
     ...fsDeps(),
     // `--pane`'s and `--gate`'s hooks start this same program again: the published tdmcli may not have `pane` or `check`.
     self: selfCommand(),
-    webUrl: WEB_URL,
-    // Only pin API_URL into .mcp.json when it isn't the package default —
-    // a local/self-hosted setup needs it, the hosted one must stay unpinned.
-    apiUrl: API_URL === DEFAULT_API_URL ? undefined : API_URL,
-    createCanvas: async (name) => toHandle(await gateway.createCanvas(name)),
-    connectCanvas: async (code) => toHandle(await gateway.connectWithCode(code)),
-    // The new board's policy: read to say it, and set by --plan (plan mode, as the local owner).
-    policy: serverPolicy(API_URL),
+    ...initNetDeps(process.env, { autoStart: (url) => autoStartLocal(url, nodeDeps(BINARY_VERSION)) }),
   });
 }
 

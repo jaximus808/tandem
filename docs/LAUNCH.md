@@ -41,7 +41,7 @@ parameters, its answer and its refusals are in "Keeping a run going".
 |---|---|
 | `task` | For a worker: one ticket, by ref (`TDM-12`, `#12`, `12`) or uuid. It must be one `queue_next` lists as ready, or one left `executing` whose claim is past its lease (see "A relaunch"). |
 | `epic` | For a child orchestrator: one approved epic, by id, by its whole title, or by a piece of a title only one epic has. Not together with `task`. |
-| `harness` | The agent CLI to run it in: `claude`, `codex`, or a name the owner defined. A name, never a command. Left out: the ticket's `Agent:` line, else `claude`. |
+| `harness` | The agent CLI to run it in: `claude`, `codex`, or a name the owner defined. A name, never a command. Left out: the ticket's `Agent:` line, else the repo's `agent` setting, else `claude`. |
 | `model` | Optional model name for that harness. |
 | `session` | The caller's handle, as on every tool. The caller must be registered (`canvas_connect` with a `role`). |
 
@@ -65,7 +65,8 @@ parameters, its answer and its refusals are in "Keeping a run going".
 
 `model` is in the answer when the launch has one. `chosenBy` is there only when
 the ticket has an `Agent:` line. A task with no ticket id answers `taskId` in
-place of `ticketId`.
+place of `ticketId`. `folder` and `warning` are there only when the process
+does not simply start in the launch folder (see "The folder it starts in").
 
 What the orchestrator does next: nothing for this ticket. It does not claim it
 and does not complete it. It launches or dispatches its other ready tickets,
@@ -211,18 +212,57 @@ lines are in `keep.log`.
 Every code is in "Refusals". Anything else that goes wrong (the API is down,
 the token expired) throws, as in every other tool.
 
+### The folder it starts in
+
+The gateway runs in whatever folder its agent session started in: the launch
+folder. A session started in repo X can launch a ticket of a board that
+belongs to repo Y, and a worker started in X would make Y's worktrees beside
+X. So before it starts anything, the launch finds the board's own repo.
+
+A folder is wired to a board when its `.mcp.json` names the board's code as
+`mcpServers.tandem.env.TANDEM_CANVAS_CODE`, the entry `tdmcli init` writes.
+The code is compared without case. The folders looked at, in this order:
+
+1. The launch folder: the nearest `.mcp.json` with a canvas code at or above
+   the folder the gateway runs in, or at or above its repo's main checkout.
+   When it names the board, nothing changes: the process starts in the root
+   of the launch folder, and the answer has no `folder` and no `warning`.
+2. The other folders `folders.json` (in the Tandem data dir) records this
+   board as used from, each by its own `.mcp.json` only. A folder that is
+   gone, has no `.mcp.json`, or has one that is not JSON is not wired.
+
+| Wired | Where it starts | What the answer adds |
+|---|---|---|
+| The launch folder | The launch folder, as before. | Nothing. |
+| Exactly one other folder | That folder. | `folder`, its path, and one line first in `_next`: "The process starts in `<folder>`, the board's repo (its .mcp.json names `<CODE>`), not in `<launch folder>`, where this session runs." |
+| None | The launch folder, as before. | `warning`: the board is not wired to this folder, and `tdmcli init --code <CODE>` in the board's repo wires it. |
+| Several other folders | The launch folder, as before. | `warning`: the board is not wired to this folder, naming up to four of the folders that are. |
+
+A process started in another folder gets that folder as `TANDEM_VCS_REPO`, so
+its claims, and a child orchestrator's own launches, stay there. The owner's
+model rules scoped to repos are read for the folder the process starts in.
+
+The keeper is started by the same choice: `agent_launch` with `keep` starts it
+in the board's folder and answers `folder` or `warning` the same way, with
+"The keeper starts in ..." first in `_next`. `tdm keep` run by hand starts
+each worker through the same code, so its workers start in the board's folder
+whichever folder the command runs in. It prints one `folder:` or `warning:`
+line the first time a start answers with one.
+
 ## Who decides what
 
 - **The orchestrator** decides whether to launch and what: which ticket or
   epic, and whether to use `agent_launch` or its harness's own subagents.
 - **The ticket's `Agent:` line and the call's arguments** decide the harness
-  and the model.
+  and the model, and for a ticket with no line, **the repo's `agent`
+  setting** (see "The repo's `agent` setting" below).
 - **The owner and the gateway** decide the limits: the owner in
   `harnesses.json` and the gateway's environment, the gateway by enforcing
   them. An agent cannot change either from a tool call.
 - **A keeper** decides none of this. It starts a worker for every ready ticket
   in its scope, with `task` and nothing else: the harness is the ticket's
-  `Agent:` line, else `claude`, and the model is the line's or none.
+  `Agent:` line, else the repo's `agent` setting, else `claude`, and the model
+  is the line's or the setting's, or none.
 
 ### The `Agent:` line
 
@@ -266,16 +306,48 @@ For the `task` form, in this order:
    the line's own harness.
 2. The ticket's `Agent:` line, with the call's `model` in place of the line's
    when the call has one.
-3. `claude`, with the call's `model` or none.
+3. The repo's `agent` setting, with the call's `model` in place of the
+   setting's when the call has one.
+4. `claude`, with the call's `model` or none.
 
 The answer's `chosenBy` says who picked, and is there only for a ticket that
-has a line:
+has a line, or whose repo's setting was used:
 
 | `chosenBy` | Meaning |
 |---|---|
 | `ticket` | The line picked the harness and the model. |
 | `argument` | The call's `harness` did. The line was not used. |
 | `ticket+argument` | The line picked the harness, the call's `model` the model. |
+| `repo` | The repo's `agent` setting picked the harness and the model. |
+| `repo+argument` | The setting picked the harness, the call's `model` the model. |
+
+### The repo's `agent` setting
+
+Without an owner `harnesses.json`, the only way to run every worker of a repo
+on one model was an `Agent:` line on every ticket. The repo setting `agent`
+(`repos.json`, see `docs/VCS.md` "Repo settings") is that line for the whole
+repo:
+
+```bash
+tdmcli repos set larp agent="claude opus"
+tdmcli repos set larp agent=codex
+tdmcli repos set larp agent=              # back to none: claude
+```
+
+It is written like the line: a harness, then an optional model. `repos set`
+and the pane's repos view (`v`, the `agent` row) refuse a harness that is
+neither a built-in nor in `harnesses.json`, and name the ones that exist. A
+harness removed from `harnesses.json` later is refused at launch instead, as
+`unknown_harness`, with a `reason` that names the repo's setting as where the
+name came from.
+
+It is read only when the call names no `harness` and the ticket has no
+`Agent:` line (a line in a fenced block is no line). The repo is the one the
+worker's own gateway claims in: the repo the process starts in, or in a
+folder of several repos, the first of the ticket's repos (its `Repo:` line or
+paths) that has the setting. A `repos.json` that cannot be read stops no
+launch: the setting is then not used, and the worker's claim says what is
+wrong with the file. No git is read for it unless some repo has the setting.
 
 A line that is not a harness name and an optional model refuses the launch
 (`bad_agent_line`) only when it would be used, which is when the call names no
@@ -776,7 +848,7 @@ Every environment value the feature reads or sets.
 | `TANDEM_PARENT_AGENT_ID` | The launching gateway. | The agent id of the launcher. Nothing in the gateway reads it: the prompt carries the same id as `parentAgentId`. It is removed when the launcher has no agent id. |
 | `TANDEM_CLAIM_LEASE_MINUTES` | The owner, in the gateway's environment. | The claim lease the gateway assumes: a whole number of minutes, 1 or more. Not set, or anything else: 15. Read once, when the gateway starts. It changes what this gateway calls a stale claim (`staleClaim`, `stalled`, a relaunch, a keeper's restart) and nothing on the server. It is not written into a child's MCP entry. |
 | `TANDEM_DATA_DIR` | The owner. | Where `harnesses.json` and `launches/` are. Default `~/.tandem`. Passed on to the child. |
-| `TANDEM_VCS_REPO` | The owner. | The launch folder, when set. Otherwise the gateway's working directory. The process starts in that folder's root (see "Where state lives"). |
+| `TANDEM_VCS_REPO` | The owner. | The launch folder, when set. Otherwise the gateway's working directory. The process starts in that folder's root (see "Where state lives"), or in the board's own folder when another one is wired to the board (see "The folder it starts in"). |
 | `API_URL`, `PUBLIC_URL`, `TANDEM_VCS` | The owner. | Copied into the child's Tandem MCP entry when set, so the child's gateway talks to the same server with the same settings. |
 | `TANDEM_TOKEN` | The owner. | Never copied into the MCP entry. The child process inherits it with the rest of the gateway's environment. |
 
@@ -850,7 +922,8 @@ stops it.
 
 - It starts `<the gateway's own command> keep --code <CODE> [--epic <id>]
   [--for=<duration>] [--max-starts=<n>] --continue`, from an argv array and
-  with no shell, in the root of the launch folder, as a worker is started.
+  with no shell, in the folder a worker would start in (see "The folder it
+  starts in").
 - The process is detached, in its own session and process group, with no
   stdin. Its stdout and stderr are appended to `keep.log`.
 - Nothing of the caller is in the command line or the environment: no
@@ -1295,7 +1368,7 @@ its own order and five codes of its own, in "The `keep` form" below.
 | `epic_not_found` | `epic` matches no epic here, matches more than one, or the board has no epics. | Call again with one epic's id or enough of its title to name it alone. When the text reads like a ticket ref: one ticket is launched with `task`. |
 | `epic_not_approved` | The epic is proposed, rejected, or in any state but approved. | Proposed: tell the user it is waiting on them, `queue_wait` with that `epicId` returns when its tickets are ready. Otherwise: only an approved epic is launched, and do not launch its tickets either. |
 | `nothing_ready` | The epic has no tickets, or none that `queue_next` would hand to an agent now. The `reason` counts its tickets by what they wait on. | Per case: `queue_wait` with that `epicId` and launch the epic then, a proposed ticket waits for a human, leave a human's ticket to the human, report a blocked ticket, or there is nothing to launch because every ticket is finished. |
-| `unknown_harness` | No harness has that name, whether the call or the ticket's `Agent:` line gave it. The `reason` lists the harnesses that exist. | Call again with one of those names as `harness`, or with none for `claude`. A new harness is the owner's to define in `harnesses.json`. |
+| `unknown_harness` | No harness has that name, whether the call, the ticket's `Agent:` line or the repo's `agent` setting gave it. The `reason` lists the harnesses that exist. | Call again with one of those names as `harness`, or with none for `claude`. A new harness is the owner's to define in `harnesses.json`. From the setting: tell the user the repo's `agent` setting names no harness here. |
 | `model_denied` | `task` form: a deny model rule ([DECISIONS.md](DECISIONS.md), "Model rules") catches the launch's `model`. The `reason` carries the rule's sentence. | Call again with a `model` the rule allows, or leave the ticket for the owner. Do not dispatch it another way on the refused model. |
 | `model_unknown` | `task` form: the launch passes no `model` and a deny model rule exists. The harness's default model is not known to the gateway, so it cannot be shown to pass. | Call again with `model` set to a model the rule allows. |
 | `model_parked` | `task` form: an ask model rule catches the launch's `model`. A question for the owner is written beside the rules file; the `reason` names its id. | Tell the human the question waits on them (`tdmcli decisions`, or the pane). Once it is answered, call again and the answer decides. |
@@ -1338,7 +1411,7 @@ shape, `{ launched: false, refusal, reason, _next }`.
 | `too_deep` | The caller is a launched process, at depth 1 or 2. A keeper is started from depth 0 only. | Do not retry: nothing changes the depth. Do the work the process was launched for. |
 | `keep_unavailable` | This is the HTTP gateway, whose command has no `keep` subcommand. Answered before any read of the board. Nothing is started. | Do not retry: no argument changes it. Tell the user to run `tdm keep` on the machine that runs the agents, in the folder the board is used from. Until a keeper runs there, launch ready tickets with `task`, or dispatch with the harness's own subagents. |
 | `keep_with_task` | `keep` together with `task`. | Call again with `keep` alone for the whole board, or with `keep` and `epic` for one epic's tickets. For a worker on one ticket: `task` and no `keep`. |
-| `bad_keep_args` | `keep` together with `harness` or `model`. Or `for` or `maxStarts` is neither text nor a number. Or the command's own parser refuses the value: `for` is not a duration, `maxStarts` is not a whole number of 1 or more. | Call again without `harness` and `model`: a ticket's harness is its `Agent:` line. Pass `for` as a duration like `8h` or `90m` and `maxStarts` as a whole number of 1 or more, or leave them out. |
+| `bad_keep_args` | `keep` together with `harness` or `model`. Or `for` or `maxStarts` is neither text nor a number. Or the command's own parser refuses the value: `for` is not a duration, `maxStarts` is not a whole number of 1 or more. | Call again without `harness` and `model`: a ticket's harness is its `Agent:` line, else its repo's `agent` setting. Pass `for` as a duration like `8h` or `90m` and `maxStarts` as a whole number of 1 or more, or leave them out. |
 | `not_registered` | As above. | As above. |
 | `epic_not_found` | As above. | As above. |
 | `already_kept` | The board's `keep.json` names a live keeper. Also when two keepers were started at the same moment and the other one took the board. | Do not start another. That keeper goes on with no agent session, so the caller may end its turn. Do not launch, claim or complete the tickets it keeps. Stopping a keeper is the owner's. |
@@ -1429,7 +1502,8 @@ How the process is started:
 - Detached, in its own session and process group, so it outlives the gateway
   that started it. Another gateway or the pane can read and stop it.
 - In the root of the launch folder: the main checkout of the repo the gateway
-  runs in, else the launch folder itself. With ticket worktrees on
+  runs in, else the launch folder itself. When another folder is the board's
+  own, there instead (see "The folder it starts in"). With ticket worktrees on
   ([VCS.md](VCS.md)), the worker's own `task_claim` makes its worktree. The
   launcher makes none.
 - With no stdin, and with stdout and stderr appended to the log.

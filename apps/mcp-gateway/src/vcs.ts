@@ -64,6 +64,8 @@ import { liveUsagePath, readLiveUsage } from "./launch/usage.js";
 import { defaultDataDir } from "./up.js";
 import { pairStatecharts, parseStatecharts, type Statechart, type StatechartTransition } from "./statechart.js";
 import { RepoSettingsError, settingsFor, type RepoSettings } from "./reposettings.js";
+import { landedFrom } from "./shipped.js";
+import { parseAfter, predecessors } from "./order.js";
 import { ticketCheck, ticketRepos } from "./ticket-repos.js";
 import { launchDir, workspaceRepos, type WorkspaceRepo } from "./workspace.js";
 
@@ -272,45 +274,129 @@ async function alone<T>(repo: Repo, fn: () => Promise<T>): Promise<T> {
   }
 }
 
+/** A ticket the claimed one names in its `After:` line, done: where its epic is, and its result's landing lines. */
+export type DoneTicket = { ref: string; epicId?: string; result?: string };
+
+/** Where a new epic branch starts: the base, or (`on`) the branch its tickets wait on. `note` when they diverge. */
+type EpicStart = { start: string; on?: string; note?: string };
+
+/** An epic's integration branch, and where it started when this claim made it. */
+type EpicBranch = { branch: string; on?: string; note?: string };
+
 /**
- * The integration branch for an epic, created at the current HEAD on first use.
- * The epic → branch mapping is kept in the repo's own git config so it survives
- * an epic being retitled and is shared by every gateway process in this repo.
- * First use is done by one process at a time (`alone`): an orchestrator
- * dispatches a wave at once, and two first claims that each chose a name would
- * put one epic on two branches.
+ * The integration branch for an epic, created on first use at `start` (HEAD,
+ * or the repo's `base`), or where `stack` says: the branch the claimed
+ * ticket's `After:` tickets landed on (`stackStart`). An existing branch is
+ * never moved. The epic → branch mapping is kept in the repo's own git config
+ * so it survives an epic being retitled and is shared by every gateway process
+ * in this repo. First use is done by one process at a time (`alone`): an
+ * orchestrator dispatches a wave at once, and two first claims that each chose
+ * a name would put one epic on two branches.
  */
 async function integrationBranch(
   repo: Repo,
   epic: { id?: string; title?: string },
   /** Where a new branch starts: HEAD, or the tip of the repo's `base` setting. */
-  start = "HEAD"
-): Promise<string> {
+  start = "HEAD",
+  stack?: () => Promise<EpicStart>
+): Promise<EpicBranch> {
   const key = epic.id ? slugify(epic.id) : "loose";
   const configKey = `tandem.${key}.branch`;
+  let plan: Promise<EpicStart> | undefined;
+  // Read once, and never fails the claim: a board or git error starts at the base.
+  const where = () => (plan ??= stack ? stack().catch(() => ({ start })) : Promise.resolve({ start }));
+  let made: EpicStart | undefined;
+  const make = async (branch: string) => {
+    const from = await where();
+    // Two claims can both try; the loser's "already exists" is fine.
+    if ((await git(repo.cwd, ["branch", branch, from.start])).code === 0) made = from;
+  };
   const known = async (): Promise<string | undefined> => {
     const got = await git(repo.cwd, ["config", "--local", "--get", configKey]);
     const branch = got.code === 0 ? got.stdout.trim() : "";
     if (!branch) return undefined;
-    // Deleted by hand since: made again. Two claims can both try; the loser's "already exists" is fine.
-    if (!(await branchExists(repo.cwd, branch))) await git(repo.cwd, ["branch", branch, start]);
+    // Deleted by hand since: made again.
+    if (!(await branchExists(repo.cwd, branch))) await make(branch);
     return branch;
   };
+  const answer = (branch: string): EpicBranch => ({
+    branch,
+    ...(made?.on ? { on: made.on } : {}),
+    ...(made?.note ? { note: made.note } : {}),
+  });
   const before = await known();
-  if (before) return before;
+  if (before) return answer(before);
+  // Worked out before the lock, so a board read is never held under it.
+  await where();
   return alone(repo, async () => {
     const meanwhile = await known();
-    if (meanwhile) return meanwhile;
+    if (meanwhile) return answer(meanwhile);
     const base = epic.id ? slugify(epic.title ?? "") || `epic-${key.slice(0, 8)}` : "loose";
     let branch = `tandem/${base}`;
     if (await branchExists(repo.cwd, branch)) {
       // Taken by another epic with the same title (or a leftover): keep both.
       if (epic.id) branch = `tandem/${base}-${key.slice(0, 4)}`;
     }
-    if (!(await branchExists(repo.cwd, branch))) await git(repo.cwd, ["branch", branch, start]);
+    if (!(await branchExists(repo.cwd, branch))) await make(branch);
     await setConfig(repo.cwd, configKey, branch);
-    return branch;
+    return answer(branch);
   });
+}
+
+const isAncestor = async (cwd: string, a: string, b: string) =>
+  (await git(cwd, ["merge-base", "--is-ancestor", a, b])).code === 0;
+
+/** The tip of a branch, or undefined when there is no such branch. */
+async function branchTip(cwd: string, branch: string): Promise<string | undefined> {
+  const r = await git(cwd, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]);
+  return r.code === 0 ? r.stdout.trim() : undefined;
+}
+
+/**
+ * The branch a done ticket landed on in this repo: the first `Landed <sha> on
+ * <branch>` line of its result whose branch holds that commit here, else its
+ * epic's branch from the repo's git config. Undefined when neither is here.
+ */
+async function landedBranch(cwd: string, t: DoneTicket): Promise<string | undefined> {
+  for (const l of landedFrom(t.result)) {
+    if ((await branchTip(cwd, l.branch)) && (await isAncestor(cwd, l.sha, `refs/heads/${l.branch}`))) return l.branch;
+  }
+  const got = await git(cwd, ["config", "--local", "--get", `tandem.${t.epicId ? slugify(t.epicId) : "loose"}.branch`]);
+  const branch = got.code === 0 ? got.stdout.trim() : "";
+  return branch && (await branchTip(cwd, branch)) ? branch : undefined;
+}
+
+/**
+ * Where a new epic branch starts when its first claimed ticket waits on done
+ * tickets (`After:`): the branch they landed on, or the one of their branches
+ * that holds all the others. A branch the base already holds is left out. When
+ * the rest diverge it starts at `base`, with a note naming them.
+ */
+async function stackStart(cwd: string, base: string, done: DoneTicket[]): Promise<EpicStart> {
+  const baseSha = await gitOut(cwd, ["rev-parse", "--verify", `${base}^{commit}`]);
+  const found = new Map<string, { sha: string; refs: string[] }>();
+  for (const t of done) {
+    const branch = await landedBranch(cwd, t);
+    if (!branch) continue;
+    const seen = found.get(branch);
+    if (seen) seen.refs.push(t.ref);
+    else found.set(branch, { sha: (await branchTip(cwd, branch))!, refs: [t.ref] });
+  }
+  const open: Array<{ branch: string; sha: string; refs: string[] }> = [];
+  for (const [branch, f] of found) if (!(await isAncestor(cwd, f.sha, baseSha))) open.push({ branch, ...f });
+  if (!open.length) return { start: base };
+  for (const top of open) {
+    let holdsAll = true;
+    for (const o of open) if (o !== top && !(await isAncestor(cwd, o.sha, top.sha))) holdsAll = false;
+    if (holdsAll) return { start: top.sha, on: top.branch };
+  }
+  const named = open.map((o) => `${o.branch} (${o.refs.join(", ")})`);
+  return {
+    start: base,
+    note:
+      `This ticket waits on work landed on ${named.slice(0, -1).join(", ")} and ${named[named.length - 1]}. ` +
+      `Those branches have diverged, so its epic's branch starts at the base and none of that work is in this worktree.`,
+  };
 }
 
 // ── workspace on claim ──────────────────────────────────────────────────────
@@ -328,6 +414,10 @@ export type Workspace = {
   notAdopted?: string;
   /** The repo's settings (repos.json) this ticket was claimed under. Absent when it has none. */
   settings?: RepoSettings;
+  /** This claim made the epic's branch, at the tip of this branch: where the tickets it waits on landed. */
+  stackedOn?: string;
+  /** One line for the worker: the tickets it waits on landed on branches that diverge, so that work is not here. */
+  note?: string;
 };
 
 /**
@@ -371,7 +461,9 @@ export class SettingsClaimError extends Error {}
  */
 function claimSettings(mainRoot: string, env: Env): RepoSettings | undefined {
   if (env.NODE_TEST_CONTEXT && !env.TANDEM_DATA_DIR?.trim()) return undefined;
-  return settingsFor(mainRoot, env);
+  // `agent` is read at launch (launch/tool.ts, TDM-130), not by git: a repo with only that set claims as a repo with none.
+  const { agent: _launchOnly, ...git } = settingsFor(mainRoot, env) ?? {};
+  return Object.keys(git).length ? git : undefined;
 }
 
 const taken = (p: string) => {
@@ -461,6 +553,11 @@ export async function prepareWorkspace(input: {
    * two repos sharing one folder get `<slug>` and `<slug>-<repo>`.
    */
   variant?: string;
+  /**
+   * The done tickets this one names in its `After:` line. Read only when the
+   * epic's branch does not exist yet: it then starts where they landed.
+   */
+  after?: () => Promise<DoneTicket[]>;
   env?: Env;
 }): Promise<Workspace | null> {
   const repo = await workRepo(input.cwd);
@@ -478,7 +575,9 @@ export async function prepareWorkspace(input: {
   const auto = !wanted && input.launch ? await launchWorktree(repo, input.launch) : undefined;
   if (auto) wanted = auto.path;
   const adopt = wanted ? await adoptableWorktree(repo, wanted) : undefined;
-  const integration = await integrationBranch(repo, { id: input.epicId, title: input.epicTitle });
+  const epicBranch = await integrationBranch(repo, { id: input.epicId, title: input.epicTitle }, "HEAD", stackOn(repo, "HEAD", input.after));
+  const integration = epicBranch.branch;
+  const stacked = stackedWords(epicBranch);
   if (adopt && adopt.branch === integration) {
     throw new Error(
       `${adopt.path} has ${integration} checked out. Tickets land onto that branch, so it cannot ` +
@@ -497,10 +596,11 @@ export async function prepareWorkspace(input: {
       reused: false,
       adopted: true,
       ...(auto ? { auto: true } : {}),
+      ...stacked,
     };
   }
   if (fs.existsSync(path.join(wtPath, ".git"))) {
-    return { path: wtPath, branch, integrationBranch: integration, reused: true };
+    return { path: wtPath, branch, integrationBranch: integration, reused: true, ...stacked };
   }
   fs.mkdirSync(path.dirname(wtPath), { recursive: true });
   // A leftover branch (an expired claim's partial work) is picked up as-is.
@@ -518,8 +618,18 @@ export async function prepareWorkspace(input: {
     await gitOut(repo.cwd, ["worktree", "remove", "--force", wtPath]);
     await gitOut(repo.cwd, args);
   }
-  return { path: wtPath, branch, integrationBranch: integration, reused: false };
+  return { path: wtPath, branch, integrationBranch: integration, reused: false, ...stacked };
 }
+
+/** The `stack` for `integrationBranch`: where the done tickets in `after` landed, from `start`. None without them. */
+const stackOn = (repo: Repo, start: string, after?: () => Promise<DoneTicket[]>) =>
+  after ? async () => stackStart(repo.cwd, start, await after()) : undefined;
+
+/** A claim's `stackedOn` and `note`, when it made its epic's branch on the tickets it waits on. */
+const stackedWords = (b: EpicBranch): Pick<Workspace, "stackedOn" | "note"> => ({
+  ...(b.on ? { stackedOn: b.on } : {}),
+  ...(b.note ? { note: b.note } : {}),
+});
 
 /**
  * The claim for a repo with settings. `land: off` makes nothing. `base` is
@@ -533,7 +643,17 @@ export async function prepareWorkspace(input: {
 async function prepareSettled(
   repo: Repo,
   s: RepoSettings,
-  input: { taskId: string; ticketId?: string; epicId?: string; epicTitle?: string; workspace?: string; launch?: string; title?: string; variant?: string },
+  input: {
+    taskId: string;
+    ticketId?: string;
+    epicId?: string;
+    epicTitle?: string;
+    workspace?: string;
+    launch?: string;
+    title?: string;
+    variant?: string;
+    after?: () => Promise<DoneTicket[]>;
+  },
   env: Env
 ): Promise<Workspace | null> {
   if (s.land === "off") return null;
@@ -611,6 +731,7 @@ async function prepareSettled(
 
   // Where the ticket lands: the epic's branch, or under `land: ticket` its own.
   let integration: string;
+  let stacked: Pick<Workspace, "stackedOn" | "note"> = {};
   if (s.land === "ticket") {
     integration = `tandem/${name}`;
     if (prior.target !== integration) {
@@ -618,7 +739,9 @@ async function prepareSettled(
     }
     if (!(await branchExists(repo.cwd, integration))) await gitOut(repo.cwd, ["branch", integration, start]);
   } else {
-    integration = await integrationBranch(repo, { id: input.epicId, title: input.epicTitle }, start);
+    const epicBranch = await integrationBranch(repo, { id: input.epicId, title: input.epicTitle }, start, stackOn(repo, start, input.after));
+    integration = epicBranch.branch;
+    stacked = stackedWords(epicBranch);
   }
   if (adopt && adopt.branch === integration) {
     throw new Error(
@@ -634,9 +757,9 @@ async function prepareSettled(
   if (s.land === "ticket") await record("target", integration);
   if (adopt) {
     await record("workspace", adopt.path);
-    return { path: adopt.path, branch: adopt.branch ?? "HEAD", integrationBranch: integration, reused: false, adopted: true, ...(auto ? { auto: true } : {}), settings: s };
+    return { path: adopt.path, branch: adopt.branch ?? "HEAD", integrationBranch: integration, reused: false, adopted: true, ...(auto ? { auto: true } : {}), settings: s, ...stacked };
   }
-  const told = notAdopted ? { notAdopted } : {};
+  const told = { ...(notAdopted ? { notAdopted } : {}), ...stacked };
 
   if (reuse) {
     if (!ours) {
@@ -2553,6 +2676,27 @@ const folderWorkspace = (env: Env): WorkspaceRepo[] => workspaceRepos(repoDir(en
 const readTask = (gateway: Gateway, id: string) =>
   gateway.get<TaskRead>(`/api/canvas/actions/${encodeURIComponent(id)}`);
 
+type BoardRow = { id: string; ticketId?: string; state: string; result?: string; payload?: { epicId?: string } };
+
+/**
+ * The done tickets a body's `After:` line names, read from the board once and
+ * only when asked: a claim asks only when it makes its epic's branch.
+ * Undefined when the body names none.
+ */
+function doneBefore(gateway: Gateway, body: unknown): (() => Promise<DoneTicket[]>) | undefined {
+  if (!parseAfter(body)?.refs.length) return undefined;
+  let read: Promise<DoneTicket[]> | undefined;
+  return () =>
+    (read ??= (async () => {
+      const rows = (await gateway.get<{ actions?: BoardRow[] }>("/api/canvas/actions?type=task")).actions ?? [];
+      const byId = new Map(rows.map((r) => [r.id, r]));
+      return predecessors({ id: "", state: "executing", body }, rows).flatMap((p) => {
+        const row = p.state === "done" && p.id ? byId.get(p.id) : undefined;
+        return row ? [{ ref: p.ref, ...(row.payload?.epicId ? { epicId: row.payload.epicId } : {}), ...(row.result ? { result: row.result } : {}) }] : [];
+      });
+    })());
+}
+
 /** Added to the handoff's claim step unless TANDEM_VCS=0. */
 export const VCS_CLAIM_STEP =
   "If you were started in a git worktree made for this work, pass its path as `workspace` " +
@@ -2717,6 +2861,7 @@ async function workspaceAfterClaim(
       title: got.action?.payload?.title,
       ...(workspace ? { workspace } : {}),
       ...(fromLaunch ? { launch: repoDir(env) } : {}),
+      after: doneBefore(gateway, got.action?.payload?.body),
       env,
     });
     if (!ws) return null;
@@ -2744,7 +2889,7 @@ async function workspaceAfterClaim(
 
 /** The claim answer's `_workspace` for one worktree. */
 function workspaceNote(ws: Workspace): string {
-  const line = settingsLine(ws);
+  const line = settingsLine(ws) + stackLine(ws);
   if (ws.auto) {
     return (
       `Your session started in ${ws.path}, a worktree of this repo on branch ${ws.branch}, so ` +
@@ -2801,6 +2946,7 @@ function repoNotes(ws: Workspace | null): string[] {
     ...(s?.check === "none" ? ["check: none"] : s?.check && s.check !== "ticket" ? [`check: ${s.check}`] : []),
     ...(ws.adopted ? ["adopted"] : []),
     ...(ws.notAdopted ? ["adopt: never"] : []),
+    ...(ws.stackedOn ? [`starts from ${ws.stackedOn}`] : []),
   ];
 }
 
@@ -2833,6 +2979,7 @@ async function workspacesAfterClaim(gateway: Gateway, id: string, env: Env, path
   const entries: RepoWorkspace[] = [];
   const made: Workspace[] = [];
   const used = new Set<string>();
+  const after = doneBefore(gateway, body);
   for (const t of touched) {
     const base = t.repo.branch === "HEAD" ? undefined : t.repo.branch;
     // The worker's own worktree for this repo, if it passed one.
@@ -2848,6 +2995,7 @@ async function workspacesAfterClaim(gateway: Gateway, id: string, env: Env, path
         epicTitle: got.epic?.title,
         title: got.action?.payload?.title,
         ...(several ? { variant: t.name } : {}),
+        after,
         env: repoEnv(env, t.name),
       });
       if (ws) made.push(ws);
@@ -2883,7 +3031,8 @@ async function workspacesAfterClaim(gateway: Gateway, id: string, env: Env, path
   const failed = entries.filter((e) => e.error).map((e) => `${e.repo} has no worktree (${e.error}). Its part cannot land: tell the human.`);
   const refusedAdopt = made.filter((w) => w.notAdopted).map((w) => `${w.notAdopted} Bring over anything you already did there.`);
   const stray = paths.filter((p) => !used.has(p)).map((p) => `${p} is not a worktree of a repo this ticket touches, so it was not adopted.`);
-  const extra = [...unmanaged, ...failed, ...(made.length === 1 ? [] : refusedAdopt), ...stray].map((x) => ` ${x}`).join("");
+  const apart = made.flatMap((w) => (w.note ? [w.note] : []));
+  const extra = [...unmanaged, ...failed, ...(made.length === 1 ? [] : [...refusedAdopt, ...apart]), ...stray].map((x) => ` ${x}`).join("");
   if (made.length === 1) {
     return { workspace: made[0], workspaces: entries, _workspace: `${workspaceNote(made[0])}${extra}`, ...chart };
   }
@@ -2901,6 +3050,12 @@ async function workspacesAfterClaim(gateway: Gateway, id: string, env: Env, path
       `every repo or in none.${extra}`,
     ...chart,
   };
+}
+
+/** Where a new epic branch started, when this claim made it on the tickets it waits on. Empty otherwise. */
+function stackLine(ws: Workspace): string {
+  if (ws.stackedOn) return ` ${ws.integrationBranch} starts from ${ws.stackedOn}, where the tickets this one waits on landed.`;
+  return ws.note ? ` ${ws.note}` : "";
 }
 
 /** What the repo's settings mean for the worker, as one or two sentences. Empty without settings. */

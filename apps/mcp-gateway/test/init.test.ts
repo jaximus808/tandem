@@ -205,6 +205,10 @@ test("agentSnippet teaches the facade queue loop with this canvas's code", () =>
   }
   assert.doesNotMatch(snippet, /canvas_task_list|canvas_task_start/, "no legacy CRUD names");
   assert.match(snippet, /call `rule_propose`/, "a rule the owner describes is proposed, not typed");
+  // New work, as the README's agent instructions say it (TDM-127): auto, the default, starts it at once.
+  assert.match(snippet, /`epic_propose` \(an epic and its tickets in one call\) or `task_propose`; on an `auto` board it starts at once\./);
+  assert.match(snippet, /A ticket the answer lists under `held` waits for the owner: relay the answer's `tellHuman` line, then call `queue_wait`\./);
+  assert.doesNotMatch(snippet, /lands as `proposed`/);
   assert.ok(snippet.split("\n").filter((l) => l.trim()).length <= 14, "stays short");
 });
 

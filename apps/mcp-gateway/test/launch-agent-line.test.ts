@@ -394,6 +394,8 @@ function dirsTdm14(t: TestContext): DirsTdm14 {
     args: [FAKE_TDM14, "{prompt}", "--print", `harness=${name}`, ["--print", "model={model}"], "--print", "ready", "--sleep", "60000"],
   });
   fs.writeFileSync(harnessesPath(env), JSON.stringify({ maxProcesses: 30, harnesses: { claude: fake("claude"), codex: fake("codex") } }));
+  // TDM-126: the folder is wired to the board, as `tdmcli init` does, so a launch starts in it with no warning.
+  fs.writeFileSync(path.join(work, ".mcp.json"), JSON.stringify({ mcpServers: { tandem: { env: { TANDEM_CANVAS_CODE: CODE_TDM14 } } } }));
   // No real agent CLI can start from here: both names are the node script, and the file was read whole.
   const read = readHarnesses(env);
   assert.equal(read.problem, undefined);
@@ -723,9 +725,9 @@ test("task_propose and epic_propose warn about a line agent_launch would refuse,
           proposalTdm14("Watch the cut", "Agent: human"),
         ],
       })) as Record<string, any>;
-      assert.equal(batch.actions.length, 5, "every ticket was written");
-      assert.ok(batch.actions.every((a: { state: string }) => a.state === "proposed"));
-      const refs = batch.actions.map((a: { ticketId: string }) => a.ticketId) as string[];
+      assert.equal(batch.tasks.length, 5, "every ticket was written");
+      assert.ok(batch.tasks.every((a: { state: string }) => a.state === "proposed"));
+      const refs = batch.tasks.map((a: { ticketId: string }) => a.ticketId) as string[];
       assert.deepEqual(batch.agentWarnings, [
         `${refs[2]} says "Agent: cursor", and no harness here is named "cursor". The harnesses: claude, codex. agent_launch refuses the ticket unless the call names one.`,
         `${refs[3]} has an Agent: line that is not a harness name and an optional model: "Agent: codex with the fast model" (it has 5 words, and the line takes a harness name and at most a model). agent_launch refuses the ticket unless the call names a harness.`,
@@ -758,7 +760,7 @@ test("task_propose and epic_propose warn about a line agent_launch would refuse,
         session: handle,
         tasks: [proposalTdm14("Sync the captions", "Agent: claude sonnet"), proposalTdm14("Export the stills")],
       })) as Record<string, any>;
-      assert.equal(fine.actions.length, 2);
+      assert.equal(fine.tasks.length, 2);
       assert.equal("agentWarnings" in fine, false);
       assert.equal("_agentWarnings" in fine, false);
       const none = (await handleFacadeTool(gw, "task_propose", { session: handle, ...proposalTdm14("Archive the project") })) as Record<string, any>;

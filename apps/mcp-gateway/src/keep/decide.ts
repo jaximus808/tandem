@@ -365,6 +365,7 @@ export function decide(snapshot: KeepSnapshot): KeepDecision {
     let needMb = 0;
     if (snapshot.room) {
       // The harness the launch will pick when the call names none (launch/tool.ts `harnessForTicket`): the `Agent:` line's, else the default.
+      // A repo's `agent` setting (TDM-130) is not read here, which reads no file: agentLaunch applies it, and only this size estimate is the default's.
       const line = parseAgentLine(ticket.payload?.body);
       const harness = line?.kind === "agent" ? line.harness : DEFAULT_HARNESS;
       needMb = workerMbFor(harness, snapshot.room.workerMb);

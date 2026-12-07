@@ -34,10 +34,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { readHarnesses } from "../launch/harness.js";
 import {
+  AGENT_DEFAULT,
   applySettingWords,
   DEFAULTS,
   effectiveSettings,
+  repoAgentOf,
   repoSettingsPath,
   RepoSettingsError,
   settingsFor,
@@ -397,7 +400,7 @@ export const statusWord = (e: RepoEntry): "default" | "set" | "off" => (e.settin
 // ── what each setting means ─────────────────────────────────────────────────
 
 /** The settings the view shows, one row each, in `repos show`'s order. */
-export const ROW_KEYS: readonly SettingKey[] = ["base", "worktrees", "name", "land", "check", "checkTimeout", "gate", "adopt"];
+export const ROW_KEYS: readonly SettingKey[] = ["base", "worktrees", "name", "land", "check", "checkTimeout", "gate", "adopt", "agent"];
 
 const home = () => os.homedir();
 /** `~/northstar/worktrees`. */
@@ -422,10 +425,15 @@ export function valueText(key: SettingKey, e: RepoEntry, env: Env = process.env)
       return shortPath(v !== undefined ? String(v) : defaultWorktrees(e.repo, env));
     case "checkTimeout":
       return `${v !== undefined ? v : defaultTimeout(env)}s`;
+    case "agent":
+      return v !== undefined ? String(v) : AGENT_DEFAULT;
     default:
       return v !== undefined ? String(v) : String(DEFAULTS[key as keyof typeof DEFAULTS]);
   }
 }
+
+/** A setting's default as a list's head names it. */
+const defaultWord = (key: ListKey): string => (key === "agent" ? AGENT_DEFAULT : DEFAULTS[key]);
 
 /**
  * What a setting's value does, in plain words, for the repo `e` (its
@@ -471,6 +479,12 @@ export function meaning(key: SettingKey, value: string | number | undefined, e: 
       return eff.adopt === "never"
         ? "Tandem always makes its own worktree for a ticket, and says which worktree of the worker's it declined, with the reason."
         : "A worker's own worktree is used when it passes one at claim or was started in one, on its own branch. Tandem never resets or removes it.";
+    case "agent": {
+      const agent = repoAgentOf(with_);
+      return agent
+        ? `Workers on a ticket with no Agent: line run in ${agent.harness}${agent.model ? ` on model ${agent.model}` : ", on its default model"}. An Agent: line, or a harness named at launch, comes first.`
+        : "Workers on a ticket with no Agent: line run in claude, on its default model. An Agent: line, or a harness named at launch, comes first.";
+    }
     default:
       return "";
   }
@@ -482,16 +496,19 @@ export function meaning(key: SettingKey, value: string | number | undefined, e: 
 export type ReposFocus = "repos" | "settings" | "now";
 
 /** The settings chosen from a numbered list. */
-export type ListKey = "name" | "land" | "check" | "gate" | "adopt";
+export type ListKey = "name" | "land" | "check" | "gate" | "adopt" | "agent";
+
+/** The settings typed in the footer. */
+export type TypedKey = "worktrees" | "check" | "checkTimeout" | "agent";
 
 /** A choice or prompt open in the footer, or the confirmation: while open, its keys are the only ones. */
 export type ReposStep =
-  /** A numbered list: `name`, `land`, `check`, `gate`. */
-  | { kind: "list"; root: string; key: ListKey }
+  /** A numbered list: `name`, `land`, `check`, `gate`, `adopt`, `agent`. For `agent`, `harnesses` are the harness names it offers, read when it opened. */
+  | { kind: "list"; root: string; key: ListKey; harnesses?: string[] }
   /** The base picker: the repo's local branches (absent while read), filtered by `filter`. */
   | { kind: "branches"; root: string; branches?: string[]; filter: string; filtering: boolean; at: number }
-  /** A typed value: `worktrees`, a check command, `checkTimeout`. */
-  | { kind: "type"; root: string; key: "worktrees" | "check" | "checkTimeout"; text: string }
+  /** A typed value: `worktrees`, a check command, `checkTimeout`, a harness and model. */
+  | { kind: "type"; root: string; key: TypedKey; text: string }
   /** The change, asked once: `y` saves `word` (`key=value`, or `key=` back to the default). */
   | { kind: "confirm"; root: string; key: SettingKey; word: string; from: string; to: string; value?: string | number };
 
@@ -576,8 +593,8 @@ export const cycleFocus = (v: ReposView, by: number): ReposView => ({ ...v, focu
 /** Settings can be changed here: a repo is selected and repos.json is readable. */
 export const editable = (v: ReposView): boolean => !!selectedRepo(v) && !v.data?.problem;
 
-/** Enter: on the repos, on to the settings; on a setting row, its choices in the footer. */
-export function enterRepos(v: ReposView): { view: ReposView; ask?: ReposAsk } {
+/** Enter: on the repos, on to the settings; on a setting row, its choices in the footer. `env` is read for the harnesses `agent` offers. */
+export function enterRepos(v: ReposView, env: Env = process.env): { view: ReposView; ask?: ReposAsk } {
   if (v.focus !== "settings") return { view: { ...v, focus: "settings" } };
   const e = selectedRepo(v);
   if (!e || !editable(v)) return { view: v };
@@ -590,6 +607,9 @@ export function enterRepos(v: ReposView): { view: ReposView; ask?: ReposAsk } {
     case "gate":
     case "adopt":
       return { view: { ...v, step: { kind: "list", root, key } } };
+    case "agent":
+      // The built-ins and the owner's harnesses.json, read once as the list opens.
+      return { view: { ...v, step: { kind: "list", root, key, harnesses: [...readHarnesses(env).harnesses.keys()].sort() } } };
     case "base": {
       const current = e.settings?.base;
       const list = e.branches;
@@ -603,8 +623,25 @@ export function enterRepos(v: ReposView): { view: ReposView; ask?: ReposAsk } {
   }
 }
 
-/** The choices of a numbered list: the value to write (`""` back to the default) and its label. */
-export function listChoices(key: ListKey): { value: string; label: string }[] {
+/** The `agent` list's last choice: a harness and model typed in. No harness name has `<`, so it is never one. */
+export const AGENT_TYPED = "<typed>";
+
+/** Harness names the `agent` list offers at most, so that every choice has a key from 1 to 9. */
+const AGENT_LISTED = 7;
+
+/**
+ * The choices of a numbered list: the value to write (`""` back to the
+ * default) and its label. `agent`'s are none, then each of `harnesses`, then
+ * a typed harness and model (AGENT_TYPED).
+ */
+export function listChoices(key: ListKey, harnesses: readonly string[] = []): { value: string; label: string }[] {
+  if (key === "agent") {
+    return [
+      { value: "", label: AGENT_DEFAULT },
+      ...harnesses.slice(0, AGENT_LISTED).map((h) => ({ value: h, label: h })),
+      { value: AGENT_TYPED, label: "a typed harness and model" },
+    ];
+  }
   const vals = key === "name" ? ["ticket", "title"] : key === "land" ? ["epic", "ticket", "off"] : key === "gate" ? ["on", "off"] : key === "adopt" ? ["ask", "never"] : ["ticket", "none", "command"];
   const def = DEFAULTS[key];
   return vals.map((x) => ({ value: x === def ? "" : x, label: x === "command" ? "a typed command" : x }));
@@ -614,10 +651,11 @@ const shown = (s: RepoSettings | undefined, k: SettingKey) => (s?.[k] === undefi
 
 /**
  * The confirmation for `key` at `raw` (`""`: back to the default), or why not:
- * the value as `tdmcli repos set` would read it (applySettingWords), and,
- * for a folder, not inside the repo. A value that changes nothing says so.
+ * the value as `tdmcli repos set` would read it (applySettingWords), for a
+ * folder, not inside the repo, and for `agent`, a harness that exists here
+ * (`env`'s harnesses.json). A value that changes nothing says so.
  */
-export function askChange(v: ReposView, root: string, key: SettingKey, raw: string): ReposView {
+export function askChange(v: ReposView, root: string, key: SettingKey, raw: string, env: Env = process.env): ReposView {
   const e = entryAt(v, root);
   const data = v.data;
   const close = (said: string): ReposView => ({ ...v, step: undefined, said });
@@ -630,8 +668,8 @@ export function askChange(v: ReposView, root: string, key: SettingKey, raw: stri
     // The repo by its folder name, not its whole path: the footer has one line to say it in.
     return close(`Not changed: ${(err instanceof Error ? err.message : String(err)).split(e.repo.mainRoot).join(e.repo.name)}`);
   }
-  if (key === "worktrees" && next.worktrees !== undefined) {
-    const problem = settingsProblems(e.repo.mainRoot, { worktrees: next.worktrees })[0];
+  if ((key === "worktrees" && next.worktrees !== undefined) || (key === "agent" && next.agent !== undefined)) {
+    const problem = settingsProblems(e.repo.mainRoot, { [key]: next[key] }, env)[0];
     if (problem) return close(`Not changed: ${problem}`);
   }
   const from = shown(e.settings, key);
@@ -667,11 +705,12 @@ export function reposStepKey(v: ReposView, name: string, text: string | undefine
   const printable = text !== undefined && text.length === 1 && text >= " " && text !== "\x7f" && !name.startsWith("ctrl-") && !name.startsWith("meta-");
   switch (step.kind) {
     case "list": {
-      const choices = listChoices(step.key);
+      const choices = listChoices(step.key, step.harnesses);
       const n = /^[1-9]$/.test(name) ? Number(name) : NaN;
       const c = choices[n - 1];
       if (!c) return cancel;
       if (step.key === "check" && c.value === "command") return { view: { ...v, step: { kind: "type", root: step.root, key: "check", text: "" } } };
+      if (step.key === "agent" && c.value === AGENT_TYPED) return { view: { ...v, step: { kind: "type", root: step.root, key: "agent", text: "" } } };
       return { view: askChange(v, step.root, step.key, c.value) };
     }
     case "type": {
@@ -751,7 +790,7 @@ export function saveRepoSetting(input: {
     const next = applySettingWords(repo.mainRoot, before, [input.word], input.cwd, repoSettingsPath(env));
     const check: RepoSettings = {};
     if (next[key] !== undefined) (check as Record<string, unknown>)[key] = next[key];
-    const problems = settingsProblems(repo.mainRoot, check);
+    const problems = settingsProblems(repo.mainRoot, check, env);
     if (problems.length) return refuse(problems.join("; "));
     const saved = writeRepoSettings(repo.mainRoot, next, env);
     return { ok: true, path: saved.path, name: repo.name, key, from: shown(before, key), to: shown(saved.settings, key) };
@@ -1015,12 +1054,18 @@ export function reposStepLines(v: ReposView, width: number, color: Color | undef
   switch (step.kind) {
     case "list": {
       const current = e.settings?.[step.key];
-      const head = fit(`${name} · ${step.key} now: ${current === undefined ? `${DEFAULTS[step.key]} (default)` : docLine(String(current))}. Change it to:`, width);
-      const rows = listChoices(step.key).flatMap((c, i) => {
-        const what = c.value === "command" ? "a typed command runs instead of the ticket's Check: command." : lowerFirst(meaning(step.key, c.value === "" ? undefined : c.value, e, env));
+      const head = fit(`${name} · ${step.key} now: ${current === undefined ? `${defaultWord(step.key)} (default)` : docLine(String(current))}. Change it to:`, width);
+      const choices = listChoices(step.key, step.harnesses);
+      const rows = choices.flatMap((c, i) => {
+        const what =
+          c.value === "command" && step.key === "check"
+            ? "a typed command runs instead of the ticket's Check: command."
+            : c.value === AGENT_TYPED
+              ? "a harness and a model, typed like an Agent: line (claude opus)."
+              : lowerFirst(meaning(step.key, c.value === "" ? undefined : c.value, e, env));
         return wrapped(`${bold(String(i + 1))} ${c.label}${c.value === "" ? " (default)" : ""}: ${what}`, 2).map((l, j) => fit(j ? `  ${l}` : l, width));
       });
-      return [head, ...rows, fit(`${bold(`1-${listChoices(step.key).length} pick one`)}  · another key cancels`, width)];
+      return [head, ...rows, fit(`${bold(`1-${choices.length} pick one`)}  · another key cancels`, width)];
     }
     case "type": {
       const label =
@@ -1028,7 +1073,9 @@ export function reposStepLines(v: ReposView, width: number, color: Color | undef
           ? `${name} · worktrees: the folder ticket worktrees go in (~ works). Enter with nothing puts it back beside the repo.`
           : step.key === "checkTimeout"
             ? `${name} · checkTimeout: seconds a check may run. Enter with nothing puts back the default.`
-            : `${name} · check: the command each landing runs instead of the ticket's Check:.`;
+            : step.key === "agent"
+              ? `${name} · agent: a harness and an optional model, like claude opus. Enter with nothing puts back the default.`
+              : `${name} · check: the command each landing runs instead of the ticket's Check:.`;
       const head = `${step.key}: `;
       const tail = "█  enter, then y · esc cancels";
       const roomT = Math.max(1, width - head.length - tail.length);

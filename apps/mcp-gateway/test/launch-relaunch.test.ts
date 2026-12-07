@@ -172,6 +172,8 @@ function relaunchDirs(t: TestContext): RelaunchDirs {
       harnesses: { fake: { command: process.execPath, args: [RELAUNCH_FAKE, "{prompt}", "--env", "TANDEM_LAUNCH_DEPTH", "--print", "started", "--sleep", "60000"] } },
     })
   );
+  // TDM-126: the folder is wired to the board, as `tdmcli init` does, so a launch starts in it with no warning.
+  fs.writeFileSync(path.join(work, ".mcp.json"), JSON.stringify({ mcpServers: { tandem: { env: { TANDEM_CANVAS_CODE: RELAUNCH_CODE } } } }));
   const before = { TANDEM_DATA_DIR: process.env.TANDEM_DATA_DIR, TANDEM_VCS_REPO: process.env.TANDEM_VCS_REPO };
   process.env.TANDEM_DATA_DIR = data;
   process.env.TANDEM_VCS_REPO = work;

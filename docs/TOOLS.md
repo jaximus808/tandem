@@ -730,7 +730,9 @@ via `tasks`.
 | `requiresApproval` | Force the human gate even under an auto-approving policy — how an agent flags its own deviation. |
 | `tasks` | Propose MANY at once, same item shape. One write instead of N. |
 
-**Returns** — the created row(s) plus **`tellHuman`**: a paste-ready line naming
+**Returns** — each created ticket as `{ id, ticketId, title, state }` (one task:
+those fields on the answer itself; a batch: the list `tasks`, the same shape as
+`epic_propose`'s; never the body just written) plus **`tellHuman`**: a paste-ready line naming
 what is waiting, the ticket range and the board URL. Relay it in your very next
 message. When a proposed ticket has an `Agent:` line `agent_launch` would
 refuse, also `agentWarnings` and `_agentWarnings` (below).

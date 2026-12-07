@@ -174,6 +174,8 @@ function keep49Dirs(t: TestContext, api: Keep49Api): Keep49Dirs {
   const data = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tandem-launch-keep-data-")));
   const work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tandem-launch-keep-work-")));
   const env = { TANDEM_DATA_DIR: data };
+  // TDM-126: the folder is wired to the board, as `tdmcli init` does, so the keeper starts in it with no warning.
+  fs.writeFileSync(path.join(work, ".mcp.json"), JSON.stringify({ mcpServers: { tandem: { env: { TANDEM_CANVAS_CODE: KEEP49_CODE } } } }));
   const set: Record<string, string> = { TANDEM_DATA_DIR: data, TANDEM_VCS_REPO: work, API_URL: api.url };
   const before = Object.fromEntries(Object.keys(set).map((name) => [name, process.env[name]]));
   Object.assign(process.env, set);

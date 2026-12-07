@@ -847,7 +847,7 @@ function gitIn(cwd: string, args: string[]): Promise<{ code: number; stdout: str
 }
 
 /** The main checkout of the repo `dir` is in (not a linked worktree), or undefined outside a repo. */
-async function mainRoot(dir: string): Promise<string | undefined> {
+export async function mainRoot(dir: string): Promise<string | undefined> {
   if (!fs.existsSync(dir)) return undefined;
   const common = await gitIn(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
   if (common.code === 0 && path.basename(common.stdout.trim()) === ".git") return path.dirname(common.stdout.trim());

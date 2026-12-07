@@ -95,8 +95,8 @@ import { Gateway } from "../gateway.js";
 import { readHarnesses } from "../launch/harness.js";
 import { canStart, launchDepth, launchLogPath, readLaunches } from "../launch/spawn.js";
 import { agentLaunch, launchEnabled, type LaunchTicket } from "../launch/tool.js";
-import { DEFAULT_API_URL } from "../server.js";
 import { handleTool } from "../tools.js";
+import { resolveApiUrl } from "../up.js";
 import { DEFAULT_KEEP_INTERVAL_MS, DEFAULT_MAX_STARTS, KeepUsageError, parseKeepArgs, type KeepArgs } from "./args.js";
 import { decide, type KeepEntry, type KeepInFlight, type KeepStop } from "./decide.js";
 import { keepRoomNow, type KeepRoom } from "./room.js";
@@ -113,6 +113,9 @@ export type KeepSignal = "SIGINT" | "SIGTERM";
 
 /** The key of the `waiting for room:` line among the per-ticket lines `sayOnce` keeps: no task id looks like it. */
 const ROOM_KEY = "(room)";
+
+/** The key of the `folder:` or `warning:` line about where workers start (TDM-126), said once per run unless it changes. */
+const FOLDER_KEY = "(folder)";
 
 export type KeepOptions = {
   /** Keep only this epic's tickets. Left out: the whole board. `title` is only for the first printed line. */
@@ -475,6 +478,9 @@ export async function runKeep(gateway: Gateway, opts: KeepOptions = {}, deps: Ke
       started.workers += 1;
       started.tickets.add(e.taskId);
       said.delete(e.taskId);
+      // Where agentLaunch started it, when that is not plain (launch/board-folder.ts): the board's own repo, or a warning.
+      if (answer.folder) sayOnce(FOLDER_KEY, `folder:${answer.folder}`, `folder: workers start in ${answer.folder}, the board's repo (its .mcp.json names ${code}).`);
+      else if (answer.warning) sayOnce(FOLDER_KEY, `warning:${answer.warning}`, `warning: ${oneLine(answer.warning)}`);
       say(`started ${answer.name} (${answer.harness}${answer.model ? ` ${answer.model}` : ""}) for ${labelOf(e)}: ${e.reason} Log: ${answer.log}`);
     }
     return decision.stop;
@@ -562,8 +568,12 @@ export function keepHelp(): string {
     `                       Default: the counts start at zero.\n` +
     `  --help, -h           Show this help.\n` +
     `\n` +
-    `A worker runs in the harness its ticket's "Agent:" line names, else claude,\n` +
-    `and at most maxProcesses (harnesses.json) run at once, as for agent_launch.\n` +
+    `A worker runs in the harness its ticket's "Agent:" line names, else in the\n` +
+    `repo's agent setting (tdmcli repos), else claude, and at most maxProcesses\n` +
+    `(harnesses.json) run at once, as for agent_launch.\n` +
+    `It starts in the board's repo, the folder whose .mcp.json names the board:\n` +
+    `this one, else the one other folder the board is used from. With none or\n` +
+    `several, this one, and a warning line.\n` +
     `\n` +
     `Exit codes: 0 drained, time limit reached, or --once made its tick; 1 the\n` +
     `board already has a live keeper; 2 no such epic; 3 the board could not be\n` +
@@ -572,7 +582,7 @@ export function keepHelp(): string {
 }
 
 export type KeepCliDeps = KeepDeps & {
-  /** The folder the command runs in: its board is the default, and workers start in its repo. */
+  /** The folder the command runs in: its board is the default, and workers start in its repo unless another folder is the board's (launch/board-folder.ts). */
   cwd?: string;
   /** Where a problem with the command itself is written. Default: stderr. */
   err?: (text: string) => void;
@@ -582,12 +592,13 @@ export type KeepCliDeps = KeepDeps & {
 
 /**
  * The Gateway a keeper reads and launches through: API_URL, else the local
- * server, which is what a worker it starts is given (harness.ts `PASSED_ENV`).
+ * server on the port `up` recorded (up.ts resolveApiUrl), which is what a
+ * worker it starts finds too (harness.ts `PASSED_ENV` carries the data dir).
  * It starts no server: a server that is down is a failed tick. Its request log
  * goes nowhere, so the keeper's output is its own lines only.
  */
 function keepGateway(env: Env): Gateway {
-  const apiUrl = (env.API_URL?.trim() || DEFAULT_API_URL).replace(/\/$/, "");
+  const apiUrl = resolveApiUrl(env);
   const timeout = Number(env.REQUEST_TIMEOUT_MS);
   return new Gateway({
     apiUrl,

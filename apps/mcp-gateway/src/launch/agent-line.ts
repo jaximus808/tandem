@@ -7,6 +7,7 @@
  *
  * A harness name, then an optional model, and nothing else. agent_launch reads
  * the line when the call names no `harness` (launch/tool.ts `harnessForTicket`).
+ * A ticket with no line runs in the repo's `agent` setting (TDM-130), else claude.
  * The line NAMES a harness. It cannot define one: a name is looked up among the
  * built-ins and the owner's harnesses.json, and anything that is not a harness
  * name and an optional model makes the line invalid. Nothing here guesses.
@@ -116,6 +117,24 @@ export function parseAgentLine(body: unknown): AgentLine | undefined {
     } else found = { ...at, kind: "agent", harness, ...(words[1] ? { model: words[1] } : {}) };
   }
   return found;
+}
+
+/**
+ * A harness and an optional model written as plain words, the way an `Agent:`
+ * line's value reads: `claude opus`, `codex`. The repo setting `agent`
+ * (reposettings.ts, TDM-130) is read with it. No markdown is taken off. The
+ * harness is lower-cased; the model must be a model name. Whether the harness
+ * exists is not checked here. A string is the problem, as a clause.
+ */
+export function parseAgentWords(value: string): { harness: string; model?: string } | string {
+  const words = value.trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return "it names no harness";
+  if (words.length > 2) return `it has ${words.length} words, and it takes a harness name and at most a model`;
+  const harness = words[0].toLowerCase();
+  if (harness === AGENT_LINE_HUMAN) return `"human" is not a harness`;
+  if (!HARNESS_NAME.test(harness)) return `${JSON.stringify(words[0])} is not a harness name (letters, digits, '.', '_' and '-')`;
+  if (words[1] !== undefined && !isModelName(words[1])) return `${JSON.stringify(words[1])} is not a model name`;
+  return { harness, ...(words[1] ? { model: words[1] } : {}) };
 }
 
 /** The harness and model a ticket's line asks for, as a queue row shows them. Undefined without a line that could be launched as written. */

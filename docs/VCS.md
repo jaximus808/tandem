@@ -202,9 +202,11 @@ check runs, the worktree is shown the tree that would land and put back after.
 | A ticket's private branch | `tandem-wip/<ticket>` (deleted after landing) |
 | A ticket's worktree | `<repo>-tandem/<TICKET>` beside the repo (removed after landing) |
 
-The integration branch is created at the repo's current `HEAD` the first time a
-ticket in that epic is claimed. The epic to branch mapping is stored in the
-repo's local git config under `tandem.*`.
+The integration branch is created the first time a ticket in that epic is
+claimed: at the repo's current `HEAD` (or its `base` setting), unless that
+ticket waits on done tickets of another epic (see [Order](#order)), and then at
+the branch they landed on. The epic to branch mapping is stored in the repo's
+local git config under `tandem.*`. An existing epic branch is never moved.
 
 ## The check
 
@@ -258,18 +260,52 @@ per row dispatches a wave at a time. The answer says what was left out:
 | Everything approved is held on a ticket still in flight | It keeps waiting. The server answers at once while any ticket is approved, so the gateway re-reads the queue every 2 seconds (`TANDEM_ORDER_POLL_MS`) until one can start or the timeout runs out, then answers `timeout` with `held`. |
 | Everything approved is blocked | `blocked` at once, telling the agent to tell the human instead of waiting. |
 
-`task_propose` and `epic_propose` answer with `orderWarnings` when an `After:`
-ref names nothing on the board or the lines form a cycle.
+A ticket of an epic can also name its predecessors by position:
 
-A ref may point into another epic. Positions (`After: 1, 2`, meaning tickets of
-the same propose call) are parsed but not kept, and the propose answer warns.
-The board stores the body as written, and the gateway cannot rewrite it to refs
-afterwards: under `auto` the tickets are born approved, and an agent's edit to
-an approved ticket's text sends it back to `proposed`. Propose the earlier
-tickets first and name them by ref.
+```text
+After: 1, 2
+```
+
+`After: 1` means the first ticket of the same epic, `After: 2` the second, in
+creation order (ticket number ascending, counting from 1). So one
+`epic_propose` call can order its own tickets before any of them has a ref:
+tickets `[a, b, c]` with `After: 1` on `b` and `After: 1, 2` on `c` run `a`,
+then `b`, then `c`. Refs and positions mix on one line (`After: TDM-4, 2`).
+The board keeps the body as written; the gateway resolves a position at every
+read, so a ticket added to the epic later with `task_propose` counts too.
+
+`task_propose` and `epic_propose` answer with `orderWarnings` when an `After:`
+ref names nothing on the board, a position is past the epic's last ticket, a
+position is on a ticket in no epic, or the lines form a cycle. A position past
+the last ticket blocks the ticket like a ref that names nothing, and its
+`blockedBy` row carries a `reason` (`its epic has 2 tickets`). A position on a
+ticket in no epic names nothing and the queue ignores it.
+
+A ref may point into another epic; a position never does.
 
 This is the gateway's view. A session on a gateway with `TANDEM_VCS=0`,
 or the web board, sees every approved ticket as ready.
+
+### Epics stack
+
+When an `After:` ref names a ticket of another epic, the epics stack. When the
+claimed ticket's epic has no branch yet, the claim reads the board once for the
+tickets its `After:` refs name and, for each one that is done, the branch it
+landed on: the `Landed <sha> on <branch>` line of its result (when that branch
+holds the commit here), else its epic's branch from the repo's `tandem.*` git
+config. Branches the base already holds are left out. Then:
+
+| The branches | The new epic branch starts at | The claim answer |
+|---|---|---|
+| None (no `After:` ref, nothing done, nothing landed here) | the base, as before | nothing new |
+| One, or one that holds all the others | that branch's tip | `workspace.stackedOn` names it; `_workspace` says so |
+| Several that diverge | the base | `workspace.note`, also in `_workspace`: one line naming the branches and their tickets, saying that work is not in the worktree |
+
+So epic B's first ticket with `After: TDM-3`, where TDM-3 landed on `tandem/a`,
+gets a worktree holding A's code, and its landing puts B's commit on top of A's
+on `tandem/b`. Only the claim that makes the branch decides where it starts;
+later tickets of B land on `tandem/b` wherever it is. The board read happens
+only for a ticket with an `After:` ref whose epic has no branch yet.
 
 ## Workspaces
 
@@ -459,6 +495,7 @@ Every setting is optional. A repo with none behaves as described above.
 | `checkTimeout` | whole seconds | `TANDEM_VCS_CHECK_TIMEOUT_MS`, else 300 |
 | `gate` | `on` or `off`: the decision gate in this repo | `on` |
 | `adopt` | `ask` (adopt a worktree the worker passes or was started in) or `never` (always a fresh one) | `ask` |
+| `agent` | a harness and an optional model, written like an `Agent:` line (`claude opus`, `codex`): what a worker runs on when its ticket has no `Agent:` line and the launch names no harness | none: `claude` on its default model |
 
 Validation is strict. An unknown key or value is an error that names the repo
 and the key. A missing file is no settings.
@@ -467,14 +504,18 @@ and the key. A missing file is no settings.
 tdmcli repos show [REPO]                   # effective settings, defaults marked
 tdmcli repos set larp base=release-0.3.x land=ticket
 tdmcli repos set larp land=                # back to the default
+tdmcli repos set larp agent="claude opus"  # workers on Opus unless a ticket says otherwise
 ```
 
 `REPO` is a repo's folder name (any case) or a path. `set` shows the change and
 asks before it saves. It refuses unless stdin is a terminal, and inside a Claude
 Code session, like `tdmcli rule`. It checks that the base branch exists
-(and lists the ones that do) and that the worktrees folder is not inside the
-repo. The write re-validates the whole file and replaces it atomically. A
-malformed file is never rewritten.
+(and lists the ones that do), that the worktrees folder is not inside the
+repo, and that `agent` names a harness that exists here, a built-in or one in
+`harnesses.json` (and lists the ones that do). The write re-validates the whole
+file and replaces it atomically. A malformed file is never rewritten. The
+pane's repos view (`v`) shows the same settings and changes them through the
+same checks.
 
 ### What the settings do
 
@@ -504,6 +545,12 @@ them even if the owner changes them before it completes.
   instead of the ticket's `Check:`. `checkTimeout` sets its limit.
 - `gate: off` skips the decision gate in this repo. The claim lists no rules
   and the landing note says the gate was off.
+- `agent` is not read at claim and is not recorded for the ticket: it is read
+  by `agent_launch` (and so by the keeper) when it starts a worker, and a repo
+  with only `agent` set claims as a repo with no settings. The order is the
+  launch's own `harness` and `model`, then the ticket's `Agent:` line, then
+  this setting, then `claude`. A launch's `model` alone keeps the setting's
+  harness. See `docs/LAUNCH.md`.
 
 After a landing Tandem removes only what it recorded making for the ticket:
 its worktree (only if git still lists it at that path on the ticket's private

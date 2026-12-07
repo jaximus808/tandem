@@ -19,6 +19,9 @@
  *   bin/tandem[.exe]   cached download
  *   logs/tandem.log    stdout+stderr of a detached server
  *   tandem.pid         pid of the server `up` started (what `down` stops)
+ *   tandem.port        the port that server listens on, then its pid on a second
+ *                      line (what `resolveApiUrl` reads; absent in data dirs from
+ *                      before it, which read as the default port)
  * The binary itself keeps its database and images in the same dir.
  *
  * Everything but `nodeDeps()` is pure over the injected `UpDeps`, so the flow
@@ -47,6 +50,8 @@ export const DEFAULT_DATA_DIR_NAME = ".tandem";
 export const BINARY_NAME = "tandem";
 export const RELEASE_REPO = "jaximus808/tandem";
 export const PID_FILE = "tandem.pid";
+/** Beside the pid file: the port the recorded server listens on (line 1) and the pid it belongs to (line 2). */
+export const PORT_FILE = "tandem.port";
 export const LOG_FILE = join("logs", "tandem.log");
 /** How long `up` waits for /healthz after spawning before giving up. */
 export const HEALTH_TIMEOUT_MS = 10_000;
@@ -76,23 +81,34 @@ export function defaultDataDir(env: NodeJS.ProcessEnv, home: string = homedir())
   return fromEnv ? resolve(fromEnv) : join(home, DEFAULT_DATA_DIR_NAME);
 }
 
+/** A port number, or null for anything else. */
+function asPort(v: unknown): number | null {
+  const n = typeof v === "string" && v.trim() === "" ? NaN : Number(v);
+  return Number.isInteger(n) && n > 0 && n < 65536 ? n : null;
+}
+
 /** `PORT`, else 7891. Unparsable values are ignored, not fatal. */
 export function defaultPort(env: NodeJS.ProcessEnv): number {
-  const n = Number(env.PORT);
-  return Number.isInteger(n) && n > 0 && n < 65536 ? n : DEFAULT_PORT;
+  return asPort(env.PORT) ?? DEFAULT_PORT;
 }
 
 /**
  * Parse the flags shared by `up`, `open` and `down` (argv AFTER the subcommand
  * word). `open` also accepts a bare CODE positional. Unknown flags are a usage
  * error, as in `init`.
+ *
+ * The port: `--port`, else `PORT`, else `recorded(dataDir)` (the port of the
+ * server `up` already started there, `recordedPort`), else 7891. So `open` and
+ * `down` find a server started with `--port` without being told it again.
  */
 export function parseUpArgs(
   argv: string[],
   env: NodeJS.ProcessEnv,
   command: "up" | "open" | "down" = "up",
-  home: string = homedir()
+  home: string = homedir(),
+  recorded?: (dataDir: string) => number | null
 ): UpOptions {
+  let portGiven = asPort(env.PORT) !== null;
   const opts: UpOptions = {
     port: defaultPort(env),
     dataDir: defaultDataDir(env, home),
@@ -123,6 +139,7 @@ export function parseUpArgs(
           throw new UpUsageError(`--port must be a port number, got "${argv[i]}"`);
         }
         opts.port = n;
+        portGiven = true;
         break;
       }
       case "--data-dir":
@@ -155,6 +172,7 @@ export function parseUpArgs(
     }
   }
   if (opts.code === "") delete opts.code;
+  if (!portGiven && recorded) opts.port = recorded(opts.dataDir) ?? DEFAULT_PORT;
   return opts;
 }
 
@@ -244,8 +262,33 @@ export interface UpDeps {
   err(line: string): void;
 }
 
+/** What reading the server record takes: the data dir's files and whether a pid is alive. */
+export type RecordDeps = Pick<UpDeps, "readFile" | "alive">;
+
+/** Real record deps: node:fs and signal 0. */
+export function nodeRecordDeps(): RecordDeps {
+  return {
+    readFile: (p) => {
+      try {
+        return readFileSync(p, "utf8");
+      } catch {
+        return null;
+      }
+    },
+    alive: (pid) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+
 /** Real deps: node:fs, node:child_process, global fetch. */
 export function nodeDeps(version: string): UpDeps {
+  const record = nodeRecordDeps();
   return {
     env: process.env,
     platform: process.platform,
@@ -253,7 +296,7 @@ export function nodeDeps(version: string): UpDeps {
     version,
     exists: (p) => existsSync(p),
     mkdirp: (p) => mkdirSync(p, { recursive: true }),
-    readFile: (p) => (existsSync(p) ? readFileSync(p, "utf8") : null),
+    readFile: record.readFile,
     writeFile: (p, data, mode) => {
       writeFileSync(p, data);
       if (mode !== undefined) chmodSync(p, mode);
@@ -328,14 +371,7 @@ export function nodeDeps(version: string): UpDeps {
         return { opened: false, reason: e instanceof Error ? e.message : String(e) };
       }
     },
-    alive: (pid) => {
-      try {
-        process.kill(pid, 0);
-        return true;
-      } catch {
-        return false;
-      }
-    },
+    alive: record.alive,
     kill: (pid) => {
       try {
         process.kill(pid, "SIGTERM");
@@ -515,7 +551,7 @@ export async function ensureServer(
   deps.mkdirp(join(opts.dataDir, "logs"));
   const logPath = join(opts.dataDir, LOG_FILE);
   const pid = deps.spawnDetached(bin.path, serverEnv(deps.env, opts), logPath);
-  deps.writeFile(join(opts.dataDir, PID_FILE), `${pid}\n`);
+  writeServerRecord(deps, opts.dataDir, pid, opts.port);
 
   const deadline = Date.now() + HEALTH_TIMEOUT_MS;
   while (Date.now() < deadline) {
@@ -529,12 +565,70 @@ export async function ensureServer(
   );
 }
 
+// ── The server record ────────────────────────────────────────────────────────
+
+/** The server `up` started in a data dir: its pid, and its port (null: a pid file from before ports were recorded). */
+export interface ServerRecord {
+  pid: number;
+  port: number | null;
+}
+
+/**
+ * Record the server just started: its pid in tandem.pid, as before (what older
+ * versions of `down` read), and its port beside it in tandem.port, with the pid
+ * again so a port left from an earlier server is never taken for this one.
+ */
+export function writeServerRecord(deps: Pick<UpDeps, "writeFile">, dataDir: string, pid: number, port: number): void {
+  deps.writeFile(join(dataDir, PORT_FILE), `${port}\n${pid}\n`);
+  deps.writeFile(join(dataDir, PID_FILE), `${pid}\n`);
+}
+
+/** Take the record away (`down`, or a pid that is no longer alive). */
+export function clearServerRecord(deps: Pick<UpDeps, "removeFile">, dataDir: string): void {
+  deps.removeFile(join(dataDir, PID_FILE));
+  deps.removeFile(join(dataDir, PORT_FILE));
+}
+
+/** Line `line` of a record file as a positive integer, else null. */
+function intOnLine(raw: string | null, line: number): number | null {
+  const n = Number(raw?.split("\n")[line]?.trim() || NaN);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+/**
+ * The server `up` recorded in `dataDir`, when its pid is still alive. Its port
+ * is read from tandem.port and only when that file names the same pid (or no
+ * pid at all); an old pid file with no port file reads as port null.
+ */
+export function recordedServer(deps: RecordDeps, dataDir: string): ServerRecord | null {
+  const pid = intOnLine(deps.readFile(join(dataDir, PID_FILE)), 0);
+  if (pid === null || !deps.alive(pid)) return null;
+  const raw = deps.readFile(join(dataDir, PORT_FILE));
+  const port = asPort(raw?.split("\n")[0]);
+  const owner = intOnLine(raw, 1);
+  return { pid, port: port !== null && (owner === null || owner === pid) ? port : null };
+}
+
 /** pid recorded by `up`, if the process is still alive. */
-export function recordedPid(deps: UpDeps, dataDir: string): number | null {
-  const raw = deps.readFile(join(dataDir, PID_FILE));
-  const pid = Number(raw?.trim());
-  if (!Number.isInteger(pid) || pid <= 0) return null;
-  return deps.alive(pid) ? pid : null;
+export function recordedPid(deps: RecordDeps, dataDir: string): number | null {
+  return recordedServer(deps, dataDir)?.pid ?? null;
+}
+
+/** The port of the server `up` recorded in `dataDir`, when it is alive and its port was recorded. */
+export function recordedPort(deps: RecordDeps, dataDir: string): number | null {
+  return recordedServer(deps, dataDir)?.port ?? null;
+}
+
+/**
+ * The Tandem API base every client uses: the MCP server, `init`, the pane,
+ * the keeper and every other command. `API_URL` when set; else the port the
+ * server `up` started is recorded on, while its pid is alive; else 7891.
+ * PORT is never read here: it is a common variable other apps set.
+ */
+export function resolveApiUrl(env: NodeJS.ProcessEnv, deps: RecordDeps = nodeRecordDeps(), home: string = homedir()): string {
+  const fromEnv = env.API_URL?.trim();
+  if (fromEnv) return fromEnv.replace(/\/+$/, "");
+  return localUrl(recordedPort(deps, defaultDataDir(env, home)) ?? DEFAULT_PORT);
 }
 
 // ── Commands ─────────────────────────────────────────────────────────────────
@@ -549,7 +643,7 @@ export function upHelp(): string {
     "  npx tdmcli down                         stop the server `up` started",
     "",
     "Options:",
-    `  --port <n>         Port to serve on. Default: $PORT or ${DEFAULT_PORT}.`,
+    `  --port <n>         Port to serve on. Default: $PORT, else the port of the running server \`up\` started, else ${DEFAULT_PORT}.`,
     `  --data-dir <path>  Where the database, images and logs live. Default: $TANDEM_DATA_DIR or ~/${DEFAULT_DATA_DIR_NAME}.`,
     "  --code <CODE>      Open the board on this canvas instead of the dashboard.",
     "  --web              Open the board in the browser instead of the pane.",
@@ -660,7 +754,7 @@ export async function runDown(opts: UpOptions, deps: UpDeps): Promise<number> {
   const pidPath = join(opts.dataDir, PID_FILE);
   const pid = recordedPid(deps, opts.dataDir);
   if (pid === null) {
-    deps.removeFile(pidPath);
+    clearServerRecord(deps, opts.dataDir);
     const url = localUrl(opts.port);
     if ((await deps.health(url)).ok) {
       deps.out(`Something answers on ${url}, but it was not started by \`tdmcli up\` (no live pid in ${pidPath}) — stop it yourself.`);
@@ -673,7 +767,7 @@ export async function runDown(opts: UpOptions, deps: UpDeps): Promise<number> {
     deps.out(`Could not signal pid ${pid} — stop it yourself.`);
     return 1;
   }
-  deps.removeFile(pidPath);
+  clearServerRecord(deps, opts.dataDir);
   deps.out(`Stopped Tandem (pid ${pid}).`);
   return 0;
 }

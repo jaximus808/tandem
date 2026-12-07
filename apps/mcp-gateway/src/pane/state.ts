@@ -243,7 +243,8 @@ export function withRulesHere(state: PaneState, repoRoot: string | undefined): P
   const applies = (r: Pick<Rule, "scope"> | undefined) => !r || repoInScope(r, root);
   // A retired rule keeps its repos only as folder names (`paneRuleOf`); a name matches the same way a path's folder does.
   const retiredApplies = (e: PaneRetiredRule) => !e.rule || applies({ scope: e.rule.repos.length ? { repos: e.rule.repos } : {} });
-  const proposalApplies = (p: PaneProposal) => applies(p.rule) && (!p.replay?.repo || path.resolve(p.replay.repo) === root);
+  const replayedIn = (p: PaneProposal) => [p.replay, ...(p.replays ?? [])].flatMap((r) => (r?.repo ? [path.resolve(r.repo)] : []));
+  const proposalApplies = (p: PaneProposal) => applies(p.rule) && (!replayedIn(p).length || replayedIn(p).includes(root));
   const active = book.active.filter((r) => applies(book.rules[r.index]));
   const retired = book.retired.filter(retiredApplies);
   const proposed = book.proposed?.filter(proposalApplies);
@@ -363,7 +364,7 @@ export type PaneTicketRow = {
   createdAt?: string;
   /** When the server last wrote it (ISO): a claim, a progress note, an edit, a completion. What is open in full is read again only when this moves (reread.ts). */
   updatedAt?: string;
-  /** The refs its `After:` lines name (order.ts `parseAfter`), upper-cased; absent for none. The plan's FLOW draws them. */
+  /** The refs its `After:` lines name (order.ts `parseAfter`), upper-cased, then its positions as digits ("1": its epic's first ticket); absent for none. The plan's FLOW draws them. */
   after?: string[];
   /**
    * While approved and kept out of the ready queue by its `After:` lines: the
@@ -1008,7 +1009,8 @@ function ticketRowOf(t: TaskListRow & { id: string }, working: Map<string, PaneW
   const stopped = state === "failed" ? quietStopOf(t.error) : undefined;
   const charts = chartCount(t.payload?.body);
   const built = state === "done" && charts ? builtOf(t.payload?.body, t.result) : undefined;
-  const after = parseAfter(t.payload?.body)?.refs;
+  const parsed = parseAfter(t.payload?.body);
+  const after = parsed ? [...parsed.refs, ...parsed.positions.map(String)] : undefined;
   const said = (x: string | undefined) => !!x && /state[\s-]?chart/i.test(x);
   const chartText =
     said(t.payload?.body) || said(t.result)

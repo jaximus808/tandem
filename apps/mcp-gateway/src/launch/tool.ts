@@ -85,9 +85,16 @@
  * The caller's `session` handle and agent id are not given to the keeper: it
  * connects and registers by itself.
  *
+ * Where a process starts is launch/board-folder.ts `boardFolder` (TDM-126):
+ * the launch folder when it is wired to the board, else the one other folder
+ * whose `.mcp.json` names the board (the answer's `folder`), else the launch
+ * folder with a `warning`. The keeper is started by the same choice.
+ *
  * Which harness a worker runs in is `harnessForTicket`: the call's `harness`,
- * else the ticket's `Agent:` line (launch/agent-line.ts), else DEFAULT_HARNESS.
- * A ticket with no such line is answered exactly as before the line existed.
+ * else the ticket's `Agent:` line (launch/agent-line.ts), else the `agent`
+ * setting of the repo the worker works in (reposettings.ts, TDM-130,
+ * `repoAgentFor`), else DEFAULT_HARNESS. A ticket with no such line in a repo
+ * with no such setting is answered exactly as before either existed.
  *
  * A ticket left `executing` (a takeover). The server has no sweeper: a ticket
  * whose worker died stays `executing` under the dead worker's claim, and
@@ -105,6 +112,8 @@
 import { isModelRule, loadRules, matchModel, modelRefusalReason, type Rule } from "../decisions.js";
 import type { Gateway } from "../gateway.js";
 import { folderRoot } from "../folders.js";
+import { loadRepoSettings, repoAgentOf, settingsFor } from "../reposettings.js";
+import { ticketRepos } from "../ticket-repos.js";
 import { findRepo, parkModelQuestion } from "../vcs.js";
 import { DEFAULT_MAX_STARTS, KeepUsageError, parseKeepArgs } from "../keep/args.js";
 import { canRunKeep, keepArgv, startKeeper } from "../keep/start.js";
@@ -113,8 +122,9 @@ import type { RoomCheck, RoomNumbers } from "../keep/room.js";
 import { keepLogPath } from "../keep/status.js";
 import { selfCommand } from "../pane/open.js";
 import type { RawTaskAction, RawTool } from "../tools.js";
-import { launchDir } from "../workspace.js";
+import { launchDir, workspaceRepos } from "../workspace.js";
 import { parseAgentLine, type AgentLine } from "./agent-line.js";
+import { boardFolder, movedLine, type BoardFolder } from "./board-folder.js";
 import { harnessesPath, isModelName, limitsFor, orchestratorPrompt, pythonParagraph, readHarnesses, workerPrompt, type Harness, type WorkerHandoff, type WorkerLimits } from "./harness.js";
 import { canStart, launchDepth, launchEpic, launchLogPath, readLaunches, startProcess, type LaunchFor, type LaunchRefusal } from "./spawn.js";
 import type { LimitStop } from "./usage.js";
@@ -295,7 +305,7 @@ export type AgentLaunchStarted = {
   name: string;
   harness: string;
   model?: string;
-  /** Only for a ticket that has an `Agent:` line: who picked the harness and model (`ChosenBy`). */
+  /** Only for a ticket that has an `Agent:` line, or whose repo's `agent` setting was used: who picked the harness and model (`ChosenBy`). */
   chosenBy?: ChosenBy;
   pid: number | null;
   /** The file the process's stdout and stderr are appended to. */
@@ -314,6 +324,10 @@ export type AgentLaunchStarted = {
   /** For a child orchestrator: the epic it dispatches, as `epic` was resolved. */
   epicId?: string;
   epicTitle?: string;
+  /** Only when the process starts in the board's own repo and not in the launch folder (launch/board-folder.ts). */
+  folder?: string;
+  /** Only when no folder, or several, is wired to the board and the process starts in the launch folder. */
+  warning?: string;
   _next: string;
 };
 
@@ -328,6 +342,10 @@ export type AgentLaunchKept = {
   log: string;
   /** What the keeper keeps, as keep.json has it: one epic's tickets, or with no `epicId` the whole board. */
   scope: { epicId?: string };
+  /** As on a launch: the board's own repo, when the keeper starts there and not in the launch folder. */
+  folder?: string;
+  /** As on a launch: no folder, or several, is wired to the board. */
+  warning?: string;
   _next: string;
 };
 
@@ -371,10 +389,15 @@ const oneLine = (v: unknown) => text(v).replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").r
  *   ticket           the line picked both
  *   argument         the call's `harness` did, and the line was not used
  *   ticket+argument  the line picked the harness, the call's `model` the model
+ *   repo             the repo's `agent` setting picked both (TDM-130)
+ *   repo+argument    the setting picked the harness, the call's `model` the model
  */
-export type ChosenBy = "ticket" | "argument" | "ticket+argument";
+export type ChosenBy = "ticket" | "argument" | "ticket+argument" | "repo" | "repo+argument";
 
-export type TicketHarness = { harness: string; model?: string; chosenBy?: ChosenBy; line?: AgentLine };
+/** A repo's `agent` setting (reposettings.ts), as it was read for one launch: the repo by its folder name, and the value as written. */
+export type RepoAgent = { harness: string; model?: string; repo: string; value: string };
+
+export type TicketHarness = { harness: string; model?: string; chosenBy?: ChosenBy; line?: AgentLine; repoAgent?: RepoAgent };
 
 const labelOf = (ticket: LaunchTicket) => ticket.ticketId || `task ${ticket.id}`;
 
@@ -384,18 +407,25 @@ const labelOf = (ticket: LaunchTicket) => ticket.ticketId || `task ${ticket.id}`
  *      line is then not used at all: its model was written for its own harness.
  *   2. the ticket's `Agent:` line (`Agent: codex`, `Agent: claude sonnet`), with
  *      the call's `model` in place of the line's when the call has one.
- *   3. DEFAULT_HARNESS, with the call's `model` or none.
+ *   3. `repoAgent`, the `agent` setting of the repo the worker works in
+ *      (`repoAgentFor`), with the call's `model` in place of its own when the
+ *      call has one.
+ *   4. DEFAULT_HARNESS, with the call's `model` or none.
  *
- * A ticket with no line gets exactly the answer it got before the line existed
- * (no `chosenBy`). A line that says `human` refuses whatever the call names. A
- * line that is not a harness name and an optional model refuses when it would
- * be used, which is when the call names no `harness`. Whether the harness
- * exists is `findHarness`'s to say.
+ * A ticket with no line and no `repoAgent` gets exactly the answer it got
+ * before either existed (no `chosenBy`). A line that says `human` refuses
+ * whatever the call names. A line that is not a harness name and an optional
+ * model refuses when it would be used, which is when the call names no
+ * `harness`. Whether the harness exists is `findHarness`'s to say.
  */
-export function harnessForTicket(args: Args, ticket: LaunchTicket): TicketHarness | AgentLaunchRefused {
+export function harnessForTicket(args: Args, ticket: LaunchTicket, repoAgent?: RepoAgent): TicketHarness | AgentLaunchRefused {
   const harness = text(args.harness).toLowerCase();
   const model = text(args.model);
   const line = parseAgentLine(ticket.payload?.body);
+  if (!line && !harness && repoAgent) {
+    const chosen = model || repoAgent.model;
+    return { harness: repoAgent.harness, ...(chosen ? { model: chosen } : {}), chosenBy: model ? "repo+argument" : "repo", repoAgent };
+  }
   if (!line) return { harness: harness || DEFAULT_HARNESS, ...(model ? { model } : {}) };
 
   const label = labelOf(ticket);
@@ -438,15 +468,23 @@ type FoundHarness = { name: string; harness: Harness; maxProcesses: number; limi
 /**
  * The named harness, from the built-ins and the owner's file only, or the
  * `unknown_harness` refusal that names the ones that exist. `from` is set when
- * the name was read from a ticket's `Agent:` line and not given on the call.
+ * the name was read from a ticket's `Agent:` line and not given on the call;
+ * `repo` when it was read from a repo's `agent` setting.
  */
-function findHarness(name: string, env: Env, from?: { label: string; line: string }): FoundHarness | AgentLaunchRefused {
+function findHarness(name: string, env: Env, from?: { label: string; line: string }, repo?: RepoAgent): FoundHarness | AgentLaunchRefused {
   const read = readHarnesses(env);
   const { harnesses, maxProcesses, problem } = read;
   const harness = harnesses.get(name);
   if (harness) return { name, harness, maxProcesses, limits: limitsFor(read, name) };
   const exist = `The harnesses here: ${[...harnesses.keys()].sort().join(", ")}.${problem ? ` ${problem}` : ""}`;
   const owner = `A new harness is the owner's to define in ${harnessesPath(env)}: an agent names a harness and never supplies a command.`;
+  if (repo) {
+    return refuse(
+      "unknown_harness",
+      `No harness is named ${JSON.stringify(name)}: the name is from the agent setting of repo ${repo.repo} (${JSON.stringify(repo.value)}), not from this call. ${exist}`,
+      `Call agent_launch again with one of those names as \`harness\`: an argument wins over the setting. Tell the user the repo's agent setting names no harness here (\`tdmcli repos show\`). ${owner}`
+    );
+  }
   if (from) {
     return refuse(
       "unknown_harness",
@@ -547,7 +585,7 @@ async function notReady(ticket: LaunchTicket, label: string, deps: LaunchDeps, l
  * queue_next would hand out, pick the harness and build the prompt from the
  * ticket's handoff.
  */
-async function workerPlan(gateway: Gateway, args: Args, code: string, parentAgentId: string, deps: LaunchDeps, env: Env): Promise<LaunchPlan | AgentLaunchRefused> {
+async function workerPlan(gateway: Gateway, args: Args, code: string, parentAgentId: string, deps: LaunchDeps, env: Env, place: () => Promise<Placed>): Promise<LaunchPlan | AgentLaunchRefused> {
   const given = text(args.task);
   // The API resolves a ticket ref on this route, as it does for task_get. Text
   // that is neither a ref nor a uuid can name nothing, so it is not sent.
@@ -586,15 +624,24 @@ async function workerPlan(gateway: Gateway, args: Args, code: string, parentAgen
   if (blocked) return blocked;
   if ("launched" in choice) return choice;
 
-  const fromLine = choice.line && choice.chosenBy !== "argument" ? { label, line: choice.line.line } : undefined;
-  const found = findHarness(choice.harness, env, fromLine);
+  // Neither the call nor the ticket's line names a harness: the repo's `agent` setting, when it has one (TDM-130).
+  let picked = choice;
+  if (!text(args.harness) && !choice.line) {
+    const { where } = await place();
+    const repoAgent = repoAgentFor(where.cwd, ticket.payload?.body, childEnv(env, where));
+    const withRepo = repoAgent ? harnessForTicket(args, ticket, repoAgent) : undefined;
+    if (withRepo && !("launched" in withRepo)) picked = withRepo;
+  }
+
+  const fromLine = picked.line && picked.chosenBy !== "argument" ? { label, line: picked.line.line } : undefined;
+  const found = findHarness(picked.harness, env, fromLine, picked.repoAgent);
   if ("launched" in found) return found;
 
   const plan = {
     target,
     found,
-    ...(choice.model ? { model: choice.model } : {}),
-    ...(choice.chosenBy ? { chosenBy: choice.chosenBy } : {}),
+    ...(picked.model ? { model: picked.model } : {}),
+    ...(picked.chosenBy ? { chosenBy: picked.chosenBy } : {}),
     ids: ticket.ticketId ? { ticketId: ticket.ticketId } : { taskId: ticket.id },
     ticket: { taskId: ticket.id, ...(ticket.ticketId ? { ticketId: ticket.ticketId } : {}), title: text(ticket.payload?.title) },
   };
@@ -748,7 +795,7 @@ async function orchestratorPlan(args: Args, code: string, parentAgentId: string,
  * rule exists, since the harness's default is not known here); an ask parks a
  * question for the owner (`model_parked`). A child orchestrator writes no code
  * and is not read: the rules are for who writes. Rules scoped to repos are read
- * for the repo the launch folder is in. A rules file that cannot be used stops
+ * for the repo the process starts in. A rules file that cannot be used stops
  * nothing here; the landing refuses on it.
  */
 async function modelHold(plan: LaunchPlan, cwd: string, env: Env): Promise<AgentLaunchRefused | undefined> {
@@ -877,11 +924,20 @@ export async function agentLaunch(gateway: Gateway, args: Args, deps: LaunchDeps
   if ("launched" in caller) return caller;
   const { code, parentAgentId } = caller;
 
-  const plan = wantsEpic ? await orchestratorPlan(args, code, parentAgentId, deps, env) : await workerPlan(gateway, args, code, parentAgentId, deps, env);
+  // The board's own repo when another folder is wired to it, else the folder this board is used from (TDM-126).
+  // Found once, when first asked: by the worker's plan for its repo's `agent` setting (TDM-130), else here.
+  let placed: Promise<Placed> | undefined;
+  const place = () =>
+    (placed ??= (async () => {
+      const launchFolder = await folderRoot(launchDir(env));
+      return { launchFolder, where: await boardFolder(code, launchFolder, env, launchDir(env)) };
+    })());
+
+  const plan = wantsEpic ? await orchestratorPlan(args, code, parentAgentId, deps, env) : await workerPlan(gateway, args, code, parentAgentId, deps, env, place);
   if ("launched" in plan) return plan;
 
-  // The folder this board is used from: the same root folders.ts records the board against.
-  const cwd = await folderRoot(launchDir(env));
+  const { launchFolder, where } = await place();
+  const { cwd } = where;
   const byModel = await modelHold(plan, cwd, env);
   if (byModel) return byModel;
 
@@ -919,7 +975,7 @@ export async function agentLaunch(gateway: Gateway, args: Args, deps: LaunchDeps
     // Set when this gateway is itself a child orchestrator's: it alone launches its epic's tickets.
     orchestrates: launchEpic(env),
     // A copy: the process's exit is recorded later, in the data dir this launch was started with.
-    env: { ...env },
+    env: childEnv(env, where),
     // A worker past one of these is stopped by this gateway's sampler, and its ticket gets the line (TDM-101).
     limits: plan.found.limits,
     ...(plan.target.kind === "task" ? { onLimit: limitReporter(gateway, code, plan.target.taskId) } : {}),
@@ -946,9 +1002,51 @@ export async function agentLaunch(gateway: Gateway, args: Args, deps: LaunchDeps
     log,
     ...plan.ids,
     ...(plan.takeover ?? {}),
-    _next: plan.next,
+    ...folderFields(where),
+    _next: where.folder ? `${movedLine("The process", code, where.folder, launchFolder)} ${plan.next}` : plan.next,
   };
 }
+
+/** Where a launch starts: the root of the folder this gateway runs in, and the folder the process starts in (launch/board-folder.ts). */
+type Placed = { launchFolder: string; where: BoardFolder };
+
+/**
+ * The `agent` setting (reposettings.ts, TDM-130) of the repo a worker started
+ * in `cwd` works in: the workspace's repos as the worker's own gateway sees
+ * them (`env` is the child's, so TANDEM_VCS_REPO counts), narrowed to the
+ * ticket's (ticket-repos.ts), and the first of those that has the setting.
+ * Undefined when none has one. Also undefined when repos.json cannot be read:
+ * the launch is not stopped for it, and the worker's claim says what is wrong
+ * with the file. No repo is looked for unless some repo has the setting.
+ * Never throws.
+ */
+export function repoAgentFor(cwd: string, body: unknown, env: Env): RepoAgent | undefined {
+  try {
+    if (!Object.values(loadRepoSettings(env).repos).some((s) => repoAgentOf(s))) return undefined;
+    const mine = ticketRepos(body, workspaceRepos(cwd, env));
+    if (mine.problems.length) return undefined;
+    for (const { repo } of mine.repos) {
+      const settings = settingsFor(repo.mainRoot, env);
+      const agent = repoAgentOf(settings);
+      if (agent) return { ...agent, repo: repo.name, value: settings!.agent! };
+    }
+  } catch {
+    // repos.json, or a repo, could not be read: no setting
+  }
+  return undefined;
+}
+
+/**
+ * The environment a process started in `where` gets: this gateway's, copied.
+ * Started in the board's own repo, it is told that folder as TANDEM_VCS_REPO,
+ * so neither its claims nor its own launches go back to the launch folder.
+ */
+function childEnv(env: Env, where: BoardFolder): Env {
+  return where.folder ? { ...env, TANDEM_VCS_REPO: where.folder } : { ...env };
+}
+
+/** The answer's `folder` and `warning`, each only when there is one. */
+const folderFields = (where: BoardFolder) => ({ ...(where.folder ? { folder: where.folder } : {}), ...(where.warning ? { warning: where.warning } : {}) });
 
 // ── A worker stopped over a limit (TDM-101) ─────────────────────────────────
 
@@ -1044,8 +1142,8 @@ export async function agentKeep(gateway: Gateway, args: Args, deps: LaunchDeps, 
   if (text(args.harness) !== "" || text(args.model) !== "") {
     return refuse(
       "bad_keep_args",
-      "`harness` and `model` do not go with `keep`: a keeper starts each worker in the harness its ticket's `Agent:` line names, else claude.",
-      "Call agent_launch again with `keep` and without them. A ticket's harness is chosen by an `Agent: <harness>` line in its body."
+      "`harness` and `model` do not go with `keep`: a keeper starts each worker in the harness its ticket's `Agent:` line names, else the repo's `agent` setting, else claude.",
+      "Call agent_launch again with `keep` and without them. A ticket's harness is chosen by an `Agent: <harness>` line in its body, or for a whole repo by its `agent` setting."
     );
   }
   const limits = { for: keepValue(args.for), maxStarts: keepValue(args.maxStarts) };
@@ -1089,14 +1187,16 @@ export async function agentKeep(gateway: Gateway, args: Args, deps: LaunchDeps, 
   const holder = readKeep(code, env);
   if (holder && keeperAlive(holder)) return alreadyKept(holder);
 
+  // The folder a worker would start in (TDM-126): the keeper's workers start in its repo.
+  const launchFolder = await folderRoot(launchDir(env));
+  const where = await boardFolder(code, launchFolder, env, launchDir(env));
   const started = await startKeeper({
     code,
     argv: keepArgv({ code, ...(epic ? { epicId: epic.id } : {}), ...limits }),
-    // The folder this board is used from, as for a worker: the keeper's workers start in its repo.
-    cwd: await folderRoot(launchDir(env)),
+    cwd: where.cwd,
     self,
     // A copy: the keeper outlives this call.
-    env: { ...env },
+    env: childEnv(env, where),
     ...(start.waitMs === undefined ? {} : { waitMs: start.waitMs }),
   });
   if (!started.started) {
@@ -1115,16 +1215,18 @@ export async function agentKeep(gateway: Gateway, args: Args, deps: LaunchDeps, 
     `It starts a worker for ${what} while there is room, and starts one again for a ticket a dead worker left executing, ` +
     `at most ${limits.maxStarts ?? DEFAULT_MAX_STARTS} times per ticket. It stops by itself when nothing is ready and nothing is in flight` +
     `${limits.for ? `, or after ${limits.for}` : ""}, and it does not wait for an approval: start it again when more tickets are ready.`;
+  const next = stopped
+    ? `The keeper started and has already stopped (${stopped.reason}): nothing is being kept now. ` +
+      (stopped.reason === "drained" ? "Nothing was ready and nothing was in flight. " : "") +
+      "Call agent_launch with `keep` again when tickets are ready (queue_wait returns then). Its own lines are in `log`."
+    : `${started.keep ? "The keeper runs on its own, with no agent session." : "The keeper process is running, but had not written keep.json yet when this answer was made: if board_status does not show it, read `log`."} ` +
+      `${runs} You may end your turn: the run goes on without you. board_status shows the run, and the keeper's own lines are in \`log\`. ${KEEP_RULES}`;
   return {
     kept: true,
     pid: started.pid,
     log: started.log,
     scope: epic ? { epicId: epic.id } : {},
-    _next: stopped
-      ? `The keeper started and has already stopped (${stopped.reason}): nothing is being kept now. ` +
-        (stopped.reason === "drained" ? "Nothing was ready and nothing was in flight. " : "") +
-        "Call agent_launch with `keep` again when tickets are ready (queue_wait returns then). Its own lines are in `log`."
-      : `${started.keep ? "The keeper runs on its own, with no agent session." : "The keeper process is running, but had not written keep.json yet when this answer was made: if board_status does not show it, read `log`."} ` +
-        `${runs} You may end your turn: the run goes on without you. board_status shows the run, and the keeper's own lines are in \`log\`. ${KEEP_RULES}`,
+    ...folderFields(where),
+    _next: where.folder ? `${movedLine("The keeper", code, where.folder, launchFolder)} ${next}` : next,
   };
 }

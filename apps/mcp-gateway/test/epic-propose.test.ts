@@ -251,7 +251,7 @@ test("task_propose answers with the same ask — one task and a batch", async ()
     const batch = (await handleFacadeTool(connectedGateway(), "task_propose", {
       tasks: [{ title: "One" }, { title: "Two" }],
     })) as Record<string, unknown>;
-    assert.equal((batch.actions as unknown[]).length, 2);
+    assert.equal((batch.tasks as unknown[]).length, 2);
     assert.match(String(batch.tellHuman), /2 proposed tasks/);
     assert.match(String(batch.tellHuman), /TDM-1\.\.TDM-2/);
     assert.match(String(batch.tellHuman), /\) wait for approval\. .* Approve them /, "plural subject takes a plural verb");

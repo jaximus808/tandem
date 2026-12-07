@@ -170,17 +170,19 @@ test("a ticket that adds Supabase is flagged under the one-database rule; its ne
 
 test("the hackathon case: Claude API in ticket text is flagged on task_propose", async () => {
   await withRules(true, [FACTORY_SDK], async () => {
-    const res = (await recorded(() =>
-      handleFacadeTool(gateway(), "task_propose", {
+    const { res, sent } = await recorded(async (calls) => {
+      const res = (await handleFacadeTool(gateway(), "task_propose", {
         title: "Generate the summary",
         body: "Add `@anthropic-ai/sdk@^0.30` to apps/web/package.json and call api.anthropic.com from summary.ts.",
-      })
-    )) as Record<string, any>;
+      })) as Record<string, any>;
+      const post = calls.find((c) => c.method === "POST" && c.path === "/api/canvas/actions");
+      return { res, sent: post?.body.payload ?? {} };
+    });
     assert.deepEqual(
       res.decisionWarnings.map((w: any) => [w.ruleId, w.kind, w.found]),
       [["factory-sdk", "deps", "@anthropic-ai/sdk"]]
     );
-    assert.equal(res.payload.requiresApproval, true);
+    assert.equal(sent.requiresApproval, true);
   });
 });
 
