@@ -607,6 +607,27 @@ export function launchViews(state: PaneState, opts: { now?: number } = {}): Laun
   return viewsFor(state, fleetCards(state), stateNow(state), opts.now ?? stateNow(state));
 }
 
+/** The launched process behind a held ticket, as the line under its full view's HELD BY draws it (TDM-125). */
+export type TicketLaunch = { name: string; alive: boolean; usage: PaneLaunchUsage };
+
+/**
+ * The launched process working ticket `taskId`, with its usage: the live one
+ * for that ticket, else the newest that the Fleet would still show
+ * (launch/status.ts `launchStandings`). A launch the board proves is an agent
+ * other than `holder` is not the holder's. No launch, or none with a usage
+ * read: none.
+ */
+export function ticketLaunch(state: PaneState, taskId: string, holder: string | undefined): TicketLaunch | undefined {
+  const launches = state.launches ?? [];
+  if (!launches.length || !state.launchUsage) return undefined;
+  const mine = launchStandings(launches, launchBoard(state), stateNow(state)).filter((s) => s.launch.for.kind === "task" && s.launch.for.taskId === taskId);
+  const s = mine.find((x) => x.launch.alive) ?? mine[0];
+  const usage = s ? state.launchUsage[s.launch.name] : undefined;
+  if (!s || !usage) return undefined;
+  if (s.agent && resolver(state.fleet?.agents ?? [])(holder) !== s.agent) return undefined;
+  return { name: s.launch.name, alive: s.launch.alive, usage };
+}
+
 /** The harness a process runs in, and the model it was launched with when the row has one. */
 const harnessWords = (l: Launch, model: boolean) => `${oneLine(l.harness) || "agent"}${model && l.model ? ` ${modelLabel(l.model)}` : ""}`;
 

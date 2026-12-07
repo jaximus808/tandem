@@ -18,7 +18,8 @@ import { strongestVerdict, type ProposalReason, type Rule, type Verdict } from "
 import { pairStatecharts, parseStatecharts, renderStatechart, renderStatechartDiff, type Statechart, type StatechartPairing } from "../statechart.js";
 import { checkSubject, fromWords, gateSubject, type DecisionQuestion, type GateFrom, type RuleFire } from "../vcs.js";
 import type { PaneMarks } from "./alert.js";
-import { FLEET_SETTLE_MS, heldWords, launchLogDetail, launchLogLines, launchViews, renderFleet, type FleetEvent, type FleetRenderView, type LaunchLogData } from "./fleet.js";
+import { FLEET_SETTLE_MS, heldWords, launchLogDetail, launchLogLines, launchViews, renderFleet, ticketLaunch, type FleetEvent, type FleetRenderView, type LaunchLogData, type TicketLaunch } from "./fleet.js";
+import { paintUsage, usageWords } from "./room.js";
 import type { BoardFlash } from "./live.js";
 import { watchDetail, watchLines, type WatchData } from "./watch.js";
 import { canSaveRules, heldByWords, heldRules, heldSentence, matchWords, previewAnswer, ruleScope, rulesNear, type AnswerPreview, type HeldTicket } from "./answer.js";
@@ -2814,6 +2815,13 @@ function boardSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
   return lines;
 }
 
+/** The ticket view's `launch` for a held ticket's row: its launched process, when one has a usage read. */
+function heldLaunch(state: PaneState, row: PaneTicketRow | undefined): { launch?: TicketLaunch } {
+  if (row?.state !== "executing" || !clean(row.holder)) return {};
+  const launch = ticketLaunch(state, row.id, row.holder);
+  return launch ? { launch } : {};
+}
+
 /** The Board with a ticket open: the heading names it, and the ticket's view scrolls under it. */
 function openTicketSection(state: PaneState, model: BoardModel, opts: RenderOptions, paint: Paint, maxLines: number): string[] {
   const { width } = opts;
@@ -2829,6 +2837,7 @@ function openTicketSection(state: PaneState, model: BoardModel, opts: RenderOpti
     ...(Number.isFinite(now) ? { now } : {}),
     ...(epic ? { epicTitle: epic.title } : {}),
     ...(row && model.todos?.some((t) => t.id === row.id) ? { todo: true } : {}),
+    ...heldLaunch(state, row),
   });
   return [...lines, ...scrolledView(body, maxLines - lines.length, open.scroll ?? 0, opts, paint)];
 }
@@ -2950,7 +2959,19 @@ export type TicketViewOptions = {
   epicTitle?: string;
   /** It is one of the owner's own todos: approved, it reads TODO, since no agent takes it. */
   todo?: boolean;
+  /** The launched process working it (fleet.ts `ticketLaunch`): one line under HELD BY with its memory and CPU. */
+  launch?: TicketLaunch;
 };
+
+/** A held ticket's process under its holder: `tdm-9-claude-bd7f  473 MB  10%`, or `… ended · peak 473 MB`; the name goes first when it does not fit. */
+function ticketLaunchLine(l: TicketLaunch, inner: number, paint: Paint): string {
+  // Ended: the peak alone, not the last sample or the run's average CPU.
+  const usage = l.alive ? l.usage : { peakRssMb: l.usage.peakRssMb, wallSec: l.usage.wallSec, ...(l.usage.limit ? { limit: l.usage.limit } : {}) };
+  const said = `${l.alive ? "" : "ended · peak "}${usageWords(usage)}`;
+  const name = clean(l.name);
+  const lead = visibleWidth(`  ${name}  ${said}`) <= inner ? `  ${paint("dim", name)}  ` : "  ";
+  return fit(`${lead}${l.alive ? "" : paint("dim", "ended · peak ")}${paintUsage(usage, paint)}`, inner);
+}
 
 /**
  * One ticket in full, in labelled blocks like the decision card. First what
@@ -3010,6 +3031,7 @@ export function renderTicketView(row: PaneTicketRow | undefined, read: PaneTicke
   if (state === "executing" && clean(row?.holder)) {
     const held = heldFor(row?.minutesHeld);
     const out = [label("HELD BY"), ...wrap(`${paint("bold", clean(row!.holder))}${held ? ` for ${held}` : ""}`, 2, 2)];
+    if (opts.launch) out.push(ticketLaunchLine(opts.launch, inner, paint));
     if (row?.stalled) out.push(...wrap(`${paint("ask", "STALLED")}  the claim outlived its lease with no heartbeat`, 2, 2));
     const last = full?.progress[0];
     if (last) out.push(...wrap(`${paint("dim", `last said${when(last.at) ? ` ${when(last.at)}` : ""}:`)} ${clean(last.note)}`, 2, 3));
@@ -4111,6 +4133,7 @@ function planSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLin
       color: opts.color,
       ...(Number.isFinite(now) ? { now } : {}),
       ...(epic ? { epicTitle: epic.title } : {}),
+      ...heldLaunch(state, row),
     });
     return [head, ...scrolledView(body, maxLines - 1, view.open.scroll ?? 0, opts, paint)];
   }
