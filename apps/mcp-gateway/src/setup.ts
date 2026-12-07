@@ -323,8 +323,8 @@ export async function runSetup(opts: SetupOptions, deps: SetupDeps): Promise<num
   if (code !== 0) return code;
 
   deps.out(`  Restart Claude Code so it picks up the \`${MCP_SERVER_KEY}\` server.`);
-  deps.out(`  Then in any session: "make me a tandem canvas" — or pin a repo to its own`);
-  deps.out(`  canvas with \`tdmcli init --write\` inside it.`);
+  deps.out(`  Then in any session: "make a Tandem board for this repo", or pin a repo to its own`);
+  deps.out(`  board with \`tdmcli init --write\` inside it.`);
   deps.out("");
   return 0;
 }

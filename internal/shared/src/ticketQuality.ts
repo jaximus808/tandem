@@ -418,18 +418,39 @@ export function ticketQualityWarnings(
   return warnings;
 }
 
-/** How to read a batch's warnings — what they are, and what they are not. */
-export function ticketWarningsNote(warnings: TicketWarning[], total: number): string {
-  const tickets = new Set(warnings.map((w) => w.index)).size;
+/**
+ * How to read a batch's warnings — what they are, and what they are not.
+ *
+ * `states` is each ticket's state as the server stored it, by batch index
+ * (TDM-122). The fix it advises depends on it: task_amend only edits a ticket
+ * still 'proposed', and on an 'auto' board a ticket is born 'approved', where
+ * advising an amend sends the agent into a refusal. A missing state reads as
+ * 'proposed', as everywhere else a born state is read.
+ */
+export function ticketWarningsNote(
+  warnings: TicketWarning[],
+  total: number,
+  states: ReadonlyArray<string | undefined> = []
+): string {
+  const warned = [...new Set(warnings.map((w) => w.index))];
+  const ref = (i: number) => warnings.find((w) => w.index === i && w.ticketId)?.ticketId ?? `tasks[${i}]`;
+  const open = warned.filter((i) => (states[i] ?? "proposed") === "proposed");
+  const filed = warned.filter((i) => !open.includes(i));
+  const followUp = "a fix is a follow-up ticket (task_propose with this `epicId`), not an amend";
+  const fix = !filed.length
+    ? `Fix the ones you agree with using task_amend (the tickets are still 'proposed', so they ` +
+      `are yours to edit)`
+    : !open.length
+      ? `The tickets were approved as filed, so task_amend refuses them: ${followUp}`
+      : `${open.map(ref).join(", ")} still 'proposed': fix those with task_amend. ` +
+        `${filed.map(ref).join(", ")} approved as filed: ${followUp}`;
   return (
-    `${warnings.length} quality warning(s) across ${tickets} of ${total} ticket(s). The batch WAS ` +
-    `created and these do NOT block approval — they are the slop a rule can see, handed back to ` +
-    `you before a human reads it. Each carries a \`code\`, the ticket it is about (\`ticketId\` / ` +
-    `\`taskId\` / \`index\`) and one line on what is missing. Fix the ones you agree with using ` +
-    `task_amend — the tickets are still 'proposed', so they are yours to edit — and leave the ` +
-    `rest: a warning is a smell, not a verdict. These are not ephemeral: the same rules run on ` +
-    `the stored ticket, so task_get and the board re-derive them from whatever the text says ` +
-    `NOW — an amend that fixes one makes it disappear everywhere, and one that does not, does not.`
+    `${warnings.length} quality warning(s) across ${warned.length} of ${total} ticket(s). The batch WAS ` +
+    `created and these do NOT block approval: they are the slop a rule can see, handed back to ` +
+    `you. Each carries a \`code\`, the ticket it is about (\`ticketId\` / \`taskId\` / \`index\`) ` +
+    `and one line on what is missing. ${fix}. Leave the rest: a warning is a smell, not a verdict. ` +
+    `task_get and the board re-derive them from whatever the stored text says NOW` +
+    (open.length ? `, so an amend that fixes one makes it disappear everywhere.` : `.`)
   );
 }
 

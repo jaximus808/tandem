@@ -515,7 +515,7 @@ export async function proposeRule(
       file: written.path,
       tellHuman:
         `A proposed rule waits in the pane's Rules: ${rule.verdict} "${rule.say}" (${rule.id}). ${replayed} ` +
-        `It is not in force until the owner saves it: a then y in the pane, or \`tdmcli rules take ${rule.id}\` in a terminal.`,
+        `It is not in force until the owner saves it: a then y in the pane.`,
       _next:
         "Relay `tellHuman` to the human in the next message. The rule is not in force and no tool saves it: only the owner does, " +
         "in the pane or a terminal. Do not wait on that, carry on with the work. To change the proposal, call rule_propose again with the same `id`." +

@@ -97,7 +97,7 @@ test("a proposal whose example is caught is in the proposals file with its repla
   assert.equal(answer.caught, "imports @anthropic-ai/sdk");
   assert.equal(answer.file, PROPOSALS);
   assert.match(answer.tellHuman, /^A proposed rule waits in the pane's Rules: deny "Use the Factory SDK, not the Claude API\." \(factory-sdk\)\. 1 of all 3 commits of hackathon would have been refused\. It is not in force until the owner saves it: /);
-  assert.match(answer.tellHuman, /`tdmcli rules take factory-sdk` in a terminal\.$/);
+  assert.match(answer.tellHuman, /saves it: a then y in the pane\.$/);
 
   const { proposals } = stored();
   assert.equal(proposals.length, 1);

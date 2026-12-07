@@ -4608,7 +4608,7 @@ async function dispatchFacadeTool(
         ...(many.length > 0 ? { tasks } : {}),
         ...(heldNow ? { held: heldNow } : {}),
         ...(warnings.length > 0
-          ? { warnings, _warnings: ticketWarningsNote(warnings, many.length) }
+          ? { warnings, _warnings: ticketWarningsNote(warnings, many.length, tasks.map((t) => t.state as string | undefined)) }
           : {}),
         ...statechartAnswer(
           [{ who: "the epic", body: args.body }, ...many.map((t, i) => ({ who: chartWho(tasks[i], t.title), body: t.body }))],
