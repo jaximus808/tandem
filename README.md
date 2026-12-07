@@ -268,7 +268,7 @@ The MCP server also starts the backend the first time a tool call finds nothing 
 | `~/.tandem/images/`, `~/.tandem/logs/` | Uploaded images; the detached server's log. |
 | `~/.tandem/bin/tandem` | The downloaded binary. `TANDEM_BIN` or a `tandem` on the `PATH` takes precedence. |
 
-`TANDEM_DATA_DIR` moves the whole directory; `PORT` moves the port. The server answers `GET /healthz` and `GET /api/config` (`{auth, local, version}`). Every server setting is in [`apps/api/.env.example`](apps/api/.env.example), and none is required.
+`TANDEM_DATA_DIR` moves the whole directory; `PORT` moves the port. In local mode the server listens on 127.0.0.1 only; under `TANDEM_AUTH=google` it listens on all interfaces. `TANDEM_BIND=<host>` sets the host in either mode. In local mode anyone who can reach that host opens the board as owner. The server answers `GET /healthz` and `GET /api/config` (`{auth, local, version}`). Every server setting is in [`apps/api/.env.example`](apps/api/.env.example), and none is required.
 
 ## Run from source
 

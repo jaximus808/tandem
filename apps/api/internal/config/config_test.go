@@ -148,6 +148,40 @@ func TestLocalModeAllowsPrivateWebhooks(t *testing.T) {
 	}
 }
 
+// TDM-133: local mode hands every browser that loads the board the owner's
+// session, so it listens on loopback only. TANDEM_AUTH=google listens on all
+// interfaces, and TANDEM_BIND wins in either mode.
+func TestListenAddr(t *testing.T) {
+	cases := []struct {
+		name, auth, bind, port, want string
+	}{
+		{"local mode by default", "", "", "", "127.0.0.1:7891"},
+		{"local mode named", "none", "", "8080", "127.0.0.1:8080"},
+		{"google: all interfaces", "google", "", "", ":7891"},
+		{"TANDEM_BIND in local mode", "none", "0.0.0.0", "", "0.0.0.0:7891"},
+		{"TANDEM_BIND in google mode", "google", "10.0.0.5", "9000", "10.0.0.5:9000"},
+		{"TANDEM_BIND ipv6", "", "::1", "", "[::1]:7891"},
+		{"TANDEM_BIND bracketed ipv6", "", " [::1] ", "", "[::1]:7891"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("TANDEM_DATA_DIR", t.TempDir())
+			t.Setenv("JWT_SECRET", "secret")
+			t.Setenv("GOOGLE_CLIENT_ID", "client-id")
+			t.Setenv("TANDEM_AUTH", tc.auth)
+			t.Setenv("TANDEM_BIND", tc.bind)
+			t.Setenv("PORT", tc.port)
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if got := cfg.ListenAddr(); got != tc.want {
+				t.Errorf("ListenAddr() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestGoogleModeRequiresClientID(t *testing.T) {
 	t.Setenv("TANDEM_DATA_DIR", t.TempDir())
 	t.Setenv("JWT_SECRET", "secret")
