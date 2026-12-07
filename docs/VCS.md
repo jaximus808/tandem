@@ -202,9 +202,11 @@ check runs, the worktree is shown the tree that would land and put back after.
 | A ticket's private branch | `tandem-wip/<ticket>` (deleted after landing) |
 | A ticket's worktree | `<repo>-tandem/<TICKET>` beside the repo (removed after landing) |
 
-The integration branch is created at the repo's current `HEAD` the first time a
-ticket in that epic is claimed. The epic to branch mapping is stored in the
-repo's local git config under `tandem.*`.
+The integration branch is created the first time a ticket in that epic is
+claimed: at the repo's current `HEAD` (or its `base` setting), unless that
+ticket waits on done tickets of another epic (see [Order](#order)), and then at
+the branch they landed on. The epic to branch mapping is stored in the repo's
+local git config under `tandem.*`. An existing epic branch is never moved.
 
 ## The check
 
@@ -283,6 +285,27 @@ A ref may point into another epic; a position never does.
 
 This is the gateway's view. A session on a gateway with `TANDEM_VCS=0`,
 or the web board, sees every approved ticket as ready.
+
+### Epics stack
+
+When an `After:` ref names a ticket of another epic, the epics stack. When the
+claimed ticket's epic has no branch yet, the claim reads the board once for the
+tickets its `After:` refs name and, for each one that is done, the branch it
+landed on: the `Landed <sha> on <branch>` line of its result (when that branch
+holds the commit here), else its epic's branch from the repo's `tandem.*` git
+config. Branches the base already holds are left out. Then:
+
+| The branches | The new epic branch starts at | The claim answer |
+|---|---|---|
+| None (no `After:` ref, nothing done, nothing landed here) | the base, as before | nothing new |
+| One, or one that holds all the others | that branch's tip | `workspace.stackedOn` names it; `_workspace` says so |
+| Several that diverge | the base | `workspace.note`, also in `_workspace`: one line naming the branches and their tickets, saying that work is not in the worktree |
+
+So epic B's first ticket with `After: TDM-3`, where TDM-3 landed on `tandem/a`,
+gets a worktree holding A's code, and its landing puts B's commit on top of A's
+on `tandem/b`. Only the claim that makes the branch decides where it starts;
+later tickets of B land on `tandem/b` wherever it is. The board read happens
+only for a ticket with an `After:` ref whose epic has no branch yet.
 
 ## Workspaces
 
