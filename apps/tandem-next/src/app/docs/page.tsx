@@ -22,7 +22,7 @@ const SECTIONS: DocsSection[] = [
     title: "Install",
     children: [
       { id: "what-setup-does", title: "What setup does" },
-      { id: "other-clients", title: "Other MCP clients" },
+      { id: "other-clients", title: "Cursor, Codex, other clients" },
     ],
   },
   {
@@ -91,11 +91,11 @@ its \`tellHuman\` line. Never hand the owner a \`tdmcli rule\` command to type, 
 const TOOLS: [string, string][] = [
   [
     "canvas_connect",
-    "Bind the session to a canvas by its 8-character code. Pass role (planner or executor), name and, if an orchestrator spawned you, parentAgentId: the one call connects and registers you. Returns the board url and the session handle.",
+    "Bind the session to a board by its 8-character code. Pass role (planner or executor), name and, if an orchestrator spawned you, parentAgentId: the one call connects and registers you. Returns the board url and the session handle.",
   ],
   [
     "canvas_create",
-    "Create a canvas and bind to it in one step, when the user gave no code.",
+    "Create a board and bind to it in one step, when the user gave no code.",
   ],
   [
     "agent_register",
@@ -103,7 +103,7 @@ const TOOLS: [string, string][] = [
   ],
   [
     "context_get",
-    "A summary of the canvas in one call: your identity, document tabs, counts by kind, queue state. It doesn't return the full board.",
+    "A summary of the board in one call: your identity, document tabs, counts by kind, queue state. It doesn't return the full board.",
   ],
   [
     "queue_next",
@@ -143,7 +143,7 @@ const TOOLS: [string, string][] = [
   ],
   [
     "task_review",
-    "The reviewer's verb on a peer canvas: pass approves another agent's proposal; changes_requested sends another agent's finished work back with a reason.",
+    "The reviewer's verb on a peer board: pass approves another agent's proposal; changes_requested sends another agent's finished work back with a reason.",
   ],
   [
     "epic_propose",
@@ -240,10 +240,10 @@ export default function DocsPage() {
                 </li>
                 <li>
                   Appends a short Tandem section to{" "}
-                  <Ref>~/.claude/CLAUDE.md</Ref> (idempotent), so phrases like
-                  &ldquo;make me a sprint board&rdquo; or &ldquo;a task
-                  board&rdquo; map to <Ref>canvas_create</Ref> and{" "}
-                  <Ref>epic_propose</Ref> instead of a markdown file.
+                  <Ref>~/.claude/CLAUDE.md</Ref> (idempotent), so a request
+                  for a &ldquo;Tandem&rdquo; or &ldquo;agent board&rdquo; goes
+                  to <Ref>canvas_create</Ref> and <Ref>epic_propose</Ref>{" "}
+                  instead of a markdown file.
                 </li>
                 <li>
                   Downloads this platform&rsquo;s <Ref>tandem</Ref> binary from
@@ -325,7 +325,7 @@ export default function DocsPage() {
               <h3 id="first-prompt">The first prompt</h3>
               <p>In any Claude Code session, ask for a board in plain words:</p>
               <CodeBlock
-                code={`make me a sprint board for the auth refactor`}
+                code={`make a Tandem board for the auth refactor and plan the work on it`}
               />
               <p>
                 The agent creates a board, proposes an epic with its tickets,
@@ -666,7 +666,7 @@ export default function DocsPage() {
                 An agent only claims tasks it will do itself. An orchestrator
                 dispatches subagents. It doesn&rsquo;t claim tasks, doesn&rsquo;t
                 complete them for a worker, and doesn&rsquo;t give a subagent
-                its <Ref>session</Ref> handle; subagents get the canvas code
+                its <Ref>session</Ref> handle; subagents get the board code
                 instead. If an orchestrator claims a task and never works on
                 it, the board shows the task in progress with nobody working on
                 it.
@@ -675,7 +675,7 @@ export default function DocsPage() {
               <h3 id="handoff">The handoff block</h3>
               <p>
                 Every task <Ref>queue_next</Ref> (or <Ref>queue_wait</Ref>)
-                returns carries a <Ref>handoff</Ref> block: the canvas code, the
+                returns carries a <Ref>handoff</Ref> block: the board code, the
                 task&rsquo;s id, ticket and title, the planner&rsquo;s{" "}
                 <Ref>agentId</Ref> as parent, and the literal steps the worker
                 follows. The orchestrator spawns one subagent per ready task and
@@ -964,8 +964,8 @@ export default function DocsPage() {
                       <Ref>open [CODE]</Ref>
                     </td>
                     <td>
-                      Open the board, or one canvas, starting the server first
-                      if it is not running.
+                      Open the boards, or the board with that code, starting
+                      the server first if it is not running.
                     </td>
                   </tr>
                   <tr>
@@ -1054,7 +1054,7 @@ export default function DocsPage() {
                       <Ref>~/.tandem/tandem.db</Ref>
                     </td>
                     <td>
-                      Every canvas, task, note and webhook. Back it up by
+                      Every board, task, note and webhook. Back it up by
                       copying it.
                     </td>
                   </tr>
@@ -1158,7 +1158,7 @@ export default function DocsPage() {
                       <td>
                         <Ref>24h</Ref>
                       </td>
-                      <td>Canvas token lifetime.</td>
+                      <td>Board token lifetime.</td>
                     </tr>
                     <tr>
                       <td>
