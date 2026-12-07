@@ -48,7 +48,16 @@ function fakeNpm(answer: NpmAnswer) {
   const fetch: UpdateFetch = async (url, init) => {
     asks.push(url);
     if (answer instanceof Error) throw answer;
-    if (answer === "slow") return new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(new Error("aborted"))));
+    if (answer === "slow")
+      return new Promise((_, reject) => {
+        // A real request's socket keeps the event loop open until the abort; the
+        // abort timer is unref'd, so without this Node 22 ends the file early.
+        const socket = setTimeout(() => {}, 60_000);
+        init.signal.addEventListener("abort", () => {
+          clearTimeout(socket);
+          reject(new Error("aborted"));
+        });
+      });
     if (typeof answer === "object" && "status" in answer) return { ok: false, json: async () => ({ error: "nope" }) };
     if (typeof answer === "object" && "body" in answer) return { ok: true, json: async () => answer.body };
     return { ok: true, json: async () => ({ name: "tdmcli", version: answer }) };
