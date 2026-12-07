@@ -1,5 +1,6 @@
 import type { Gateway } from "./gateway.js";
 import { noteBoardUse } from "./folders.js";
+import { updateText } from "./update-check.js";
 import { paneForAnswer, type PaneStatus } from "./pane/auto.js";
 import {
   alreadyFinishedMessage,
@@ -397,6 +398,21 @@ function workerConnected(gateway: Gateway, agent: Args | undefined): Args {
   };
 }
 
+/**
+ * canvas_connect's `update` field: this tdmcli is behind npm's, by the cached
+ * answer (update-check.ts). Absent when it is not, when the gateway has no
+ * check (the HTTP sidecar, tests) or on any failure. A worker's connect does
+ * not carry it: it has no user to tell, and its planner's connect does.
+ */
+function connectUpdate(gateway: Gateway): string | undefined {
+  try {
+    const note = gateway.updateCheck?.note();
+    return note ? updateText(note) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Start the pane's open for this connect, on a gateway that has an opener. Never throws. */
 function startPane(gateway: Gateway, code: string, args: Args) {
   try {
@@ -505,6 +521,8 @@ async function runTool(
       const agent = await registerOnConnect(gateway, args);
       const pane = await paneForAnswer(paneStart);
       if (isWorkerConnect(args) && !fullAnswers()) return workerConnected(gateway, agent);
+      // This tdmcli is behind npm's (update-check.ts): the cached answer only, never waited on.
+      const update = connectUpdate(gateway);
       return {
         connected: true,
         canvasId: session.canvasId,
@@ -515,6 +533,7 @@ async function runTool(
         ...(agent ? { agent } : {}),
         ...(pane ? { pane } : {}),
         session: gateway.exportSession(),
+        ...(update ? { update } : {}),
         // A worker (a connect carrying parentAgentId) has no user to tell: its
         // planner did that. The line would cost it tokens and tell it to do
         // something that is not its job.

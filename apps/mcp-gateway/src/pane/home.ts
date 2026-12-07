@@ -14,6 +14,7 @@
  */
 import { artTier, centred, splashRevealed, titleArt, type ArtLine } from "./splash.js";
 import { dot, fit, keyCaps, painter, visibleWidth, type Color, type Tone } from "./theme.js";
+import { paneUpdateText } from "../update-check.js";
 
 /** A board used from this folder, as home lists it. */
 export type HomeBoard = { code: string; name: string };
@@ -57,6 +58,8 @@ export type HomeServer = "live" | "offline" | "not local";
 export type HomeInfo = {
   /** The gateway's version, `0.3.0`. */
   version: string;
+  /** npm's tdmcli, when newer than `version` (update-check.ts): the line then reads `tdmcli 0.5.4 · 0.5.5 on npm`. */
+  latest?: string;
   /** The server, `127.0.0.1:7891`. */
   host: string;
   server: HomeServer;
@@ -119,7 +122,8 @@ const clean = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\
 function infoLine(info: HomeInfo, width: number, color: Color | undefined): string {
   const paint = painter(color);
   const tone: Tone = info.server === "live" ? "done" : info.server === "offline" ? "failed" : "accent";
-  const head = `${paint("dim", `tdmcli ${info.version}`)}${paint("dim", "  ·  ")}${paint("dim", clean(info.host))}  ${dot(tone, paint)} ${paint("dim", info.server)}`;
+  const version = info.latest ? paneUpdateText({ version: info.version, latest: info.latest }) : `tdmcli ${info.version}`;
+  const head = `${paint("dim", version)}${paint("dim", "  ·  ")}${paint("dim", clean(info.host))}  ${dot(tone, paint)} ${paint("dim", info.server)}`;
   const room = width - visibleWidth(head) - 5;
   const folder = room >= 8 ? `${paint("dim", "  ·  ")}${fit(paint("dim", clean(info.folder)), room)}` : "";
   const line = `${head}${folder}`;
