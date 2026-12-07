@@ -1,13 +1,12 @@
-<p align="center">
-  <img src="assets/png/icon/tandem-icon-256.png" width="112" alt="Tandem" />
-</p>
+# Tandem
 
-<h1 align="center">Tandem</h1>
+Set the rules once. Tandem checks your agents' commits by script, runs each ticket's own check before it lands, and keeps the result as proof.
 
-<p align="center">
-  <strong>Trust the code agents write.</strong><br />
-  Agents write code faster than you can read it. Tandem checks every commit by script before it lands, and keeps the result as proof.
-</p>
+<img src="assets/readme/held-ticket.png" width="720" alt="Two lines in TDM-61 tripped the pane wording rule. The question is open on the left while TDM-81 keeps working on the right." />
+
+```bash
+npx -y tdmcli setup
+```
 
 <p align="center">
   <a href="https://tdmcli.dev">tdmcli.dev</a> ·
@@ -16,10 +15,6 @@
   <a href="https://github.com/jaximus808/tandem/releases">Releases</a> ·
   <a href="https://www.npmjs.com/package/tdmcli">npm: tdmcli</a>
 </p>
-
-```bash
-npx -y tdmcli setup
-```
 
 <p align="center">
   <img src="assets/readme/gate.svg" width="100%" alt="A commit's path through the gate. An agent completes a ticket from its own git worktree. A script reads your rules over the commit: a deny rule refuses it and sends it back. If no rule is broken, the ticket's own check command runs on the exact commit that would land; if it fails, the commit is refused. If it passes, it lands as one commit, and Tandem records the commit, its size, the command and its result." />
