@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowUpRight, Clock, Copy, Layers, Plus } from "lucide-react";
+import { ArrowUpRight, Clock, Layers, Plus } from "lucide-react";
 import type { DocumentType } from "../types";
 import { CAPABILITIES, STARTER_PROMPTS, type Capability } from "../lib/starterPrompts";
 import { listRecent } from "../lib/recentCanvases";
@@ -46,7 +46,7 @@ export default function WelcomeMode({
   onCreateDoc,
   onOpenAll,
 }: Props) {
-  // Key of whatever prompt was last copied, for transient "copied ✓" feedback.
+  // Key of whatever prompt was last copied, for transient "copied" feedback.
   const [copied, setCopied] = useState<string | null>(null);
   const recents = listRecent().filter((c) => c.code !== currentCode);
 
@@ -61,34 +61,23 @@ export default function WelcomeMode({
     <div className="tandem-scroll relative flex-1 overflow-y-auto bg-paper">
       <div className="relative mx-auto max-w-5xl space-y-12 px-6 py-14">
         <div className="tandem-mode-enter text-center">
-          <div>
-            <span className="inline-flex items-center gap-2 rounded-md border border-ink/15 bg-surface px-3 py-1 text-[11px] font-medium text-ink/55">
-              <span className="inline-flex h-1.5 w-1.5 rounded-full bg-accent" />
-              Blank surface · ready for you and your agents
-            </span>
-          </div>
-
-          <h1 className="mt-9 text-[2rem] font-semibold leading-[1.2] tracking-tight text-ink">
-            {canvasName ? canvasName : "Welcome to Tandem"}
+          <h1 className="text-[2rem] font-semibold leading-[1.2] tracking-tight text-ink">
+            {canvasName ? canvasName : "Untitled board"}
           </h1>
 
-          <p className="mt-7 text-[15px] leading-relaxed text-ink/55">
-            Just start prompting your agent — the canvas takes shape as you go. Here's a taste
-            of what it can build.
-          </p>
-          <p className="mt-3 text-[12px] text-ink/50">
+          <p className="mt-5 text-[12px] text-ink/50">
             No agent connected yet?{" "}
             <button onClick={onOpenConnect} className="font-medium text-accent hover:underline">
               open the connect dialog
             </button>{" "}
             ·{" "}
             <a
-              href="/mcp"
+              href="https://tdmcli.dev/docs#other-clients"
               target="_blank"
               rel="noopener noreferrer"
               className="font-medium text-accent hover:underline"
             >
-              MCP setup guide →
+              Setup for other MCP clients
             </a>
           </p>
         </div>
@@ -127,21 +116,22 @@ export default function WelcomeMode({
           </div>
         </div>
 
-        {/* What the agent can build — each card is a copyable prompt to try it. */}
+        {/* What the agent can build — each row is a copyable prompt to try it. */}
         <section>
           <h2 className="mb-3 text-xs font-medium uppercase tracking-wide text-ink/50">
             Things to try
           </h2>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {CAPABILITIES.map((c) => (
-              <CapabilityCard
+          <ul className="overflow-hidden rounded-md border border-ink/10 bg-surface">
+            {CAPABILITIES.map((c, idx) => (
+              <CapabilityRow
                 key={c.title}
                 cap={c}
+                first={idx === 0}
                 copied={copied === `cap:${c.title}`}
                 onCopy={() => copyPrompt(c.prompt, `cap:${c.title}`)}
               />
             ))}
-          </div>
+          </ul>
         </section>
 
         {/* A few cross-cutting prompts + recently opened canvases side by side. */}
@@ -166,7 +156,7 @@ export default function WelcomeMode({
                     onClick={() => copyPrompt(p, `prompt:${idx}`)}
                     className="shrink-0 rounded border border-ink/10 px-2 py-1 text-[10px] font-medium text-ink/50 transition-colors hover:border-accent/50 hover:text-accent"
                   >
-                    {copied === `prompt:${idx}` ? "copied ✓" : "copy"}
+                    {copied === `prompt:${idx}` ? "copied" : "copy"}
                   </button>
                 </li>
               ))}
@@ -175,13 +165,13 @@ export default function WelcomeMode({
 
           <section className="lg:col-span-2">
             <h2 className="mb-3 text-xs font-medium uppercase tracking-wide text-ink/50">
-              Recent canvases
+              Recent boards
             </h2>
             {recents.length === 0 ? (
               <div className="rounded-md border border-dashed border-ink/15 bg-surface/50 px-4 py-6 text-center">
                 <Clock size={16} className="mx-auto mb-2 text-ink/25" />
                 <p className="text-[12px] leading-relaxed text-ink/45">
-                  Canvases you open show up here for quick re-entry.
+                  No boards opened yet.
                 </p>
               </div>
             ) : (
@@ -223,34 +213,37 @@ export default function WelcomeMode({
   );
 }
 
-function CapabilityCard({
+function CapabilityRow({
   cap,
+  first,
   copied,
   onCopy,
 }: {
   cap: Capability;
+  first: boolean;
   copied: boolean;
   onCopy: () => void;
 }) {
   return (
-    <button
-      onClick={onCopy}
-      title="Copy this prompt"
-      className="group relative flex flex-col rounded-md border border-ink/10 bg-surface p-4 text-left transition-all hover:border-ink/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+    <li
+      className={`group flex items-start justify-between gap-4 px-4 py-3 transition-colors hover:bg-paper ${
+        first ? "" : "border-t border-ink/10"
+      }`}
     >
-      <div className="font-medium text-ink">{cap.title}</div>
-      <div className="mt-2 text-xs leading-relaxed text-ink/55">{cap.blurb}</div>
-      <div className="mt-3 flex items-start gap-2 rounded-md border border-ink/10 bg-paper/60 px-2.5 py-2">
-        <span aria-hidden className="mt-px select-none font-code text-[13px] leading-none text-accent">›</span>
-        <span className="text-[12px] leading-relaxed text-ink/70">{cap.prompt}</span>
+      <div className="min-w-0">
+        <div className="text-sm font-medium text-ink">{cap.title}</div>
+        <div className="mt-0.5 text-xs leading-relaxed text-ink/55">{cap.blurb}</div>
+        <div className="mt-2 text-sm text-ink/75">
+          <span aria-hidden className="mr-2 select-none font-code text-accent">›</span>
+          {cap.prompt}
+        </div>
       </div>
-      <span
-        className={`absolute right-3 top-3 inline-flex items-center gap-1 text-[10px] font-medium transition-colors ${
-          copied ? "text-accent" : "text-ink/30 group-hover:text-ink/55"
-        }`}
+      <button
+        onClick={onCopy}
+        className="shrink-0 rounded border border-ink/10 px-2 py-1 text-[10px] font-medium text-ink/50 transition-colors hover:border-accent/50 hover:text-accent"
       >
-        {copied ? "copied ✓" : <Copy size={12} />}
-      </span>
-    </button>
+        {copied ? "copied" : "copy"}
+      </button>
+    </li>
   );
 }
