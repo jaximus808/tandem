@@ -148,8 +148,8 @@ export default function ConnectModal({ code, version, agents, onClose, onSwitchC
   const dialogRef = useRef<HTMLDivElement>(null);
   const [copied, setCopied] = useState<CopyKey | null>(null);
   // Most people land here with Tandem already wired into their agent, so the
-  // default is the one thing they need — the code. The one-time server setup is
-  // tucked behind a disclosure for genuine first-timers.
+  // default is the one thing they need — the code. The MCP client setup is
+  // tucked behind a disclosure for people who have not added the server yet.
   const [showSetup, setShowSetup] = useState(false);
   // Local mode: there is no hosted connector to paste into Claude.ai, so the
   // setup disclosure has one tab — the MCP config — and that config names this
@@ -258,8 +258,7 @@ export default function ConnectModal({ code, version, agents, onClose, onSwitchC
                 </span>
               </div>
               <p className="mt-3 text-sm leading-relaxed text-ink/60">
-                It can read and write everything here, live — alongside you and anyone else on the
-                code.
+                It can read and change this board.
               </p>
             </>
           ) : (
@@ -269,7 +268,7 @@ export default function ConnectModal({ code, version, agents, onClose, onSwitchC
                 <div className="flex items-center gap-1.5 text-accent">
                   <Icon name="spark" className="h-3.5 w-3.5" />
                   <span className="text-xs font-medium uppercase tracking-wide">
-                    Paste into your agent's chat
+                    Prompt for the agent
                   </span>
                 </div>
                 <div className="mt-2">
@@ -280,12 +279,9 @@ export default function ConnectModal({ code, version, agents, onClose, onSwitchC
                     accent
                   />
                 </div>
-                <p className="mt-2 text-[11px] leading-relaxed text-ink/45">
-                  Your agent calls canvas.connect with the code and starts editing in seconds.
-                </p>
               </div>
 
-              {/* ── Optional: one-time server setup for first-timers ───────── */}
+              {/* ── Optional: MCP client setup ─────────────────────────────── */}
               <div className="mt-4">
                 <button
                   onClick={() => setShowSetup((s) => !s)}
@@ -297,10 +293,7 @@ export default function ConnectModal({ code, version, agents, onClose, onSwitchC
                     className={`h-3.5 w-3.5 text-ink/40 transition-transform ${showSetup ? "rotate-90" : ""}`}
                   />
                   <span className="text-[12.5px] font-medium text-ink/75">
-                    First time? Add Tandem to your agent
-                  </span>
-                  <span className="ml-auto text-[10px] font-medium uppercase tracking-wide text-ink/35">
-                    one-time
+                    Set up an MCP client
                   </span>
                 </button>
 
@@ -358,12 +351,12 @@ export default function ConnectModal({ code, version, agents, onClose, onSwitchC
                     )}
 
                     <a
-                      href="/mcp"
+                      href="https://tdmcli.dev/docs#other-clients"
                       target="_blank"
                       rel="noopener noreferrer"
                       className="tandem-tap mt-2.5 inline-flex items-center gap-1.5 text-[11px] font-medium text-accent transition-colors hover:text-ink"
                     >
-                      Full setup guide — every client
+                      Setup for other MCP clients
                       <Icon name="external" className="h-3 w-3" />
                     </a>
                   </div>
