@@ -412,7 +412,7 @@ test("no frame and no help says reload, and the header names the feed", () => {
   for (const u of uis) assert.doesNotMatch(liveFrame(state, u), /reload/i);
   assert.doesNotMatch(paneHelp(), /reload/i);
   const head = (feed: "live" | "polling") => renderFrame(state, ui, { width: 100, height: 30, color: false, feed })[0];
-  assert.equal(head("live"), "Tandem  Live board · LIVE1234  live");
+  assert.equal(head("live"), "Tandem  Live board · LIVE1234");
   assert.equal(head("polling"), "Tandem  Live board · LIVE1234  polling");
 });
 

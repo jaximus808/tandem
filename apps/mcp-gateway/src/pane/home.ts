@@ -118,12 +118,13 @@ function wrapWords(text: string, width: number): string[] {
 
 const clean = (s: string) => s.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\s+/g, " ").trim();
 
-/** The bottom line: the version, the server and whether it answered, the folder. The folder is cut first. */
+/** The bottom line: the version, the server and, when it is offline or not local, a dot and that word, the folder. The folder is cut first. */
 function infoLine(info: HomeInfo, width: number, color: Color | undefined): string {
   const paint = painter(color);
-  const tone: Tone = info.server === "live" ? "done" : info.server === "offline" ? "failed" : "accent";
+  // A server that answered is the normal state: no dot, no word.
+  const tone: Tone | undefined = info.server === "offline" ? "failed" : info.server === "not local" ? "accent" : undefined;
   const version = info.latest ? paneUpdateText({ version: info.version, latest: info.latest }) : `tdmcli ${info.version}`;
-  const head = `${paint("dim", version)}${paint("dim", "  ·  ")}${paint("dim", clean(info.host))}  ${dot(tone, paint)} ${paint("dim", info.server)}`;
+  const head = `${paint("dim", version)}${paint("dim", "  ·  ")}${paint("dim", clean(info.host))}${tone ? `  ${dot(tone, paint)} ${paint("dim", info.server)}` : ""}`;
   const room = width - visibleWidth(head) - 5;
   const folder = room >= 8 ? `${paint("dim", "  ·  ")}${fit(paint("dim", clean(info.folder)), room)}` : "";
   const line = `${head}${folder}`;
