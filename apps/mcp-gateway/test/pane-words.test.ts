@@ -509,7 +509,9 @@ for (const width of PANE_WORDS_WIDTHS) {
     for (const root of [roots[0], roots[2]]) {
       const steps: ReposStep[] = [
         ...(["name", "land", "check", "gate", "adopt"] as const).map((key): ReposStep => ({ kind: "list", root, key })),
+        { kind: "list", root, key: "agent", harnesses: ["claude", "codex"] },
         ...(["worktrees", "check", "checkTimeout"] as const).map((key): ReposStep => ({ kind: "type", root, key, text: key === "checkTimeout" ? "90" : "~/trees" })),
+        { kind: "type", root, key: "agent", text: "claude opus" },
         { kind: "branches", root, filter: "", filtering: false, at: 0 },
         { kind: "branches", root, branches: ["main", "dev", "tandem/epic-x"], filter: "", filtering: false, at: 1 },
         { kind: "branches", root, branches: ["main", "dev"], filter: "zz", filtering: true, at: 0 },
@@ -533,6 +535,8 @@ for (const width of PANE_WORDS_WIDTHS) {
             ["gate", "off"],
             ["adopt", "ask"],
             ["adopt", "never"],
+            ["agent", "codex gpt-5"],
+            ["agent", undefined],
           ] as const
         ).map(([key, value]): ReposStep => ({ kind: "confirm", root, key, word: `${key}=${value ?? ""}`, from: "the default", to: String(value ?? "the default"), ...(value !== undefined ? { value } : {}) })),
       ];

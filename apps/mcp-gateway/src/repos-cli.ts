@@ -45,6 +45,9 @@ export function reposHelp(): string {
     `  checkTimeout=<seconds> the check's time limit\n` +
     `  gate=on|off            the decision gate in this repo\n` +
     `  adopt=ask|never        use a worktree the worker passes or was started in, or never\n` +
+    `  agent=<harness> [model]  what workers run on when a ticket has no Agent: line, like\n` +
+    `                         agent="claude opus" (default: none, so claude). The harness is\n` +
+    `                         a built-in or one in harnesses.json. The launch's own harness wins.\n` +
     `\n` +
     `Settings live in ${repoSettingsPath()}, outside every repo.\n` +
     `Setting them only works from your own terminal.\n`
@@ -72,10 +75,21 @@ async function confirm(question: string): Promise<boolean> {
 
 const shown = (s: RepoSettings | undefined, k: keyof RepoSettings) => (s?.[k] === undefined ? "(default)" : String(s[k]));
 
+/** What `runReposCli` touches besides the files. Each has the real thing as its default, and a test passes its own. */
+export type ReposCliDeps = {
+  /** Why this process may not write (decisions-cli `answerRefusals`): not a terminal, or inside a Claude Code session. */
+  refusals?: () => string[];
+  /** The `[y/N]` question before a save. */
+  confirm?: (question: string) => Promise<boolean>;
+  out?: (text: string) => void;
+  err?: (text: string) => void;
+};
+
 /** `tdmcli repos ...`. Returns the exit code. */
-export async function runReposCli(args: string[], env: Env = process.env): Promise<number> {
-  const out = (s: string) => process.stdout.write(s);
-  const err = (s: string) => process.stderr.write(s);
+export async function runReposCli(args: string[], env: Env = process.env, deps: ReposCliDeps = {}): Promise<number> {
+  const out = deps.out ?? ((s: string) => void process.stdout.write(s));
+  const err = deps.err ?? ((s: string) => void process.stderr.write(s));
+  const ask = deps.confirm ?? confirm;
   const [sub, ...rest] = args;
   try {
     if (sub === "help" || sub === "--help" || sub === "-h") {
@@ -101,7 +115,7 @@ export async function runReposCli(args: string[], env: Env = process.env): Promi
     }
     if (sub === "set") {
       // Before anything else, so an agent gets the same answer however it calls this.
-      const refusals = answerRefusals();
+      const refusals = (deps.refusals ?? answerRefusals)();
       if (refusals.length) {
         err(
           `tandem repos set: refusing to write: ${refusals.join(", and ")}.\n` +
@@ -118,13 +132,13 @@ export async function runReposCli(args: string[], env: Env = process.env): Promi
       const changed = SETTING_KEYS.filter((k) => pairs.some((p) => p.split("=")[0].trim() === k));
       const toCheck: RepoSettings = {};
       for (const k of changed) if (next[k] !== undefined) (toCheck as Record<string, unknown>)[k] = next[k];
-      const problems = settingsProblems(repo.mainRoot, toCheck);
+      const problems = settingsProblems(repo.mainRoot, toCheck, env);
       if (problems.length) {
         err(`tandem repos set: not saved:\n${problems.map((p) => `  ${p}`).join("\n")}\n`);
         return 1;
       }
       out(`${repo.name}  ${repo.mainRoot}\n${changed.map((k) => `  ${k}: ${shown(before, k)} -> ${shown(next, k)}`).join("\n")}\n`);
-      if (!(await confirm(`Save to ${repoSettingsPath(env)}? [y/N] `))) {
+      if (!(await ask(`Save to ${repoSettingsPath(env)}? [y/N] `))) {
         out(`Not saved.\n`);
         return 1;
       }

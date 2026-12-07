@@ -568,8 +568,9 @@ export function keepHelp(): string {
     `                       Default: the counts start at zero.\n` +
     `  --help, -h           Show this help.\n` +
     `\n` +
-    `A worker runs in the harness its ticket's "Agent:" line names, else claude,\n` +
-    `and at most maxProcesses (harnesses.json) run at once, as for agent_launch.\n` +
+    `A worker runs in the harness its ticket's "Agent:" line names, else in the\n` +
+    `repo's agent setting (tdmcli repos), else claude, and at most maxProcesses\n` +
+    `(harnesses.json) run at once, as for agent_launch.\n` +
     `It starts in the board's repo, the folder whose .mcp.json names the board:\n` +
     `this one, else the one other folder the board is used from. With none or\n` +
     `several, this one, and a warning line.\n` +

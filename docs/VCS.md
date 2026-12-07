@@ -495,6 +495,7 @@ Every setting is optional. A repo with none behaves as described above.
 | `checkTimeout` | whole seconds | `TANDEM_VCS_CHECK_TIMEOUT_MS`, else 300 |
 | `gate` | `on` or `off`: the decision gate in this repo | `on` |
 | `adopt` | `ask` (adopt a worktree the worker passes or was started in) or `never` (always a fresh one) | `ask` |
+| `agent` | a harness and an optional model, written like an `Agent:` line (`claude opus`, `codex`): what a worker runs on when its ticket has no `Agent:` line and the launch names no harness | none: `claude` on its default model |
 
 Validation is strict. An unknown key or value is an error that names the repo
 and the key. A missing file is no settings.
@@ -503,14 +504,18 @@ and the key. A missing file is no settings.
 tdmcli repos show [REPO]                   # effective settings, defaults marked
 tdmcli repos set larp base=release-0.3.x land=ticket
 tdmcli repos set larp land=                # back to the default
+tdmcli repos set larp agent="claude opus"  # workers on Opus unless a ticket says otherwise
 ```
 
 `REPO` is a repo's folder name (any case) or a path. `set` shows the change and
 asks before it saves. It refuses unless stdin is a terminal, and inside a Claude
 Code session, like `tdmcli rule`. It checks that the base branch exists
-(and lists the ones that do) and that the worktrees folder is not inside the
-repo. The write re-validates the whole file and replaces it atomically. A
-malformed file is never rewritten.
+(and lists the ones that do), that the worktrees folder is not inside the
+repo, and that `agent` names a harness that exists here, a built-in or one in
+`harnesses.json` (and lists the ones that do). The write re-validates the whole
+file and replaces it atomically. A malformed file is never rewritten. The
+pane's repos view (`v`) shows the same settings and changes them through the
+same checks.
 
 ### What the settings do
 
@@ -540,6 +545,12 @@ them even if the owner changes them before it completes.
   instead of the ticket's `Check:`. `checkTimeout` sets its limit.
 - `gate: off` skips the decision gate in this repo. The claim lists no rules
   and the landing note says the gate was off.
+- `agent` is not read at claim and is not recorded for the ticket: it is read
+  by `agent_launch` (and so by the keeper) when it starts a worker, and a repo
+  with only `agent` set claims as a repo with no settings. The order is the
+  launch's own `harness` and `model`, then the ticket's `Agent:` line, then
+  this setting, then `claude`. A launch's `model` alone keeps the setting's
+  harness. See `docs/LAUNCH.md`.
 
 After a landing Tandem removes only what it recorded making for the ticket:
 its worktree (only if git still lists it at that path on the ticket's private

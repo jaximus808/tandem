@@ -461,7 +461,9 @@ export class SettingsClaimError extends Error {}
  */
 function claimSettings(mainRoot: string, env: Env): RepoSettings | undefined {
   if (env.NODE_TEST_CONTEXT && !env.TANDEM_DATA_DIR?.trim()) return undefined;
-  return settingsFor(mainRoot, env);
+  // `agent` is read at launch (launch/tool.ts, TDM-130), not by git: a repo with only that set claims as a repo with none.
+  const { agent: _launchOnly, ...git } = settingsFor(mainRoot, env) ?? {};
+  return Object.keys(git).length ? git : undefined;
 }
 
 const taken = (p: string) => {

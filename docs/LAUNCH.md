@@ -41,7 +41,7 @@ parameters, its answer and its refusals are in "Keeping a run going".
 |---|---|
 | `task` | For a worker: one ticket, by ref (`TDM-12`, `#12`, `12`) or uuid. It must be one `queue_next` lists as ready, or one left `executing` whose claim is past its lease (see "A relaunch"). |
 | `epic` | For a child orchestrator: one approved epic, by id, by its whole title, or by a piece of a title only one epic has. Not together with `task`. |
-| `harness` | The agent CLI to run it in: `claude`, `codex`, or a name the owner defined. A name, never a command. Left out: the ticket's `Agent:` line, else `claude`. |
+| `harness` | The agent CLI to run it in: `claude`, `codex`, or a name the owner defined. A name, never a command. Left out: the ticket's `Agent:` line, else the repo's `agent` setting, else `claude`. |
 | `model` | Optional model name for that harness. |
 | `session` | The caller's handle, as on every tool. The caller must be registered (`canvas_connect` with a `role`). |
 
@@ -254,13 +254,15 @@ line the first time a start answers with one.
 - **The orchestrator** decides whether to launch and what: which ticket or
   epic, and whether to use `agent_launch` or its harness's own subagents.
 - **The ticket's `Agent:` line and the call's arguments** decide the harness
-  and the model.
+  and the model, and for a ticket with no line, **the repo's `agent`
+  setting** (see "The repo's `agent` setting" below).
 - **The owner and the gateway** decide the limits: the owner in
   `harnesses.json` and the gateway's environment, the gateway by enforcing
   them. An agent cannot change either from a tool call.
 - **A keeper** decides none of this. It starts a worker for every ready ticket
   in its scope, with `task` and nothing else: the harness is the ticket's
-  `Agent:` line, else `claude`, and the model is the line's or none.
+  `Agent:` line, else the repo's `agent` setting, else `claude`, and the model
+  is the line's or the setting's, or none.
 
 ### The `Agent:` line
 
@@ -304,16 +306,48 @@ For the `task` form, in this order:
    the line's own harness.
 2. The ticket's `Agent:` line, with the call's `model` in place of the line's
    when the call has one.
-3. `claude`, with the call's `model` or none.
+3. The repo's `agent` setting, with the call's `model` in place of the
+   setting's when the call has one.
+4. `claude`, with the call's `model` or none.
 
 The answer's `chosenBy` says who picked, and is there only for a ticket that
-has a line:
+has a line, or whose repo's setting was used:
 
 | `chosenBy` | Meaning |
 |---|---|
 | `ticket` | The line picked the harness and the model. |
 | `argument` | The call's `harness` did. The line was not used. |
 | `ticket+argument` | The line picked the harness, the call's `model` the model. |
+| `repo` | The repo's `agent` setting picked the harness and the model. |
+| `repo+argument` | The setting picked the harness, the call's `model` the model. |
+
+### The repo's `agent` setting
+
+Without an owner `harnesses.json`, the only way to run every worker of a repo
+on one model was an `Agent:` line on every ticket. The repo setting `agent`
+(`repos.json`, see `docs/VCS.md` "Repo settings") is that line for the whole
+repo:
+
+```bash
+tdmcli repos set larp agent="claude opus"
+tdmcli repos set larp agent=codex
+tdmcli repos set larp agent=              # back to none: claude
+```
+
+It is written like the line: a harness, then an optional model. `repos set`
+and the pane's repos view (`v`, the `agent` row) refuse a harness that is
+neither a built-in nor in `harnesses.json`, and name the ones that exist. A
+harness removed from `harnesses.json` later is refused at launch instead, as
+`unknown_harness`, with a `reason` that names the repo's setting as where the
+name came from.
+
+It is read only when the call names no `harness` and the ticket has no
+`Agent:` line (a line in a fenced block is no line). The repo is the one the
+worker's own gateway claims in: the repo the process starts in, or in a
+folder of several repos, the first of the ticket's repos (its `Repo:` line or
+paths) that has the setting. A `repos.json` that cannot be read stops no
+launch: the setting is then not used, and the worker's claim says what is
+wrong with the file. No git is read for it unless some repo has the setting.
 
 A line that is not a harness name and an optional model refuses the launch
 (`bad_agent_line`) only when it would be used, which is when the call names no
@@ -1334,7 +1368,7 @@ its own order and five codes of its own, in "The `keep` form" below.
 | `epic_not_found` | `epic` matches no epic here, matches more than one, or the board has no epics. | Call again with one epic's id or enough of its title to name it alone. When the text reads like a ticket ref: one ticket is launched with `task`. |
 | `epic_not_approved` | The epic is proposed, rejected, or in any state but approved. | Proposed: tell the user it is waiting on them, `queue_wait` with that `epicId` returns when its tickets are ready. Otherwise: only an approved epic is launched, and do not launch its tickets either. |
 | `nothing_ready` | The epic has no tickets, or none that `queue_next` would hand to an agent now. The `reason` counts its tickets by what they wait on. | Per case: `queue_wait` with that `epicId` and launch the epic then, a proposed ticket waits for a human, leave a human's ticket to the human, report a blocked ticket, or there is nothing to launch because every ticket is finished. |
-| `unknown_harness` | No harness has that name, whether the call or the ticket's `Agent:` line gave it. The `reason` lists the harnesses that exist. | Call again with one of those names as `harness`, or with none for `claude`. A new harness is the owner's to define in `harnesses.json`. |
+| `unknown_harness` | No harness has that name, whether the call, the ticket's `Agent:` line or the repo's `agent` setting gave it. The `reason` lists the harnesses that exist. | Call again with one of those names as `harness`, or with none for `claude`. A new harness is the owner's to define in `harnesses.json`. From the setting: tell the user the repo's `agent` setting names no harness here. |
 | `model_denied` | `task` form: a deny model rule ([DECISIONS.md](DECISIONS.md), "Model rules") catches the launch's `model`. The `reason` carries the rule's sentence. | Call again with a `model` the rule allows, or leave the ticket for the owner. Do not dispatch it another way on the refused model. |
 | `model_unknown` | `task` form: the launch passes no `model` and a deny model rule exists. The harness's default model is not known to the gateway, so it cannot be shown to pass. | Call again with `model` set to a model the rule allows. |
 | `model_parked` | `task` form: an ask model rule catches the launch's `model`. A question for the owner is written beside the rules file; the `reason` names its id. | Tell the human the question waits on them (`tdmcli decisions`, or the pane). Once it is answered, call again and the answer decides. |
@@ -1377,7 +1411,7 @@ shape, `{ launched: false, refusal, reason, _next }`.
 | `too_deep` | The caller is a launched process, at depth 1 or 2. A keeper is started from depth 0 only. | Do not retry: nothing changes the depth. Do the work the process was launched for. |
 | `keep_unavailable` | This is the HTTP gateway, whose command has no `keep` subcommand. Answered before any read of the board. Nothing is started. | Do not retry: no argument changes it. Tell the user to run `tdm keep` on the machine that runs the agents, in the folder the board is used from. Until a keeper runs there, launch ready tickets with `task`, or dispatch with the harness's own subagents. |
 | `keep_with_task` | `keep` together with `task`. | Call again with `keep` alone for the whole board, or with `keep` and `epic` for one epic's tickets. For a worker on one ticket: `task` and no `keep`. |
-| `bad_keep_args` | `keep` together with `harness` or `model`. Or `for` or `maxStarts` is neither text nor a number. Or the command's own parser refuses the value: `for` is not a duration, `maxStarts` is not a whole number of 1 or more. | Call again without `harness` and `model`: a ticket's harness is its `Agent:` line. Pass `for` as a duration like `8h` or `90m` and `maxStarts` as a whole number of 1 or more, or leave them out. |
+| `bad_keep_args` | `keep` together with `harness` or `model`. Or `for` or `maxStarts` is neither text nor a number. Or the command's own parser refuses the value: `for` is not a duration, `maxStarts` is not a whole number of 1 or more. | Call again without `harness` and `model`: a ticket's harness is its `Agent:` line, else its repo's `agent` setting. Pass `for` as a duration like `8h` or `90m` and `maxStarts` as a whole number of 1 or more, or leave them out. |
 | `not_registered` | As above. | As above. |
 | `epic_not_found` | As above. | As above. |
 | `already_kept` | The board's `keep.json` names a live keeper. Also when two keepers were started at the same moment and the other one took the board. | Do not start another. That keeper goes on with no agent session, so the caller may end its turn. Do not launch, claim or complete the tickets it keeps. Stopping a keeper is the owner's. |

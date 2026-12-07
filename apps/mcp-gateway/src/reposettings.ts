@@ -14,10 +14,17 @@
  *         "worktrees": "/Users/me/northstar/worktrees",
  *         "name": "title",
  *         "land": "ticket",
- *         "check": "none"
+ *         "check": "none",
+ *         "agent": "claude opus"
  *       }
  *     }
  *   }
+ *
+ * `agent` (TDM-130) is the harness and model the repo's workers run on when a
+ * ticket has no `Agent:` line and the launch names no harness, written like
+ * the line: `claude opus`, `codex`. Its form is checked when the file is read;
+ * that the harness exists (a built-in or harnesses.json) is checked when it is
+ * set (`settingsProblems`), and again at each launch.
  *
  * Validation is strict, like the rules file: an unknown key or value is an
  * error naming the repo and the key, never a silent default. A missing file is
@@ -30,6 +37,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { parseAgentWords } from "./launch/agent-line.js";
+import { harnessesPath, readHarnesses } from "./launch/harness.js";
 import { defaultDataDir } from "./up.js";
 import { realDir } from "./workspace.js";
 
@@ -58,11 +67,13 @@ export type RepoSettings = {
   gate?: GateMode;
   /** Whether a worktree the worker passes, or was started in, is adopted for its ticket. Default `ask`: yes. `never`: a fresh one is made. */
   adopt?: AdoptMode;
+  /** The harness and optional model workers run on when a ticket has no `Agent:` line: `claude opus`. Default: none, so claude. */
+  agent?: string;
 };
 
 export type SettingKey = keyof RepoSettings;
 
-export const SETTING_KEYS: readonly SettingKey[] = ["base", "worktrees", "name", "land", "check", "checkTimeout", "gate", "adopt"];
+export const SETTING_KEYS: readonly SettingKey[] = ["base", "worktrees", "name", "land", "check", "checkTimeout", "gate", "adopt", "agent"];
 
 const CHOICES: Partial<Record<SettingKey, readonly string[]>> = {
   name: ["ticket", "title"],
@@ -78,6 +89,9 @@ export const DEFAULTS = {
   gate: "on",
   adopt: "ask",
 } as const;
+
+/** How an unset `agent` reads in `repos show` and the pane. */
+export const AGENT_DEFAULT = "none";
 
 export class RepoSettingsError extends Error {
   constructor(
@@ -142,7 +156,20 @@ function checkValue(key: SettingKey, value: unknown, bad: (msg: string) => never
     }
     return path.normalize(expanded);
   }
+  if (key === "agent") {
+    const read = parseAgentWords(s);
+    if (typeof read === "string") bad(`must be a harness and an optional model, like "claude opus" (got ${JSON.stringify(s)}: ${read})`);
+    const { harness, model } = read as { harness: string; model?: string };
+    return model ? `${harness} ${model}` : harness;
+  }
   return s; // check: ticket, none, or a command
+}
+
+/** The harness and model of a repo's `agent` setting, or undefined when it has none (TDM-130). */
+export function repoAgentOf(s: RepoSettings | undefined): { harness: string; model?: string } | undefined {
+  if (!s?.agent) return undefined;
+  const read = parseAgentWords(s.agent);
+  return typeof read === "string" ? undefined : read;
 }
 
 /** Parse and validate the file's text. Throws a RepoSettingsError naming the repo and the key. */
@@ -215,11 +242,12 @@ export type Effective = {
   checkTimeout: number | null;
   gate: GateMode;
   adopt: AdoptMode;
+  agent: string | null;
   /** The keys not set, so at their default. */
   defaults: SettingKey[];
 };
 
-/** Settings with every default filled in. `base`, `worktrees` and `checkTimeout` default to null: decided elsewhere. */
+/** Settings with every default filled in. `base`, `worktrees`, `checkTimeout` and `agent` default to null: decided elsewhere. */
 export function effectiveSettings(s: RepoSettings | undefined): Effective {
   const set = s ?? {};
   return {
@@ -231,6 +259,7 @@ export function effectiveSettings(s: RepoSettings | undefined): Effective {
     checkTimeout: set.checkTimeout ?? null,
     gate: set.gate ?? DEFAULTS.gate,
     adopt: set.adopt ?? DEFAULTS.adopt,
+    agent: set.agent ?? null,
     defaults: SETTING_KEYS.filter((k) => set[k] === undefined),
   };
 }
@@ -250,7 +279,14 @@ export function applySettingWords(
   const repo = settingsKey(mainRoot);
   const next: RepoSettings = { ...(current ?? {}) };
   if (!words.length) throw new RepoSettingsError(`nothing to set: give key=value pairs (${SETTING_KEYS.join(", ")})`, file, repo);
+  // `agent=claude opus` typed without quotes reaches here as two words: the model is joined back on.
+  const joined: string[] = [];
   for (const word of words) {
+    const last = joined.at(-1);
+    if (!word.includes("=") && last && /^agent=\S+$/.test(last.trim())) joined[joined.length - 1] = `${last.trim()} ${word.trim()}`;
+    else joined.push(word);
+  }
+  for (const word of joined) {
     const eq = word.indexOf("=");
     const key = (eq < 0 ? word : word.slice(0, eq)).trim();
     const fail = (msg: string): never => {
@@ -283,12 +319,21 @@ export function localBranches(mainRoot: string): string[] {
 }
 
 /**
- * What can be checked before saving: the base branch exists, and the
- * worktrees folder is not the repo or inside it. Returns the problems, one
- * line each; empty when the settings can be saved.
+ * What can be checked before saving: the base branch exists, the worktrees
+ * folder is not the repo or inside it, and the `agent` harness is one of the
+ * harnesses here (the built-ins and the owner's harnesses.json in `env`'s
+ * data dir). Returns the problems, one line each; empty when the settings can
+ * be saved.
  */
-export function settingsProblems(mainRoot: string, s: RepoSettings): string[] {
+export function settingsProblems(mainRoot: string, s: RepoSettings, env: Env = process.env): string[] {
   const problems: string[] = [];
+  const agent = repoAgentOf(s);
+  if (agent) {
+    const known = readHarnesses(env).harnesses;
+    if (!known.has(agent.harness)) {
+      problems.push(`agent: no harness "${agent.harness}" here. The harnesses: ${[...known.keys()].sort().join(", ")}. A new one is defined in ${harnessesPath(env)}`);
+    }
+  }
   const root = settingsKey(mainRoot);
   if (s.base !== undefined && gitOk(root, ["rev-parse", "--verify", "--quiet", `refs/heads/${s.base}^{commit}`]) === undefined) {
     const have = localBranches(root);
@@ -352,6 +397,8 @@ function defaultWords(key: SettingKey, repo: { mainRoot: string; branch?: string
       const ms = Number(env.TANDEM_VCS_CHECK_TIMEOUT_MS);
       return `${Number.isFinite(ms) && ms > 0 ? Math.round(ms / 1000) : 300}`;
     }
+    case "agent":
+      return `${AGENT_DEFAULT}, a ticket's Agent: line, else claude`;
     default:
       return String(DEFAULTS[key as keyof typeof DEFAULTS]);
   }
