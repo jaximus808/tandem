@@ -67,7 +67,7 @@ Three things ask even when no rule names them: a dependency no manifest in the r
 
 Three more leave a note on the landing and never block: a new outside host, a weakened test or CI file, and a shortcut marker such as `TODO` or "for now".
 
-Measured on 2026-11-21 with the detectors of that date: replayed over 634 commits from two repos (340 in this one, 294 in anybench), the three detectors asked on 23, about one in 28. It has not been measured again since.
+Measured on 2026-11-21 with the detectors of that date: replayed over 634 commits from two repos (340 in this one, 294 in a second repo), the three detectors asked on 23, about one in 28. It has not been measured again since.
 
 ### Limits
 

@@ -265,7 +265,7 @@ export async function registerMcpServer(opts: SetupOptions, deps: SetupDeps): Pr
     const raw = deps.readFile(path);
     const existing = raw === null ? null : parseMcpConfig(raw, path);
     if (existing?.mcpServers?.[MCP_SERVER_KEY]) {
-      deps.out(`  MCP        ${path} already has a \`${MCP_SERVER_KEY}\` server — left as is.`);
+      deps.out(`  MCP        ${path} already has a \`${MCP_SERVER_KEY}\` server: left as is.`);
       return "already";
     }
     deps.writeFile(path, serializeMcpConfig(mergeProjectMcpConfig(existing)));

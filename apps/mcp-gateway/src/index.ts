@@ -61,14 +61,14 @@ import {
 
 function printHelp() {
   process.stdout.write(
-    `tdmcli ${VERSION} — Tandem: the MCP server, the gate and the terminal pane.\n` +
+    `tdmcli ${VERSION}: the Tandem MCP server, commit checks and the terminal pane.\n` +
       `\n` +
       `Usage:\n` +
       `  tdmcli                     Run as an MCP stdio server (default).\n` +
-      `  tdmcli setup               One-line onboarding: register this server with\n` +
-      `                             Claude Code (user scope, every repo), teach\n` +
-      `                             ~/.claude/CLAUDE.md the board vocabulary, then\n` +
-      `                             start the server and open the board.\n` +
+      `  tdmcli setup               Register this server with Claude Code (user\n` +
+      `                             scope, every repo), add a Tandem section to\n` +
+      `                             ~/.claude/CLAUDE.md, then start the server and\n` +
+      `                             open the board.\n` +
       `                             (\`tdmcli setup --help\` for its options.)\n` +
       `  tdmcli up                  Start the local Tandem server (downloading the\n` +
       `                             binary on first run) and open the board: the\n` +
@@ -85,15 +85,15 @@ function printHelp() {
       `                             webhook listener that starts the command\n` +
       `                             given with --exec (required).\n` +
       `                             (\`tdmcli listen --help\` for its options.)\n` +
-      `  tdmcli decisions           List the decision gate's open questions;\n` +
+      `  tdmcli decisions           List the rules check's open questions;\n` +
       `                             \`decisions answer <id> allow|deny|use <text>\`\n` +
-      `                             answers one from your terminal as a rule.\n` +
+      `                             answers one from the terminal as a rule.\n` +
       `  tdmcli rule "<sentence>" --deny|--ask|--allow <patterns> --example "<line>"\n` +
       `                             Write a rule: checked against its example and\n` +
       `                             replayed over git history before it is saved.\n` +
       `                             \`tdmcli rules\` lists them, \`rules drop <id>\`\n` +
       `                             retires one. (\`tdmcli rule --help\`)\n` +
-      `  tdmcli check               Run the decision gate over a diff with no\n` +
+      `  tdmcli check               Run the rules check over a diff with no\n` +
       `                             ticket: --staged (default), --worktree, or\n` +
       `                             <base>..<head>. Exit 0 clean, 1 refused, 2 asked.\n` +
       `                             (\`tdmcli check --help\` for its options.)\n` +
@@ -133,7 +133,7 @@ function printHelp() {
       `                             \`tdm <subcommand>\` is \`tdmcli <subcommand>\`.\n` +
       `  tdmcli --full-tools        Also advertise the full CRUD tool surface\n` +
       `                             (documents, notes, roadmap items, raw\n` +
-      `                             actions, …) alongside the default intent facade.\n` +
+      `                             actions, …) alongside the default 20 tools.\n` +
       `  tdmcli --version, -v       Print version and exit.\n` +
       `  tdmcli --help, -h          Show this help.\n` +
       `\n` +
@@ -160,8 +160,8 @@ function printHelp() {
       `  ${CANVAS_CODE_ENV.padEnd(27)}This project's board code (written by\n` +
       `                             \`init\`). Used as the default for canvas_connect.\n` +
       `  TANDEM_FULL_TOOLS          Set to 1 for the same effect as --full-tools.\n` +
-      `  TANDEM_VCS                 Ticket worktrees, landing and the decision\n` +
-      `                             gate. On by default; 0 turns them off.\n` +
+      `  TANDEM_VCS                 Ticket worktrees, landing and the rules\n` +
+      `                             check. On by default; 0 turns them off.\n` +
       `  TANDEM_NO_UPDATE_CHECK     Set to 1 to stop asking npm, once a day, for\n` +
       `                             the latest tdmcli version. Off in CI.\n` +
       `  TANDEM_TOKEN               Personal access token for a SELF-HOSTED Tandem\n` +
@@ -210,7 +210,7 @@ if (!SUBCOMMAND && !VERSION_MODE && (cliArgs.includes("--help") || cliArgs.inclu
   printHelp();
   process.exit(0);
 }
-// Opt in to the full CRUD surface on top of the default intent facade. The flag
+// Opt in to the full CRUD surface on top of the default 20 tools. The flag
 // is an explicit override; without it, TANDEM_FULL_TOOLS decides (see server.ts).
 const FULL_TOOLS = cliArgs.includes("--full-tools") ? true : undefined;
 // The facade's own answers read the variable (facade.ts rawAnswers): the flag says the same thing.
@@ -358,7 +358,7 @@ async function main() {
     process.exit(await runListenCommand());
   }
   if (DECISIONS_MODE) {
-    // The owner's terminal side of the decision gate. It talks to no API.
+    // The owner's terminal side of the rules check. It talks to no API.
     process.exit(await runDecisionsCli(cliArgs.slice(1)));
   }
   if (RULE_MODE) process.exit(await runRuleCli(cliArgs.slice(1)));
