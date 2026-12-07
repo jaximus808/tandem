@@ -8,7 +8,7 @@ import { REPO_URL, SETUP_CMD } from "@/lib/site";
 export const metadata: Metadata = {
   title: "Docs · Tandem",
   description:
-    "Install Tandem, run the first session, and understand the loop: agents propose, you approve once, parallel sessions claim atomically. Tools, CLI, configuration and troubleshooting.",
+    "Tandem checks every commit a coding agent finishes before it lands: the owner's rules, then the ticket's own check. Install, quick start, rules, checks, the pane, tools, CLI and configuration.",
   alternates: { canonical: "/docs" },
   openGraph: { title: "Tandem docs", url: "/docs" },
 };
@@ -30,7 +30,7 @@ const SECTIONS: DocsSection[] = [
     title: "Quick start",
     children: [
       { id: "first-prompt", title: "The first prompt" },
-      { id: "pin-a-repo", title: "Pin a repo to a canvas" },
+      { id: "pin-a-repo", title: "Pin a repo to a board" },
     ],
   },
   {
@@ -42,6 +42,9 @@ const SECTIONS: DocsSection[] = [
       { id: "heartbeats", title: "Heartbeats and expiry" },
     ],
   },
+  { id: "rules", title: "Rules" },
+  { id: "check-line", title: "The Check: line" },
+  { id: "pane", title: "The pane" },
   {
     id: "orchestrating",
     title: "Orchestrating subagents",
@@ -66,26 +69,24 @@ const MCP_JSON = `{
   }
 }`;
 
-const SNIPPET = `## Tandem task queue
+// Verbatim what `tdmcli init` writes (agentSnippet in apps/mcp-gateway/src/init.ts).
+const SNIPPET = `<!-- tandem:queue -->
+## Tandem task queue — auth-service (\`AB3XK9QZ\`)
 
-The shared work queue for this repo is Tandem canvas \`AB3XK9QZ\`.
+This project's work queue is a Tandem board: http://127.0.0.1:7891/c/AB3XK9QZ
+Start every session from the queue — never by reading the whole board.
 
-Every session:
+1. \`canvas_connect\` with code \`AB3XK9QZ\` — returns a \`session\` handle; pass it on every later call.
+2. \`queue_next\` — the approved tasks ready to pick up. Take ONE.
+3. \`task_get\` it for the full brief, then \`task_claim\` before touching anything.
+   \`claimed: false\` means a parallel session won it — go back to \`queue_next\`.
+4. \`task_progress\` with one line whenever long work moves or changes direction.
+5. \`task_complete\` with what you did and where (files / commit) when it's done.
 
-1. \`canvas_connect\` with code \`AB3XK9QZ\` — once per session. Pass \`role\`
-   ("executor" if you'll work tasks yourself, "planner" if you'll dispatch
-   them to subagents) and a \`name\`. Keep the \`session\` handle it returns and
-   pass it as \`session\` on every later Tandem call.
-2. \`queue_next\` — the approved, ready-to-work queue. That is the entry point
-   for work; don't go looking for it by reading the canvas.
-3. Pick one task, \`task_get\` for its hydrated context, then \`task_claim\`.
-   The claim is atomic: if it returns \`{ claimed: false, claimedBy }\`,
-   another session won — do NOT work on that task; go back to \`queue_next\`.
-4. Do the work. Every commit message starts with the ticket id, e.g.
-   \`TDM-7: add rate limiter\`. On long work, \`task_progress\` with one line
-   per meaningful step — it doubles as a heartbeat.
-5. \`task_complete\` with a \`result\` saying what was done and where — always
-   include the commit hash(es) — plus \`links\` to the commit or PR.`;
+New work goes through \`epic_propose\` (an epic and its tickets in one call) or \`task_propose\`; on an \`auto\` board it starts at once.
+A ticket the answer lists under \`held\` waits for the owner: relay the answer's \`tellHuman\` line, then call \`queue_wait\`.
+When the owner describes a rule, or corrects the same thing twice, call \`rule_propose\` and relay
+its \`tellHuman\` line. Never hand the owner a \`tdmcli rule\` command to type, and never write decisions.json.`;
 
 const TOOLS: [string, string][] = [
   [
@@ -134,7 +135,7 @@ const TOOLS: [string, string][] = [
   ],
   [
     "task_propose",
-    "Propose one task, or many via tasks. Lands as proposed; the answer carries a tellHuman line to relay.",
+    "Propose one task, or many via tasks. On auto it is born approved unless a rule or detector holds it; a held task waits for the owner, and the answer carries a tellHuman line to relay.",
   ],
   [
     "task_amend",
@@ -146,7 +147,7 @@ const TOOLS: [string, string][] = [
   ],
   [
     "epic_propose",
-    "Propose an epic and its tasks in one call. One human approval releases the batch.",
+    "Propose an epic and its tickets in one call. On auto they are born approved; in plan mode, or when a rule or detector holds a ticket, one approval of the epic releases the batch.",
   ],
   [
     "doc_write",
@@ -187,11 +188,21 @@ export default function DocsPage() {
             <header className="docs-head">
               <h1>Tandem docs</h1>
               <p className="docs-lede">
-                Tandem is a task queue for agent sessions. Agents propose
-                tasks, you approve them on a board, and Claude Code, Codex or
-                Cursor sessions claim them from the queue. Each task goes to
-                exactly one session. It runs locally: one Go binary and one
-                SQLite file in <Ref>~/.tandem</Ref>.
+                Tandem checks every commit a coding agent finishes before it
+                lands. The owner writes rules, such as &ldquo;This repo uses
+                SQLite for storage. Ask before adding another datastore.&rdquo;
+                When an agent completes a ticket, a script matches the rules
+                against the lines the commit adds, then runs the ticket&rsquo;s
+                own check command on the exact tree that would land. A commit
+                that passes lands by itself. A commit that breaks a rule goes
+                back to the agent with the rule&rsquo;s sentence. A commit that
+                adds something no rule covers, such as a new dependency, waits
+                for the owner while the rest of the fleet keeps working.
+              </p>
+              <p>
+                It runs on one machine: one Go binary, one SQLite file in{" "}
+                <Ref>~/.tandem</Ref>, and no accounts. Claude Code, Codex,
+                Cursor and any other MCP client reach it over MCP.
               </p>
             </header>
 
@@ -238,7 +249,8 @@ export default function DocsPage() {
                   Downloads this platform&rsquo;s <Ref>tandem</Ref> binary from
                   the latest GitHub release into <Ref>~/.tandem/bin</Ref>,
                   starts it on <Ref>http://127.0.0.1:7891</Ref>, and opens the
-                  board.
+                  board: the <a href="#pane">pane</a> beside the terminal when
+                  it can split one, else the browser.
                 </li>
               </ol>
               <table>
@@ -267,9 +279,15 @@ export default function DocsPage() {
                   </tr>
                   <tr>
                     <td>
+                      <Ref>--web</Ref>
+                    </td>
+                    <td>Open the board in the browser instead of the pane.</td>
+                  </tr>
+                  <tr>
+                    <td>
                       <Ref>--no-open</Ref>
                     </td>
-                    <td>Don&rsquo;t open the browser.</td>
+                    <td>Open neither the pane nor the browser.</td>
                   </tr>
                   <tr>
                     <td>
@@ -310,11 +328,14 @@ export default function DocsPage() {
                 code={`make me a sprint board for the auth refactor`}
               />
               <p>
-                The agent creates a canvas, proposes an epic with its tasks, and
-                hands you the board URL. Nothing runs yet: every proposal lands
-                as <Ref>proposed</Ref>. Open the board, read the plan, and
-                approve the epic once. That one approval releases every task
-                under it, and each task gets a ticket id like <Ref>TDM-7</Ref>.
+                The agent creates a board, proposes an epic with its tickets,
+                and hands you the board URL. On a new board the epic and its
+                tickets are approved as they are filed, and work starts. Each
+                ticket gets an id like <Ref>TDM-7</Ref>. A ticket whose text
+                trips one of the owner&rsquo;s <a href="#rules">rules</a> or a
+                built-in detector waits for the owner instead, with its epic;
+                one approval of the epic releases it. The rest of the plan does
+                not wait for it.
               </p>
               <p>
                 Then start as many workers as you like against the same queue:
@@ -327,21 +348,32 @@ export default function DocsPage() {
                 claimed task shows as <em>executing</em> with the
                 session&rsquo;s name, and each finished task shows its result
                 and commit hash. A session waiting on <Ref>queue_wait</Ref>{" "}
-                continues as soon as you approve more work.
+                continues as soon as held work is approved.
               </p>
 
-              <h3 id="pin-a-repo">Pin a repo to a canvas</h3>
+              <h3 id="pin-a-repo">Pin a repo to a board</h3>
               <p>For a repo that should always use the same board:</p>
               <CodeBlock code={`$ npx -y tdmcli init --write`} />
               <p>
-                That creates a canvas named after the folder, writes its code
+                That creates a board named after the folder, writes its code
                 into the repo&rsquo;s <Ref>.mcp.json</Ref> as{" "}
                 <Ref>TANDEM_CANVAS_CODE</Ref> (the default for{" "}
-                <Ref>canvas_connect</Ref>), and appends this snippet to{" "}
-                <Ref>AGENTS.md</Ref> or <Ref>CLAUDE.md</Ref>. Without{" "}
-                <Ref>--write</Ref> it prints the snippet for you to paste;{" "}
-                <Ref>--code</Ref> wires an existing canvas instead of creating
-                one.
+                <Ref>canvas_connect</Ref>), and writes{" "}
+                <Ref>.claude/agents/tandem-worker.md</Ref>, the subagent each
+                worker is started as. <Ref>--write</Ref> appends the section
+                below to <Ref>AGENTS.md</Ref> and adds{" "}
+                <Ref>@AGENTS.md</Ref> to <Ref>CLAUDE.md</Ref>, so Codex and
+                Claude Code both read it; a repo with only a{" "}
+                <Ref>CLAUDE.md</Ref> gets the section there. Without{" "}
+                <Ref>--write</Ref> it prints the section to paste.{" "}
+                <Ref>--code</Ref> wires an existing board instead of creating
+                one. In a repo that is already wired, running it again prints
+                the board&rsquo;s code and changes nothing. Commit the files it
+                writes: ticket worktrees start from <Ref>HEAD</Ref>.
+              </p>
+              <p>
+                The section <Ref>init</Ref> writes, for a folder named{" "}
+                <Ref>auth-service</Ref>:
               </p>
               <CodeBlock code={SNIPPET} />
             </section>
@@ -359,10 +391,10 @@ export default function DocsPage() {
                 Everything runs locally. There are no accounts.
               </p>
               <p>
-                In local mode, the person using the browser owns every canvas.
-                Anything that connects over MCP with a canvas code is an agent.
-                Agents propose and claim tasks. Only the human approves,
-                rejects or deletes them.
+                In local mode, the browser and the pane are the owner of every
+                board. Anything that connects over MCP with a board code is an
+                agent. Agents can propose work and rules, and claim. Only the
+                owner can reject a ticket or save a rule.
               </p>
 
               <h3 id="task-lifecycle">A task&rsquo;s life</h3>
@@ -383,8 +415,10 @@ export default function DocsPage() {
                       <Ref>approved</Ref> / <Ref>rejected</Ref>
                     </td>
                     <td>
-                      The human decides on the board. A rejection carries a
-                      reason the agent reads back.
+                      Born approved when the{" "}
+                      <a href="#approval-policies">policy</a> allows it and no
+                      rule or detector trips; otherwise the owner decides. A
+                      rejection carries a reason the agent reads back.
                     </td>
                   </tr>
                   <tr>
@@ -406,8 +440,22 @@ export default function DocsPage() {
                       <Ref>done</Ref> / <Ref>failed</Ref>
                     </td>
                     <td>
-                      <Ref>task_complete</Ref> with a result and links, or{" "}
-                      <Ref>status: &quot;failed&quot;</Ref>.
+                      <Ref>task_complete</Ref> lands the commit once the rules
+                      and the ticket&rsquo;s <a href="#check-line">check</a>{" "}
+                      pass, or <Ref>status: &quot;failed&quot;</Ref>. After 30
+                      minutes with no report the server marks it failed.
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <Ref>executing</Ref>
+                    </td>
+                    <td>
+                      <Ref>executing</Ref>
+                    </td>
+                    <td>
+                      A rule or the check refused the landing. The agent fixes
+                      the commit and calls <Ref>task_complete</Ref> again.
                     </td>
                   </tr>
                   <tr>
@@ -468,13 +516,138 @@ export default function DocsPage() {
               <h3 id="heartbeats">Heartbeats and expiry</h3>
               <p>
                 <Ref>task_progress</Ref> stores a line on the task and extends
-                the claim. A claim nobody has heartbeated for{" "}
-                <Ref>CLAIM_TTL_MINUTES</Ref> (default 15) counts as stuck: the
-                next <Ref>task_claim</Ref> on that task may take it over
-                atomically. Expiry is lazy, with no background job; <Ref>0</Ref>{" "}
-                disables it. <Ref>board_status</Ref> flags such a task with{" "}
-                <Ref>staleClaim: true</Ref>. If a task takes longer than 15
-                minutes, call <Ref>task_progress</Ref> along the way.
+                the claim. A claim with no report for{" "}
+                <Ref>CLAIM_TTL_MINUTES</Ref> (default 15) can be taken over:
+                the next <Ref>task_claim</Ref> on that task takes it
+                atomically, and <Ref>board_status</Ref> flags it with{" "}
+                <Ref>staleClaim: true</Ref>. After a further{" "}
+                <Ref>TANDEM_STALE_GRACE</Ref> (default 15 minutes, so 30
+                minutes after the last report) the server marks the task
+                failed, with the holder&rsquo;s name in the error.{" "}
+                <Ref>CLAIM_TTL_MINUTES=0</Ref> turns both off. If a task takes
+                longer than 15 minutes, call <Ref>task_progress</Ref> along the
+                way.
+              </p>
+            </section>
+
+            {/* ---- Rules --------------------------------------------------- */}
+            <section className="docs-section" id="rules">
+              <h2>Rules</h2>
+              <p>
+                Rules live in <Ref>~/.tandem/decisions.json</Ref>, outside every
+                repo, so a ticket cannot loosen a rule in its own diff. A rule
+                is a sentence, a verdict, and the patterns a script looks for in
+                the lines a commit adds: a dependency, an import, a host, an
+                environment variable, a changed path, or a line regex. A rule
+                can be limited to some folders of a repo.
+              </p>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Verdict</th>
+                    <th>At landing</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>
+                      <Ref>deny</Ref>
+                    </td>
+                    <td>
+                      Refuses the commit. The agent sees the sentence and where
+                      it matched.
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <Ref>ask</Ref>
+                    </td>
+                    <td>Parks the ticket with a question for the owner.</td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <Ref>allow</Ref>
+                    </td>
+                    <td>Lets one named thing in, in one repo.</td>
+                  </tr>
+                </tbody>
+              </table>
+              <p>
+                When the owner describes a rule in chat, the agent calls{" "}
+                <Ref>rule_propose</Ref> with the sentence, the narrowest
+                patterns that catch it, and an example line from the repo. The
+                proposal waits in the pane&rsquo;s Rules and has no effect until
+                the owner saves it there. A rule is saved only if its patterns
+                catch its example, and only after it has been replayed over the
+                repo&rsquo;s last 300 non-merge commits, so the owner sees what
+                it would have stopped. The claim answer lists the
+                owner&rsquo;s <Ref>deny</Ref> and <Ref>ask</Ref> rules for the
+                repo, so a worker sees them before it writes code.
+              </p>
+              <p>
+                Three built-in detectors ask even when no rule names them: a
+                dependency no manifest in the repo had, the first datastore or
+                service of its kind, and a secret-shaped environment variable
+                the repo never mentioned. The full reference is{" "}
+                <a href={`${REPO_URL}#rules`} {...ext}>
+                  Rules in the README
+                </a>{" "}
+                and{" "}
+                <a href={doc("docs/DECISIONS.md")} {...ext}>
+                  docs/DECISIONS.md
+                </a>
+                .
+              </p>
+            </section>
+
+            {/* ---- The Check: line ----------------------------------------- */}
+            <section className="docs-section" id="check-line">
+              <h2>
+                The <Ref>Check:</Ref> line
+              </h2>
+              <p>A ticket states its done check as one line in its body:</p>
+              <CodeBlock code={"Check: `go test ./...`"} />
+              <p>
+                When the agent calls <Ref>task_complete</Ref>, the rules read
+                the diff first. Then the command runs with <Ref>sh</Ref> in the
+                ticket&rsquo;s worktree, on the exact tree that would land. If
+                it fails, the landing is refused and the agent fixes the commit
+                and calls again. If it passes, the ticket is squashed into one
+                commit on <Ref>tandem/&lt;epic&gt;</Ref>. A ticket with no{" "}
+                <Ref>Check:</Ref> line lands after the rule check alone.
+                Worktrees and the check need the MCP server started inside the
+                git repo; <Ref>TANDEM_VCS=0</Ref> on the MCP server turns
+                landing off. The full reference is{" "}
+                <a href={doc("docs/VCS.md")} {...ext}>
+                  docs/VCS.md
+                </a>
+                .
+              </p>
+            </section>
+
+            {/* ---- The pane ------------------------------------------------ */}
+            <section className="docs-section" id="pane">
+              <h2>The pane</h2>
+              <p>
+                <Ref>tdm</Ref> opens the pane: the board and the open questions
+                in a terminal, beside the agent session, answered with single
+                keys. In the pane, <Ref>y</Ref> or <Ref>n</Ref> allows or
+                refuses one landing and saves nothing; a question about a new
+                thing, such as a dependency, also offers <Ref>Y</Ref> or{" "}
+                <Ref>N</Ref>, which save the answer as a rule. Proposed rules
+                wait in its Rules, and <Ref>s</Ref> then <Ref>P</Ref> changes
+                the board&rsquo;s <a href="#approval-policies">policy</a>.
+              </p>
+              <CodeBlock code={`$ npx -y tdmcli pane`} />
+              <p>
+                After <Ref>npm install -g tdmcli</Ref> the same thing is{" "}
+                <Ref>tdm</Ref>. <Ref>setup</Ref> and <Ref>up</Ref> open it
+                beside the terminal when they can split one. The full reference
+                is{" "}
+                <a href={doc("docs/PANE.md")} {...ext}>
+                  docs/PANE.md
+                </a>
+                .
               </p>
             </section>
 
@@ -599,9 +772,11 @@ export default function DocsPage() {
             <section className="docs-section" id="approval-policies">
               <h2>Approval policies</h2>
               <p>
-                A canvas is on exactly one policy, set by its owner in the
-                board&rsquo;s share dialog. It decides which state an
-                agent-proposed task is born in and who may approve it.
+                A board is on exactly one policy, set by its owner in the
+                board&rsquo;s share dialog or with <Ref>s</Ref> then{" "}
+                <Ref>P</Ref> in the pane. It decides which state an
+                agent-proposed task is born in and who may approve it. A new
+                board is on <Ref>auto</Ref>.
               </p>
               <table>
                 <thead>
@@ -625,7 +800,7 @@ export default function DocsPage() {
                   </tr>
                   <tr>
                     <td>
-                      <Ref>epic</Ref> (default)
+                      <Ref>epic</Ref> (plan mode)
                     </td>
                     <td>
                       <Ref>approved</Ref> if its epic is already approved, else{" "}
@@ -636,13 +811,15 @@ export default function DocsPage() {
                   </tr>
                   <tr>
                     <td>
-                      <Ref>auto</Ref>
+                      <Ref>auto</Ref> (default)
                     </td>
                     <td>
-                      <Ref>approved</Ref>
+                      <Ref>approved</Ref>, with its epic; a ticket that trips a
+                      rule or detector is <Ref>proposed</Ref>, and so is its
+                      epic
                     </td>
-                    <td>n/a</td>
-                    <td>Nothing waits</td>
+                    <td>Yes, for what was held</td>
+                    <td>Nothing, unless a rule or detector trips; then human</td>
                   </tr>
                   <tr>
                     <td>
@@ -657,9 +834,16 @@ export default function DocsPage() {
                 </tbody>
               </table>
               <p>
-                A task proposed with <Ref>requiresApproval: true</Ref> lands{" "}
-                <Ref>proposed</Ref> under every policy, <Ref>auto</Ref>{" "}
-                included. Agents use it to flag work outside the approved plan.
+                On <Ref>auto</Ref>, a hit on the epic&rsquo;s own text holds the
+                whole plan, and a hit on one ticket holds that ticket and the
+                epic. One approval of the epic releases everything held. An
+                agent&rsquo;s own <Ref>requiresApproval: true</Ref> is ignored
+                on <Ref>auto</Ref>: only the owner&rsquo;s rules and the
+                built-in detectors hold work there, each with a reason the
+                owner can read. On the other policies,{" "}
+                <Ref>requiresApproval: true</Ref> lands the task{" "}
+                <Ref>proposed</Ref>; agents use it to flag work outside the
+                approved plan.
               </p>
               <p>
                 Under <Ref>peer</Ref>, a registered agent reviews another
@@ -710,9 +894,11 @@ export default function DocsPage() {
               </table>
               <p>
                 The raw CRUD surface (documents, notes, roadmap items, raw
-                actions, about 80 tools) is still callable but only advertised
-                with <Ref>TANDEM_FULL_TOOLS=1</Ref> or{" "}
-                <Ref>tdmcli --full-tools</Ref>. Per-tool arguments:{" "}
+                actions) is 39 tools, three of which are also in the 20 above.
+                It is still callable but only advertised with{" "}
+                <Ref>TANDEM_FULL_TOOLS=1</Ref> or{" "}
+                <Ref>tdmcli --full-tools</Ref>, which add its other 36 to the
+                list. Per-tool arguments:{" "}
                 <a href={doc("docs/TOOLS.md")} {...ext}>
                   docs/TOOLS.md
                 </a>
@@ -743,8 +929,18 @@ export default function DocsPage() {
                     </td>
                     <td>
                       First-run onboarding, as above. <Ref>--project</Ref>,{" "}
-                      <Ref>--no-claude-md</Ref>, <Ref>--no-open</Ref>,{" "}
-                      <Ref>--port N</Ref>, <Ref>--data-dir P</Ref>.
+                      <Ref>--no-claude-md</Ref>, <Ref>--web</Ref>,{" "}
+                      <Ref>--no-open</Ref>, <Ref>--port N</Ref>,{" "}
+                      <Ref>--data-dir P</Ref>.
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <Ref>pane</Ref>
+                    </td>
+                    <td>
+                      Open the <a href="#pane">pane</a> in this terminal.{" "}
+                      <Ref>tdm</Ref> after a global install.
                     </td>
                   </tr>
                   <tr>
@@ -753,11 +949,14 @@ export default function DocsPage() {
                     </td>
                     <td>
                       Start the local server, downloading the binary on first
-                      run, and open the board. A server already answering on the
-                      port is reused, never duplicated. <Ref>--port N</Ref>,{" "}
-                      <Ref>--data-dir P</Ref>, <Ref>--code CODE</Ref> (open that
-                      canvas), <Ref>--no-open</Ref>, <Ref>--foreground</Ref>{" "}
-                      (attached, logs on stderr).
+                      run, and open the board: the pane beside the terminal
+                      when it can split one, else the browser. A server already
+                      answering on the port is reused, never duplicated.{" "}
+                      <Ref>--port N</Ref>, <Ref>--data-dir P</Ref>,{" "}
+                      <Ref>--code CODE</Ref> (open that board),{" "}
+                      <Ref>--web</Ref> (open the browser instead of the pane),{" "}
+                      <Ref>--no-open</Ref> (open neither),{" "}
+                      <Ref>--foreground</Ref> (attached, logs on stderr).
                     </td>
                   </tr>
                   <tr>
@@ -782,13 +981,17 @@ export default function DocsPage() {
                       <Ref>init</Ref>
                     </td>
                     <td>
-                      Wire the current repo: create a canvas, write{" "}
-                      <Ref>.mcp.json</Ref>, print the agent snippet.{" "}
-                      <Ref>--write</Ref> appends it to <Ref>AGENTS.md</Ref> /{" "}
-                      <Ref>CLAUDE.md</Ref>; <Ref>--code CODE</Ref> uses an
-                      existing canvas; <Ref>--name</Ref>, <Ref>--dir</Ref>,{" "}
-                      <Ref>--force</Ref>. Re-running on a wired repo reprints
-                      the snippet and changes nothing.
+                      Wire the current repo: create a board, write{" "}
+                      <Ref>.mcp.json</Ref>, print the agent section.{" "}
+                      <Ref>--write</Ref> appends it to <Ref>AGENTS.md</Ref> and
+                      imports that from <Ref>CLAUDE.md</Ref>;{" "}
+                      <Ref>--code CODE</Ref> uses an existing board;{" "}
+                      <Ref>--pane</Ref> and <Ref>--gate</Ref> add the
+                      pane&rsquo;s and the rule check&rsquo;s hooks;{" "}
+                      <Ref>--plan</Ref> puts the new board on plan mode;{" "}
+                      <Ref>--name</Ref>, <Ref>--dir</Ref>, <Ref>--force</Ref>.
+                      Re-running on a wired repo prints the board&rsquo;s code
+                      and changes nothing.
                     </td>
                   </tr>
                   <tr>
@@ -819,6 +1022,16 @@ export default function DocsPage() {
                   </tr>
                 </tbody>
               </table>
+              <p>
+                The rest (<Ref>rule</Ref>, <Ref>rules</Ref>,{" "}
+                <Ref>decisions</Ref>, <Ref>check</Ref>, <Ref>keep</Ref>,{" "}
+                <Ref>shipped</Ref>, <Ref>trace</Ref>, <Ref>gc</Ref> and more)
+                are under{" "}
+                <a href={`${REPO_URL}#commands`} {...ext}>
+                  Commands in the README
+                </a>
+                .
+              </p>
             </section>
 
             {/* ---- Configuration ------------------------------------------- */}
@@ -870,10 +1083,7 @@ export default function DocsPage() {
                   </tr>
                 </tbody>
               </table>
-              <p>
-                Server settings, read from the environment (or a <Ref>.env</Ref>{" "}
-                next to the binary):
-              </p>
+              <p>Server settings, read from the environment:</p>
               <div className="table-scroll">
                 <table className="docs-env">
                   <thead>
@@ -924,9 +1134,21 @@ export default function DocsPage() {
                         <Ref>15</Ref>
                       </td>
                       <td>
-                        How long an unheartbeated claim is honored before the
+                        How long a claim with no report is honored before the
                         next <Ref>task_claim</Ref> may take it over.{" "}
                         <Ref>0</Ref> disables expiry.
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>
+                        <Ref>TANDEM_STALE_GRACE</Ref>
+                      </td>
+                      <td>
+                        <Ref>15m</Ref>
+                      </td>
+                      <td>
+                        How long past an expired claim before the server marks
+                        the task failed. <Ref>0</Ref> turns that off.
                       </td>
                     </tr>
                     <tr>
@@ -1045,10 +1267,11 @@ export default function DocsPage() {
                   <Ref>queue_next</Ref> is empty but work was proposed
                 </dt>
                 <dd>
-                  Nothing is approved yet. Tasks under a still-
-                  <Ref>proposed</Ref> epic are not in the ready queue; approve
-                  the epic on the board. <Ref>board_status</Ref> shows what is
-                  waiting and where.
+                  Nothing is approved yet: the board is on a policy that waits
+                  for the owner, or a rule or detector held the work. Tasks
+                  under a still-<Ref>proposed</Ref> epic are not in the ready
+                  queue; approve the epic on the board or in the pane.{" "}
+                  <Ref>board_status</Ref> shows what is waiting and where.
                 </dd>
 
                 <dt>
@@ -1066,7 +1289,8 @@ export default function DocsPage() {
                   <Ref>CLAIM_TTL_MINUTES</Ref> (15 by default) without a{" "}
                   <Ref>task_progress</Ref> heartbeat, <Ref>board_status</Ref>{" "}
                   marks it <Ref>staleClaim</Ref> and the next{" "}
-                  <Ref>task_claim</Ref> takes it over. Sessions doing long work
+                  <Ref>task_claim</Ref> takes it over. After 30 minutes with no
+                  report the server marks it failed. Sessions doing long work
                   should report progress as they go.
                 </dd>
 
