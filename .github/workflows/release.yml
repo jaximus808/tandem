@@ -14,7 +14,7 @@
 #   2. Actions → "Release Tandem binaries" → Run workflow. Builds everything and
 #      uploads the binaries as a workflow artifact; publishes NO release.
 #
-# The gateway's npm release stays in release-mcp-gateway.yml (tdmcli-v* tags) so
+# The gateway is published to npm from the owner's machine (tdmcli-v* tags) so
 # the two can move independently: a binary release does not imply a new
 # gateway, and vice versa.
 

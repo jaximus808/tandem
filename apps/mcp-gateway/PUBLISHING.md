@@ -24,69 +24,27 @@ npm pack --dry-run
 
 You should see only `dist/`, `README.md`, `CHANGELOG.md`, `LICENSE`, and `package.json` in the tarball. If you see `src/` or `node_modules/`, fix the `files` field in `package.json` before publishing.
 
-### 3. Add the `NPM_TOKEN` repo secret
-
-CI publishes, so GitHub needs its own credential. Create an npm **Automation**
-access token (Automation, not Publish — Automation tokens bypass 2FA, which is
-what a non-interactive runner needs) and add it as the repository secret
-`NPM_TOKEN` under Settings → Secrets and variables → Actions.
-
 ## Per-release workflow
 
-Releases go through **`.github/workflows/release-mcp-gateway.yml`**, not a
-laptop. This is why: 2.2.1 sat on npm while 2.3.0's work lived only in the repo,
-because publishing was a human remembering to run `./publish.sh`. Nothing
-announced the drift.
+Publishing is done from the owner's machine with `./publish.sh`: npm asks for
+the account's 2FA in the browser, which a CI runner cannot give. GitHub
+Actions does not publish; its **Tests** workflow (`.github/workflows/tests.yml`)
+builds and tests the gateway and the server on every push to `main`, on pull
+requests and on `tdmcli-v*` tags.
 
 ```bash
 cd apps/mcp-gateway
 
-# 1. Bump the version (no git tag — the release tag is pushed by hand below).
-npm version patch --no-git-tag-version   # or: minor, major
-
-# 2. Write the changelog section. REQUIRED: the release fails without it.
-#    Add "## <new version> — <YYYY-MM-DD>" at the top of CHANGELOG.md and move
-#    the relevant "## Unreleased" entries into it.
-
-# 3. Commit both files to main as usual.
-
-# 4. Tag and push — this triggers the release.
+# 1. Bump the version in package.json and src/server.ts (VERSION).
+# 2. Write the changelog section: "## <version> (<YYYY-MM-DD>)" at the top of CHANGELOG.md.
+# 3. Check the version, the changelog and the tag agree:
+node scripts/check-release-version.mjs --tag tdmcli-v0.4.0
+# 4. Commit to main and push.
+# 5. Publish (builds, then npm publish; approve the 2FA prompt in the browser):
+./publish.sh --no-bump
+# 6. Tag the published commit; the Tests workflow runs the same checks on it:
 git tag tdmcli-v0.4.0 && git push origin tdmcli-v0.4.0
 ```
-
-The workflow then verifies, builds, tests, and publishes. Before it touches npm
-it runs `scripts/check-release-version.mjs`, which fails the run unless all
-three agree:
-
-| These must agree                                                | Failure it prevents                                    |
-| --------------------------------------------------------------- | ------------------------------------------------------ |
-| `package.json` version ↔ top versioned `## ` heading in `CHANGELOG.md` | publishing a version nobody wrote release notes for |
-| `package.json` version ↔ the `tdmcli-v*` tag you pushed            | tagging `tdmcli-v0.4.0` and publishing 0.3.9              |
-
-It also refuses to publish a version that is already on npm, and warns if
-`## Unreleased` still has entries that probably belonged in the release. You can
-run the same check locally before tagging:
-
-```bash
-cd apps/mcp-gateway
-node scripts/check-release-version.mjs --tag tdmcli-v0.4.0
-```
-
-### Dry run
-
-Actions → **Release tdmcli to npm** → Run workflow, leaving `dry_run`
-ticked (the default). It verifies, builds, tests, and does
-`npm publish --dry-run` — publishes nothing. Untick `dry_run` to publish the
-current version without pushing a tag.
-
-Pushing an `tdmcli-v*` tag does **not** trigger the GCP deploy: `deploy.yml` only
-runs on pushes to `main`.
-
-### Escape hatch
-
-`./publish.sh` still publishes straight from your laptop (bump + build +
-`npm publish`). It runs **no** version/CHANGELOG guard, so treat it as the
-break-glass path when Actions is down — not the normal route.
 
 After publish:
 

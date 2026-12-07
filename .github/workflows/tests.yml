@@ -1,0 +1,71 @@
+# Tests. Runs on every push to main, on pull requests, and on tdmcli-v* tags.
+# It publishes nothing: tdmcli is published to npm from the owner's machine
+# with apps/mcp-gateway/publish.sh, which takes the npm account's 2FA in the
+# browser. Server binaries are released by release.yml (v* tags).
+
+name: Tests
+
+on:
+  push:
+    branches: [main]
+    tags: ['tdmcli-v*']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  gateway:
+    name: tdmcli (build, test, package)
+    runs-on: ubuntu-latest
+    env:
+      # Empty unless this run is for a tdmcli-v* tag; the guard treats empty as "no tag to check".
+      RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/tdmcli-v') && github.ref_name || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          # Pinned because the repo root has no "packageManager" field.
+          version: 11.2.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      # package.json's version, the top CHANGELOG heading and (on a tag) the tag must agree.
+      - name: Version, CHANGELOG and tag agree
+        working-directory: apps/mcp-gateway
+        run: node scripts/check-release-version.mjs --tag "$RELEASE_TAG"
+      # tsup/tsx directly: pnpm's verify-deps-before-run preflight chokes on this
+      # workspace's ignored build scripts (publish.sh does the same).
+      - name: Build
+        working-directory: apps/mcp-gateway
+        run: pnpm exec tsup
+      - name: Test
+        working-directory: apps/mcp-gateway
+        run: pnpm exec tsx --test test/*.test.ts
+      - name: Package contents
+        working-directory: apps/mcp-gateway
+        run: npm pack --dry-run
+
+  server:
+    name: Server (go build, go test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/api/go.mod
+          cache-dependency-path: apps/api/go.sum
+      - name: Build
+        working-directory: apps/api
+        run: go build ./...
+      - name: Test
+        working-directory: apps/api
+        run: go test ./...

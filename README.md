@@ -306,13 +306,13 @@ The schema is `apps/api/internal/store/sqlite/schema.sql`, applied by `migrate.g
 
 ## Releases
 
-The server version is `apps/api/VERSION`. Tagging it publishes the binaries:
+The server version is `apps/api/VERSION`, and it follows the `tdmcli` version. Tagging it publishes the binaries:
 
 ```bash
-git tag v0.2.5 && git push origin v0.2.5
+git tag v0.5.4 && git push origin v0.5.4
 ```
 
-[`release.yml`](.github/workflows/release.yml) builds darwin / linux / windows × amd64 / arm64 and attaches them (plus `SHA256SUMS`) to the GitHub Release, which is what `up` downloads (`TANDEM_VERSION` pins one; default latest). The gateway's npm release is separate: `tdmcli-v*` tags, [`release-mcp-gateway.yml`](.github/workflows/release-mcp-gateway.yml).
+[`release.yml`](.github/workflows/release.yml) builds darwin / linux / windows × amd64 / arm64 and attaches them (plus `SHA256SUMS`) to the GitHub Release, which is what `up` downloads (`TANDEM_VERSION` pins one; default latest). The gateway is published to npm from the owner's machine (`apps/mcp-gateway/publish.sh`, see [PUBLISHING.md](apps/mcp-gateway/PUBLISHING.md)) and tagged `tdmcli-v*`. [`tests.yml`](.github/workflows/tests.yml) builds and tests both on every push to `main`.
 
 ## MCP tools
 

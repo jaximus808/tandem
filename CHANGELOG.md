@@ -4,6 +4,13 @@ Releases of the `tandem` binary (version: `apps/api/VERSION`, tag `v<version>`).
 The MCP gateway (`tdmcli`) has its own log in
 [`apps/mcp-gateway/CHANGELOG.md`](apps/mcp-gateway/CHANGELOG.md).
 
+## v0.5.4 — 2026-12-07
+
+No server change since v0.2.5: the same code, built again under the new number.
+From this release the server's version follows `tdmcli`'s, so the binary that
+`npx -y tdmcli setup` downloads carries the same number as the package that
+downloaded it. A server already running v0.2.5 needs nothing.
+
 ## v0.2.5 — 2026-12-06
 
 Pairs with `tdmcli` 0.5.0. No schema version change and no migration step:
