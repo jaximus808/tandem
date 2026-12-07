@@ -16,7 +16,7 @@ import { matchRules, RulesFileError } from "../src/decisions.js";
 import { initialUi, reduceKey, shownRuleRows, withState, type PaneKey, type PaneUi } from "../src/pane/keys.js";
 import { renderPane, renderRuleRowView } from "../src/pane/render.js";
 import { changeRule, describeRuleChange, type RuleTarget } from "../src/pane/rules.js";
-import { loadPaneRules, type PaneState } from "../src/pane/state.js";
+import { loadPaneRules, withRulesHere, type PaneState } from "../src/pane/state.js";
 
 const NOW = "2026-11-29T12:00:00Z";
 const visible = (s: string) => [...s.replace(/\x1b\[[0-9;]*m/g, "")].length;
@@ -226,3 +226,19 @@ for (const width of [100, 50]) {
     }
   });
 }
+
+test("in a repo, Rules lists that repo's rules and says how many belong to other repos", () => {
+  const { env } = paneRulesEnv();
+  const whole = paneRulesState(env);
+  // In /work/shop: allow-resend and the retired allow-resend-key are notes-31's.
+  const state = withRulesHere(whole, "/work/shop");
+  const screen = renderPane(state, { width: 80, section: "rules", color: false, now: NOW }).join("\n");
+  assert.match(screen, /Rules {2}2 deny · 1 allow · 2 in other repos/);
+  assert.match(screen, /2 more rules in other repos/);
+  assert.doesNotMatch(screen, /notes-31/);
+  // Rules shrunk to its heading line (another section focused) still carries the count.
+  assert.match(renderPane(state, { width: 80, section: "board", color: false, now: NOW }).join("\n"), /Rules {2}2 deny · 1 allow · 2 in other repos/);
+  const before = renderPane(whole, { width: 80, section: "rules", color: false, now: NOW }).join("\n");
+  assert.doesNotMatch(before, /other repos/);
+  assert.match(before, /notes-31/);
+});

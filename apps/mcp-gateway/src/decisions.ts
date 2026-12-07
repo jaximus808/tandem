@@ -417,7 +417,8 @@ function matchLine(rule: Rule, l: AddedLine): Pick<Hit, "kind" | "pattern" | "fo
 // ── matching ────────────────────────────────────────────────────────────────
 
 /** A rule scoped to repos applies only when the change names one of them. */
-function repoInScope(rule: Rule, repo: string | undefined): boolean {
+/** The rule applies in this repo: unscoped, or scoped to it by path or folder name. */
+export function repoInScope(rule: Pick<Rule, "scope">, repo: string | undefined): boolean {
   const { repos } = rule.scope;
   if (!repos) return true;
   if (!repo) return false;

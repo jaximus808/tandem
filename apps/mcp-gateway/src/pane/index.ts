@@ -296,6 +296,7 @@ import {
   resolvePaneStart,
   emptyPaneBoard,
   withHeldReasons,
+  withRulesHere,
   type HeldCache,
   type PaneCodeSource,
   type PaneStart,
@@ -3433,7 +3434,7 @@ function runLive(opts: LiveOptions): Promise<number> {
     const applyState = (prev: PaneState | null, fresh: PaneState) => {
       // Why each held-back ticket was held back, worked out on this read (cached per ticket text and rules).
       // The board's launched processes, read at this pace: one stat on a board with none.
-      const next = withLaunches(withSuggestions(withHeldReasons(fresh, repoRoot, heldCache)));
+      const next = withLaunches(withSuggestions(withHeldReasons(withRulesHere(fresh, repoRoot), repoRoot, heldCache)));
       const alerts = alertsFor(prev, next);
       marks = markAlerts(marks, alerts);
       // A read of this board: the Fleet's new facts arrive now (the first read is history).
@@ -3685,7 +3686,7 @@ function runLive(opts: LiveOptions): Promise<number> {
           draw();
           return;
         }
-        state = withSuggestions(withHeldReasons(state, repoRoot, heldCache));
+        state = withSuggestions(withHeldReasons(withRulesHere(state, repoRoot), repoRoot, heldCache));
         ui = withState(ui, state);
         draw();
       })
@@ -3772,7 +3773,7 @@ export async function runPane(argv: string[], env: Env = process.env, cwd: strin
     // Only when one is held back: the repo is not looked up for nothing.
     const snap = await load({ decisionCounts: true });
     const repo = snap.waitingOnYou.proposedTickets?.some((t) => t.held) ? await findRepo(cwd).catch(() => null) : null;
-    process.stdout.write(`${renderPane(withHeldReasons(snap, repo?.mainRoot), { width, color: false, keys: false }).join("\n")}\n`);
+    process.stdout.write(`${renderPane(withHeldReasons(withRulesHere(snap, repo?.mainRoot), repo?.mainRoot), { width, color: false, keys: false }).join("\n")}\n`);
     if (!args.once) {
       process.stdout.write(
         `\nThe live screen needs a terminal: run \`tdmcli pane\` in one. ` +
