@@ -396,7 +396,8 @@ test("gaveUp rows: a task with no ticket id is named by its task id, a row with 
   assert.deepEqual(two?.kept.gaveUp, [{ ticketId: "TDM-1", starts: 3, log: gaveUp[0].log }, { taskId: uuidTdm50(9), starts: 2 }]);
   assert.equal(
     two?._kept,
-    "The keeper for this board stopped because nothing was ready and nothing was in flight, and it starts nothing now: a new one is started with agent_launch `keep`, or by the owner with `tdm keep`; " +
+    // TDM-135: drained with tickets given up on does not say "nothing was ready".
+    "The keeper for this board stopped because it gave up on tickets and nothing else was ready or in flight, and it starts nothing now: a new one is started with agent_launch `keep`, or by the owner with `tdm keep`; " +
       "it gave up on TDM-1 and task 00000009, which need the owner."
   );
 

@@ -161,7 +161,9 @@ export function keptSentence(kept: Kept, opts: { log?: string; launchOn: boolean
     return `The keeper for ${scope} ended without saying why (its process is gone and keep.json records no stop), and it starts nothing now${opts.log ? `: its log is ${opts.log}` : ""}${gave}.`;
   }
   const again = opts.launchOn ? "with agent_launch `keep`, or by the owner with `tdm keep`" : "by the owner with `tdm keep`";
-  return `The keeper for ${scope} stopped because ${WHY[reason]}, and it starts nothing now: a new one is started ${again}${gave}.`;
+  // Drained with tickets given up on (TDM-135): those were ready or in flight, so "nothing was ready" would not be true.
+  const why = reason === "drained" && names.length ? "it gave up on tickets and nothing else was ready or in flight" : WHY[reason];
+  return `The keeper for ${scope} stopped because ${why}, and it starts nothing now: a new one is started ${again}${gave}.`;
 }
 
 // ── board_status: the `kept` block ───────────────────────────────────────────

@@ -59,6 +59,16 @@
  * is one `not requeued:` line: nothing is started, nothing is counted and the
  * ticket stays failed. A ticket failed for any other reason is never touched.
  *
+ * A worker this run started that has ended, while its ticket is still ready,
+ * executing or failed, gets one `ended:` line (TDM-135): the ticket, the exit
+ * code, how long it ran and the last non-empty line of its log, cut to
+ * LOG_LINE_CHARS. A keeper an agent started prints to keep.log (start.ts), so
+ * the line is there too. A worker that ended within KEEP_QUICK_END_MS of its
+ * start is a quick end; KEEP_QUICK_ENDS of them in a row on one ticket and
+ * `decide` gives the ticket up (`quick_ends`). A start taken off the count is
+ * not a quick end and does not break a row of them. What this needs is in
+ * memory, like the starts taken off.
+ *
  * The counts (`starts`, `gaveUp`) begin at zero, unless the run was started
  * with `--continue`: then they are taken from the keep.json this run replaces
  * when that run had the same scope and ended less than a day ago
@@ -80,31 +90,43 @@
  * The run stops when `decide` says so (`drained`, `time_up`), on SIGINT or
  * SIGTERM, and after one tick with `--once`. Each of those writes `stopped`
  * to keep.json. Workers that are running are left running: they are detached
- * processes (spawn.ts) and the keeper signals none of them.
+ * processes (spawn.ts) and the keeper signals none of them. The last line
+ * counts the tickets this run started that landed (the board has them done)
+ * and the tickets given up on, and one `landed on <branch>:` line follows per
+ * branch, read from each done ticket's `Landed <sha> on <branch>` result line.
  *
- * Exit codes: 0 drained, time_up, or the one tick of `--once` was made;
- * 1 the board already has a live keeper; 2 `--epic` names no epic, or several;
- * 3 the board could not be connected, launching is off here, or the one tick
- * of `--once` failed; 64 usage; 130 SIGINT; 143 SIGTERM.
+ * Exit codes: 0 drained, time_up, or the one tick of `--once` was made, with
+ * no ticket given up on; 1 the board already has a live keeper; 2 `--epic`
+ * names no epic, or several; 3 the board could not be connected, launching is
+ * off here, or the one tick of `--once` failed; 4 as 0, but keep.json has a
+ * ticket given up on; 64 usage; 130 SIGINT; 143 SIGTERM.
  */
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
 
 import { keepReads, type KeepReads } from "../facade.js";
 import { boardsForFolder } from "../folders.js";
 import { Gateway } from "../gateway.js";
 import { readHarnesses } from "../launch/harness.js";
-import { canStart, launchDepth, launchLogPath, readLaunches } from "../launch/spawn.js";
+import { canStart, launchDepth, launchLogPath, readLaunches, type Launch } from "../launch/spawn.js";
 import { agentLaunch, launchEnabled, type LaunchTicket } from "../launch/tool.js";
+import { landedFrom } from "../shipped.js";
 import { handleTool } from "../tools.js";
 import { resolveApiUrl } from "../up.js";
 import { DEFAULT_KEEP_INTERVAL_MS, DEFAULT_MAX_STARTS, KeepUsageError, parseKeepArgs, type KeepArgs } from "./args.js";
-import { decide, type KeepEntry, type KeepInFlight, type KeepStop } from "./decide.js";
+import { decide, KEEP_QUICK_END_MS, type KeepEntry, type KeepInFlight, type KeepStop } from "./decide.js";
 import { keepRoomNow, type KeepRoom } from "./room.js";
 import { keepPath, keeperAlive, pidAlive, readKeep, writeKeep, type KeepFile, type KeepStopReason } from "./state.js";
 
 type Env = Record<string, string | undefined>;
 
-export const KEEP_EXIT = { ok: 0, kept: 1, noEpic: 2, error: 3, usage: 64, sigint: 130, sigterm: 143 } as const;
+export const KEEP_EXIT = { ok: 0, kept: 1, noEpic: 2, error: 3, gaveUp: 4, usage: 64, sigint: 130, sigterm: 143 } as const;
+
+/** The most of a worker's last log line an `ended:` line carries. */
+export const LOG_LINE_CHARS = 200;
+
+/** The most of a worker log's end that is read for its last line. */
+const LOG_TAIL_BYTES = 65_536;
 
 // The flags and their defaults are in args.ts, which launch/tool.ts reads too.
 export { DEFAULT_KEEP_INTERVAL_MS, DEFAULT_MAX_STARTS, KeepUsageError, parseDuration, parseKeepArgs, type KeepArgs } from "./args.js";
@@ -209,6 +231,38 @@ function durationText(ms: number): string {
   ] as const;
   return parts.filter(([n]) => n > 0).map(([n, unit]) => `${n}${unit}`).join("") || "0s";
 }
+
+/** "0.4s" under 10 seconds, else as `durationText` in whole seconds. */
+const ranText = (ms: number) => (ms < 10_000 ? `${(Math.max(0, ms) / 1000).toFixed(1)}s` : durationText(Math.round(ms / 1000) * 1000));
+
+/** How long a launched process ran, from its row: undefined when its end or start is not a time. */
+function ranMs(l: Launch): number | undefined {
+  const ran = Date.parse(l.endedAt ?? "") - Date.parse(l.startedAt);
+  return Number.isFinite(ran) ? ran : undefined;
+}
+
+/** The last non-empty line of a log, on one line and cut to LOG_LINE_CHARS, or undefined when it has none or cannot be read. */
+export function lastLogLine(file: string | undefined): string | undefined {
+  if (!file) return undefined;
+  try {
+    const { size } = fs.statSync(file);
+    const start = Math.max(0, size - LOG_TAIL_BYTES);
+    const buffer = Buffer.alloc(size - start);
+    const fd = fs.openSync(file, "r");
+    try {
+      fs.readSync(fd, buffer, 0, buffer.length, start);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const last = buffer.toString("utf8").split("\n").map(oneLine).filter(Boolean).pop();
+    return last === undefined ? undefined : last.slice(0, LOG_LINE_CHARS);
+  } catch {
+    return undefined;
+  }
+}
+
+/** How a launched process ended, from its row. */
+const endText = (l: Launch) => (l.signal ? `was ended by ${l.signal}` : l.exitCode === null ? "ended (exit code not known)" : `exited with code ${l.exitCode}`);
 
 function realSleep(ms: number, wake: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
@@ -358,6 +412,10 @@ export async function runKeep(gateway: Gateway, opts: KeepOptions = {}, deps: Ke
   /** The launches this run started, by name, with their task id; and those whose stop over a limit was printed. */
   const mine = new Map<string, string>();
   const limitSaid = new Set<string>();
+  /** The launches of this run whose end was seen. */
+  const endSeen = new Set<string>();
+  /** By task id: its workers in a row that ended within KEEP_QUICK_END_MS of their start, the ticket not done (`decide`'s `quickEnds`). */
+  const quickEnds: Record<string, number> = {};
 
   /** One tick. Changes `keep.starts` and `keep.gaveUp`, and returns `decide`'s `stop`. Throws when the board cannot be read. */
   const tick = async (at: number): Promise<KeepStop | undefined> => {
@@ -379,7 +437,26 @@ export async function runKeep(gateway: Gateway, opts: KeepOptions = {}, deps: Ke
       );
     }
 
+    // A worker of this run that ended with its ticket not done: one line on how it ended (TDM-135). A ticket the reads
+    // no longer list was finished, or moved by somebody, and gets no line.
+    const open = new Map([...ready, ...executing, ...failed].map((t) => [t.id, t]));
+    const endedNow: Launch[] = [];
+    for (const l of launches) {
+      const taskId = mine.get(l.name);
+      if (!taskId || l.alive || endSeen.has(l.name)) continue;
+      endSeen.add(l.name);
+      const ticket = open.get(taskId);
+      if (!ticket) continue;
+      endedNow.push(l);
+      const label = ticket.ticketId || `task ${taskId}`;
+      const ran = ranMs(l);
+      const now = ticket.state === "executing" ? "still executing" : ticket.state === "failed" ? "failed" : "ready";
+      const last = lastLogLine(launchLogPath(code, l.name, env));
+      say(`ended: ${label}'s worker ${l.name} ${endText(l)}${ran === undefined ? "" : ` after ${ranText(ran)}`}, and ${label} is ${now}. ${last === undefined ? "Its log is empty." : `Last log line: ${last}`}`);
+    }
+
     // A restart that ended with the claim as it was is not counted. See the top of this file.
+    const uncounted = new Set<string>();
     for (const [taskId, r] of restarts) {
       if (launches.some((l) => l.name === r.launch && l.alive)) continue;
       restarts.delete(taskId);
@@ -390,6 +467,7 @@ export async function runKeep(gateway: Gateway, opts: KeepOptions = {}, deps: Ke
       const n = Math.max(0, (keep.starts[taskId] ?? 0) - 1);
       if (n > 0) keep.starts[taskId] = n;
       else delete keep.starts[taskId];
+      uncounted.add(r.launch);
       refused.set(taskId, r);
       said.delete(taskId);
       const label = ticket.ticketId || `task ${taskId}`;
@@ -400,6 +478,13 @@ export async function runKeep(gateway: Gateway, opts: KeepOptions = {}, deps: Ke
     }
     for (const [taskId, r] of refused) {
       if (!sameClaim(executing.find((t) => t.id === taskId), r)) refused.delete(taskId);
+    }
+    // A quick end adds one to the ticket's row of them, any other end starts the row again. A start not counted changes nothing.
+    for (const l of endedNow) {
+      if (uncounted.has(l.name)) continue;
+      const taskId = mine.get(l.name) as string;
+      const ran = ranMs(l);
+      quickEnds[taskId] = ran !== undefined && ran < KEEP_QUICK_END_MS ? (quickEnds[taskId] ?? 0) + 1 : 0;
     }
 
     const inFlight: KeepInFlight[] = executing.map((ticket) => {
@@ -415,6 +500,7 @@ export async function runKeep(gateway: Gateway, opts: KeepOptions = {}, deps: Ke
       launches,
       starts: keep.starts,
       gaveUp: keep.gaveUp,
+      quickEnds,
       maxProcesses: readHarnesses(env).maxProcesses,
       maxStarts,
       now: at,
@@ -488,7 +574,39 @@ export async function runKeep(gateway: Gateway, opts: KeepOptions = {}, deps: Ke
 
   const exitOf = (reason: KeepStopReason, failed: boolean): number => {
     if (reason === "signal") return signal === "SIGINT" ? KEEP_EXIT.sigint : KEEP_EXIT.sigterm;
-    return reason === "once" && failed ? KEEP_EXIT.error : KEEP_EXIT.ok;
+    if (reason === "once" && failed) return KEEP_EXIT.error;
+    return keep.gaveUp.length ? KEEP_EXIT.gaveUp : KEEP_EXIT.ok;
+  };
+
+  /**
+   * The tickets this run started that the board has as done, by the branch each
+   * one's result says it landed on (one key per branch, and per repo when the
+   * landing names one). `unrecorded`: done with no landing line. `unread`: how
+   * many could not be read. Never throws.
+   */
+  const landings = async () => {
+    const byBranch = new Map<string, string[]>();
+    const unrecorded: string[] = [];
+    let unread = 0;
+    const read = await Promise.all(
+      [...started.tickets].map(async (id) => {
+        try {
+          return { id, ticket: await board.task(id) };
+        } catch {
+          return { id, ticket: undefined, failed: true };
+        }
+      })
+    );
+    for (const { id, ticket, failed } of read) {
+      if (failed) unread += 1;
+      if (ticket?.state !== "done") continue;
+      const label = ticket.ticketId || `task ${id}`;
+      const where = [...new Set(landedFrom(ticket.result).map((l) => `${l.branch}${l.repo ? ` in ${l.repo}` : ""}`))];
+      if (!where.length) unrecorded.push(label);
+      for (const w of where) byBranch.set(w, [...(byBranch.get(w) ?? []), label]);
+    }
+    const landed = read.filter((r) => r.ticket?.state === "done").length - unrecorded.length;
+    return { byBranch, unrecorded, unread, landed };
   };
 
   try {
@@ -524,8 +642,19 @@ export async function runKeep(gateway: Gateway, opts: KeepOptions = {}, deps: Ke
         say(`keep.json could not be written: ${oneLine(message(err))}`);
       }
       if (reason) {
-        const needs = keep.gaveUp.length ? `, ${plural(keep.gaveUp.length, "ticket needs", "tickets need")} the owner` : "";
-        say(`stopped: ${reason}${reason === "signal" ? ` (${signal})` : ""}. ${plural(started.workers, "worker")} started on ${plural(started.tickets.size, "ticket")}${needs}. Workers that are running are left running.`);
+        // What landed, and on which branch (TDM-135). Read only when the last tick could read the board.
+        const land = failed ? undefined : await landings();
+        const gave = keep.gaveUp.length;
+        const counts = [
+          `${plural(started.workers, "worker")} started on ${plural(started.tickets.size, "ticket")}`,
+          land ? `${plural(land.landed, "ticket")} landed` : "tickets landed not known (the board could not be read)",
+          ...(land?.unrecorded.length ? [`${plural(land.unrecorded.length, "ticket")} done with no landing recorded`] : []),
+          ...(land?.unread ? [`${plural(land.unread, "ticket")} not read`] : []),
+          `${plural(gave, "ticket")} given up${gave ? ` (${gave === 1 ? "needs" : "need"} the owner)` : ""}`,
+        ];
+        say(`stopped: ${reason}${reason === "signal" ? ` (${signal})` : ""}. ${counts.join(", ")}. Workers that are running are left running.`);
+        for (const [branch, refs] of land?.byBranch ?? []) say(`landed on ${branch}: ${refs.join(", ")}`);
+        if (land?.unrecorded.length) say(`done with no landing recorded: ${land.unrecorded.join(", ")}`);
         return { exit: exitOf(reason, failed), keep };
       }
 
@@ -553,6 +682,11 @@ export function keepHelp(): string {
     `exited: the keeper sends it back to the queue and starts a worker, inside\n` +
     `the same --max-starts count. A ticket failed for any other reason is left\n` +
     `failed.\n` +
+    `A worker that ends with its ticket not done gets an "ended:" line with its\n` +
+    `exit code and the last line of its log. Two workers in a row on one ticket\n` +
+    `that each end within 10 seconds of starting get the ticket given up on: an\n` +
+    `agent CLI that is not signed in ends that fast. The last lines count the\n` +
+    `tickets landed and given up, and name the branch the landed ones are on.\n` +
     `One keeper per board. Its state is launches/<CODE>/keep.json in the Tandem\n` +
     `data dir.\n` +
     `\n` +
@@ -577,7 +711,8 @@ export function keepHelp(): string {
     `\n` +
     `Exit codes: 0 drained, time limit reached, or --once made its tick; 1 the\n` +
     `board already has a live keeper; 2 no such epic; 3 the board could not be\n` +
-    `connected or launching is off here; 64 usage; 130 SIGINT; 143 SIGTERM.\n`
+    `connected or launching is off here; 4 as 0, with a ticket given up on;\n` +
+    `64 usage; 130 SIGINT; 143 SIGTERM.\n`
   );
 }
 

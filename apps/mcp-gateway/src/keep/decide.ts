@@ -45,6 +45,8 @@
  *   epic_orchestrator  a launched orchestrator is alive on its epic and dispatches it
  *   gave_up            the keeper gave up on it on an earlier tick (`snapshot.gaveUp`)
  *   no_starts_left     `maxStarts` starts were counted for it       -> giveUp
+ *   quick_ends         its last KEEP_QUICK_ENDS workers each ended within
+ *                      KEEP_QUICK_END_MS of their start (`snapshot.quickEnds`) -> giveUp
  *   time_up            `now` is at or past `until`
  *   no_room            the board is at `maxProcesses`, counting this tick's starts
  *   no_room_machine    the machine has no room for its worker (`snapshot.room`, keep/room.ts
@@ -67,7 +69,7 @@
  *   gave_up            as above
  *   not_launched       the wait is over and no launch row is for it: an agent
  *                      nobody launched holds it, so it is reported and not restarted
- *   no_starts_left, time_up, no_room, no_room_machine   as above
+ *   no_starts_left, quick_ends, time_up, no_room, no_room_machine   as above
  *   exited_claim_stale its launched process exited and the wait is over  -> startAgain
  *
  * A failed ticket, in this order:
@@ -77,7 +79,7 @@
  *   live_process, epic_orchestrator, gave_up        as above
  *   failed_not_launched  the server failed it as quiet and no launch row is for it:
  *                      an agent nobody launched held it, so it is reported and left failed
- *   no_starts_left, time_up, no_room, no_room_machine   as above
+ *   no_starts_left, quick_ends, time_up, no_room, no_room_machine   as above
  *   failed_quiet       the server failed it as quiet and its launched process
  *                      exited                                            -> startAgain
  *
@@ -100,6 +102,14 @@
  * the start: run.ts then takes that start off the count again. A worker
  * started for a ticket the server failed as quiet counts as one for a ready
  * ticket does. `decide` compares the count with `maxStarts` and never changes it.
+ *
+ * Quick ends are counted by the caller too (`snapshot.quickEnds`, run.ts): per
+ * ticket, how many of its workers in a row ended within KEEP_QUICK_END_MS of
+ * their start with the ticket not done. A worker that ends that fast did no
+ * work (an agent CLI that is not signed in ends in under a second), so after
+ * KEEP_QUICK_ENDS of them the ticket is given up on and not started a third
+ * time, whatever starts are left. A start the caller took off the count is
+ * not a quick end either.
  *
  * `stop`:
  *   drained   nothing was started on this tick, no ticket holds the run open and
@@ -137,6 +147,12 @@ export type KeepInFlight = {
 
 /** The whole minutes past the lease, as the gateway counts them, that the keeper waits before it starts a ticket again. */
 export const KEEP_LEASE_WAIT_MINUTES = 1;
+
+/** A worker that ends within this many ms of its start, with its ticket not done, ended quickly. */
+export const KEEP_QUICK_END_MS = 10_000;
+
+/** Quick ends in a row on one ticket after which the keeper gives the ticket up. */
+export const KEEP_QUICK_ENDS = 2;
 
 /**
  * How many minutes are left before the keeper acts on an executing ticket's
@@ -186,6 +202,8 @@ export type KeepSnapshot = {
   starts: Readonly<Record<string, number>>;
   /** The tickets given up on at earlier ticks (keep.json `gaveUp` fits as it is). Left out: none. */
   gaveUp?: readonly { taskId: string }[];
+  /** Per task id: its workers in a row that ended within KEEP_QUICK_END_MS of their start, the ticket not done (run.ts). Left out: none. */
+  quickEnds?: Readonly<Record<string, number>>;
   /** Live launched processes allowed on the board (harness.ts `readHarnesses(env).maxProcesses`). */
   maxProcesses: number;
   /** Workers started per ticket at most, the first one included. */
@@ -211,6 +229,7 @@ export type KeepWhy =
   | "failed"
   | "failed_not_launched"
   | "no_starts_left"
+  | "quick_ends"
   | "human_ticket"
   | "held"
   | "live_process"
@@ -252,7 +271,7 @@ export type KeepDecision = {
    * sends back to the ready queue before it starts the worker.
    */
   startAgain: KeepEntry[];
-  /** Tickets with no starts left, each listed on one tick only when the caller passes `gaveUp` (`no_starts_left`). */
+  /** Tickets with no starts left, or whose workers ended quickly twice in a row, each listed on one tick only when the caller passes `gaveUp` (`no_starts_left`, `quick_ends`). */
   giveUp: KeepEntry[];
   /** Every other ticket. */
   leftAlone: KeepEntry[];
@@ -354,6 +373,17 @@ export function decide(snapshot: KeepSnapshot): KeepDecision {
       // True for a worker that died and for a command that could not be started: both are counted starts (run.ts).
       out.giveUp.push(
         entry("no_starts_left", `${label} needs its owner: its ${starts} start${starts === 1 ? "" : "s"} did not finish it and the limit is ${maxStarts}, so it is left ${failed ? "failed" : "as it is"}.${ended}`)
+      );
+      return;
+    }
+    const quick = snapshot.quickEnds?.[ticket.id] ?? 0;
+    if (quick >= KEEP_QUICK_ENDS) {
+      out.giveUp.push(
+        entry(
+          "quick_ends",
+          `${label} needs its owner: its last ${quick} workers each ended within ${KEEP_QUICK_END_MS / 1000} seconds of starting, so it is not started again and is left ${failed ? "failed" : "as it is"}. ` +
+            `An agent CLI that is not signed in ends that fast.${ended}`
+        )
       );
       return;
     }
