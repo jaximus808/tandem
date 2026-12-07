@@ -989,8 +989,8 @@ function asksOf(d: Detection, source: GateSource, repo: string, sources?: Map<st
   const out: Ask[] = [];
   const keys = new Set<string>();
   const push = (a: Omit<Ask, "key">, from: { hit?: Hit; finding?: Finding }) => {
-    // A line pattern catches lines, not a thing: each caught line is its own question, by file and text.
-    const line = a.about.kind === "lines" && a.about.source === "rule" ? `|${a.about.file}|${(a.about.text ?? "").trim()}` : "";
+    // A line or block pattern catches lines, not a thing: each caught line is its own question, by file and text.
+    const line = (a.about.kind === "lines" || a.about.kind === "blocks") && a.about.source === "rule" ? `|${a.about.file}|${(a.about.text ?? "").trim()}` : "";
     const key = `${scope}|${a.about.source}:${a.about.kind}:${a.about.name}:${a.about.ruleId ?? ""}${line}`;
     if (keys.has(key)) return;
     keys.add(key);
@@ -1023,6 +1023,8 @@ function asksOf(d: Detection, source: GateSource, repo: string, sources?: Map<st
       question:
         h.kind === "lines"
           ? `${who}: ${at(h)} adds the line ${JSON.stringify((h.text ?? "").trim())}. Rule ${h.ruleId} says: "${h.say}" Allow it?`
+          : h.kind === "blocks"
+          ? `${who}: ${at(h)} adds the block ${JSON.stringify(h.found)}. Rule ${h.ruleId} says: "${h.say}" Allow it?`
           : `${who}: ${h.kind} ${h.found} (${at(h)}). Your rule ${h.ruleId} says: "${h.say}" Allow it?`,
       about: {
         source: "rule",

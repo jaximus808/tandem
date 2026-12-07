@@ -241,7 +241,7 @@ test("the desktop notifications have none of the words: questions, refusals, pla
     'TDM-8 Wire the model hit a rule: "Use the Factory SDK, not the Claude API."',
     "TDM-3 landing refused by rule factory-sdk in shop.",
     "refused by rules factory-sdk and no-redis",
-    'plan "Billing" waits for approval, 4 tickets.',
+    'epic "Billing" waits for approval, 4 tickets.',
     'TDM-61 "Ticket 61" waits for approval.',
     "2 tickets wait for approval: TDM-61 and TDM-62.",
     "more alerts in the pane.",
@@ -270,5 +270,5 @@ test("the footer sentences that name a section name it as it is now, and hold no
     assert.doesNotMatch(text, /Your rules|Your todos|Waiting on/, `${name}: no section by its old name`);
   }
   const text = said.map(([, t]) => t).join("\n");
-  for (const part of ["x on it in Rules retires it.", "x in Rules retires it.", "(A, under Waiting or in its plan)", 'Added the todo TDM-61 "Call the bank", under Todos on the Board.']) assert.ok(text.includes(part), `said: ${part}`);
+  for (const part of ["x on it in Rules retires it.", "x in Rules retires it.", "(A, under Waiting or in its epic)", 'Added the todo TDM-61 "Call the bank", under Todos on the Board.']) assert.ok(text.includes(part), `said: ${part}`);
 });

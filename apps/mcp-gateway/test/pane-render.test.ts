@@ -565,13 +565,13 @@ test("a done ticket in full shows its plan against the chart its result states: 
   const view = renderTicketView(undefined, done(paneRenderBuilt), { width: 62, color: false }).join("\n");
   assert.match(
     view,
-    /│ PLAN AGAINST BUILT {2}as the agent states it\n {2}│ {3}Plan against built: share\n {2}│ {3}3 kept, 1 missing, 1 added\n {2}│ {3}- missing {2}failed → sending : retry\n {2}│ {3}\+ added {4}failed → idle : dismiss\n {2}│ {5}kept {5}idle → sending : share/
+    /│ TICKET AGAINST BUILT {2}as the agent states it\n {2}│ {3}Ticket against built: share\n {2}│ {3}3 kept, 1 missing, 1 added\n {2}│ {3}- missing {2}failed → sending : retry\n {2}│ {3}\+ added {4}failed → idle : dismiss\n {2}│ {5}kept {5}idle → sending : share/
   );
   const none = renderTicketView(undefined, done("Built it."), { width: 62, color: false }).join("\n");
-  assert.match(none, /│ PLAN AGAINST BUILT {2}as the agent states it\n {2}│ {3}The result states no chart for "share"\.\n/);
+  assert.match(none, /│ TICKET AGAINST BUILT {2}as the agent states it\n {2}│ {3}The result states no chart for "share"\.\n/);
   assert.ok(!/verified|checked|proven/i.test(view + none), "the built chart is the agent's word, and is never called more");
   const open = renderTicketView(undefined, { ...done("Built it."), state: "executing", result: undefined }, { width: 62, color: false }).join("\n");
-  assert.ok(!open.includes("PLAN AGAINST BUILT"), "only once it is done");
+  assert.ok(!open.includes("TICKET AGAINST BUILT"), "only once it is done");
 });
 
 test("a ticket in full shows what it links and its edit history after what it asks; a ticket with neither shows neither; every line fits", () => {
@@ -598,7 +598,7 @@ test("a ticket in full shows what it links and its edit history after what it as
   assert.doesNotMatch(bare, /LINKED|CHANGED/);
 });
 
-test("a done ticket's row marks a built chart as planned, differing or not stated; no planned chart, no mark", () => {
+test("a done ticket's row marks a built chart as matching, differing or not stated; no planned chart, no mark", () => {
   const row = (n: number, result: string, body = paneRenderPlan) =>
     paneRenderTicket(n, "done", `Share ${n}`, "e-share", { resultLine: "Built it.", ...(builtOf(body, result) ? { built: builtOf(body, result) } : {}) });
   const tickets = [row(51, paneRenderAsPlanned), row(52, paneRenderBuilt), row(53, "Built it."), row(54, paneRenderBuilt, "Add a file.")];
@@ -610,14 +610,14 @@ test("a done ticket's row marks a built chart as planned, differing or not state
   });
   const plain = renderPane(state, { width: 62, section: "board", color: false, now: NOW });
   const text = plain.join("\n");
-  assert.match(text, /TDM-51 +● done +Share 51 {2}chart as planned\n/);
+  assert.match(text, /TDM-51 +● done +Share 51 {2}chart matches\n/);
   assert.match(text, /TDM-52 +● done +Share 52 {2}chart differs\n/);
   assert.match(text, /TDM-53 +● done +Share 53 {2}chart not stated\n/);
   assert.match(text, /TDM-54 +● done +Share 54\n/);
   const colored = renderPane(state, { width: 62, section: "board", color: true, now: NOW }).join("\n");
   assert.match(colored, /\x1b\[33mchart differs/);
   assert.match(colored, /\x1b\[33mchart not stated/);
-  assert.match(colored, /\x1b\[2mchart as planned/);
+  assert.match(colored, /\x1b\[2mchart matches/);
 });
 
 // ── the live screen's look: theme, frames, header bar ──
@@ -1332,7 +1332,7 @@ test("at 84x50 with a plan open in full and the refunds epic in flight the last 
       "  Fleet      1 working · 1 stalled",
     ], plain.join("\n"));
     // The plan above it, its box closed; no heading lines for the Fleet, Recent or Behaviour as well as the strip.
-    assert.match(plain[2], /^╭─ Board {2}plan in full/);
+    assert.match(plain[2], /^╭─ Board {2}epic in full/);
     assert.match(plain[plain.length - 7], /^── Rules/);
     assert.ok(!plain.some((l) => /^── (\d )?(Fleet|Recent|Behaviour)/.test(l)), plain.join("\n"));
   }
@@ -1392,7 +1392,7 @@ test("the strip: 2 lines under 30 rows, none under 16, and from 150 columns the 
   assert.equal(split.length, 30);
   for (const l of split) assert.ok(visible(l) <= 84, l);
   assert.equal(paneStripOf(split).length, 5, split.join("\n"));
-  assert.ok(split.some((l) => /PLAN {2}Board export/.test(l)));
+  assert.ok(split.some((l) => /EPIC {2}Board export/.test(l)));
   // The board screen with nothing open in full is as it was: no strip.
   const board = paneStripFrame(state, { ...withState(initialUi(), state), section: "board" }, 84, 30).map((l) => l.replace(/\x1b\[[0-9;]*m/g, ""));
   assert.deepEqual(paneStripOf(board), []);

@@ -33,9 +33,9 @@ From the top. Each section has a number, `1` to `6`, the key that jumps to it
 | Header | `Tandem`, the canvas name and code, then the board's source when it was not passed (`this folder` or `picked`, below), then one dim word for the board's feed: `live` or `polling` (below), or `reading…` just after a switch to another board, until its first read is in. Or `no canvas for this folder`, with a line under it: `b` lists the boards, or start with `--code CODE`. On the live screen it is one bar with counts (The screen, below). |
 | `OFFLINE` banner | Only when a canvas code was found but the board could not be read. It gives the reason, then `Showing local questions and rule fires only.` The pane keeps polling until the server is back. |
 | Problems | One `!` entry per local file that could not be read (a malformed questions or rules file, a `.mcp.json` that is not JSON), wrapped over up to 4 lines so the bad rule's id is never cut off. |
-| 1 Waiting | The open decision questions as cards (below), then the proposed epics and the proposed tickets outside a proposed epic, one row each (8 tickets at most, then `and N more`). An epic's row has the start of its description under it (2 lines at most), and `i` on it opens its plan (below). When nothing but proposed epics waits there and the section has the focus, the first one's plan is drawn in the section's place without a key (A plan waiting for approval, below). Last, on a board on `strict` or `epic`, the offer of approve by exception (Approve by exception, below), until it is taken or hidden. Not in `--once`. |
-| 2 Board | The epics with a ticket executing, then the owner's todos, then every other epic, each epic with its tickets (below). Without the focus: how many epics and tickets are done, one line per unfinished epic with a count per ticket state (on the live screen its bar and done out of total first, the bars in one column), a line counting the todos when there are any (under the epics with a ticket executing, first when there is none), and a count of the finished epics. In a `--once` snapshot a proposed epic's line also counts the decisions its plan has (`3 decisions`), from the ticket text the board read already holds. A board with no tickets (no canvas, offline, empty) leaves it out. |
-| 3 Behaviour | Live screen only, and only on a board where an epic or one of its tickets carries a statechart: one machine of one plan, drawn as the plan draws it (Behaviour, below). Unless the selection is on another charted epic, the plan is the one an agent is working now, and the heading names the state the plan shown is in. `m` shows the next machine. From 150 columns the side column also shows the machine in flight in short (The side column, below). |
+| 1 Waiting | The open decision questions as cards (below), then the proposed epics and the proposed tickets outside a proposed epic, one row each (8 tickets at most, then `and N more`). An epic's row has the start of its description under it (2 lines at most), and `i` on it opens it in full (below). When nothing but proposed epics waits there and the section has the focus, the first one's epic is drawn in the section's place without a key (An epic in full waiting for approval, below). Last, on a board on `strict` or `epic`, the offer of approve by exception (Approve by exception, below), until it is taken or hidden. Not in `--once`. |
+| 2 Board | The epics with a ticket executing, then the owner's todos, then every other epic, each epic with its tickets (below). Without the focus: how many epics and tickets are done, one line per unfinished epic with a count per ticket state (on the live screen its bar and done out of total first, the bars in one column), a line counting the todos when there are any (under the epics with a ticket executing, first when there is none), and a count of the finished epics. In a `--once` snapshot a proposed epic's line also counts the decisions its epic has (`3 decisions`), from the ticket text the board read already holds. A board with no tickets (no canvas, offline, empty) leaves it out. |
+| 3 Behaviour | Live screen only, and only on a board where an epic or one of its tickets carries a statechart: one machine of one epic, drawn as the epic in full draws it (Behaviour, below). Unless the selection is on another charted epic, the epic is the one an agent is working now, and the heading names the state the epic shown is in. `m` shows the next machine. From 150 columns the side column also shows the machine in flight in short (The side column, below). |
 | 4 Working | Every claimed ticket: ref, holder, minutes held, minutes since its last report (from 5), `slow`, title and the newest progress line: `TDM-1  fleet-alpha  42m · quiet 11m · slow  Fleet ticket 1`. A claim past its lease with no heartbeat is marked `stalled`. On the live screen this is the Fleet instead: the board's keeper when it has one, one card per agent, and the processes `agent_launch` started (Fleet, below). |
 | 5 Recent | The landings and checks the rules fired on, from the newest 20 rule fires, and the tickets the server stopped for going quiet, newest first: one row per landing, check or stopped ticket (below). |
 | 6 Rules | Every rule the gate reads in this repo, deny first, then ask, then allow, then the retired ones (below), with the proposals made for this repo above them. The rules file and the proposals file are one per machine: rules and proposals for other repos are counted on the heading (`7 in other repos`) and on one closing line, not listed. A pane outside a git repo lists them all. |
@@ -100,7 +100,7 @@ The live screen is drawn in frames. At 80 by 24, with the Fleet focused:
 - A section shrunk to its heading is one rule line, so it still costs one row.
   Boxes need no blank line between them, so a framed screen holds at least as
   much as a flat one, and the same rules decide what gives way.
-- A section that takes the screen (the Board, a plan, Rules) reaches down to
+- A section that takes the screen (the Board, an epic, Rules) reaches down to
   the headings under it.
 - When the screen is cut inside a box, its bottom border counts the lines cut:
   `╰─ … 6 more lines ───╯`.
@@ -118,8 +118,8 @@ The live screen is drawn in frames. At 80 by 24, with the Fleet focused:
   one, and Rules shrinks to its heading line, with the strip under the
   screen (The strip, below). A ticket reads fine in a column, and the Fleet
   beside it stays useful. Rules focused
-  takes the whole screen, as in one column. An open plan does too: while it is
-  open the screen is one column, the plan the whole width, Rules shrunk to its
+  takes the whole screen, as in one column. An open epic does too: while it is
+  open the screen is one column, the epic the whole width, Rules shrunk to its
   heading line under it and the strip under that, so its Flow diagram
   has the room; Esc closes it and the two columns come back. Behaviour is a
   band across the whole width, between the columns and Recent, so a machine has
@@ -129,14 +129,14 @@ The live screen is drawn in frames. At 80 by 24, with the Fleet focused:
   screen is one column for that frame, so the card has the whole width.
 - From 150 columns the screen is a main column and a side column 48 wide at
   the right (The side column, below).
-- Under 150 columns, with a plan, a ticket, the rules list or a question card
+- Under 150 columns, with an epic, a ticket, the rules list or a question card
   open in full, a strip at the bottom keeps Behaviour, Recent and the Fleet on
   screen (The strip, below).
 
 ### The side column
 
 From 150 columns the side column keeps the Fleet, the behaviour being shipped
-and Recent on screen, whatever the main column holds: a plan, a ticket in
+and Recent on screen, whatever the main column holds: an epic, a ticket in
 full, the Board, Rules. The main column is the screen as it is under 150
 columns, drawn at the width less 49, and the two-column screen is not used in
 it. At 160 by 40, with the Board focused:
@@ -175,7 +175,7 @@ it. At 160 by 40, with the Board focused:
 ── 4 Fleet  4 agents · 3 working · 1 on the queue ───────────────────────────────────────────────────────────── │   40m ago  refused  TDM-3  shop              │
 ── 5 Recent  3 landings · 1 stopped ─────────────────────────────────────────────────────────────────────────── │     factory-sdk                              │
 ── 6 Rules ──────────────────────────────────────────────────────────────────────────────────────────────────── ╰──────────────────────────────────────────────╯
-↑↓ move · i open · p plan · M move · / filter · N add · tab/1-6 section · q quit
+↑↓ move · i open · p epic · M move · / filter · N add · tab/1-6 section · q quit
 ```
 
 - The header runs across the whole width; the side column starts under it.
@@ -184,7 +184,7 @@ it. At 160 by 40, with the Board focused:
   size and its box reaches down. Behaviour is at most 12 rows: the newest epic
   in flight (a ticket executing) whose tickets carry a statechart, the machine
   its tickets build most of with `1/4 built · 2 being built`, then one line per
-  state: `●` built, `◐` being built, `○` planned, `×` removed, and the legend
+  state: `●` built, `◐` being built, `○` not built yet, `×` removed, and the legend
   when a row is left. Past its rows it keeps the states in motion and ends
   with `and N more`. With nothing in flight it is one line, `Behaviour
   nothing in flight`; an epic in flight with no chart, `Behaviour  <title> ·
@@ -192,27 +192,27 @@ it. At 160 by 40, with the Board focused:
 - In the main column the Fleet and Recent are their heading lines, unless one
   of them has the focus: then it opens in the main column, as under 150
   columns. The main column's own Behaviour still draws the full machine of the
-  plan the selection is on.
+  epic the selection is on.
 - `--once` at 150 columns or more prints both columns, flat.
 
 ### The strip
 
 Under 150 columns there is no side column. In its place, whenever something is
-open in full in the main area (a plan, a ticket, a question card on a screen of
+open in full in the main area (an epic, a ticket, a question card on a screen of
 one column, the rules list), the bottom of the screen keeps a strip that does
-not scroll with the view. At 84 by 30, a split beside an agent, with a plan
+not scroll with the view. At 84 by 30, a split beside an agent, with an epic
 open from the Board:
 
 ```text
  Tandem  Shop · SHOPCODE           2 waiting · 1 working · 1 stalled · 5 of 14 done
 ── Waiting  1 epic to approve · 1 task to approve ──────────────────────────────────
-╭─ Board  plan in full ────────────────────────────────────────────────────────────╮
-│   ┌ PLAN  Board export                                                           │
+╭─ Board  epic in full ────────────────────────────────────────────────────────────╮
+│   ┌ EPIC  Board export                                                           │
 │   │ proposed by agent:planner · 2h ago                                           │
 │   │ 3 tickets · 1 needs its own approval                                         │
 │   │ Every ticket names a surface and states a done condition.                    │
 │   │                                                                              │
-│   │ No state machine in this plan.                                               │
+│   │ No state machine in this epic.                                               │
 │   │ TDM-40  proposed                                                             │
 │   │ TDM-41  proposed                                                             │
 │   │ TDM-42  proposed                                                             │
@@ -224,7 +224,7 @@ open from the Board:
 │   │   1 ticket with a deny hit is refused when it lands unless it is changed:    │
 │   │   TDM-40.                                                                    │
 │   │                                                                              │
-│   │ A approves the plan, after a y · X rejects it, with a reason · j/k move      │
+│   │ A approves the epic, after a y · X rejects it, with a reason · j/k move      │
 │   └ i opens a ticket · esc back                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────╯
 ── Rules ───────────────────────────────────────────────────────────────────────────
@@ -238,7 +238,7 @@ j/k move · 1-3 block · i open · A approve · X reject · esc back · q quit
 
 - `Behaviour`: the machine of the epic in flight on one line, the same epic and
   machine the side column shows: its name, then its states in order, `●` built,
-  `◐` being built, `○` planned, `×` removed. When they do not fit, the states in
+  `◐` being built, `○` not built yet, `×` removed. When they do not fit, the states in
   motion are kept and `+3` counts the rest. No epic in flight, or one with no
   machine: the line is left out.
 - `Recent`: the newest 3 entries, one line each, as Recent writes them, cut to
@@ -324,7 +324,7 @@ says the same of the open ticket asks nothing more. So a finished ticket left
 open costs no request however long the pane runs, a ticket the board no longer
 has is not asked for, and a read the server refused (401: the canvas token ran
 out; 403; 404) is not repeated. A read that failed because the server was down
-is tried again on the next board read. Opening a plan reads its epic and each
+is tried again on the next board read. Opening an epic reads its epic and each
 of its tickets, one request each, all at once, and only for that one epic; it
 is read again while it stays open when the board shows its epic or one of its
 tickets was written, not on every board read. An agent's session (`w` on a Fleet
@@ -339,18 +339,18 @@ when it opens (one request, the scoped notes endpoint) and once more after each
 board read while it stays open (300 ms after the board goes quiet). The
 tickets on it cost nothing more: the board read's task list already holds
 every body and result, and a row keeps them when either says "statechart"
-(The app chart, below). A plan whose tickets carry a chart reads the tab once
+(The app chart, below). An epic whose tickets carry a chart reads the tab once
 more when it opens, for HOW IT WILL BEHAVE.
 Behaviour reads at most two things: the `App chart` tab (one request) when a
-ticket of the plan the main view shows, or of the epic the side column and the
+ticket of the epic the main view shows, or of the epic the side column and the
 strip draw, carries a chart; and the epic shown itself (one request, no
 ticket) when the epic's own body carries one. Each is read once, the tab again
-when another plan is shown or a charted ticket of either epic changes state,
-the epic again when another plan is shown or a charted ticket of it changes
+when another epic is shown or a charted ticket of either epic changes state,
+the epic again when another epic is shown or a charted ticket of it changes
 state. The tab is the board's, so both machines are counted on it whichever
-plan the main view picks, and it stays on screen across plans until the next
+epic the main view picks, and it stays on screen across epics until the next
 answer. The tickets' charts are already in the board read. A board with no
-charted plan adds no request.
+charted epic adds no request.
 The board list (`b`) is read once when it opens, with the ticket counts of up
 to 8 boards used from a folder, two requests each, and nothing while it is
 closed (Switching boards, below).
@@ -585,7 +585,7 @@ when nothing needs you.
 The pane starts in browse mode. Ctrl-C quits from any mode.
 
 Moving works the same way in every list and every scrolling view: the main
-screen's sections, the Board, a ticket in full, a plan, the board list,
+screen's sections, the Board, a ticket in full, an epic, the board list,
 home's menu, the documents and an open one, the settings, the app chart, the
 repos, an agent's session and Rules.
 
@@ -601,7 +601,7 @@ repos, an agent's session and Rules.
 document and the settings, where one `g` goes to the top as before. On the main
 screen the half-page and page keys move the selection as far as the edge of
 the focused section, and the next press goes on into the next section, as down
-does. A ticket open in full scrolls; a plan moves through its landmarks and
+does. A ticket open in full scrolls; an epic moves through its landmarks and
 tickets. In an agent's session the top is the oldest line and `G` follows the
 newest. Ctrl-d never quits. In a prompt (a reason, a name, a filter) none of
 these move: letters type, and the control and page keys do nothing.
@@ -610,28 +610,28 @@ Browse:
 
 | Key | What it does |
 |---|---|
-| down / up, `j` / `k` | Move over the rows of the focused section. In Waiting these are the epic and ticket rows under the card. On the Board, the epic headings and ticket rows. In the Fleet, its cards: the planner's, then the others as the grid reads. Past a section's last row, or in a section with no rows, down moves the focus to the next section in tab order, on its first row; up past the first row moves to the previous section, on its last row. At the first section's top and the last section's bottom they stop: no wrap. A section shrunk to its heading takes the focus and opens, as it does with tab. They never leave a ticket open in full on the Board (they scroll it a line), a plan (they move through it: its landmarks, then its tickets; a block taller than the view, the plan's top included, is scrolled through a line at a time before they move on; while the top scrolls its PLAN heading stays the first line), or a card with a picked line (they move over the rows under it). On the two-column screen the order is still the tab order. |
-| tab / shift-tab | Next / previous section: Waiting, Board, Behaviour (while a machine is drawn there; Behaviour, below), Working (the Fleet on the live screen), Recent, Rules, and round again. The Board keeps its selected row (and an open ticket) while the focus is elsewhere, and the Fleet its selected card. Arrowing into the Board lands on its first or last row instead, unless a ticket or a plan is open there. |
-| `1` to `6` | Jump to a section, by the number its heading shows: `1` Waiting, `2` Board, `3` Behaviour, `4` Fleet, `5` Recent, `6` Rules. The focus lands as tab would land it. `3` does nothing while Behaviour draws no machine; the others keep their numbers. The focused section's own number changes nothing. In a plan open in full, `1` to `n` are its blocks instead (A plan, below). On a card with several lines they pick a line (next row), and the policy list, a move's list, the rule form, home's board list and every view over the screen keep their own numbers. |
+| down / up, `j` / `k` | Move over the rows of the focused section. In Waiting these are the epic and ticket rows under the card. On the Board, the epic headings and ticket rows. In the Fleet, its cards: the planner's, then the others as the grid reads. Past a section's last row, or in a section with no rows, down moves the focus to the next section in tab order, on its first row; up past the first row moves to the previous section, on its last row. At the first section's top and the last section's bottom they stop: no wrap. A section shrunk to its heading takes the focus and opens, as it does with tab. They never leave a ticket open in full on the Board (they scroll it a line), an epic (they move through it: its landmarks, then its tickets; a block taller than the view, the epic's top included, is scrolled through a line at a time before they move on; while the top scrolls its EPIC heading stays the first line), or a card with a picked line (they move over the rows under it). On the two-column screen the order is still the tab order. |
+| tab / shift-tab | Next / previous section: Waiting, Board, Behaviour (while a machine is drawn there; Behaviour, below), Working (the Fleet on the live screen), Recent, Rules, and round again. The Board keeps its selected row (and an open ticket) while the focus is elsewhere, and the Fleet its selected card. Arrowing into the Board lands on its first or last row instead, unless a ticket or an epic is open there. |
+| `1` to `6` | Jump to a section, by the number its heading shows: `1` Waiting, `2` Board, `3` Behaviour, `4` Fleet, `5` Recent, `6` Rules. The focus lands as tab would land it. `3` does nothing while Behaviour draws no machine; the others keep their numbers. The focused section's own number changes nothing. In an epic open in full, `1` to `n` are its blocks instead (An epic in full, below). On a card with several lines they pick a line (next row), and the policy list, a move's list, the rule form, home's board list and every view over the screen keep their own numbers. |
 | left / right, `h` / `l` | Previous / next question card (wraps around). |
 | `y` | Allow everything on the card, or the one picked line. |
 | `n` | Deny everything on the card, or the one picked line. |
-| `1` to `9` | On a card with several lines (Waiting focused, no plan open): pick that line, so `y`, `n` and Enter act on it alone. The same number again un-picks it. A number past the card's lines does nothing; it does not jump. While such a card is up no heading shows a number and the hint reads `tab section`. |
+| `1` to `9` | On a card with several lines (Waiting focused, no epic open): pick that line, so `y`, `n` and Enter act on it alone. The same number again un-picks it. A number past the card's lines does nothing; it does not jump. While such a card is up no heading shows a number and the hint reads `tab section`. |
 | Enter | Answer in the owner's own words (prompt mode). |
 | `u` | Undo the last answer. |
-| `A` (capital) | Approve the selected epic or ticket under Waiting, or the epic of the open plan. One ticket is approved at once; an epic, which starts every ticket under it, after asking (approve mode). With tickets picked (space) under Waiting: all of them, after asking (batch mode). |
+| `A` (capital) | Approve the selected epic or ticket under Waiting, or the open epic. One ticket is approved at once; an epic, which starts every ticket under it, after asking (approve mode). With tickets picked (space) under Waiting: all of them, after asking (batch mode). |
 | `a` | In Rules, on a suggested rule: save it, after you read it in full and press `y` (suggest mode). Elsewhere it does nothing. |
 | space | Under Waiting: pick the selected proposed ticket row, or un-pick it, so `A` and `X` act on every picked one. An epic row cannot be picked. Elsewhere it does nothing. |
-| `X` (capital) | Reject a proposed epic or ticket, with your reason: the selected row under Waiting, the selected epic heading or ticket row on the Board (or the ticket open there in full), and in a plan its epic, or the plan's ticket open in full. It opens the prompt for the reason (prompt mode). For one ticket, Enter on the reason rejects it; for an epic it then asks (reject mode). With tickets picked under Waiting: all of them, with one reason (batch mode). On anything not proposed it does nothing. In Rules it does what `x` does. |
+| `X` (capital) | Reject a proposed epic or ticket, with your reason: the selected row under Waiting, the selected epic heading or ticket row on the Board (or the ticket open there in full), and in an epic its epic, or the epic's ticket open in full. It opens the prompt for the reason (prompt mode). For one ticket, Enter on the reason rejects it; for an epic it then asks (reject mode). With tickets picked under Waiting: all of them, with one reason (batch mode). On anything not proposed it does nothing. In Rules it does what `x` does. |
 | `x` | In Rules: retire the selected rule, or bring back the selected retired one, after asking (rule mode); on a suggested rule, dismiss it for good, after a `y` (suggest mode). Under Waiting with the offer of approve by exception on screen: hide the offer for this board for good. Elsewhere it does nothing. |
 | `P` (capital) | Under Waiting with the offer of approve by exception on screen: change this board's policy to `auto`, after you type `auto` and Enter (prompt mode). In the settings: change the policy (below). Elsewhere it does nothing. |
-| `M` (capital) | Move a ticket or an epic: the selected ticket row or epic heading on the Board (or the ticket open there in full), an open plan's epic or its ticket open in full, the selected Working row, or the ticket the selected Fleet card holds. It lists the moves the server allows from its state (move mode, below). Under Waiting, in Recent and in Rules it does nothing. Lowercase `m` is another key (next row). |
-| `m` | On the main view, from any section: the next machine of the plan Behaviour draws, back to the first after the last (Behaviour, below). With a plan open, or on a board with no charted plan, it does nothing. |
+| `M` (capital) | Move a ticket or an epic: the selected ticket row or epic heading on the Board (or the ticket open there in full), an open epic or its ticket open in full, the selected Working row, or the ticket the selected Fleet card holds. It lists the moves the server allows from its state (move mode, below). Under Waiting, in Recent and in Rules it does nothing. Lowercase `m` is another key (next row). |
+| `m` | On the main view, from any section: the next machine of the epic Behaviour draws, back to the first after the last (Behaviour, below). With an epic open, or on a board with no charted epic, it does nothing. |
 | `/` | In Rules or on the Board: filter the list (prompt mode). On the Board an open ticket closes first. Elsewhere it does nothing. |
-| `p` | On the Board: open the plan of the selected epic heading, or of the selected ticket's epic, in any state (A plan, below). Under Waiting, on an epic row: its plan. Elsewhere it does nothing. |
+| `p` | On the Board: open the selected epic heading's epic in full, or the selected ticket's epic, in any state (An epic in full, below). Under Waiting, on an epic row: that epic. Elsewhere it does nothing. |
 | `b` | List the boards on this server, over the whole screen, from any section (Switching boards, below). |
 | `d` | List the board's documents, over the whole screen, from any section (Documents, below). |
-| `c` | Show the app chart, over the whole screen, from any section (The app chart, below). From an open plan, on the first machine its tickets change. |
+| `c` | Show the app chart, over the whole screen, from any section (The app chart, below). From an open epic, on the first machine its tickets change. |
 | `s` | Show the board's settings, over the whole screen, from any section (Settings, below). |
 | `H` (capital) | Open home over the whole screen, from any section (Home, below). Esc or `H` there comes back to everything as it was. Lowercase `h` still flips cards. |
 | `R` (capital) | Right after a rejection, a batch rejection or a send-back with a reason, while its footer offers it: turn that reason into a rule (A rule from a correction, below). Elsewhere it does nothing. |
@@ -639,14 +639,14 @@ Browse:
 | `w` | In the Fleet: open the selected agent's Claude Code session in the Fleet's place (Watching an agent, below). On a launched process with no card, on the keeper line or a ticket the keeper gave up on, and elsewhere, it does nothing. |
 | `o` | In the Fleet, on a launched process (a card that names one in its bottom border, or a process's own row): open the tail of its log in the Fleet's place (Launched processes, below). On the row of a ticket the keeper gave up on: the log of the last worker started for it, in the same view (The keeper, below). Elsewhere it does nothing. |
 | `T` (capital) | In the Fleet, on a launched process that is still alive: stop it, after asking (stop mode). On the keeper line, while the keeper is alive: stop the keeper and nothing else, after asking (The keeper, below). On one that has ended, on a card with no process, and elsewhere, it does nothing. Lowercase `t` does nothing. |
-| `i` | Show the selected row (or the card) in full. Again to hide it. In Rules, the selected rule is already in full under the list; `i` gives it its roomiest layout, the list shrinking to a few rows around it. On the Board: on a ticket, open it in full in place of the list; on a proposed epic's heading, open its plan; on any other epic heading, fold or unfold it; with a ticket open, back to the list. Under Waiting, on a proposed epic's row: open its plan. In a plan: open the selected ticket in full; again, back to the plan. In the Fleet: open the ticket the selected card holds, in full on the Board (Esc there goes back to the Board's list); on a card that holds nothing, nothing. |
-| Esc | Under Waiting, with tickets picked: drop every pick. Else un-pick the picked line and hide the details. When neither is showing, in Rules: clear the filter. So with `i` on and a filter kept, the first Esc closes `i` and the second brings every rule back. On the Board: close the open ticket, back on the same row; with none open, clear the filter. In a plan: close the ticket opened from it, back on the same ticket; then close the plan, back on the row it was opened from. |
+| `i` | Show the selected row (or the card) in full. Again to hide it. In Rules, the selected rule is already in full under the list; `i` gives it its roomiest layout, the list shrinking to a few rows around it. On the Board: on a ticket, open it in full in place of the list; on a proposed epic's heading, open it in full; on any other epic heading, fold or unfold it; with a ticket open, back to the list. Under Waiting, on a proposed epic's row: open it in full. In an epic: open the selected ticket in full; again, back to the epic. In the Fleet: open the ticket the selected card holds, in full on the Board (Esc there goes back to the Board's list); on a card that holds nothing, nothing. |
+| Esc | Under Waiting, with tickets picked: drop every pick. Else un-pick the picked line and hide the details. When neither is showing, in Rules: clear the filter. So with `i` on and a filter kept, the first Esc closes `i` and the second brings every rule back. On the Board: close the open ticket, back on the same row; with none open, clear the filter. In an epic: close the ticket opened from it, back on the same ticket; then close the epic, back on the row it was opened from. |
 | `q` | Quit. |
 
 The answer keys (`y`, `n`, `Y`, `N`, Enter, `1` to `9`, and left / right or `h` / `l`) work
 only while Waiting has the focus and a card is on screen. Arrowing away
 from Waiting and back answers, picks and changes nothing. In any other
-section they do nothing, nor while a plan is open in Waiting (it takes
+section they do nothing, nor while an epic is open in Waiting (it takes
 the card's place), and a card drawn elsewhere shows no key letters and ends
 `Tab here to answer it.`; `u` works in every section.
 
@@ -655,8 +655,8 @@ b boards · d docs · c chart · s settings · v repos · H home · q quit`, and
 `tab section` while the number keys pick a card's lines. On a narrow screen it
 drops `q quit` first, then `H home`, `v repos`, `m machine`, `s settings` and
 `c chart`; the keys still work. At 80 columns it drops the last four. While
-Behaviour draws a plan the hint has `m machine` before `b boards` (on the
-Board, after `p plan`); a narrow screen drops it early, since the section's own
+Behaviour draws an epic the hint has `m machine` before `b boards` (on the
+Board, after `p epic`); a narrow screen drops it early, since the section's own
 heading names the key. With a ticket selected that has a move, `M move` follows
 `i details`; on a Fleet card, `w watch` comes before `b boards`. With a
 launched process selected in the Fleet the hint has `o log` before `b boards`,
@@ -971,7 +971,7 @@ under the name, is its facts separated by ` · `:
 4. `made Nov 30`: when it was made (`made today`, or `made 3d ago` within a
    week; the year when it is not this one);
 5. its approval policy in the pane's words: `approve by exception` (auto),
-   `each plan needs approval` (epic, and a board with no policy set), `each
+   `each epic needs approval` (epic, and a board with no policy set), `each
    ticket needs approval` (strict), `agents review` (peer).
 
 All of it comes from the list the server already sends, except the counts.
@@ -1004,7 +1004,7 @@ Tandem  ~/northstar/VRTeleop  no board open
 ── Used from ~/northstar  2 boards ─────────────────────────────────────────────
 
     Teleop to LARP handoff                                              ROBO2026
-    changed 12m · made 2d ago · each plan needs approval
+    changed 12m · made 2d ago · each epic needs approval
     Gripper calibration                                                 GRIP0412
     changed 20h · made Nov 23 · approve by exception
 
@@ -1082,7 +1082,7 @@ every board read starts with (`POST /api/mcp/auth` with `{"code": "..."}`). If
 that fails (the board is gone, it is private, the server is down), the pane
 stays on the board it was on and the footer says why. Once it is connected:
 
-- everything tied to the old board goes: an open ticket, an open plan, the
+- everything tied to the old board goes: an open ticket, an open epic, the
   Board's selection, folds and filter, and an approval or rejection being asked
   about;
 - the header shows the new board's name with `reading…`, and none of the old
@@ -1364,7 +1364,7 @@ payment ›  2 of 4`), and the diagram gets the whole width.
       adds state  locked
       adds        locked -> signed out : unlock by email
       changes     active -> locked : too many attempts  (was -> signed out)
-  solid built · ┄ dashed planned · × removed · (n) ticket
+  solid built · ┄ dashed not built yet · × removed · (n) ticket
 j/k ticket · enter open · h/l machine · tab diagram · esc close · q quit
 ```
 
@@ -1386,16 +1386,16 @@ What is on it:
 | What | How it shows |
 |---|---|
 | Built | Solid, in the plain colour: the machine as the `App chart` tab holds it. |
-| Planned | Dashed (`┄`): what an open ticket adds or changes, until it is built. |
+| Not built yet | Dashed (`┄`): what an open ticket adds or changes, until it is built. |
 | Removed | Dim, with `×`: what an open ticket takes out. |
 | A number | `(3)` on a state's box and after a transition's label: the ticket that adds, changes, renames or removes it, in that ticket's state colour. Every ticket on the chart has one number, by ticket order, the same on every machine. |
 | Several tickets | One number: the selected ticket's when it is one of them, else the lowest, with `+` (`2+`). The legend lists every ticket in full. |
 | A collision | Both numbers, `6·7`, in red, on the transition two open tickets disagree about, and a line at the top of the legend saying how. |
 | A finished ticket | Shown for a day after it is done, its number on what it built, solid. The tab keeps who changed each transition, not each state: a state counts as the ticket's when every line in and out of it is one it added. |
-| Built differently | A finished ticket whose result states a chart for this machine that is not its plan (statechart.ts `builtVerdict`): `built differently` in amber on its legend line, and the heading counts them. Selected, it lists what was built and not planned and what was planned and not built, and `f` flips the diagram between what it built (the default; what only the build has in amber) and what it planned (what only the build added taken out, what only the plan has drawn dashed in amber). |
-| Built chart not stated | A finished ticket that planned a chart and whose result states none: `built chart not stated` in amber, counted in the heading as `not stated`. The app chart was never updated for it, so its plan is drawn dashed, as not built. |
+| Built differently | A finished ticket whose result states a chart for this machine that is not the chart its body has (statechart.ts `builtVerdict`): `built differently` in amber on its legend line, and the heading counts them. Selected, it lists what was built and not in the ticket and what was in the ticket and not built, and `f` flips the diagram between what it built (the default; what only the build has in amber) and what the ticket says (what only the build added taken out, what only the ticket has drawn dashed in amber). |
+| Built chart not stated | A finished ticket whose body has a chart and whose result states none: `built chart not stated` in amber, counted in the heading as `not stated`. The app chart was never updated for it, so its chart is drawn dashed, as not built. |
 | The legend | One entry per numbered ticket: its number, ref, state, title and what it does to this machine. The selected one lists it item by item instead, each transition in full (a label the diagram cut reads whole here). `no open ticket changes this machine` when none does. |
-| A list | A machine the diagram cannot draw (over 16 states or 32 transitions, or too wide even at the full width) is drawn as an indented list that keeps the marks: `┄` before what is planned, `×` before what is removed, the number after. |
+| A list | A machine the diagram cannot draw (over 16 states or 32 transitions, or too wide even at the full width) is drawn as an indented list that keeps the marks: `┄` before what is not built yet, `×` before what is removed, the number after. |
 
 Keys while it is open (no other key acts):
 
@@ -1405,7 +1405,7 @@ Keys while it is open (no other key acts):
 | `j` / `k`, down / up | On the machines: the next or previous machine. On the tickets: the next or previous ticket; its marks keep their colour and the other tickets' go dim. On the diagram: scroll it, when it is taller than the room it has. The movement keys (`gg`, `G`, Ctrl-d and the rest) do the same. |
 | `h` / `l`, left / right | The previous or next machine, whatever has the focus. |
 | Enter | On the machines: to the tickets. On a ticket: open it in full (j/k scroll, Esc comes back to the same ticket). |
-| `f` | On a ticket that built differently: draw what it planned, or again what it built. |
+| `f` | On a ticket that built differently: draw what the ticket says, or again what it built. |
 | `M` (capital) | On a ticket in the legend, or open from it: its moves, as on the Board (Moving a ticket, below), so a ticket that built something else can be sent back with a reason without leaving the chart. |
 | `o` | Write the whole app chart to one HTML file (`tdmcli chart --html`'s page) in the system temp dir and open it. The footer names the file. |
 | `S` (capital) | On a board with no `App chart` tab: start one from the code that exists (below). |
@@ -1414,7 +1414,7 @@ Keys while it is open (no other key acts):
 
 A board with no `App chart` tab says `No app chart yet. S files tasks that
 chart what is already built.`, and still draws any machine an open ticket
-plans.
+changes.
 What the tab's own notes get wrong is counted under the heading in yellow, with
 the first two lines; `tdmcli chart --check` lists them all. A read that
 fails says why and Esc still closes the view; a later read that fails keeps the
@@ -1571,7 +1571,7 @@ cross-model setting is not sent, so the server leaves it as it was.
 
 The server's `auto` policy births every agent ticket approved, and a ticket
 proposed with `requiresApproval` still waits. An epic an agent proposes is born
-approved there too, so a plan with nothing held back is never under Waiting; a plan that holds a ticket back (or that its proposer held as a whole)
+approved there too, so an epic with nothing held back is never under Waiting; an epic that holds a ticket back (or that its proposer held as a whole)
 is born proposed, and approving it releases what it holds. The gateway's proposal check
 (DECISIONS.md, Proposal-time matching, unless `TANDEM_VCS=0`) sets that on a
 ticket that trips one of your rules or names a new dependency, datastore or
@@ -1867,7 +1867,7 @@ Rules to theirs below it.
   | `finished` (an epic) | approved, and every ticket is done, rejected or failed |
 
   The counts under an epic use the same words (`1 ready · 2 waiting`), and so
-  do a ticket open in full (`READY`, `WAITS ON TDM-20`), a plan's heading and
+  do a ticket open in full (`READY`, `WAITS ON TDM-20`), an epic's heading and
   ticket list, the Behaviour heading, FLOW's chips (`ready`, `waiting`) and
   the app chart's legend. `proposed`, `executing`, `done`, `failed` and
   `rejected` are the server's words unchanged. What the keys do is still said
@@ -1901,8 +1901,8 @@ Rules to theirs below it.
   tickets, as the web's timeline counts it. Both come from the board read
   already made (the epic list carries the summary, the task list the times):
   no request of their own. `i` on a heading folds or unfolds it by hand, until the
-  pane closes; on a proposed epic's heading it opens the epic's plan instead
-  (below). `p` opens the plan of any epic, from its heading or one of its
+  pane closes; on a proposed epic's heading it opens the epic in full instead
+  (below). `p` opens the full view of any epic, from its heading or one of its
   tickets.
 - A ticket row has its ref, its state as a chip (a dot and the word, both in
   the state's colour: `● executing`) and its title. An open ticket's
@@ -1912,10 +1912,10 @@ Rules to theirs below it.
   the age and `STALLED` are. A ticket that needs its own approval under an
   approved epic says `needs its own approval`. On a screen of 100 columns or
   more a done ticket adds the first line of its result, dim. A done ticket
-  whose body plans a statechart says how the chart its result states compares:
-  `chart as planned` (dim), `chart differs` or `chart not stated` (yellow), so
-  the ones to open are found without opening each. A ticket with no planned
-  chart shows nothing about it. When the title would have fewer than 16
+  whose body carries a statechart says how the chart its result states compares:
+  `chart matches` (dim), `chart differs` or `chart not stated` (yellow), so
+  the ones to open are found without opening each. A ticket with no chart in
+  its body shows nothing about it. When the title would have fewer than 16
   columns beside the ref and state, it goes on the lines under them.
 - Each state has one colour everywhere in the pane: proposed amber, approved
   blue, executing bold teal, done green, rejected rose, failed bold red (at 16
@@ -1957,7 +1957,7 @@ where it was; a read again that fails keeps the last good one on screen.
 | Held by | While executing: the holder and for how long, `STALLED` when the claim outlived its lease, and what the holder last said. |
 | What it asks | The body, wrapped, its blank lines and list items kept, its `Done when` line in bold. The `Check:` line moves to Check. A statechart's lines stay here as the agent wrote them, so a problem's `line N` can be found in them. |
 | Statechart | Only when the body carries a statechart (STATECHART.md): each chart drawn, its problems listed under it, `chart error` in yellow on the label when one is an error. |
-| Plan against built | Only when the ticket is done and its body plans a statechart, labelled `as the agent states it`: for each planned chart, the transitions kept, missing and added against the chart its result states, or `The result states no chart for "name".` in yellow; then any chart the result states that the plan does not. It is worked out from the body and the result the read already holds, so it needs no other request and works whether or not `TANDEM_VCS` was on when the ticket landed. The built chart is what the agent says it built: nothing reads the code. |
+| Ticket against built | Only when the ticket is done and its body carries a statechart, labelled `as the agent states it`: for each chart in the body, the transitions kept, missing and added against the chart its result states, or `The result states no chart for "name".` in yellow; then any chart the result states that the ticket does not name. It is worked out from the body and the result the read already holds, so it needs no other request and works whether or not `TANDEM_VCS` was on when the ticket landed. The built chart is what the agent says it built: nothing reads the code. |
 | Linked | Only when the ticket links notes or roadmap items (`linkedIds`): each one's kind (`note`, `roadmap`), its title and status when it has them, and the first 3 lines of its body, wrapped (`…` when there is more). They come in the same read: the server hydrates them. |
 | Changed | Only when the ticket has an edit history (the server's `audit` log): newest first, 8 at most (`and N older`), each with who and how long ago, `reverted` in yellow when the edit sent approved work back to proposed, and the server's one-line summary of what changed (`title: "old" → "new"`, or `state: "executing" → "approved"` for a move made on the web board). |
 | Check | The command the gate runs. When the body has none, but has a backticked `Check:` after other text on its line, it says in yellow that the check must start its own line, so the gate will not run it. |
@@ -1968,28 +1968,28 @@ where it was; a read again that fails keeps the last good one on screen.
 
 `j` and `k` scroll a view taller than the screen (`↑ N more lines`, `↓ N more
 lines`). Esc, or `i` again, goes back to the list on the same row. Approve its
-epic from the epic's plan, a loose ticket from Waiting (`A`), or either
+epic from the epic in full, a loose ticket from Waiting (`A`), or either
 on the web page. A proposed ticket open in full can be rejected with `X`, and
 any other ticket moved with `M` (below).
 
-## A plan
+## An epic in full
 
-An epic's plan is the epic read whole: its decisions, the code it touches,
+An epic in full is the epic read whole: its decisions, the code it touches,
 the order it runs in, how far it has got, then its tickets. `i` on a proposed epic's heading on the
-Board, or on its row under Waiting, opens it; `p` opens the plan of an
+Board, or on its row under Waiting, opens it; `p` opens in full an
 epic in any state, from its heading or from one of its tickets on the Board.
-The plan takes the section's height; the other sections shrink to their
+The epic takes the section's height; the other sections shrink to their
 heading lines. It takes the whole width too: on the two-column screen the
-screen is one column while the plan is open (and while one of its tickets is
+screen is one column while the epic is open (and while one of its tickets is
 open in full from it), the Fleet shrunk to its heading line.
 
 ```text
-  ┌ PLAN  Billing · in motion
+  ┌ EPIC  Billing · in motion
   │ proposed by agent:billing-planner · 1h ago
   │ 12 tickets · 1 needs its own approval
   │ 1 names no surface
   │
-  │ No state machine in this plan.
+  │ No state machine in this epic.
   │ TDM-81  done
   │ TDM-82  done
   │ TDM-83  executing  billing-worker
@@ -2032,88 +2032,88 @@ open in full from it), the Fleet shrunk to its heading line.
   └   10  TDM-90  Dunning  ◆ DENY · needs its own approval
 ```
 
-The plan opens on its NOW block, right under the PLAN lines and before any of
-the plan's text: one line per ticket (its ref, its state word, and the holder of
-a ticket in flight), never wrapped, beside the plan's machine in short (its name,
-how much is built, one line per state: `●` built, `◐` being built, `○` planned).
-A plan with several machines shows the one being built most and counts the
+The epic opens on its NOW block, right under the EPIC lines and before any of
+the epic's text: one line per ticket (its ref, its state word, and the holder of
+a ticket in flight), never wrapped, beside the epic's machine in short (its name,
+how much is built, one line per state: `●` built, `◐` being built, `○` not built yet).
+An epic with several machines shows the one being built most and counts the
 rest. From 80 columns the two sit side by side; under 80 the machine comes
-first and the ticket rows go under it. A plan with no machine says
-`No state machine in this plan.` in one dim line, over the ticket rows at full
+first and the ticket rows go under it. An epic with no machine says
+`No state machine in this epic.` in one dim line, over the ticket rows at full
 width. At 84 by 24, an approved epic in motion opened from the Board:
 
 ```text
  Tandem  Shop · SHOPCODE                                     1 failed · 1 of 6 done
 ── Waiting ─────────────────────────────────────────────────────────────────────────
-╭─ Board  plan in full ────────────────────────────────────────────────────────────╮
-│   ┌ PLAN  Billing · in motion                                                    │
+╭─ Board  epic in full ────────────────────────────────────────────────────────────╮
+│   ┌ EPIC  Billing · in motion                                                    │
 │   │ proposed by agent:planner · 2h ago                                           │
 │   │ 6 tickets · 3 carry a chart                                                  │
 │   │                                                                              │
-│   │ TDM-71  done                      app / the plan view  5/6 built             │
+│   │ TDM-71  done                      app / the epic view  5/6 built             │
 │   │ TDM-72  executing  tdm72-worker   ● idle                                     │
 │   │ TDM-73  waits on TDM-72           ● loading                                  │
 │   │ TDM-74  failed                    ● shown                                    │
 │   │ TDM-75  ready                     ● failed                                   │
 │   │ TDM-76  ready                     ● pinned                                   │
 │   │                                   ◐ scrolled                                 │
-│   │                                   1 more machine in this plan                │
+│   │                                   1 more machine in this epic                │
 │   │                                                                              │
 │   │ DESCRIPTION                                                                  │
 │   │   Charge for the Pro plan.                                                   │
 │   └ ↓ 76 more lines · j moves                                                    │
 ╰──────────────────────────────────────────────────────────────────────────────────╯
 ── Rules ───────────────────────────────────────────────────────────────────────────
-  Behaviour  app / the plan view  ● idle  ● loading  ● shown  ◐ scrolled  +2
+  Behaviour  app / the epic view  ● idle  ● loading  ● shown  ◐ scrolled  +2
   Recent     No rule has fired.
 j/k move · 1-4 block · i open · esc back · q quit
 ```
 
-The plan is a document of blocks, top to bottom:
+The epic is a document of blocks, top to bottom:
 
 Each block a number key reaches shows its number before its heading:
-DECISIONS, TOUCHES, FLOW when the plan declares an order (it is a `j` stop
+DECISIONS, TOUCHES, FLOW when the epic declares an order (it is a `j` stop
 then), and TICKETS, in the order drawn. `1` to `n` jump there the way `j` lands
-on a landmark, and the plan's hint reads `1-3 block`. With a ticket opened
-from the plan the numbers do nothing.
+on a landmark, and the epic's hint reads `1-3 block`. With a ticket opened
+from the epic the numbers do nothing.
 
 | Block | Holds |
 |---|---|
-| Plan | The epic's title (and its state when it is not proposed), who proposed it and how long ago, how many tickets, how many of them carry a statechart and how many chart problems the plan has (in yellow), and how many need their own approval. A part with nothing to count is left out. Once the bodies are read: how many tickets carry each ticket-quality warning, in yellow (`1 names no surface · 1 bigger than one sitting`), or `Every ticket names a surface and states a done condition.` |
-| Now | Under the PLAN lines, before the plan's text: each ticket's row beside the plan's machine in short, as drawn above. |
+| Epic | The epic's title (and its state when it is not proposed), who proposed it and how long ago, how many tickets, how many of them carry a statechart and how many chart problems the epic has (in yellow), and how many need their own approval. A part with nothing to count is left out. Once the bodies are read: how many tickets carry each ticket-quality warning, in yellow (`1 names no surface · 1 bigger than one sitting`), or `Every ticket names a surface and states a done condition.` |
+| Now | Under the EPIC lines, before the epic's text: each ticket's row beside the epic's machine in short, as drawn above. |
 | Description | The epic's description, under the heading `DESCRIPTION`: every paragraph of its body, without its statechart blocks (the next block draws those) and without fenced code. At most 12 lines; a longer one ends with `… N more lines of the epic's text`. Until the epic is read it is the body's first paragraph, which the board read holds. An epic with no body says `The epic has no description.` |
-| How it will behave | With no statechart on the epic or on any of its tickets, the block is left out: the NOW block already says so. Else, first the machines the plan's tickets change, each drawn as the app chart draws it (below): what is built (the `App chart` tab, read when the plan opens), with the plan's tickets composed on top in plan order and marked by their plan numbers, then one line per ticket saying what it does there, collisions in red, and a ticket whose chart has an error named in yellow. `c` opens the app chart on the first of them. Then the epic's own chart of the whole flow, drawn, with its problems under it. |
-| Decisions | Each ticket that tripped something, one entry each: `◆`, the ticket, what its state means for the decision now (`waiting` while proposed, `allowed` once approved, `refused` when rejected), then the thing that tripped: `DENY` or `ASK` and `rule` with the rule's sentence, or the built-in detector's finding (`names a new dependency: stripe`, a new datastore or service, a new secret). These are the reasons the proposal check holds a ticket back (DECISIONS.md), worked out from the plan's text by the same function. A ticket that waits on its own approval with nothing found says it asked for it. The epic's own text comes first when it trips something. With none: `No decision found in this plan.` and one dim line saying this reads only the words, and the gate checks the real change when it lands or is committed. A rules file that cannot be read is said here. |
+| How it will behave | With no statechart on the epic or on any of its tickets, the block is left out: the NOW block already says so. Else, first the machines the epic's tickets change, each drawn as the app chart draws it (below): what is built (the `App chart` tab, read when the epic opens), with the epic's tickets composed on top in epic order and marked by their epic numbers, then one line per ticket saying what it does there, collisions in red, and a ticket whose chart has an error named in yellow. `c` opens the app chart on the first of them. Then the epic's own chart of the whole flow, drawn, with its problems under it. |
+| Decisions | Each ticket that tripped something, one entry each: `◆`, the ticket, what its state means for the decision now (`waiting` while proposed, `allowed` once approved, `refused` when rejected), then the thing that tripped: `DENY` or `ASK` and `rule` with the rule's sentence, or the built-in detector's finding (`names a new dependency: stripe`, a new datastore or service, a new secret). These are the reasons the proposal check holds a ticket back (DECISIONS.md), worked out from the epic's text by the same function. A ticket that waits on its own approval with nothing found says it asked for it. The epic's own text comes first when it trips something. With none: `No decision found in this epic.` and one dim line saying this reads only the words, and the gate checks the real change when it lands or is committed. A rules file that cannot be read is said here. |
 | Touches | A short tree of what the tickets name. First, every file two or more tickets name, in the accent with `◆` and the tickets: they may collide. Then each package with how many files and tickets name it, the most tickets first; each package a group head (bold, no arrow); the files only under the package the selected ticket touches, each with the tickets that name it, `◆` again on a collision; last, the tickets that name no file. Packages are `apps/x`, `internal/x`, `packages/x`, `services/x`, `libs/x` at the start of a path; a `src/` or `test/` path in a ticket that names one package is under that package; any other path is under its first folder. Endpoints and identifiers are not files. |
-| Flow | The order the tickets' `After:` lines declare, as waves (Flow, below). With no `After:` line in the plan, one dim line: no order declared, everything can run at once. |
+| Flow | The order the tickets' `After:` lines declare, as waves (Flow, below). With no `After:` line in the epic, one dim line: no order declared, everything can run at once. |
 | Progress | The epic's bar (as on the Board), done out of total, and the count per state. |
-| Tickets | One line each, in ticket order: the number, the ref, the title cut to fit, then `◆ DENY` or `◆ ASK` when it has a decision, `chart error` in yellow, `needs its own approval`, and its state when not proposed. The selected one is open under its line with everything the plan knows of it: the `Done when` sentence or `no done condition` in yellow; the check or `no check` in yellow (or why a `Check:` that does not start its line does not count); what it touches (2 surfaces, then `+N`) and its ticket-quality warnings in yellow; its statechart drawn with its problems. |
+| Tickets | One line each, in ticket order: the number, the ref, the title cut to fit, then `◆ DENY` or `◆ ASK` when it has a decision, `chart error` in yellow, `needs its own approval`, and its state when not proposed. The selected one is open under its line with everything the epic knows of it: the `Done when` sentence or `no done condition` in yellow; the check or `no check` in yellow (or why a `Check:` that does not start its line does not count); what it touches (2 surfaces, then `+N`) and its ticket-quality warnings in yellow; its statechart drawn with its problems. |
 | If approved | Under the blocks, kept on screen, under the heading `IF APPROVED`. For a proposed epic: how many tickets go to agents now, how many still wait for their own approval, which tickets with a deny hit will be refused when they land unless changed, then the keys. Only on a proposed epic: in any other state there is no such row, and the keys are in the footer. |
 
-From 100 columns inside the plan, Decisions and Touches sit side by side, each
+From 100 columns inside the epic, Decisions and Touches sit side by side, each
 half the width.
 
-### A plan waiting for approval
+### An epic in full waiting for approval
 
 A proposed epic is a decision about its description, its machine and its
 tickets, so the pane shows those without a key. When Waiting has
 the focus and nothing waits there but proposed epics (no question card, no
-held-back card, no proposed ticket outside them), the plan of the selected
-epic's row, else of the first, is drawn in the section's place: the same plan
+held-back card, no proposed ticket outside them), the epic of the
+selected row, else of the first, is drawn in full in the section's place: the same epic
 `i` opens, with the same keys. `A` then `y` approves it.
 
 With several waiting, the heading says which one is on screen and `←`/`→`
 (or `h`/`l`) show the others, wrapping at both ends:
 
 ```text
-  1 Waiting  plan 1 of 3 · ←/→ the others · 3 epics to approve
+  1 Waiting  epic 1 of 3 · ←/→ the others · 3 epics to approve
 ```
 
-`esc` gives the rows back. A plan closed that way does not show by itself
+`esc` gives the rows back. An epic closed that way does not show by itself
 again while its epic waits; `i` on its row opens it. An epic that arrives later
 still shows by itself. With a question or a held-back card waiting, or a
 proposed ticket outside an epic, the rows stay as they are (the card comes
-first, and the plan would hide the ticket's row), and each epic's row carries
+first, and the epic would hide the ticket's row), and each epic's row carries
 the start of its description:
 
 ```text
@@ -2123,31 +2123,31 @@ the start of its description:
   task  TDM-60  Card payments
 ```
 
-The plan shows at once from what the board read holds (titles, done
+The epic shows at once from what the board read holds (titles, done
 conditions, checks, how many statecharts each body carries), with Decisions and
 Touches saying they are reading. The bodies come from one read of the epic and
 one of each ticket, all at once (above), and then the decisions are worked out
 over them: the rules, and the detectors against the repo the pane runs in. While
-the plan is open the bodies are read again (300 ms after the board goes quiet),
+the epic is open the bodies are read again (300 ms after the board goes quiet),
 and when the rules change the decisions are worked out again from the bodies
 already held, with no request.
 
 The surfaces and warnings come from the ticket-quality contract
 (`@agentcanvas/shared/ticket-quality`, `reviewPlan`), the same code
-`epic_propose` and the web board's plan review run, over every ticket of the
+`epic_propose` and the web board's epic review run, over every ticket of the
 epic whose body is read. The `Done when` line is the pane's own reading (a line
 that starts with `Done when`); the heading's `no done condition` count is the
 contract's, which also accepts phrases such as `passes` or `returns`, so the
 two can differ. Warnings are advice: they never stop `A`.
 
-The plan reads as one document. Opened, it shows its top. `j` moves the view to
-each landmark in turn (Decisions, then Touches, then Flow when the plan
+The epic reads as one document. Opened, it shows its top. `j` moves the view to
+each landmark in turn (Decisions, then Touches, then Flow when the epic
 declares an order), its heading at the top of the view and marked by a bold
 `┃` in the box's edge, then to the first ticket, and from there over the
 tickets, the selected one open; `k` goes back the same way. The line the
 cursor is on is always on screen: a ticket carries the `›` only while the view
-is on the tickets, and at the plan's top or at a landmark the selected ticket
-stays open but unmarked. Up and down stay inside the plan. When the plan is
+is on the tickets, and at the epic's top or at a landmark the selected ticket
+stays open but unmarked. Up and down stay inside the epic. When the epic is
 taller than the screen it says how many lines are above and below, and which
 block the top of the view is in (`↑ 27 more lines · in PROGRESS`). A block
 taller than the view (a long Flow diagram) is read through before `j` moves
@@ -2155,16 +2155,16 @@ on: at its landmark, `j` scrolls it down one line at a time, the `┃` on the
 block's top line drawn, until its last line is on screen, then moves to the
 next landmark; `k` scrolls back up to its heading first. A landmark reached by
 `j` or by its number puts the block's head at the top. `i` opens the selected
-ticket in full (as on the Board) and Esc comes back to the plan on the same
-ticket. Esc closes the plan, back on the row it was opened from.
+ticket in full (as on the Board) and Esc comes back to the epic on the same
+ticket. Esc closes the epic, back on the row it was opened from.
 
 ### Flow
 
-A wave is every ticket whose predecessors in the plan (`After: TDM-41, TDM-42`,
+A wave is every ticket whose predecessors in the epic (`After: TDM-41, TDM-42`,
 read by the same code the queue holds tickets with) are all in earlier waves,
 so the tickets of one wave can run at the same time. The heading counts the
 waves, the most that can run at once, the blocked tickets and the predecessors
-outside the plan.
+outside the epic.
 
 ```text
 FLOW  3 waves · up to 3 at once · 1 blocked · 2 outside
@@ -2182,7 +2182,7 @@ TDM-91 ● failed──────┤ Dunning         │
                      ╰ ● blocked ──────╯
 ```
 
-- From 88 columns inside the plan (a screen of 96 or more; the plan has the
+- From 88 columns inside the epic (a screen of 96 or more; the epic has the
   whole width on any screen) the waves are columns left to right. Each ticket is a box: its ref in
   the top border, its title, and in the bottom border a dot in its state's
   colour and the state, or who holds it while it runs. A line runs from a
@@ -2192,9 +2192,9 @@ TDM-91 ● failed──────┤ Dunning         │
   or missing ticket, or in a cycle: the queue's own word) says `blocked`, and
   it and the line that blocks it are red. A running ticket's box is in the
   executing colour.
-- A predecessor outside the plan (another epic, a loose ticket, a ref that
+- A predecessor outside the epic (another epic, a loose ticket, a ref that
   names nothing) is a label on the left, `TDM-12 ● done`, with its line in. It
-  does not move its ticket to a later wave: waves count only the plan's own
+  does not move its ticket to a later wave: waves count only the epic's own
   tickets.
 - More waves than fit wrap into a band under the first. That band's left
   column (`earlier`) names the tickets above that it waits on. A wave of more
@@ -2202,28 +2202,28 @@ TDM-91 ● failed──────┤ Dunning         │
 - Under 88 columns the waves stack: `wave 1`, `wave 2`, each ticket on one
   line with its state and holder, and `waits on TDM-41, TDM-42` under each
   ticket that waits on something (the state too for one that failed, or is
-  outside the plan).
+  outside the epic).
 - A Flow taller than the view: `j` at Flow scrolls through it before it moves
   to the tickets (above).
 
 `A` then `y` approves a proposed epic, exactly as on its row under Waiting
-(below). The plan stays open: once the board has been read again, `IF
+(below). The epic stays open: once the board has been read again, `IF
 APPROVED` becomes `APPROVED  as the server has it now`, one line per ticket with
 the state the server now has and its meaning (`released to agents`, or
 `still waits for its own approval`). A refusal (not local mode, the terminal
 check, no canvas) is the footer line, as on the row.
 
-A plan open on the Board gives way to a newer one. When another epic arrives
-on the board and the plan open there is no longer proposed (it was approved,
-finished or rejected), the Board shows the new epic's plan and the footer says
-`The Board shows the new plan: "…". esc for the list.` (an epic that arrived
-already approved is shown as started, below). A plan that is still
-proposed stays, and the footer says `Another plan is waiting: "…".` A plan
-with one of its tickets open in full stays too, and so does a plan opened
+An epic open on the Board gives way to a newer one. When another epic arrives
+on the board and the epic open there is no longer proposed (it was approved,
+finished or rejected), the Board shows the new epic in full and the footer says
+`The Board shows the new epic: "…". esc for the list.` (an epic that arrived
+already approved is shown as started, below). An epic that is still
+proposed stays, and the footer says `Another epic is waiting: "…".` An epic
+with one of its tickets open in full stays too, and so does an epic opened
 under Waiting. Nothing changes on a board's first read.
 
 **An epic that started with no approval asked.** An epic can start with
-nothing having asked the owner: on `auto` a plan that holds nothing back is born approved
+nothing having asked the owner: on `auto` an epic that holds nothing back is born approved
 (ORCHESTRATION.md §6), and an epic may be approved in the browser between two
 reads. Agents take its tickets at once. The pane announces it with a pop-up
 over whatever is on screen, in any section and also when something waits:
@@ -2240,7 +2240,7 @@ over whatever is on screen, in any section and also when something waits:
 │ WHAT IT CHANGES                                                          │
 │   refund an order  2 transitions                                         │
 │                                                                          │
-│ enter open the plan   any other key closes this                          │
+│ enter open the epic   any other key closes this                          │
 ╰──────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -2250,10 +2250,10 @@ pane draws them today.
 | Part | Shows |
 | --- | --- |
 | `WHAT IT DOES` | The first lines of the epic's description, six at most. Left out when it has none. |
-| `WHAT IT CHANGES` | The state machines its tickets plan, each with its transition count. An epic that plans none lists its ticket titles, five at most. |
+| `WHAT IT CHANGES` | The state machines its tickets change, each with its transition count. An epic whose tickets change none lists its ticket titles, five at most. |
 | `1 of 2` | Several epics started: they are shown one after the other, oldest first. |
 
-`Enter` or `i` opens the plan on the Board, marked started, and closes
+`Enter` or `i` opens the epic on the Board, marked started, and closes
 whatever view was open over the pane. Any other key closes the pop-up and does
 nothing else, so a key meant for the screen under it is not acted on. `Ctrl-C`
 still quits. The terminal bell rings once and a desktop notification names the
@@ -2266,7 +2266,7 @@ rejected epic, and anything on a board's first read, where every epic is new.
 While a prompt is open or a question is being answered the pop-up waits, and
 shows after.
 
-The opened plan's action block says what each ticket is doing:
+The opened epic's action block says what each ticket is doing:
 
 ```text
   STARTED  nothing waiting
@@ -2278,21 +2278,21 @@ The opened plan's action block says what each ticket is doing:
 A ticket of it that was held back is still proposed: the block then reads
 `STARTED  1 ticket waiting`, names it, and `A` approves it after a
 `y` (with several, `A` approves them all, and `i` on one then `A` approves
-that one alone). A plan left open on the Board still gives way to a started
+that one alone). An epic left open on the Board still gives way to a started
 epic by the rule above, with the footer line `Started on its own: "…". This
-is its plan. esc for the list.`
+is its epic. esc for the list.`
 
-`X` in a plan rejects its epic while it is proposed, after a reason and a
+`X` in an epic rejects its epic while it is proposed, after a reason and a
 `y` (below); with one of its tickets open in full, `X` rejects that ticket
-instead. The plan stays open. Once the board has been read again, a rejected
-epic reads `PLAN  Billing · rejected`, and `IF APPROVED` becomes `REJECTED
+instead. The epic stays open. Once the board has been read again, a rejected
+epic reads `EPIC  Billing · rejected`, and `IF APPROVED` becomes `REJECTED
 as the server has it now`, naming the tickets still proposed: rejecting an epic
 does not touch them.
 
 ## Behaviour
 
-What a plan will do, on the main view, without opening the plan. The live
-screen draws ONE machine of ONE plan, with the same drawing the plan's `How it
+What an epic will do, on the main view, without opening the epic. The live
+screen draws ONE machine of ONE epic, with the same drawing the epic's `How it
 will behave` block uses (above), so nothing is drawn twice in two ways:
 
 ```
@@ -2309,11 +2309,11 @@ will behave` block uses (above), so nothing is drawn twice in two ways:
 │                     ╚┄┄┄┄┄┄┄┄┄┄╝                         │
 │ (3) TDM-16  creates pane / the launch prompt with 3      │
 │             states and 3 transitions                     │
-│ solid built · ╍ being built · ┄ dashed planned · × remo… │
+│ solid built · ╍ being built · ┄ dashed not built yet · … │
 ╰──────────────────────────────────────────────────────────╯
 ```
 
-**The machine being built.** What a ticket of the plan adds to a machine is
+**The machine being built.** What a ticket of the epic adds to a machine is
 drawn by how far that ticket is, so the drawing fills in as the agents work:
 
 | the ticket | its part of the machine | its line under the machine |
@@ -2342,14 +2342,14 @@ app / the send form  2/5 built · 2 being built
 (2) TDM-2  being built by send-worker · 12m · adds 2 states and 2
            transitions to app / the send form
 (3) TDM-3  adds 1 transition to app / the send form
-solid built · ╍ being built · ┄ dashed planned · × removed · (n) the plan's…
+solid built · ╍ being built · ┄ dashed not built yet · × removed · (n) the…
 ```
 
-The count is of the transitions the plan's tickets add or change: each
+The count is of the transitions the epic's tickets add or change: each
 machine's line has its own (`2/5 built · 2 being built`), and the section's
-heading has the plan's over every machine, in words when the epic's title
+heading has the epic's over every machine, in words when the epic's title
 still fits whole beside it (`7 of 12 transitions built · 2 being built`), else
-short (`7/12 built`), else left to the machine's line. The plan view's `HOW IT
+short (`7/12 built`), else left to the machine's line. The epic view's `HOW IT
 WILL BEHAVE` heading carries the same count. A transition two tickets touch is
 built when both are done, and being built while an agent holds either.
 
@@ -2358,24 +2358,24 @@ read that follows a claim or a completion; nothing is asked of the agent. Two
 cases say more on the ticket's line:
 
 - `done, no chart stated`: the ticket finished and its completion note carried
-  no `Statechart:` block. Its planned shape is drawn solid, because the ticket
+  no `Statechart:` block. Its chart is drawn solid, because the ticket
   is done; the app chart was not updated for it.
 - `done, its note states a different chart`: the app chart holds what the note
-  stated. Of what the ticket planned, what the app chart holds is solid and
+  stated. Of what the ticket's chart has, what the app chart holds is solid and
   what it does not hold stays dashed.
 
 The app chart view (`c`) is not changed by this: there a done ticket is in the
 stored chart, and an open ticket's change is dashed whatever its state.
 
-**The heading** names the epic, the state of the plan, which machine this is,
-how much of the plan's machines is built (above) and the key: `Behaviour
+**The heading** names the epic, the state of the epic, which machine this is,
+how much of the epic's machines is built (above) and the key: `Behaviour
 Launch agents from the board · in motion · TDM-14 · machine 2 of 3 · 0 of 11
-transitions built · 5 being built · m next`. A plan with one machine names no
+transitions built · 5 being built · m next`. An epic with one machine names no
 key.
 
 The state is the Board's own grouping of the epic, in that state's colour:
 
-| The plan shown | The heading says |
+| The epic shown | The heading says |
 |---|---|
 | A ticket of it is executing. | `in motion · TDM-14`: the refs of its executing tickets, the first two by name and the rest counted (`TDM-14, TDM-15 +2`). |
 | Proposed. | `waiting` |
@@ -2383,26 +2383,26 @@ The state is the Board's own grouping of the epic, in that state's colour:
 | Every ticket finished. | `finished` |
 | Rejected. | `rejected` |
 
-When the plan shown is not in motion and another charted epic is, the heading
+When the epic shown is not in motion and another charted epic is, the heading
 names that one too, its title cut to 16 columns, so a machine drawn for a
-selected plan is not taken for the work being done: `Behaviour  Share a note
+selected epic is not taken for the work being done: `Behaviour  Share a note
 by email · finished · in motion: Launch agents f… · machine 1 of 1`. With
 several in motion it names the newest, the one Behaviour shows when the
 selection is not on a charted epic.
 
 What a narrow line loses, in order: the built count shortens, then goes,
 before the epic's title is cut under 16 columns; then the title is cut down to
-nothing (the selected row names the plan); then the epic in motion elsewhere,
+nothing (the selected row names the epic); then the epic in motion elsewhere,
 then the executing refs, then the state word. The machine count and the key
-are never cut. At 60 columns the heading of a plan in motion is `Behaviour
+are never cut. At 60 columns the heading of an epic in motion is `Behaviour
 Laun… · in motion · machine 1 of 3 · m next`; the ref is there from 80.
 
 **Tab stops on it.** Behaviour is a section in the tab order, between the
 Board and the Fleet, whenever a machine is drawn there (the one line saying a
-plan has no machine is not a stop, and the arrows pass the section by: it has
+epic has no machine is not a stop, and the arrows pass the section by: it has
 no rows). Tab moves the focus from the Board's list to the machine without
 leaving the Board's box: the box keeps the focus colour, its list gives way to
-one row for the plan the machine belongs to, the divider row carries the
+one row for the epic the machine belongs to, the divider row carries the
 heading, and the machine is drawn whole. `3` does the same from any section. This takes the screen over the whole
 width, two columns or not, and the other sections are their heading lines.
 
@@ -2417,23 +2417,23 @@ width, two columns or not, and the other sections are their heading lines.
 ── 4 Fleet  1 agent · 1 working ────────────────────────────────────────
 ── 5 Recent ────────────────────────────────────────────────────────────
 ── 6 Rules ─────────────────────────────────────────────────────────────
-j/k scroll · h/l machine · p plan · tab/1-6 section · q quit
+j/k scroll · h/l machine · p epic · tab/1-6 section · q quit
 ```
 
 | key | with Behaviour focused |
 | --- | --- |
 | `j` `k` (and the arrows) | scroll a machine taller than the room left; the heading stays, and the last row says `… 6 more lines · j/k scroll`, or `the end · k scrolls back` |
-| `l` `→` `m` | the next machine of the plan, wrapping |
+| `l` `→` `m` | the next machine of the epic, wrapping |
 | `h` `←` | the one before, wrapping |
-| `p` | open the plan whole, on the Board |
+| `p` | open the epic whole, on the Board |
 | `tab` `shift-tab` | the Fleet, the Board |
 
-The plan shown is the one that was on screen when the focus arrived, and it
+The epic shown is the one that was on screen when the focus arrived, and it
 stays while Behaviour has the focus, whatever a board read does to the
-selection elsewhere. When that plan loses its machine or leaves the board, the
+selection elsewhere. When that epic loses its machine or leaves the board, the
 focus goes back to the Board.
 
-**Which plan.** Only epics that carry a chart count (the epic's own body, or
+**Which epic.** Only epics that carry a chart count (the epic's own body, or
 one of its tickets). In order:
 
 1. The epic the selection is on: an epic heading or one of its tickets on the
@@ -2447,45 +2447,45 @@ one of its tickets). In order:
 A selection on a todo, on a ticket outside an epic or on an epic with no chart
 picks nothing, so the next rule answers: while an agent is working a charted
 epic, its machine is what is drawn. The Board's selection starts on that
-epic's executing ticket, so the first rule gives the same plan until the
+epic's executing ticket, so the first rule gives the same epic until the
 selection is moved to another charted epic. When no epic is left that carries
 a chart and has open work, no machine is drawn; a finished one is drawn only
 while the selection is on it, and its heading says `finished`.
 
-**A plan with no state machine.** When the board has open work and none of its
+**An epic with no state machine.** When the board has open work and none of its
 open epics carries a chart, the section is one heading line that says so, for
-the plan the four rules above pick among the open epics:
+the epic the four rules above pick among the open epics:
 
 ```text
-── 3 Behaviour  Deployments · no state machine in this plan ──
+── 3 Behaviour  Deployments · no state machine in this epic ──
 ```
 
 It is there so that a missing machine is not taken for a missing section: the
-plan's tickets were proposed with no `Statechart:` block (`epic_propose` tells
+epic's tickets were proposed with no `Statechart:` block (`epic_propose` tells
 the agent that proposed them, STATECHART.md). The line gives way as the
 heading line does (below), and on a screen under 20 rows it is left out. The
-plan itself says the same: `no state machine` in its counts and under `HOW IT
+epic itself says the same: `no state machine` in its counts and under `HOW IT
 WILL BEHAVE`. A board with no open epic shows nothing, as before.
 
-**Which machines, in what order.** The machines the plan's tickets change, in
-the plan's order, each on what is built (the `App chart` tab) with the plan's
+**Which machines, in what order.** The machines the epic's tickets change, in
+the epic's order, each on what is built (the `App chart` tab) with the epic's
 ticket numbers on what each ticket adds, changes or removes, and under it one
 line per ticket. Then the epic's own charts, one each, marked `the epic's own
 chart`. Until the epic's text is read its charts are counted from the board
 row and say `reading it…`. A ticket whose chart has an error is in no machine;
-a yellow line under every machine of its plan names it.
+a yellow line under every machine of its epic names it.
 
 **`m`** shows the next machine and goes back to the first after the last. The
-position belongs to the plan: when another plan becomes the one shown (the
+position belongs to the epic: when another epic becomes the one shown (the
 selection moved, an epic was proposed or finished), it starts at its first
-machine, and so does the old plan when it is shown again. `m` works from every
-section of the main view. With a plan open it does nothing: the plan draws all
+machine, and so does the old epic when it is shown again. `m` works from every
+section of the main view. With an epic open it does nothing: the epic draws all
 of them.
 
 **Where it is, and what gives way.** Under the Board. From 120 columns it is a
 band across the whole width, between the two columns and Recent. The section
 never costs the card anything, and the Board keeps 8 rows of its list beside
-it. This is the same for every plan shown, in motion or not:
+it. This is the same for every epic shown, in motion or not:
 
 | The screen | What Behaviour is |
 |---|---|
@@ -2497,14 +2497,14 @@ it. This is the same for every plan shown, in motion or not:
 | Not even one spare row: the heading line would cost the card a block, the sections under it their rows, or another heading its place. | Not drawn. The screen is exactly what it is without the section. |
 | A ticket is open in full on the Board. | Its heading line: the ticket has the room. |
 | In one column, the Fleet, a session or Rules has the screen. | Its heading line, with the other headings. (In two columns the Fleet takes only its own column, and the band is as above.) |
-| A plan is open. | Not drawn: the plan draws every machine. |
+| An epic is open. | Not drawn: the epic draws every machine. |
 
 In two columns the same rules size the band: with the Board focused its
 column keeps the Board's heading and 8 rows of list, the Fleet's column is
 never under the Fleet's own size, and a machine taller than the rows under
 them is cut the same way.
 
-**It belongs to the Board.** The machine drawn is the one of the plan selected
+**It belongs to the Board.** The machine drawn is the one of the epic selected
 on the Board, so with the Board focused the two share one box and one focus
 colour: the list, a divider row with Behaviour's heading, then the machine.
 
@@ -2516,7 +2516,7 @@ colour: the list, a divider row with Behaviour's heading, then the machine.
 │     TDM-3  ● ready      Retry a failure                              │
 ├─ 3 Behaviour  Share a note by… · in motion · TDM-2 · machine 1 of 1 ─┤
 │ app / the send form  2/5 built · 2 being built                       │
-│ …the machine of the selected plan…                                   │
+│ …the machine of the selected epic…                                   │
 ╰──────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -2530,9 +2530,9 @@ says.
 A machine is never drawn narrower or smaller to fit: it is whole, or its first
 lines with the rest counted, or its heading. In a narrow
 split a large machine is drawn as a list (`Drawn as a list: the diagram does
-not fit 56 columns.`), as the plan and the app chart draw it there.
+not fit 56 columns.`), as the epic and the app chart draw it there.
 
-A board with no charted plan draws nothing and is the screen it was before. A
+A board with no charted epic draws nothing and is the screen it was before. A
 `--once` snapshot does not have the section.
 
 From 150 columns the side column also shows the machine in flight, in short,
@@ -3251,7 +3251,7 @@ and the kind of check in its provenance where a ticket's records the ticket.
 
 ## Approving from the pane
 
-`A` on a proposed epic or ticket row under Waiting, in an open plan, or
+`A` on a proposed epic or ticket row under Waiting, in an open epic, or
 on a proposed ticket on the Board, approves it. One ticket is approved at
 once, with no question: `M` on it then sends it back to proposed, while nobody
 has started it. An epic is asked about first, since approving it starts every
@@ -3267,24 +3267,24 @@ while it is proposed: one of the owner's todos an agent proposed, or a ticket
 under an epic that is no longer proposed. A ticket under a proposed epic has
 no `A` there: its epic is what is approved. With another section focused the
 line under the Waiting rows reads `tab: approve one, or approve on the board`. Approving an epic releases every proposed ticket under it, a ticket
-proposed with `requiresApproval` included: one approval per plan.
+proposed with `requiresApproval` included: one approval per epic.
 
-In an open plan `A` is the plan's epic while it is proposed. When the epic is
+In an open epic `A` approves that epic while it is proposed. When the epic is
 already approved and tickets under it are still proposed (held-back tickets
 proposed into it later, or left by a server older than the one that releases
 them with the epic, 0.2.1 and before), `A`
 approves the epic again, which releases them; the confirm counts them. With
-one of the plan's tickets open in full, `A` approves that ticket alone.
+one of the epic's tickets open in full, `A` approves that ticket alone.
 
 ### Tickets held back under one epic
 
 A ticket proposed with `requiresApproval` that is not under a proposed epic is
-a card under Waiting (`PLAN DECISION`). Two or more of them under the
-same epic are ONE card, for the epic, so a plan is one decision however many
+a card under Waiting (`TICKET DECISION`). Two or more of them under the
+same epic are ONE card, for the epic, so an epic is one decision however many
 of its tickets were held back:
 
 ```text
-  ┌ PLAN DECISION 1 of 1  Deployments: scheduled policy runs
+  ┌ EPIC DECISION 1 of 1  Deployments: scheduled policy runs
   │ 6 tickets held back before any work · the epic is approved · nothing is written yet
   │
   │ DESCRIPTION
@@ -3298,25 +3298,25 @@ of its tickets were held back:
   │           ask names a new dependency: croniter
   │   ...
   │
-  │ y  APPROVE THE PLAN
+  │ y  APPROVE THE EPIC
   │   Approves the epic: all 6 go to the ready queue and agents can
   │   start them. No rule is saved.
-  │   To approve or reject one ticket by itself, open the plan (i)
+  │   To approve or reject one ticket by itself, open the epic (i)
   │   and use A or X on it.
   │
-  └ i the plan
+  └ i the epic
 ```
 
 | Block | Holds |
 |---|---|
-| Heading | `PLAN DECISION`, the card's place in the sequence, the epic's title; then how many tickets are held back and the epic's state. |
+| Heading | `EPIC DECISION`, the card's place in the sequence, the epic's title; then how many tickets are held back and the epic's state. |
 | `DESCRIPTION` | The first paragraph of the epic's body. Left out when the epic has no body or the screen is short. |
 | `HELD BACK` | One line per ticket, and under it the reason it waits: the first thing that tripped (`ask` or `deny`, with `+n more`), or `its proposer asked`. A short screen lists the first few and names the rest by ref. |
 | `y` | Asks `Approve epic "Deployments: scheduled policy…" and release its 6 proposed tickets` over `y approve · any key cancels`, then `y` approves the epic. The server releases every proposed ticket under it. `Y` is `y` here. |
-| `i` | Opens the epic's plan. There `A` or `X` on a ticket open in full approves or rejects that ticket alone. |
+| `i` | Opens the epic in full. There `A` or `X` on a ticket open in full approves or rejects that ticket alone. |
 
-There is no `n` on this card: a plan is rejected one ticket at a time, each
-with its own reason. The heading of Waiting counts it as `1 plan with 6
+There is no `n` on this card: an epic is rejected one ticket at a time, each
+with its own reason. The heading of Waiting counts it as `1 epic with 6
 held back`. One held-back ticket under an epic, and any under no epic, keeps
 the card it had (`y`, `n`, `Y`, `N`). Its `y` and `Y` ask first, in two
 lines; `Y` counts the rules it saves, whose sentences stay on the card:
@@ -3351,7 +3351,7 @@ It gives it a terminal command, behind the terminal check (and, for an epic, a `
 ## Rejecting from the pane
 
 `X` on a proposed epic or ticket (its row under Waiting, its heading or
-row on the Board, the ticket open there in full, or in a plan) asks for a
+row on the Board, the ticket open there in full, or in an epic) asks for a
 reason first. The line over the prompt names the thing being rejected and the
 reader of the reason. An empty reason does nothing and the prompt stays open; Esc
 cancels.
@@ -3508,8 +3508,8 @@ on a board switch.
 ## Moving a ticket or an epic from the pane
 
 `M` on a ticket (its row on the Board, the ticket open there in full or from a
-plan, a Working row, or a Fleet card that holds it) or on an epic (its heading
-on the Board, or an open plan) lists the moves the server allows from the
+epic, a Working row, or a Fleet card that holds it) or on an epic (its heading
+on the Board, or an open epic) lists the moves the server allows from the
 state it is in, numbered, in the server's order:
 
 | Ticket state | Moves |
@@ -3678,7 +3678,7 @@ Each new state is compared with the one before. Six things ring:
 - a new rule fire with verdict `deny` (one of your rules refused a landing, or
   a check);
 - a claim that has just gone stalled;
-- a plan: an epic that is proposed now and was not on the read before;
+- an epic: an epic that is proposed now and was not on the read before;
 - a ticket outside a proposed epic that is proposed now and was not before. A
   ticket under a proposed epic rings with its epic, never on its own, so an
   epic proposed with four tickets is one alert;
@@ -3694,13 +3694,13 @@ per repo and branch for a check: 3 at most, the last one counting the rest. A
 check's question reads `Tandem: shop on main wants a new dependency and a new
 secret.`; a refused check names what it refused, never a landing: `Tandem: shop
 on main: commit refused by rule factory-sdk.` (`uncommitted work` for a
-working-tree check, `range main..feature` for a range). A plan reads `Tandem:
-plan "Billing" waits for approval, 4 tickets.`, a ticket `Tandem: TDM-53 "Send
+working-tree check, `range main..feature` for a range). An epic reads `Tandem:
+epic "Billing" waits for approval, 4 tickets.`, a ticket `Tandem: TDM-53 "Send
 receipts" waits for approval.` (several at once are one line: `Tandem: 2 tickets
 wait for approval: TDM-53 and TDM-54.`), a failure `Tandem: TDM-52 failed.` Each starts
 `Tandem:`, has control characters removed and is cut to 120 characters.
 Ghostty, iTerm2, WezTerm and kitty show OSC 9. What rang is marked `new` on
-screen until seen: the plan's and the ticket's rows under Waiting, and a
+screen until seen: the epic's and the ticket's rows under Waiting, and a
 proposed or failed ticket's row on the Board (against the right
 edge, once its state word has settled). A key press clears the marks on rows,
 and a card's mark clears on a key press while that card is on screen.
@@ -3862,7 +3862,7 @@ reads the board (a few local HTTP calls).
   bell, the notification, every `--open` path and the automatic open on an
   agent's connect, the
   session-start hook in Claude Code and Codex, approving, rejecting, moving, adding a task and editing a note in a real editor against a real
-  server, the Board and its ticket view against a real board, the plan view
+  server, the Board and its ticket view against a real board, the epic view
   against a real board, the board list, switching, and making, renaming and deleting a board against a real server, the documents, the settings and a policy change against a real board, the Fleet against a real fleet, watching an agent's session against a real server, launched processes, their log and stop against a real process, the keeper's line and its stop against a real keeper, and the live updates (the folder watch and the websocket against a
   real server) have been tested only by scripts and unit tests with fakes.
   Nobody has run them at a real terminal yet.

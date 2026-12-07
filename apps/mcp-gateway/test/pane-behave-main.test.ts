@@ -420,7 +420,7 @@ test("a board with no charts gets one heading line saying its plan has no state 
           } else {
             // One line at most (it gives way as Behaviour's heading always has), and with room to spare it is there.
             assert.ok(said.length <= 1, `one line at most, ${ui.section} at ${width}x${height}`);
-            if (said.length) assert.match(said[0], /Behaviour {2}.*no state machine in this plan/);
+            if (said.length) assert.match(said[0], /Behaviour {2}.*no state machine in this epic/);
             // Under the strip (TDM-73: the rules list, a question card on one column) the line is left out: the strip shows no machine and no heading line.
             const strip = ui.section === "rules" || (question && ui.section === "waiting" && width < 120);
             if (height >= 60) assert.equal(said.length, strip ? 0 : 1, `drawn with room to spare, ${ui.section} at ${width}x${height}`);
@@ -432,7 +432,7 @@ test("a board with no charts gets one heading line saying its plan has no state 
     const plain = renderPane(state, { width: 70, behave: {} });
     assert.equal(plain.filter((l) => /Behaviour/.test(l)).length, 1);
     // The plan it names: the one the selection is on, else the one waiting on the owner.
-    assert.match(plain.find((l) => /Behaviour/.test(l))!, /Behaviour {2}Share a note by email · no state machine in this plan/);
+    assert.match(plain.find((l) => /Behaviour/.test(l))!, /Behaviour {2}Share a note by email · no state machine in this epic/);
     assert.equal(unchartedPlan(boardModel(state), { section: "board", boardKey: "epic:be-launch" })?.id, "be-launch");
   }
   // A board with no open epic says nothing, and so does one where an open epic carries a chart (that one is drawn, or the selection is elsewhere).
@@ -529,7 +529,7 @@ test("the machine is drawn on what is built once the app chart is read, and a ti
   row.chartText = { body: "Statechart: pane / the launch prompt\n  closed then asking\n  closed -> asking : L" };
   const lines = behaveMainFrame(broken, behaveMainUi(broken), 80, 70).join("\n");
   assert.match(lines, /machine 1 of 2(?: · \d+(?:\/| of )\d+(?: transitions?)? built(?: · \d+ being built)?)? · m next/);
-  assert.match(lines, /\(3\) TDM-16's chart has an error, so it is not drawn; its entry in the plan +│\n│ shows it/);
+  assert.match(lines, /\(3\) TDM-16's chart has an error, so it is not drawn; its entry in the epic +│\n│ shows it/);
 });
 
 test("the plan view's lines are the machines' lines joined: one drawing code for both views", () => {
@@ -569,7 +569,7 @@ test("what a plan's tickets add to a machine is drawn by how far each ticket is:
       for (const l of lines) assert.ok(behaveMainVisible(l) <= width, `over ${width}: ${l}`);
       const text = buildPlain(lines);
       // The three strokes differ without colour: the legend names each, and all three are on the machine.
-      assert.match(buildPlain([parts.style]), /solid built · ╍ being built · ┄ dashed planned/);
+      assert.match(buildPlain([parts.style]), /solid built · ╍ being built · ┄ dashed not built/);
       assert.match(text, /╍|╏/, "the executing ticket's part is in the heavy dash");
       assert.match(text, /┄|┆/, "the approved ticket's part is dashed");
       assert.match(text, /^app \/ the send form {2}2\/5 built · 2 being built/);
@@ -669,7 +669,7 @@ test("Behaviour focused is a divider row with no mark and its machine is drawn w
     // It is the Board's box: its heading is the box's title, with the plan's row under it and one box bottom.
     const boxTop = after.findIndex((l) => /^╭─ 2 Board {2}/.test(l));
     assert.ok(boxTop >= 0, text);
-    assert.match(after[boxTop + 1], /^│ +Launch agents from the bo\S* {2}approved/);
+    assert.match(after[boxTop + 1], /^│ +Launch agents from the b\S* {2}in motion/);
     assert.equal(after.indexOf(behaveMainHead(after)!), boxTop + 2);
     assert.equal(after.filter((l) => l.startsWith("╭")).length, 1, "one box");
     assert.equal(after.filter((l) => l.startsWith("╰")).length, 1);
@@ -680,7 +680,7 @@ test("Behaviour focused is a divider row with no mark and its machine is drawn w
     assert.doesNotMatch(text, /more lines? · j\/k scroll/);
     // The other sections are their heading lines.
     assert.doesNotMatch(text, /launch-worker ─/);
-    assert.match(after.at(-1)!, /j\/k scroll · h\/l machine · p plan/);
+    assert.match(after.at(-1)!, /j\/k scroll · h\/l machine · p epic/);
     if (width === 60) assert.doesNotMatch(before.join("\n"), /\(2\) TDM-15 {2}adds/, "unfocused at this height it had no room for the machine");
   }
 });

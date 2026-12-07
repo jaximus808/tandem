@@ -407,7 +407,7 @@ test("a held-back ticket is a PLAN card naming what tripped and the line it was 
   const { repo, state } = heldEnv();
   const s = withHeldReasons(state(), repo);
   const text = renderPane(s, { width: 80, now: Date.parse(s.readAt) }).join("\n");
-  assert.match(text, /PLAN DECISION 1 of 1 +TDM-40 Card payments/);
+  assert.match(text, /TICKET DECISION 1 of 1 +TDM-40 Card payments/);
   assert.match(text, /ask +names a new dependency: stripe/);
   assert.match(text, /in "Install it with `pnpm add stripe` in apps\/shop\."/);
   assert.match(text, /packages \(1\): express/, "what the repo already has");
@@ -487,7 +487,7 @@ test("a held-back ticket whose reason cannot be worked out again still shows, wi
   const { state } = heldEnv("Sort the invoice list by date.\nDone when the list is sorted.");
   const s = withHeldReasons(state(), undefined);
   const text = renderPane(s, { width: 80 }).join("\n");
-  assert.match(text, /PLAN DECISION 1 of 1 +TDM-40 Card payments/);
+  assert.match(text, /TICKET DECISION 1 of 1 +TDM-40 Card payments/);
   assert.match(text.replace(/\n +│ +/g, " "), /It asked for approval, and nothing in the rules or this repo gives the reason now/);
   assert.match(text, /Sort the invoice list by date\./);
   assert.doesNotMatch(text, /ALWAYS ALLOW/, "nothing named: no always");
@@ -507,6 +507,6 @@ test("landing questions come first, then the held-back tickets, in one sequence 
   const at = (u: PaneUi) => renderPane(held, { width: 80, card: u.card }).join("\n");
   assert.match(at(ui), /CODE DECISION 1 of 3/);
   const third = press(ui, "right", "right").ui;
-  assert.match(at(third), /PLAN DECISION 3 of 3 +TDM-40/);
+  assert.match(at(third), /TICKET DECISION 3 of 3 +TDM-40/);
   assert.match(at(press(third, "right").ui), /CODE DECISION 1 of 3/, "wraps");
 });

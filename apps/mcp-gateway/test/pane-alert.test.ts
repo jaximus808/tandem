@@ -246,8 +246,8 @@ test("a plan proposed with four tickets is one alert, named by its epic, not fiv
   const after = boardState([shipped, billingPlan]);
   const events = alertsFor(before, after);
   assert.deepEqual(events.map((e) => [e.kind, e.taskId]), [["plan", "e-bill"]]);
-  assert.deepEqual(notifications(events), ['Tandem: plan "Billing" waits for approval, 4 tickets.']);
-  assert.equal(alertBytes(events, NO_TMUX), '\x07\x1b]9;Tandem: plan "Billing" waits for approval, 4 tickets.\x07', "one bell, one notification");
+  assert.deepEqual(notifications(events), ['Tandem: epic "Billing" waits for approval, 4 tickets.']);
+  assert.equal(alertBytes(events, NO_TMUX), '\x07\x1b]9;Tandem: epic "Billing" waits for approval, 4 tickets.\x07', "one bell, one notification");
   assert.deepEqual(alertsFor(after, after), [], "still proposed is not news");
 });
 

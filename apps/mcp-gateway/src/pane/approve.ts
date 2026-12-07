@@ -295,7 +295,7 @@ export function approveReleases(t: ApproveTarget): string {
 export function describeApproval(o: ApproveOutcome): string {
   if (!o.approved) return `Not approved: ${o.refused ?? "unknown"}.`;
   if (o.target.kind === "ticket") return `Approved ${targetLabel(o.target)}.`;
-  return `Approved ${targetLabel(o.target)}. The board below shows the server's state now. A ticket of it still proposed means the server is older than this pane: approve it in the plan (i, then A on the ticket).`;
+  return `Approved ${targetLabel(o.target)}. The board below shows the server's state now. A ticket of it still proposed means the server is older than this pane: approve it in the epic (i, then A on the ticket).`;
 }
 
 // ── several at once ──

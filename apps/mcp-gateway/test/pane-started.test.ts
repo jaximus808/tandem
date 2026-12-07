@@ -85,7 +85,7 @@ test("an epic born approved is announced: a pop-up with its title, proposer, des
   assert.match(text, /DOES +│\n│ A customer asks for a refund on the order page\./);
   assert.match(text, /CHANGES +│\n│ {3}refund an order {2}2 transitions/);
   assert.doesNotMatch(text, /Refund button on the order page/, "with a chart the ticket titles are not listed");
-  assert.match(text, /enter open the plan {3}any other key closes this/);
+  assert.match(text, /enter open the epic {3}any other key closes this/);
 });
 
 test("an epic with no chart lists its ticket titles, five at most; one nobody claimed says so", () => {
@@ -171,7 +171,7 @@ test("the pop-up fits a short screen and keeps its key line; a start rings one b
   const state = board([OLD, REFUNDS]);
   const short = startedPopup(state, { epicId: "e-refunds", of: 1 }, { width: 60, height: 8 });
   assert.equal(short.length, 8);
-  assert.match(short[6], /enter open the plan/);
+  assert.match(short[6], /enter open the epic/);
   const over = overScreen(Array.from({ length: 10 }, (_, i) => `row ${i}`), short, { width: 80, height: 10 });
   assert.equal(over.length, 10);
   assert.equal(over[0], "row 0", "the header's row stays");

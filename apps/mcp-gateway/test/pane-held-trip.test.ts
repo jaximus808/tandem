@@ -116,7 +116,7 @@ test("a held epic's plan leads with the trip: rule id, verdict, sentence, ticket
     for (const width of [80, 50]) {
       const { body } = renderPlanView(heldState(), { epicId: EPIC.id, read: planRead(), decisions }, { width, color: false, now: Date.parse("2026-12-06T21:30:00Z") });
       // At 80 columns the whole trip is in the first 6 lines; at 50 it wraps, and still comes before the plan.
-      const planAt = body.findIndex((l) => /^PLAN {2}/.test(plain(l)));
+      const planAt = body.findIndex((l) => /^EPIC {2}/.test(plain(l)));
       const first = body.slice(0, width >= 80 ? 6 : planAt).map(plain).join("\n");
       const joined = first.replace(/\n\s*/g, " ");
       assert.match(body[0], /^HELD BY {2}rule keep-one-datastore\b.*\(ask\)$/, `the card opens on the trip at ${width}:\n${first}`);

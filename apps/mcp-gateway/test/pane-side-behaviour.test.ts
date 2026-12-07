@@ -102,7 +102,7 @@ test("at 200x60 with the refunds epic in flight the side column lists its states
     assert.match(text, /│ ◐ refunded +│/);
     assert.match(text, /│ ○ emailed +│/);
     assert.equal(box.filter((l) => /^│ ◐ /.test(l)).length, 1, `one state in motion\n${text}`);
-    assert.match(text, /● built · ◐ being built · ○ planned/);
+    assert.match(text, /● built · ◐ being built · ○ not built yet/);
     // Above Recent, under the Fleet.
     const side = lines.map((l) => sidePart(l, 200));
     const at = (re: RegExp) => side.findIndex((l) => re.test(l));
@@ -139,7 +139,7 @@ test("at 120x40 nothing changes: no side column, no short machine", () => {
   const lines = frame(state, 120, 40);
   assert.equal(lines.length, 40);
   const text = lines.map(plainOf).join("\n");
-  assert.doesNotMatch(text, /● built · ◐ being built · ○ planned/);
+  assert.doesNotMatch(text, /● built · ◐ being built · ○ not built yet/);
   assert.doesNotMatch(text, /[◐○] (refunded|emailed)/);
   for (const l of lines) assert.ok(visible(l) <= 120);
 });

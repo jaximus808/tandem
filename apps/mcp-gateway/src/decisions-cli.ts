@@ -13,13 +13,13 @@
  * answer is asked once, and holds for every ticket. A `--once` answer writes no
  * rule: it is kept on the question with the diff it was asked about, and only
  * that ticket's next landing of that same diff reads it (vcs.ts). A question
- * caught by a line pattern takes only a `--once` answer: a rule built from a
- * fragment of one line is not a rule worth keeping.
+ * caught by a line or block pattern takes only a `--once` answer: a rule built
+ * from a fragment of one line is not a rule worth keeping.
  *
  * `tdmcli rule` and `tdmcli rules`: the owner writes a rule directly.
  *
  *   tdmcli rule "<sentence>" --deny|--ask|--allow --dep X --import X --host X
- *                   --env X --path G --line RE --model G --usage wall>30m --example "<a line it must catch>"
+ *                   --env X --path G --line RE --block RE --model G --usage wall>30m --example "<a line it must catch>"
  *                   [--in G] [--not-in G]    limit where those patterns look
  *   tdmcli rules                     list the rules, with hit count and last fired
  *   tdmcli rules drop <id>           retire one
@@ -222,6 +222,7 @@ function thing(q: DecisionQuestion): string {
     hosts: "the host",
     paths: "changes to",
     lines: "lines matching",
+    blocks: "blocks matching",
     models: "the model",
   };
   return words[kind] ? `${words[kind]} ${name}` : name;
@@ -317,8 +318,8 @@ export function ruleForAnswer(
   return undefined;
 }
 
-/** A question a line pattern raised: its name is a fragment of one line, so no answer saves a rule from it. */
-export const caughtLine = (q: DecisionQuestion) => q.about.source === "rule" && q.about.kind === "lines";
+/** A question a line or block pattern raised: its name is a fragment of one line, so no answer saves a rule from it. */
+export const caughtLine = (q: DecisionQuestion) => q.about.source === "rule" && (q.about.kind === "lines" || q.about.kind === "blocks");
 
 /** A question a usage rule raised: its reading is one ticket's, so no answer saves a rule from it. */
 export const caughtUsage = (q: DecisionQuestion) => q.about.source === "rule" && q.about.kind === "usage";
@@ -386,7 +387,7 @@ export function answerQuestion(
   }
   if (caughtLine(q)) {
     throw new Error(
-      `${q.id} was caught by the line pattern of rule ${q.about.ruleId}; a rule built from a fragment of one line is not saved. ` +
+      `${q.id} was caught by the ${q.about.kind === "blocks" ? "block" : "line"} pattern of rule ${q.about.ruleId}; a rule built from a fragment of one line is not saved. ` +
         `Answer it once: tdmcli decisions answer ${q.id} allow --once (or deny --once).`
     );
   }
@@ -532,6 +533,7 @@ const PATTERN_FLAGS: Record<string, MatchKind> = {
   "--env": "env",
   "--path": "paths",
   "--line": "lines",
+  "--block": "blocks",
   "--model": "models",
 };
 /** Scope, not a match: `--in` writes `scope.paths`, `--not-in` writes `scope.except`. */
@@ -640,7 +642,7 @@ export async function parseRuleArgs(
   if (!Object.keys(match).length) {
     const scoped = Object.keys(SCOPE_FLAGS).some((flag) => values.has(flag));
     throw new DecisionsUsageError(
-      `name what the rule matches: --dep, --import, --host, --env, --path, --line, --model or --usage` +
+      `name what the rule matches: --dep, --import, --host, --env, --path, --line, --block, --model or --usage` +
         (scoped ? `. --in and --not-in only limit where those look; to match a changed file itself, use --path` : "")
     );
   }
@@ -651,8 +653,10 @@ export async function parseRuleArgs(
     }
   }
 
-  const exampleText = one("--example");
+  let exampleText = one("--example");
   if (!exampleText?.trim()) throw new DecisionsUsageError(`--example "<a line it must catch>" is required`);
+  // A block's example is several lines. Typed in a shell on one line, \n stands for each line break.
+  if (match.blocks && !exampleText.includes("\n")) exampleText = exampleText.replace(/\\n/g, "\n");
   const exampleFile = one("--example-file");
 
   const dir = path.resolve(opts.cwd ?? process.cwd(), one("-C") ?? ".");
@@ -714,6 +718,8 @@ const EXAMPLE_MANIFESTS = ["package.json", "go.mod", "requirements.txt", "pyproj
  * manifest (a dependency is only read from a manifest), and for a `paths` rule
  * as a file path. Returns the first hit and the example as it should be saved
  * (with the file it was caught in, when that file matters), or undefined.
+ * For a rule with `blocks` patterns the example may hold "\n": each of its lines
+ * is an added line, numbered from 1, so together they are one block.
  */
 export function catchExample(rule: Rule): { hit: Hit; example: Rule["example"]; change: Change } | undefined {
   const repo = rule.scope.repos?.[0];
@@ -734,12 +740,14 @@ export function catchExample(rule: Rule): { hit: Hit; example: Rule["example"]; 
     return { hit, example: { text }, change: { repo, files: [], added: [] } };
   }
   const tries: { change: Change; example: Rule["example"] }[] = [];
+  const added = (f: string): Change["added"] =>
+    rule.match.blocks ? text.split("\n").map((t, i) => ({ file: f, line: i + 1, text: t })) : [{ file: f, line: 1, text }];
   if (file) {
-    tries.push({ change: { repo, files: [file], added: [{ file, line: 1, text }] }, example: { file, text } });
+    tries.push({ change: { repo, files: [file], added: added(file) }, example: { file, text } });
   } else {
-    for (const f of EXAMPLE_CODE_FILES) tries.push({ change: { repo, files: [], added: [{ file: f, line: 1, text }] }, example: { text } });
+    for (const f of EXAMPLE_CODE_FILES) tries.push({ change: { repo, files: [], added: added(f) }, example: { text } });
     for (const f of EXAMPLE_MANIFESTS) {
-      tries.push({ change: { repo, files: [], added: [{ file: f, line: 1, text }] }, example: { file: f, text } });
+      tries.push({ change: { repo, files: [], added: added(f) }, example: { file: f, text } });
     }
     if (rule.match.paths) tries.push({ change: { repo, files: [text], added: [] }, example: { file: text, text } });
   }
@@ -956,7 +964,9 @@ function pathScope(rule: Rule): string[] {
 /** The rule on one line: id, verdict, the sentence, where, what it matches, its example. */
 export function formatRule(rule: Rule): string {
   const where = [rule.scope.repos ? `in ${rule.scope.repos.join(", ")}` : "in every repo", ...pathScope(rule)].join(", ");
-  const ex = rule.example.file ? `${rule.example.file}: ${rule.example.text}` : rule.example.text;
+  // A block's example keeps to one line here: its line breaks are written \n.
+  const text = rule.example.text.includes("\n") ? JSON.stringify(rule.example.text) : rule.example.text;
+  const ex = rule.example.file ? `${rule.example.file}: ${text}` : text;
   return `${rule.id}  ${rule.verdict}  "${rule.say}"  ${where}  match: ${matchSummary(rule)}  example: ${ex}`;
 }
 
@@ -1127,6 +1137,9 @@ export function ruleHelp(): string {
     `  --env <NAME>      an env var name in an added line\n` +
     `  --path <glob>     a changed file. A match of its own: it does not limit the other patterns.\n` +
     `  --line <regex>    an added line\n` +
+    `  --block <regex>   a block: a run of added lines in one file, joined with a line break.\n` +
+    `                    A dot stops at a line end; [\\s\\S] crosses one. --example is the lines,\n` +
+    `                    with \\n between them when typed on one line\n` +
     `  --model <glob>    the model an agent states (launch, claim, landing); --example is a model name\n` +
     `  --usage <limit>   what a ticket's workers used, read at landing: wall>30m, cpu>20m, memory>4g;\n` +
     `                    --example is a reading past it, like "wall 47m"\n` +
@@ -1182,7 +1195,7 @@ export async function runRuleCli(args: string[], env: Env = process.env): Promis
       return 1;
     }
     const at = caught.example.file ? ` in ${caught.example.file}` : "";
-    out(`Example caught${at}: ${caught.hit.kind} ${caught.hit.found}.\n`);
+    out(`Example caught${at}: ${caught.hit.kind} ${caught.hit.found}${caught.hit.found.endsWith("…") ? "" : "."}\n`);
     const winners = [...new Set(matchRules([...rules, rule], caught.change).map((h) => h.ruleId))];
     if (!rule.match.models && !rule.match.usage && !winners.includes(rule.id)) {
       out(`Note: at the example, existing rule ${winners.join(", ")} outranks this one, so the gate would apply that instead.\n`);

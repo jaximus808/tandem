@@ -400,9 +400,9 @@ for (const width of PANE_WORDS_WIDTHS) {
     }
     for (const part of [
       "DESCRIPTION Export every list on the board as CSV.",
-      "No state machine in this plan.",
+      "No state machine in this epic.",
       'DENY rule "Use the Factory SDK, not the Claude API."',
-      "No decision found in this plan.",
+      "No decision found in this epic.",
       "IF APPROVED",
       "rejects it, with a reason",
       "APPROVED as the server has it now",
@@ -416,7 +416,7 @@ for (const width of PANE_WORDS_WIDTHS) {
     ])
       seen.has(part);
     // DECISIONS is cut to three lines an entry at 50 columns and sits beside TOUCHES from 104: its sentences are read whole at 80.
-    if (width === 80) for (const part of ["Reading the tickets, to check their text against the rules and this repo…", "The rules file cannot be read, so the plan was not checked: line 3 is not JSON", "asked for its own approval; nothing in the rules or this repo gives the reason now"]) seen.has(part);
+    if (width === 80) for (const part of ["Reading the tickets, to check their text against the rules and this repo…", "The rules file cannot be read, so the epic was not checked: line 3 is not JSON", "asked for its own approval; nothing in the rules or this repo gives the reason now"]) seen.has(part);
   });
 
   test(`at ${width} columns a ticket in full has none of the words: its row alone, read, came back, held, stalled, unread`, () => {
@@ -661,7 +661,7 @@ test("the sentences rules.ts, answer.ts, settings.ts and repos.ts hand the foote
     "Bring back the deny rule in any repo",
     "Change the approval policy from strict to plan. No ticket on the board moves.",
     "Epics and rejecting stay with the owner",
-    "each plan needs approval",
+    "each epic needs approval",
   ])
     assert.ok(all.includes(part), `said somewhere: ${part}`);
 });

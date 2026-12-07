@@ -799,10 +799,10 @@ export function builtVerdict(pairing: StatechartPairing): "same" | "differs" | "
 export function renderStatechartDiff(diff: StatechartDiff, opts: StatechartRenderOptions): string[] {
   const width = Math.max(24, Math.floor(opts.width));
   const paint = painter(opts.color);
-  const out = [fit(paint("title", `Plan against built: ${clean(diff.name) || "(unnamed)"}`), width)];
+  const out = [fit(paint("title", `Ticket against built: ${clean(diff.name) || "(unnamed)"}`), width)];
   const counts = [`${diff.both.length} kept`, `${diff.onlyPlanned.length} missing`, `${diff.onlyBuilt.length} added`];
   const same = builtAsPlanned(diff);
-  out.push(fit(paint("dim", same ? `Built as planned: ${counts[0]}` : counts.join(", ")), width));
+  out.push(fit(paint("dim", same ? `Built as the ticket says: ${counts[0]}` : counts.join(", ")), width));
 
   const markW = "- missing  ".length;
   const room = Math.max(8, width - markW);

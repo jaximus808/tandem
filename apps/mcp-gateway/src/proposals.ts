@@ -246,6 +246,9 @@ export type RuleProposalInput = {
   env?: unknown;
   path?: unknown;
   line?: unknown;
+  /** A regex over each block of added lines; `blocks` is read as the same field. */
+  block?: unknown;
+  blocks?: unknown;
   /** A usage limit, `wall>30m`, or a list of them, or the object the rules file holds: `{ "wallMinutes": 30 }`. */
   usage?: unknown;
   in?: unknown;
@@ -293,7 +296,7 @@ class Refused extends Error {
   }
 }
 
-const PATTERN_FIELDS = ["dep", "import", "host", "env", "path", "line"] as const;
+const PATTERN_FIELDS = ["dep", "import", "host", "env", "path", "line", "block"] as const;
 const REASON_MAX = 300;
 
 /** A field that is one string or a list of them, as a list. */
@@ -317,7 +320,7 @@ function oneOf(v: unknown, field: string, required: boolean): string | undefined
 
 /** A message from the command line's own check, with its flags named as this tool's fields. */
 const asFields = (message: string) =>
-  message.replace(/--example-file\b/g, "`exampleFile`").replace(/--(repo|id|dep|import|host|env|path|line|usage|example)\b/g, "`$1`");
+  message.replace(/--example-file\b/g, "`exampleFile`").replace(/--(repo|id|dep|import|host|env|path|line|block|usage|example)\b/g, "`$1`");
 
 /** `usage` as `--usage` values: one limit or a list (`wall>30m`), or the rules file's object (`{ "wallMinutes": 30 }`). */
 function usageArgs(v: unknown): string[] {
@@ -397,8 +400,9 @@ export async function proposeRule(
 
     const args = [say, `--${verdict}`];
     for (const field of PATTERN_FIELDS) for (const p of listOf(input[field], field)) args.push(`--${field}`, p);
+    for (const p of listOf(input.blocks, "blocks")) args.push("--block", p);
     for (const limit of usageArgs(input.usage)) args.push("--usage", limit);
-    if (args.length === 2) throw new Refused("invalid_input", "Name what the rule matches: `dep`, `import`, `host`, `env`, `path`, `line` or `usage`");
+    if (args.length === 2) throw new Refused("invalid_input", "Name what the rule matches: `dep`, `import`, `host`, `env`, `path`, `line`, `block` or `usage`");
     const inside = folderGlobs(input.in, "in");
     const outside = folderGlobs(input.notIn, "notIn");
     for (const r of listOf(input.repo, "repo")) args.push("--repo", r);
@@ -544,13 +548,13 @@ export const RULE_PROPOSE_TOOL: RawTool = {
   description:
     "Propose a rule for the owner's rules file. Call it when the owner describes a rule in chat, or corrects the same thing " +
     "twice. `say` is the rule in the owner's words. Give the narrowest patterns that catch it, `in` when it is about one part " +
-    "of the repo, and `example`: one line the rule must catch, taken from the repo when the repo has one. The proposal goes " +
-    "through the check `tdmcli rule --dry-run` runs: the patterns must be valid, they must catch `example`, and the rule is " +
-    "replayed over the repo's last 300 commits. One that passes is kept in a proposals file and waits in the pane's Rules: " +
-    "relay the answer's `tellHuman` line to the owner. It is not in force until the owner saves it there, and no tool saves " +
-    "it. Never hand the owner a `tdmcli rule` command to type, and never write decisions.json. A call with the `id` of a " +
-    "proposal already waiting replaces it. One that does not pass writes nothing and answers { proposed: false, refusal, " +
-    "reason } as data, not as an error. Takes the `session` handle from canvas_connect.",
+    "of the repo, and `example`: one line the rule must catch, taken from the repo when the repo has one. It gets " +
+    "`tdmcli rule --dry-run`'s check: valid patterns that catch `example`, and a replay over the repo's last 300 commits. " +
+    "One that passes is kept in a proposals file and waits in the pane's Rules: relay the answer's `tellHuman` line to " +
+    "the owner. It is not in force until the owner saves it there. Never hand the owner a `tdmcli rule` command to type, " +
+    "and never write decisions.json. A call with the `id` of a proposal already waiting replaces it. One that does not " +
+    "pass writes nothing and answers { proposed: false, refusal, reason } as data, not as an error. Takes the `session` " +
+    "handle from canvas_connect.",
   inputSchema: {
     type: "object" as const,
     properties: {
@@ -560,8 +564,9 @@ export const RULE_PROPOSE_TOOL: RawTool = {
       import: PATTERN_PROP("An import of that module or a subpath of it."),
       host: PATTERN_PROP("A host name in an added line. *.x.com covers subdomains."),
       env: PATTERN_PROP("An env var name in an added line."),
-      path: PATTERN_PROP("A glob of changed files. The rule matches when a landing changes one."),
+      path: PATTERN_PROP("A glob of changed files."),
       line: PATTERN_PROP("A regex an added line matches."),
+      block: PATTERN_PROP("A regex over each run of added lines in one file, joined with \\n. A dot stops at a line end; [\\s\\S] does not."),
       usage: {
         anyOf: [
           { type: "string" },
@@ -569,15 +574,15 @@ export const RULE_PROPOSE_TOOL: RawTool = {
           { type: "object", properties: { wallMinutes: { type: "number" }, cpuMinutes: { type: "number" }, memoryMb: { type: "number" } }, additionalProperties: false },
         ],
         description:
-          "What a ticket's workers used, read at landing from usage.jsonl, totals across its starts: a limit like wall>30m, cpu>20m, memory>4g, " +
-          "or { wallMinutes, cpuMinutes, memoryMb }. A usage rule names usage only and takes no `in`. `example` is then a reading past it, like \"wall 47m\".",
+          "A ticket's workers' totals across its starts, read at landing from usage.jsonl: a limit like wall>30m, cpu>20m, memory>4g. " +
+          "A usage rule names usage only and takes no `in`. `example` is then a reading past it, like \"wall 47m\".",
       },
-      in: PATTERN_PROP("Limit the rule to files under these globs, like src/pane/**. Needs `exampleFile` inside one of them."),
+      in: PATTERN_PROP("Only files under these globs, like src/pane/**. `exampleFile` must be inside one."),
       notIn: PATTERN_PROP("Globs of files the rule never reads."),
-      repo: PATTERN_PROP("Limit the rule to these repos: a name, a path, or '.' for this one. Left out: every repo (an allow rule: this one)."),
-      example: { type: "string", description: "One line the rule must catch. For a `path` rule, a file path." },
+      repo: PATTERN_PROP("Only these repos: a name, a path, or '.' for this one. Left out: every repo (an allow rule: this one)."),
+      example: { type: "string", description: "One line the rule must catch. For a `path` rule, a file path. For a `block` rule, the lines." },
       exampleFile: { type: "string", description: "The file the example line is in. Left out: tried as code, then as each manifest." },
-      id: { type: "string", description: "The rule's id. Left out: made from the sentence. The id of a proposal already waiting replaces that proposal." },
+      id: { type: "string", description: "The rule's id. Left out: made from the sentence." },
       reason: { type: "string", description: "One line: the owner's words, or the event that led to the rule. The owner reads it beside the proposal." },
     },
     required: ["say", "verdict", "example", "reason"],

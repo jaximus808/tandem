@@ -108,7 +108,7 @@ test("with no rules file the decisions block is the one-line form, and the list 
   const decisions = await decide();
   assert.deepEqual(decisions, { hits: [] });
   const text = renderPane(planState(), { width: 62, section: "board", plan: { epicId: "e-bill", read: planRead(), decisions } }).join("\n");
-  assert.match(text, /DECISIONS\n {2}│ {3}No decision found in this plan\./);
+  assert.match(text, /DECISIONS\n {2}│ {3}No decision found in this epic\./);
   assert.doesNotMatch(text, /◆/);
   // Nothing read yet: the rows from the board state, and the decisions say they are being read.
   const early = renderPane(planState(), { width: 62, section: "board", plan: { epicId: "e-bill" } }).join("\n");
@@ -224,7 +224,7 @@ test("the board row carries its check command; A's hint shows only where A works
 
   const state = planState();
   const waiting = renderPane(state, { width: 100 }).join("\n");
-  assert.match(waiting, /A approves the selected one, after a y · i opens its plan/);
+  assert.match(waiting, /A approves the selected one, after a y · i opens it in full/);
   for (const section of ["working", "recent"] as const) {
     const text = renderPane(state, { width: 100, section }).join("\n");
     assert.doesNotMatch(text, /A approves/, section);
@@ -332,7 +332,7 @@ test("before the bodies arrive a charted ticket says one dim line and the header
   assert.doesNotMatch(early, /Statechart:|problem/);
   const plain = renderPane(planState(), { width: 62, section: "board", plan: { epicId: "e-bill", read: planRead(), decisions: { hits: [] } } }).join("\n");
   // A plan with no chart says so once, in one line at the top (the NOW block, TDM-71): before the description, the decisions and the tickets.
-  assert.match(plain, /│ 3 tickets\n {2}│ 1 names no surface · 1 no done condition\n {2}│\n {2}│ No state machine in this plan\.\n {2}│ TDM-41 {2}proposed\n/);
+  assert.match(plain, /│ 3 tickets\n {2}│ 1 names no surface · 1 no done condition\n {2}│\n {2}│ No state machine in this epic\.\n {2}│ TDM-41 {2}proposed\n/);
   assert.equal(plain.match(/state machine/gi)?.length, 1);
   assert.doesNotMatch(plain, /HOW IT WILL BEHAVE/);
 });
@@ -350,7 +350,7 @@ test("taller entries still scroll ticket by ticket: the first ticket shows the p
     const down = downAt < 0 ? 0 : Number(/↓ (\d+)/.exec(box[downAt])![1]);
     const shown = box.slice(up ? 1 : 0, downAt < 0 ? box.findIndex((l) => /^IF APPROVED/.test(l)) - 1 : downAt);
     assert.equal(up + shown.length + down, all.length, `the hints count every line left out, ticket ${selected + 1}`);
-    if (selected === 0) assert.match(box[0], /^PLAN {2}Share a note/);
+    if (selected === 0) assert.match(box[0], /^EPIC {2}Share a note/);
     const text = box.map((l) => l.trim()).join(" ");
     if (selected === 1) assert.ok(/› 2 {2}TDM-52/.test(text) && /start state "failed"/.test(text), "the whole entry of TDM-52");
     if (selected === 2) assert.match(text, /› 3 {2}TDM-53 .*check go test/);
@@ -394,7 +394,7 @@ test("the plan names what each ticket touches and its quality warnings, counts t
     assert.match(at(2), /TDM-43 {2}Tidy the billing page no done condition no check names no surface\n/, "no done condition is said once, by the done line");
     assert.match(at(3), /TDM-44 {2}Invoices and refunds Done when .* touches apps\/billing\/src\/invoices\.ts,? apps\/web\/src\/Refunds\.tsx \+1 bigger than one sitting/);
     // Warnings never stand in the way of A.
-    assert.match(text, /A approves the plan, after a y/);
+    assert.match(text, /A approves the epic, after a y/);
   }
   // A clean plan: no warning, and one line that says so.
   const clean = TICKETS.slice(0, 2);
@@ -424,7 +424,7 @@ test("p opens the plan of an approved epic and of a finished one; decisions, tou
       for (const l of lines) assert.ok(visible(l) <= width, `over ${width}: ${l}`);
       const at = (re: RegExp) => lines.findIndex((l) => re.test(l));
       // An approved epic with nothing executing reads `ready`; the server's other words are shown as they are.
-      assert.ok(at(new RegExp(`PLAN {2}Billing · ${epicState === "approved" ? "ready" : epicState}`)) >= 0, `${epicState} ${width}`);
+      assert.ok(at(new RegExp(`EPIC {2}Billing · ${epicState === "approved" ? "ready" : epicState}`)) >= 0, `${epicState} ${width}`);
       assert.ok(at(/DECISIONS/) < at(/TOUCHES/) || (width >= 140 && at(/DECISIONS/) === at(/TOUCHES/)), `${width}`);
       assert.ok(at(/TOUCHES/) < at(/PROGRESS/) && at(/PROGRESS/) < at(/TICKETS/), `${epicState} ${width}`);
       assert.match(lines.join("\n"), new RegExp(`PROGRESS {2}\\S+ ${epicState === "done" ? "3/3" : "0/3"}`));
@@ -461,7 +461,7 @@ test("DECISIONS lists a held-back ticket and what tripped, or says none was foun
   }
   // A plan where nothing tripped and nothing waits on its own approval.
   const plain = renderPane(planState(), { width: 80, section: "board", plan: { epicId: "e-bill", read: planRead(), decisions: { hits: [] } } }).join("\n");
-  assert.match(plain, /DECISIONS\n {2}│ {3}No decision found in this plan\./);
+  assert.match(plain, /DECISIONS\n {2}│ {3}No decision found in this epic\./);
 });
 
 test("FLOW draws the After: order as waves: a ticket waiting on two others is in the second wave, a blocked one is marked, under 88 columns the waves stack, with no order it is one line; j stops at FLOW only when there is an order", () => {
@@ -633,7 +633,7 @@ function cursorWalk(state: PaneState, epicId: string, plan: { epicId: string; re
     const arrows = lines.filter((l) => l.includes("›"));
     const bars = lines.filter((l) => l.includes("┃"));
     if (!p.at) {
-      assert.ok(lines.some((l) => /┌ PLAN {2}/.test(l)), `the plan's head is drawn: ${name}`);
+      assert.ok(lines.some((l) => /┌ EPIC {2}/.test(l)), `the plan's head is drawn: ${name}`);
       assert.deepEqual([arrows.length, bars.length], [0, 0], `nothing else marked: ${name}`);
     } else if (p.at === "tickets") {
       assert.equal(arrows.length, 1, `one cursor: ${name}`);
@@ -749,19 +749,19 @@ test("at 84x50 the first 20 lines of a plan in full hold every ticket's row and 
   assert.match(top[head], /TDM-71 {2}done +app \/ the plan view/);
   for (const [i, re] of [/● idle/, /● loading/, /● shown/, /● failed/, /● pinned/, /◐ scrolled/].entries()) assert.match(top[head + 1 + i], re, `the machine's states beside the tickets:\n${top.join("\n")}`);
   assert.match(top[head + 1], /TDM-72 {2}executing .* ● idle/);
-  assert.ok(top.some((l) => /1 more machine in this plan/.test(l)), "the other machine is counted, not drawn");
+  assert.ok(top.some((l) => /1 more machine in this epic/.test(l)), "the other machine is counted, not drawn");
   assert.doesNotMatch(top.join("\n"), /boxed/, "the machine shown is the one in motion");
   // Before the plan's text.
   assert.ok(head < lines.findIndex((l) => /DESCRIPTION/.test(l)));
-  assert.match(text, /PLAN {2}Billing · in motion/);
+  assert.match(text, /EPIC {2}Billing · in motion/);
 });
 
 test("under 80 columns the machine's lines come before the ticket rows", () => {
   const lines = tdm71Frame(tdm71Rows(), 60, 50);
   const at = (re: RegExp) => lines.findIndex((l) => re.test(l));
   const name = at(/the plan view {2}\d+\/\d+ built/);
-  assert.ok(name > 0 && name < at(/◐ scrolled/) && at(/◐ scrolled/) < at(/1 more machine in this plan/));
-  assert.ok(at(/1 more machine in this plan/) < at(/TDM-71 {2}done/), `the machine first:\n${lines.join("\n")}`);
+  assert.ok(name > 0 && name < at(/◐ scrolled/) && at(/◐ scrolled/) < at(/1 more machine in this epic/));
+  assert.ok(at(/1 more machine in this epic/) < at(/TDM-71 {2}done/), `the machine first:\n${lines.join("\n")}`);
   for (const [ref, re] of TDM71_ROWS) assert.ok(at(re) > at(/1 more machine/), `${ref} under the machine`);
   // Nothing beside the rows at 60 columns.
   assert.doesNotMatch(lines[at(/TDM-71 {2}done/)], /[●◐○]/);
@@ -783,7 +783,7 @@ test("a plan with no machine has one line saying so, and its ticket rows take th
     const lines = tdm71Frame(tdm71Rows(false), width, 50);
     const said = lines.filter((l) => /state machine/i.test(l));
     assert.equal(said.length, 1, `one line at ${width}:\n${lines.join("\n")}`);
-    assert.match(said[0], /│ No state machine in this plan\. +│$/);
+    assert.match(said[0], /│ No state machine in this epic\. +│$/);
     const at = lines.indexOf(said[0]);
     for (const [i, [ref, re]] of TDM71_ROWS.entries()) assert.match(lines[at + 1 + i], re, `${ref} right under it at ${width}`);
     assert.doesNotMatch(lines.join("\n"), /HOW IT WILL BEHAVE|[●◐○] idle/);
