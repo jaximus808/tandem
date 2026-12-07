@@ -1,5 +1,32 @@
 # Changelog — tdmcli
 
+## 0.5.7 (2026-12-07)
+
+Launch-eve fixes from a fresh-install test and a claim audit (TDM-134..136,
+140, 141, 150, 151). Pairs with server v0.5.7, which listens on 127.0.0.1
+only in local mode: move to both.
+
+- **`keep` says why a worker ended** (TDM-135). Each worker that ends with
+  its ticket unfinished gets one `ended:` line: the ticket, the exit code and
+  the last line of the worker's log (for example "Not logged in"). A ticket
+  whose worker ends within 10 seconds twice in a row is given up instead of
+  using every start. The closing line counts tickets landed and given up, a
+  `landed on <branch>: TDM-1, TDM-3` line names where the work is, and the
+  command exits 4 when any ticket was given up.
+- **`setup`'s CLAUDE.md section matches a board on auto** (TDM-134). It no
+  longer tells agents to wait for approval before starting; work starts at
+  once, and only tickets listed under `held` wait.
+- **A `Check:` line is a done condition** (TDM-136). A ticket with one no
+  longer gets the `no_done_condition` warning.
+- **`init` and `--help` say "board"** (TDM-141, TDM-151). `init` prints no
+  `[tandem] POST ...` request lines unless `MCP_TRACE` is set, and ends with
+  one line naming the files to commit so ticket worktrees carry them.
+- **The pane draws no mark for a feed that is up** (TDM-150). The green dot
+  and "live" are gone from the header and the home screen; amber "polling"
+  and red "offline" are unchanged.
+- **This README** (TDM-140): stale lines about a hosted service, approval
+  before work and untested clients are corrected or cut.
+
 ## 0.5.6 (2026-12-07)
 
 tdmcli says when a newer version is on npm. Pairs with server v0.5.6

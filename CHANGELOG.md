@@ -4,6 +4,23 @@ Releases of the `tandem` binary (version: `apps/api/VERSION`, tag `v<version>`).
 The MCP gateway (`tdmcli`) has its own log in
 [`apps/mcp-gateway/CHANGELOG.md`](apps/mcp-gateway/CHANGELOG.md).
 
+## v0.5.7 — 2026-12-07
+
+Launch-eve fixes (TDM-133, 137, 145..149). The first server change since v0.2.5.
+
+- **The server listens on 127.0.0.1 in local mode** (TDM-133). It used to
+  listen on every interface, and in local mode any browser that loads the
+  board is given the owner's session, so anyone on the same network could
+  open the board as owner. `TANDEM_AUTH=google` still listens on all
+  interfaces. `TANDEM_BIND=<host>` sets the host in either mode. Upgrade.
+- **The browser board loads no outside font** (TDM-137). JetBrains Mono is
+  served from the binary; the page named Google Fonts before. Its tab title
+  and site name are "Tandem".
+- **Browser board wording and marks** (TDM-145..149). The dashboard says
+  "Boards" and hides the Public/Private column in local mode; the welcome
+  page and the connect dialog link to the setup docs on tdmcli.dev instead of
+  a path local mode does not serve; a dot pulses only for work in flight.
+
 ## v0.5.6 — 2026-12-07
 
 No server change since v0.2.5. The version follows tdmcli's (0.5.6).
