@@ -177,10 +177,14 @@ function blocksOf(body: string): Block[] {
       i = j;
       continue;
     }
-    // Outside a fence: the lines indented deeper than the header, up to a blank line.
+    // Outside a fence: the lines indented deeper than the header, up to a blank
+    // line. A block whose first line is not indented also takes every line that
+    // reads as a chart line, so it ends at a blank line or a line of prose.
     const head = indentOf(raw);
     i = j;
-    while (i < lines.length && lines[i].trim() && indentOf(lines[i]) > head && !HEADER.test(lines[i])) {
+    const flush = i < lines.length && indentOf(lines[i]) <= head;
+    const under = (line: string) => indentOf(line) > head || (flush && readsAsChartLine(line));
+    while (i < lines.length && lines[i].trim() && under(lines[i]) && !HEADER.test(lines[i])) {
       block.rows.push({ text: lines[i], line: i + 1 });
       i++;
     }
@@ -196,6 +200,12 @@ type Row =
   | { kind: "remove"; from: string; to: string; event: string; guard?: string }
   | { kind: "rename"; from: string; to: string }
   | { kind: "error"; why: string };
+
+/** A line that reads as one of the chart's line forms; a comment does not count. */
+function readsAsChartLine(raw: string): boolean {
+  const kind = readRow(raw).kind;
+  return kind !== "skip" && kind !== "error";
+}
 
 /** A state as written, `[final]` taken off. */
 function stateOf(text: string): { name: string; final: boolean } | { why: string } {
@@ -340,7 +350,7 @@ function chartOf(block: Block): Statechart {
   }
 
   if (transitions.length === 0 && removals.length === 0 && renames.length === 0) {
-    problems.push({ level: "error", code: "empty", line: block.line, message: "no transitions under it (one per line, from -> to : event)" });
+    problems.push({ level: "error", code: "empty", line: block.line, message: 'no transitions; put one "from -> to : event" line per transition right under the heading' });
   }
 
   problems.push(
