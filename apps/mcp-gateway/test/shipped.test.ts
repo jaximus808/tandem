@@ -25,6 +25,7 @@ import {
   shippedMarker,
   shippedTicketsOf,
   subjectNames,
+  trailerNames,
   writeShipped,
   type GitRun,
   type ShippedIO,
@@ -105,6 +106,58 @@ test("the small rules: a ref before a colon, the hashes in links, areas, test pa
   assert.deepEqual(["apps/api/src/a.ts", "docs/PANE.md", "README.md"].map(areaOf), ["apps/api", "docs", "(root)"]);
   assert.deepEqual(["a/test/x.ts", "a/x.test.tsx", "a/x_test.go", "a/test_x.py", "a/x.ts", "a/contest/x.ts"].map(isTestPath), [true, true, true, true, false, false]);
   assert.deepEqual(["TDM-10", "TDM-9", "v0.10.0", "v0.2.2"].sort(byNatural), ["TDM-9", "TDM-10", "v0.2.2", "v0.10.0"]);
+});
+
+test("TDM-116: a Tandem-Ticket trailer names its ticket, and not a longer ref", () => {
+  assert.equal(trailerNames("TDM-45", "TDM-45"), true);
+  assert.equal(trailerNames(" tdm-45 ", "TDM-45"), true);
+  assert.equal(trailerNames("TDM-9,TDM-45", "TDM-45"), true);
+  assert.equal(trailerNames("TDM-450", "TDM-45"), false);
+  assert.equal(trailerNames("XTDM-45", "TDM-45"), false);
+  assert.equal(trailerNames("", "TDM-45"), false);
+  assert.equal(trailerNames("TDM-45", " "), false);
+});
+
+test("TDM-116: commits Tandem landed are found by their Tandem-Ticket trailer; the date guard and the subject match still hold", async (t) => {
+  const f = fixtureRepo(t);
+  const write = (rel: string, text: string) => {
+    fs.mkdirSync(path.dirname(path.join(f.dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(f.dir, rel), text);
+  };
+  const landed = (subject: string, trailers: string, date: string) => {
+    f.sh(["add", "-A"]);
+    f.sh(["commit", "-q", "-m", subject, "-m", "What changed, in the worker's words.", "-m", trailers], date);
+    return f.sh(["rev-parse", "HEAD"]);
+  };
+  write("pane/old.ts", "old\n");
+  // Another board's TDM-20 in this repo, older than this epic's ticket.
+  const older = landed("Pane rules, the old board's", "Tandem-Ticket: TDM-20\nTandem-Agent: someone", "2026-11-01T00:00:00Z");
+  write("pane/state.ts", "export const here = 1;\n");
+  write("pane/state.test.ts", 'test("keeps this repo\'s rules", () => {});\n');
+  const t20 = landed("Pane state keeps only this repo's rules and proposals", "Tandem-Ticket: TDM-20\nTandem-Agent: rules-here\nTandem-Model: claude-opus-5-5", "2026-12-07T02:39:00Z");
+  write("pane/render.ts", "export const line = 1;\n");
+  const t21 = landed("Rules heading and list say how many rules belong to other repos", "tandem-ticket: TDM-21\nTandem-Agent: rules-here", "2026-12-07T02:43:00Z");
+  write("other.ts", "x\n");
+  landed("A longer ref's landing", "Tandem-Ticket: TDM-210", "2026-12-07T02:50:00Z");
+  // A subject with the ref and the trailer too: found once.
+  write("pane/both.ts", "x\n");
+  const t22 = landed("TDM-22: both ways", "Tandem-Ticket: TDM-22", "2026-12-07T02:55:00Z");
+  // The merge that brings the epic in names the refs without a colon: not a ticket's commit.
+  write("CHANGELOG.md", "pane\n");
+  landed("Merge the pane-rules epic (TDM-20, TDM-21)", "Claude-Session: x", "2026-12-07T03:00:00Z");
+
+  const ticket = (ref: string): ShippedTicket => ({ id: ref, ref, title: ref, state: "done", createdAt: "2026-12-07T02:00:00Z", updatedAt: "2026-12-07T03:00:00Z" });
+  const map = await shippedMap(f.git, { epic: { id: "epic-pane", title: "Pane rules" }, tickets: [ticket("TDM-20"), ticket("TDM-21"), ticket("TDM-22")] });
+  assert.deepEqual(map.tickets.map((k) => [k.ref, k.commits.map((c) => c.hash)]), [
+    ["TDM-20", [t20]],
+    ["TDM-21", [t21]],
+    ["TDM-22", [t22]],
+  ]);
+  assert.ok(!map.tickets.some((k) => k.commits.some((c) => c.hash === older)));
+  // The subject is the subject, not the trailer or the body.
+  assert.equal(map.tickets[0].commits[0].subject, "Pane state keeps only this repo's rules and proposals");
+  assert.deepEqual(map.totals, { commits: 3, files: 4, added: 4, removed: 0, testCases: 1 });
+  assert.doesNotMatch(renderShipped(map), /no commit found/);
 });
 
 test("the map of an epic: each ticket's commits, areas, shared files, behaviour, tests, docs and checks, from the history", async (t) => {
