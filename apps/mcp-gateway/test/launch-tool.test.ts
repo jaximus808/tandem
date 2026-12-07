@@ -14,7 +14,7 @@ import "./vcs-default.js"; // TANDEM_VCS unset: After: lines hold a ticket back,
 import "./launch-on.js"; // TANDEM_LAUNCH unset, this process at depth 0
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -146,6 +146,8 @@ function dirsTdm12(t: TestContext, file: { maxProcesses?: number } = {}): DirsTd
           args: [FAKE_TDM12, "{prompt}", "--env", "TANDEM_LAUNCH_DEPTH", "--env", "TANDEM_PARENT_AGENT_ID", "--print", "{mcp_json}", ["--print", "model={model}"], "--sleep", "60000"],
         },
         dump: { command: process.execPath, args: ["-e", DUMP_SCRIPT_TDM12, "--", "{prompt}", "{mcp_json}", ["--model", "{model}"]] },
+        // TDM-115: the folder of the ticket worktrees and the repo's own tools, as the claude built-in takes them.
+        dumpdirs: { command: process.execPath, args: ["-e", DUMP_SCRIPT_TDM12, "--", "{prompt}", ["--add-dir", "{worktrees}"], "{tools}"] },
         missing: { command: path.join(data, "no-such-agent-cli"), args: ["{prompt}"] },
         broken: { command: "" },
       },
@@ -411,6 +413,49 @@ test("the session handle reaches nothing the child is given: not the prompt, the
   });
 });
 
+test("TDM-115: a worker in a repo is given the worktrees' folder, and the repo's Python environment in its tools and its prompt", async (t) => {
+  const dirs = dirsTdm12(t);
+  // The launch folder is a repo with a commit, and final-project/ in it has a virtual environment.
+  execFileSync("git", ["init", "-q", "-b", "main", dirs.work]);
+  execFileSync("git", ["-C", dirs.work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first"]);
+  const bin = path.join(dirs.work, "final-project", ".venv", "bin");
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(dirs.work, "final-project", ".venv", "pyvenv.cfg"), "home = /usr/bin\n");
+  fs.writeFileSync(path.join(bin, "python"), "");
+  const worktrees = `${dirs.work}-tandem`;
+  t.after(() => fs.rmSync(worktrees, { recursive: true, force: true }));
+  assert.equal(fs.existsSync(worktrees), false);
+
+  await withApiTdm12(async () => {
+    const { gw, handle } = await plannerTdm12();
+    const answer = await launchTdm12(gw, handle, { task: uuidTdm12(10), harness: "dumpdirs" });
+    assert.equal(answer.launched, true, JSON.stringify(answer));
+    const line = await untilTdm12("the dump", () => fs.readFileSync(answer.log as string, "utf8").split("\n").find((l) => l.startsWith('{"argv"')));
+    const { argv } = JSON.parse(line) as { argv: string[] };
+
+    // Made before the start, so the agent CLI is given a folder that is there.
+    assert.ok(fs.statSync(worktrees).isDirectory());
+    assert.deepEqual(argv.slice(1), ["--add-dir", worktrees, `Bash(${bin}/python:*)`, `Bash(${bin}/python3:*)`, `Bash(${bin}/pytest:*)`]);
+    assert.match(argv[0], /^You are a worker launched by a Tandem orchestrator\./);
+    assert.ok(argv[0].endsWith(`- ${bin}/python, for final-project/ (python3 and pytest are in the same folder)`), argv[0].slice(-300));
+    assert.match(argv[0], /git does not track the repo's environments, so the ticket's worktree has none/);
+  });
+});
+
+test("TDM-115: outside a repo nothing is added: no folder and no tools", async (t) => {
+  const dirs = dirsTdm12(t);
+  await withApiTdm12(async () => {
+    const { gw, handle } = await plannerTdm12();
+    const answer = await launchTdm12(gw, handle, { task: uuidTdm12(10), harness: "dumpdirs" });
+    assert.equal(answer.launched, true, JSON.stringify(answer));
+    const line = await untilTdm12("the dump", () => fs.readFileSync(answer.log as string, "utf8").split("\n").find((l) => l.startsWith('{"argv"')));
+    const { argv } = JSON.parse(line) as { argv: string[] };
+    assert.equal(argv.length, 1);
+    assert.ok(!argv[0].includes("Python:"));
+    assert.equal(fs.existsSync(`${dirs.work}-tandem`), false);
+  });
+});
+
 // ── Refusals ─────────────────────────────────────────────────────────────────
 
 test("not_registered: not connected, connected without a role, and an agent id the board does not know", async (t) => {
@@ -499,7 +544,7 @@ test("unknown_harness names the harnesses that exist and what is wrong with the 
     const { gw, handle } = await plannerTdm12();
 
     const unknown = refusedTdm12(await launchTdm12(gw, handle, { task: "TDM-1", harness: "cursor" }), "unknown_harness");
-    assert.match(unknown.reason ?? "", /No harness is named "cursor"\. The harnesses here: claude, codex, dump, fake, missing\./);
+    assert.match(unknown.reason ?? "", /No harness is named "cursor"\. The harnesses here: claude, codex, dump, dumpdirs, fake, missing\./);
     assert.match(unknown.reason ?? "", /harness "broken" has no command and was skipped/, "the problem with the owner's file is said");
     assert.ok(unknown._next?.includes(harnessesPath(dirs.env)));
     assert.match(unknown._next ?? "", /never supplies a command/);

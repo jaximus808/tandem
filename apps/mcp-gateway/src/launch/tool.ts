@@ -115,9 +115,10 @@ import { selfCommand } from "../pane/open.js";
 import type { RawTaskAction, RawTool } from "../tools.js";
 import { launchDir } from "../workspace.js";
 import { parseAgentLine, type AgentLine } from "./agent-line.js";
-import { harnessesPath, isModelName, limitsFor, orchestratorPrompt, readHarnesses, workerPrompt, type Harness, type WorkerHandoff, type WorkerLimits } from "./harness.js";
+import { harnessesPath, isModelName, limitsFor, orchestratorPrompt, pythonParagraph, readHarnesses, workerPrompt, type Harness, type WorkerHandoff, type WorkerLimits } from "./harness.js";
 import { canStart, launchDepth, launchEpic, launchLogPath, readLaunches, startProcess, type LaunchFor, type LaunchRefusal } from "./spawn.js";
 import type { LimitStop } from "./usage.js";
+import { launchWorkdirs, pythonTools } from "./workdirs.js";
 
 type Env = Record<string, string | undefined>;
 type Args = Record<string, unknown>;
@@ -897,14 +898,20 @@ export async function agentLaunch(gateway: Gateway, args: Args, deps: LaunchDeps
     };
   }
 
+  // The worktrees' folder and the repo's Python environments, for the harness and a worker's prompt (TDM-115).
+  const workdirs = await launchWorkdirs(cwd, env);
+  const python = plan.target.kind === "task" ? pythonParagraph(workdirs.pythons) : "";
+
   const started = await startProcess({
     code,
     target: plan.target,
     harnessName: plan.found.name,
     harness: plan.found.harness,
-    prompt: plan.prompt,
+    prompt: python ? `${plan.prompt}\n\n${python}` : plan.prompt,
     ...(plan.model ? { model: plan.model } : {}),
     cwd,
+    ...(workdirs.worktrees ? { worktrees: workdirs.worktrees } : {}),
+    tools: pythonTools(workdirs.pythons),
     self: selfCommand(),
     parentAgentId,
     depth,

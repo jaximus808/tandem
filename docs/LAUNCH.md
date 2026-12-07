@@ -351,7 +351,7 @@ harness. None of them can supply a command.
 `claude`:
 
 ```text
-claude -p <prompt> --permission-mode acceptEdits [--model <model>] --allowedTools mcp__tandem <worker tools> --mcp-config <mcp_json>
+claude -p <prompt> --permission-mode acceptEdits [--model <model>] [--add-dir <worktrees>] --allowedTools mcp__tandem <worker tools> <tools> --mcp-config <mcp_json>
 ```
 
 `<worker tools>` is the list `CLAUDE_WORKER_TOOLS` in `harness.ts`, each one
@@ -363,23 +363,48 @@ Bash(git add:*) Bash(git commit:*) Bash(git status:*) Bash(git diff:*) Bash(git 
 Bash(pnpm install:*) Bash(pnpm run:*) Bash(pnpm test:*) Bash(pnpm build:*)
 Bash(npm install:*) Bash(npm ci:*) Bash(npm run:*) Bash(npm test:*)
 Bash(go build:*) Bash(go test:*)
+Bash(pytest:*) Bash(python -m pytest:*) Bash(python3 -m pytest:*) Bash(uv run pytest:*) Bash(uv sync:*)
+Bash(cargo build:*) Bash(cargo test:*) Bash(cargo check:*)
 Bash(ls:*) Bash(cat:*) Bash(grep:*)
 ```
+
+`<worktrees>` and `<tools>` are what `agent_launch` finds for the launch
+(`launch/workdirs.ts`, TDM-115):
+
+- `<worktrees>` is the folder the repo's ticket worktrees are made in: the
+  repo's `worktrees` setting, else `TANDEM_VCS_WORKTREES`, else
+  `<repo>-tandem` beside the repo, as a claim picks it. The process starts in
+  the main checkout, and claude lets an agent use only the folder it starts
+  in and the folders `--add-dir` names. Without the flag, every command and
+  edit in the worktree waits on an approval nobody gives. It is made before
+  the start if it is not there yet, and it is left out when the launch folder
+  already holds it, with `TANDEM_VCS=0`, and with `land: off`. It is the
+  whole folder, because the claim names the ticket's own worktree only after
+  the start: a worker may also edit another ticket's worktree in it without
+  a prompt. Its claim answer says which one is its own.
+- `<tools>` is the repo's own Python environments, by full path: for each
+  `.venv` or `venv` with a `pyvenv.cfg`, in the repo or in a folder directly
+  in it (at most 4), `Bash(<bin>/python:*)`, `Bash(<bin>/python3:*)` and
+  `Bash(<bin>/pytest:*)`. Git does not track an environment, so the ticket's
+  worktree has none. A worker's prompt ends with a paragraph naming each one,
+  so it runs `<bin>/python -m pytest` from its worktree. A path with a space
+  or a quote is left out, since a rule could not name it.
 
 `codex`:
 
 ```text
-codex exec [-m <model>] -c mcp_servers.tandem.command=<mcp_command> -c mcp_servers.tandem.args=<mcp_args> [-c mcp_servers.tandem.env=<mcp_env>] <prompt>
+codex exec [-m <model>] [--add-dir <worktrees>] -c mcp_servers.tandem.command=<mcp_command> -c mcp_servers.tandem.args=<mcp_args> [-c mcp_servers.tandem.env=<mcp_env>] <prompt>
 ```
 
 A part in square brackets is passed only when it has a value: the model flag
-when the launch has a model, and the `env` flag when there is an environment
+when the launch has a model, `--add-dir` when there is a worktrees folder
+outside the launch folder, and the `env` flag when there is an environment
 to pass. In a launch there always is one, because the depth is always set.
 
 - `claude`: `--permission-mode acceptEdits` accepts file edits.
   `--allowedTools` lists what the agent may do without a permission prompt,
   which nobody could answer in a headless run: the Tandem tools
-  (`mcp__tandem`) and the worker tools above.
+  (`mcp__tandem`), the worker tools above and `<tools>`.
   `--mcp-config` gives it the Tandem MCP server as JSON. The prompt stands
   before the two flags that take a list of values.
 - `codex`: each `-c key=value` sets one config value, read as TOML. The three
@@ -394,16 +419,23 @@ to pass. In a launch there always is one, because the depth is always set.
 - A headless Claude worker may run only the commands the worker tools allow,
   plus any the owner's Claude settings already allow. Those are what a ticket
   needs in its own worktree: read and edit files; `git add`, `commit`,
-  `status`, `diff` and `log`; build and test with pnpm, npm or go; and `ls`,
-  `cat` and `grep`. Each `Bash(<prefix>:*)` allows a command that starts with
+  `status`, `diff` and `log`; build and test with pnpm, npm, go, pytest, uv
+  or cargo, and the repo's own Python environments; and `ls`, `cat` and
+  `grep`. Each `Bash(<prefix>:*)` allows a command that starts with
   that prefix, and claude checks each part of a compound command (`a && b`)
   on its own.
 - Everything else is refused: `git push`, `fetch`, `pull`, `reset`,
   `checkout` and every other git command, `curl`, `wget`, `npx`,
-  `npm publish`, `pnpm exec` (it runs any command on the PATH), `rm`. The
-  package runners and `go` are the only network access, to fetch
+  `npm publish`, `pnpm exec` (it runs any command on the PATH), `rm`, and a
+  bare `python`, `python3` or `node` from the PATH (each runs any code given
+  on the line; the repo's own environments are the exception). The package
+  runners, `go`, `uv` and `cargo` are the only network access, to fetch
   dependencies. A ticket whose work needs another command needs it allowed in
-  the owner's settings, or an owner's `claude` entry in `harnesses.json`.
+  the owner's settings: the process starts in the main checkout, so claude
+  reads that checkout's `.claude/settings.json` and
+  `.claude/settings.local.json`, and an allow rule there applies to every
+  worker of the repo. An owner's `claude` entry in `harnesses.json` is the
+  other way.
 - The Codex built-in passes no sandbox flag, so the owner's own codex config
   decides what the agent may write. With a config that does not allow writes,
   a Codex worker cannot write files.
@@ -492,10 +524,16 @@ Placeholders, replaced wherever they stand in a string:
 | `{mcp_command}` | That server's command, as a TOML string. |
 | `{mcp_args}` | That server's arguments, as a TOML array of strings. |
 | `{mcp_env}` | That server's environment, as a TOML inline table. |
+| `{worktrees}` | The folder the repo's ticket worktrees are made in, when it is outside the launch folder. |
+| `{tools}` | A list: the launch's own allow rules (the repo's Python environments). |
 
 - A segment is left out whole when a placeholder in it has no value. That is
   how `["--model", "{model}"]` disappears when no model was named. Outside a
   segment, a placeholder with no value becomes empty text.
+- `{tools}` standing as a whole argument becomes one argument per rule, or
+  none. Inside a longer string it becomes the rules joined by `,`. A rule
+  always starts with a letter and holds no comma, so it is never read as a
+  flag.
 - Any other text in braces is left as it is. Replaced text is never read
   again, so a prompt that contains `{model}` stays as written.
 - A harness with no MCP placeholder (like the `opencode` example) gives the
@@ -1718,6 +1756,13 @@ again, and neither does one that continues from it.
   orchestrator (`epic`) have not run with a real agent, and the open points
   under "What the built-ins do not pass" stay open. Every test starts a fake
   harness.
+- **Until TDM-115 a real worker could not run anything in its worktree.**
+  The live bench (`scripts/token-live.ts`) passed its own `--add-dir`, so
+  its runs never showed that the built-in did not. The first runs without
+  it, the five OneCopy workers of 2026-12-07 (board GVK34JKR, logs in
+  `~/.tandem/launches/GVK34JKR/`), wrote their code and landed it unrun:
+  every `cd`, git and Python call in the worktree waited on an approval. The
+  fix has not run with a real agent yet.
 - **A keeper restarting a real agent is unproven.** Every keeper test, and
   `scripts/keep-run.mjs`, uses a fake harness. What a real agent does when it
   is started a second time on a half-done ticket is not known.
