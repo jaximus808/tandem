@@ -1651,6 +1651,7 @@ function rulesHeading(state: PaneState, focused: boolean, paint: Paint, width: n
   const suggested = Math.min(state.suggestions?.length ?? 0, SUGGESTIONS_SHOWN);
   if (suggested) parts.push(paint("dim", `${suggested} suggested`));
   if (book.retired.length) parts.push(paint("dim", `${book.retired.length} retired`));
+  if (book.elsewhere) parts.push(paint("dim", `${book.elsewhere} in other repos`));
   return fit(`${title}${parts.length ? `  ${parts.join(paint("dim", " · "))}` : ""}`, width);
 }
 
@@ -1909,8 +1910,11 @@ function rulesSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
   const active = book?.active ?? [];
   const everyRow = ruleList(book, state.suggestions);
   const suggested = everyRow.filter((r) => r.kind === "suggested").length;
+  // Rules and proposals for other repos are counted, not listed (state.ts `withRulesHere`).
+  const elsewhere = book?.elsewhere ?? 0;
+  const elsewhereLine = fit(`  ${paint("dim", `${plural(elsewhere, "more rule")} in other repos`)}`, width);
   if (!everyRow.length) {
-    lines.push(fit(`  ${paint("dim", "No rules yet. Each answered question writes one.")}`, width));
+    lines.push(fit(`  ${paint("dim", elsewhere ? `No rules for this repo. ${plural(elsewhere, "rule")} in other repos.` : "No rules yet. Each answered question writes one.")}`, width));
     return lines;
   }
   if (!focused) {
@@ -1920,6 +1924,7 @@ function rulesSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
       if (!retired && !suggested) return lines;
       const what = [suggested ? plural(suggested, "suggested rule") : "", retired ? plural(retired, "retired rule") : ""].filter(Boolean).join(", ");
       lines.push(fit(`  ${paint("dim", `No active rules. ${what}${opts.keys === false ? "" : " · tab: all"}`)}`, width));
+      if (elsewhere) lines.push(elsewhereLine);
       return lines;
     }
     const all = active.map((r) => listRowOf({ kind: "active", id: r.id, rule: r }));
@@ -1927,6 +1932,7 @@ function rulesSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
     const more = active.length - RULES_SUMMARY_ROWS;
     if (more > 0) lines.push(fit(`  ${paint("dim", `and ${more} more${opts.keys === false ? "" : " · tab: all"}`)}`, width));
     if (suggested) lines.push(fit(`  ${paint("dim", `${plural(suggested, "suggested rule")} from this repo${opts.keys === false ? "" : " · tab: all"}`)}`, width));
+    if (elsewhere) lines.push(elsewhereLine);
     return lines;
   }
 
@@ -1961,6 +1967,7 @@ function rulesSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
     display.push({ line: fit(`  ${paint("dim", `Retired  ${n} · not enforced`)}`, width), row: -1 });
     ruleRows(list.slice(firstRetired), allRows, list[selected], width, paint).forEach((line, i) => display.push({ line, row: firstRetired + i }));
   }
+  if (elsewhere && !filter) display.push({ line: elsewhereLine, row: -1 });
 
   const now = toMs(opts.now ?? state.readAt);
   const view = (level: number) => [
