@@ -175,12 +175,14 @@ export function proposalView(p: PaneProposal, opts: ProposalViewOptions): string
   blocks.push([label("PROPOSED"), ...wrap(`by ${clean(p.proposedBy)}${when}`, 2, 2), ...wrap(p.reason ? `"${clean(p.reason)}"` : "No reason given.", 2, 4, p.reason ? undefined : "dim")]);
 
   const replay: string[] = [label("REPLAY")];
-  if (p.replay) {
-    const said = replaySentence(verdict, p.replay);
+  const runs = p.replay ? [p.replay] : (p.replays ?? []);
+  for (const run of runs) {
+    const said = replaySentence(verdict, run);
     replay.push(...wrap(`${said[0].toUpperCase()}${said.slice(1)}.`, 2, 3));
-    for (const h of p.replay.newest) replay.push(fit(`  ${paint("dim", clean(h.sha).slice(0, 7))}  ${paint("dim", day(h.date))}  ${clean(h.subject)}`, inner));
-    if (p.replay.caught > p.replay.newest.length) replay.push(...wrap(`and ${p.replay.caught - p.replay.newest.length} older`, 2, 1, "dim"));
-  } else replay.push(...wrap(`No replay: ${clean(p.noReplay) || "none was run"}.`, 2, 3, "dim"));
+    for (const h of run.newest) replay.push(fit(`  ${paint("dim", clean(h.sha).slice(0, 7))}  ${paint("dim", day(h.date))}  ${clean(h.subject)}`, inner));
+    if (run.caught > run.newest.length) replay.push(...wrap(`and ${run.caught - run.newest.length} older`, 2, 1, "dim"));
+  }
+  if (!runs.length || p.noReplay) replay.push(...wrap(`No replay: ${clean(p.noReplay) || "none was run"}.`, 2, 3, "dim"));
   if (p.outrankedBy?.length) replay.push(...wrap(`At its example the rule in force ${p.outrankedBy.map(clean).join(", ")} outranks it, so the gate would apply that one.`, 2, 3, "yellow"));
   blocks.push(replay);
 

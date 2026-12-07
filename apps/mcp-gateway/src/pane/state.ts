@@ -243,7 +243,8 @@ export function withRulesHere(state: PaneState, repoRoot: string | undefined): P
   const applies = (r: Pick<Rule, "scope"> | undefined) => !r || repoInScope(r, root);
   // A retired rule keeps its repos only as folder names (`paneRuleOf`); a name matches the same way a path's folder does.
   const retiredApplies = (e: PaneRetiredRule) => !e.rule || applies({ scope: e.rule.repos.length ? { repos: e.rule.repos } : {} });
-  const proposalApplies = (p: PaneProposal) => applies(p.rule) && (!p.replay?.repo || path.resolve(p.replay.repo) === root);
+  const replayedIn = (p: PaneProposal) => [p.replay, ...(p.replays ?? [])].flatMap((r) => (r?.repo ? [path.resolve(r.repo)] : []));
+  const proposalApplies = (p: PaneProposal) => applies(p.rule) && (!replayedIn(p).length || replayedIn(p).includes(root));
   const active = book.active.filter((r) => applies(book.rules[r.index]));
   const retired = book.retired.filter(retiredApplies);
   const proposed = book.proposed?.filter(proposalApplies);
