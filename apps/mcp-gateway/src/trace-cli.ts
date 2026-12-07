@@ -43,6 +43,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 import { readLaunches, type Launch } from "./launch/spawn.js";
+import { landedFrom } from "./shipped.js";
 import { paneGateway } from "./pane/index.js";
 import { resolvePaneCodeSync } from "./pane/state.js";
 import {
@@ -185,15 +186,8 @@ async function worktreeFor(cwd: string, task: { ticketId?: string; id?: string }
 
 // ── board facts ─────────────────────────────────────────────────────────────
 
-/** Every landing note in a board result: `Landed <sha> on <branch> (`, with its repo when there are several. */
-export function landedFrom(result: string | undefined): { repo?: string; sha: string; branch: string; checkPassed: boolean }[] {
-  const out: { repo?: string; sha: string; branch: string; checkPassed: boolean }[] = [];
-  for (const line of (result ?? "").split("\n")) {
-    const m = /^(?:([\w.-]+): )?Landed ([0-9a-f]{7,40}) on (\S+) \((.*)$/.exec(line.trim());
-    if (m) out.push({ ...(m[1] ? { repo: m[1] } : {}), sha: m[2], branch: m[3], checkPassed: /check `[^`]*` passed/.test(m[4]) });
-  }
-  return out;
-}
+/** The landing notes of a result (shipped.ts, where `tdmcli shipped` reads them too). */
+export { landedFrom };
 
 /** Who approved it, in words: a person, a reviewer agent, or a policy. */
 export function approverWords(approvedBy: string | undefined): string | undefined {
