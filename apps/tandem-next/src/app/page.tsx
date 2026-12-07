@@ -135,7 +135,7 @@ export default function Page() {
                 <code>tdm</code>: the board in your terminal.
               </dd>
               <dt>MCP</dt>
-              <dd>19 tools for any MCP client: Claude Code, Codex, Cursor.</dd>
+              <dd>20 tools for any MCP client: Claude Code, Codex, Cursor.</dd>
             </dl>
           </div>
         </section>
@@ -155,9 +155,10 @@ export default function Page() {
               <CopyButton text={SETUP_CMD} />
             </div>
             <p className="note">
-              Adds the MCP server to Claude Code, downloads the binary into <code>~/.tandem</code>, starts it on{" "}
-              <code>127.0.0.1:7891</code> and opens the board; restart Claude Code to pick it up. Other MCP clients run{" "}
-              <code>npx -y tdmcli</code> directly.
+              Adds the MCP server to Claude Code, adds a Tandem section to <code>~/.claude/CLAUDE.md</code>, downloads
+              the binary into <code>~/.tandem</code>, starts it on <code>127.0.0.1:7891</code> and opens the board;
+              restart Claude Code to pick it up. <code>--no-claude-md</code> skips the CLAUDE.md section. Other MCP
+              clients run <code>npx -y tdmcli</code> directly.
             </p>
             <div className="cmd">
               <code>
@@ -174,6 +175,8 @@ export default function Page() {
             </p>
             <p className="stack">
               It all runs on your machine: one Go binary and one SQLite file in <code>~/.tandem</code>. No accounts.
+              It contacts GitHub to download the server on first run, the npm registry once a day to check for a newer
+              tdmcli, and the GitHub API to show the state of GitHub links on tickets.
             </p>
             <p className="credit">
               Several of the ideas on this page come from Lauren Tan&apos;s talk{" "}

@@ -51,7 +51,7 @@ const JSON_LD = {
     {
       "@type": "WebSite",
       name: "Tandem",
-      alternateName: ["Tandem Canvas", "Tandem MCP"],
+      alternateName: ["Tandem MCP"],
       url: `${SITE_URL}/`,
     },
     {
