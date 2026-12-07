@@ -904,11 +904,12 @@ function StatusDot({
   done?: Action;
   dormant: boolean;
 }) {
-  // Working and waiting are the two live states this surface lets breathe.
+  // Working is the one state this surface lets breathe: work is in flight.
   if (working) return <span aria-hidden="true" className="tandem-breathe h-1.5 w-1.5 shrink-0 rounded-full bg-state-executing" />;
   // Stalled holds claims but nothing is moving — so it does NOT breathe.
   if (stalled) return <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full border border-state-proposed" />;
-  if (waiting) return <span aria-hidden="true" className="tandem-breathe h-1.5 w-1.5 shrink-0 rounded-full bg-state-proposed" />;
+  // Parked on queue_wait: nothing is in flight, so the dot is static.
+  if (waiting) return <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-state-proposed" />;
   if (done) {
     return (
       <span
@@ -984,7 +985,7 @@ function DoneLine({
 
    Layout (TDM-25): the transcript is the pane's main content. The body below the
    header is a non-scrolling flex column; the Holding section is capped at 40% of
-   it and scrolls on its own, and the Live session section flex-fills the rest
+   it and scrolls on its own, and the Session section flex-fills the rest
    (so it never gets less than ~60%), handing AgentWatch a bounded height so its
    own log scroller, auto-scroll and Jump-to-latest keep working. */
 function AgentDetail({
@@ -1118,12 +1119,12 @@ function AgentDetail({
 
         {/* TDM-19 slot: the live Claude Code transcript for this agent. */}
         <section className="flex min-h-0 flex-1 flex-col px-3 py-3 sm:px-4" data-agent-watch-slot={agent.id}>
-          <h3 className="shrink-0 text-[11px] font-semibold uppercase tracking-wide text-ink/45">Live session</h3>
+          <h3 className="shrink-0 text-[11px] font-semibold uppercase tracking-wide text-ink/45">Session</h3>
           {renderAgentWatch ? (
             <div className="mt-1.5 flex min-h-0 flex-1 flex-col">{renderAgentWatch(agent)}</div>
           ) : (
             <div className="mt-1.5 rounded border border-dashed border-ink/15 px-2.5 py-2 text-[12px] leading-snug text-ink/50">
-              The agent's live session transcript will appear here.
+              No transcript yet.
             </div>
           )}
         </section>

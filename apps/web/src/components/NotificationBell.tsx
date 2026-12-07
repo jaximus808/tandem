@@ -100,9 +100,7 @@ export default function NotificationBell({ log, unread, muted, toggleMute, markR
             {log.length === 0 ? (
               <div className="px-3 py-6 text-center">
                 <p className="text-[13px] text-ink/45">No agent activity yet.</p>
-                <p className="mt-1 text-[10px] font-medium uppercase tracking-wide text-ink/30">
-                  Changes appear here live
-                </p>
+                <p className="mt-1 text-[11px] text-ink/40">No changes yet</p>
               </div>
             ) : (
               <ul className="max-h-[18rem] overflow-y-auto py-1">
@@ -131,7 +129,7 @@ export default function NotificationBell({ log, unread, muted, toggleMute, markR
             {log.length > 0 && (
               <button
                 onClick={clearLog}
-                className="flex w-full items-center justify-center gap-1.5 border-t border-ink/[0.07] py-2 text-[11px] font-medium uppercase tracking-wide text-ink/40 transition-colors hover:bg-ink/[0.03] hover:text-ink/70"
+                className="flex w-full items-center justify-center gap-1.5 border-t border-ink/[0.07] py-2 text-[11px] font-medium text-ink/40 transition-colors hover:bg-ink/[0.03] hover:text-ink/70"
               >
                 <Check className="h-3 w-3" />
                 Clear
