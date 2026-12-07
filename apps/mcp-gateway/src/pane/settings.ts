@@ -460,7 +460,7 @@ export const policyLabel = (p: ApprovalPolicy): string => (p === "auto" ? "auto 
 /** The policy as a few words of who decides, for a line about a board (the board list): `auto` is EXCEPTION_NAME. */
 export const POLICY_WORDS: Readonly<Record<ApprovalPolicy, string>> = {
   auto: EXCEPTION_NAME,
-  epic: "each plan needs approval",
+  epic: "each epic needs approval",
   strict: "each ticket needs approval",
   peer: "agents review",
 };

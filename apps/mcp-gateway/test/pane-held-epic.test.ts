@@ -50,19 +50,19 @@ test("six held-back tickets under one epic are one entry and one card; a held-ba
   assert.equal(entries[0].kind === "epic" && entries[0].group.tickets.length, 6);
 
   const text = renderPane(s, { width: 100, now: Date.parse(s.readAt) }).join("\n");
-  assert.match(text, /Waiting +1 plan with 6 held back · 1 held back/);
-  assert.match(text, /PLAN DECISION 1 of 2 +Deployments: scheduled policy runs/);
+  assert.match(text, /Waiting +1 epic with 6 held back · 1 held back/);
+  assert.match(text, /EPIC DECISION 1 of 2 +Deployments: scheduled policy runs/);
   assert.match(text, /6 tickets held back before any work · the epic is approved/);
   assert.match(text, /DESCRIPTION\n.*A customer sets up a deployment in the console/);
   for (const ref of REFS) assert.match(text, new RegExp(`${ref} +Deployment ticket`), `${ref} has its line`);
   assert.equal((text.match(/its proposer asked/g) ?? []).length, 6, "each ticket says why it waits");
-  assert.match(text, /y {2}APPROVE THE PLAN/);
+  assert.match(text, /y {2}APPROVE THE EPIC/);
   assert.doesNotMatch(text, /REJECT/, "rejecting is per ticket, in the plan");
 
   // The second card is the loose ticket's own.
   const ui = press(withState(initialUi(), s), "right").ui;
   const second = renderPane(s, { width: 100, now: Date.parse(s.readAt), card: ui.card }).join("\n");
-  assert.match(second, /PLAN DECISION 2 of 2 +TDM-60 Card payments/);
+  assert.match(second, /TICKET DECISION 2 of 2 +TDM-60 Card payments/);
 });
 
 test("two held-back tickets are needed for a group: one under an epic keeps its own card", () => {

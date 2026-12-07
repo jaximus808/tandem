@@ -1217,7 +1217,7 @@ export const STAGE_MARK: Record<ChartStage, { mark: string; tone: Tone }> = {
 };
 
 /** The marks' meaning, in one line. */
-export const STAGE_LEGEND = "● built · ◐ being built · ○ planned";
+export const STAGE_LEGEND = "● built · ◐ being built · ○ not built yet";
 
 /**
  * Each state of the machine, start first, then in the chart's order, with how

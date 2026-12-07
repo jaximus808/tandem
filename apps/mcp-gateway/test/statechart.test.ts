@@ -222,7 +222,7 @@ test("the diff: a plan of four against a built chart of five, one missing and tw
     "- missing  failed → sending : retry",
     "+ added    failed → idle : dismiss",
   ]);
-  assert.equal(renderStatechartDiff(diffStatecharts(plan, plan), { width: 50 })[1], "Built as planned: 4 kept");
+  assert.equal(renderStatechartDiff(diffStatecharts(plan, plan), { width: 50 })[1], "Built as the ticket says: 4 kept");
 });
 
 test("a body with no chart gives undefined", () => {

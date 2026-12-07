@@ -132,7 +132,7 @@ test("reproduction at 84x30: a held-back card with Waiting focused takes y, its 
   assert.equal(frame.length, 30);
   assert.match(frame[0], /1 waiting/);
   assert.match(text, /Waiting {2}1 held back/);
-  assert.match(text, /PLAN DECISION 1 of 1 {2}TDM-80/);
+  assert.match(text, /TICKET DECISION 1 of 1 {2}TDM-80/);
   // Case 3 (another row holds the cursor) does not hold: Waiting has the focus, there is no row under the card, and the card's keys are live.
   assert.equal(ui.section, "waiting");
   assert.deepEqual(ui.approvals, []);
@@ -207,7 +207,7 @@ for (const size of HK_SIZES) {
     const s = hkHeldEpicState();
     const ui = withState(initialUi(), s);
     const before = hkFrame(s, ui, size);
-    assert.match(before.join("\n"), /PLAN DECISION 1 of 1 {2}Pane: fewer words/);
+    assert.match(before.join("\n"), /EPIC DECISION 1 of 1 {2}Pane: fewer words/);
     const confirm = hkFrame(s, hkPress(ui, "y").ui, size);
     assert.match(confirm[size[1] - 2], /^Approve epic "Pane: fewer words" and release its 2 proposed tickets/);
     assert.match(confirm[size[1] - 1], /^y approve · any key cancels/);

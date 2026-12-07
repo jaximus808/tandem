@@ -206,9 +206,9 @@ test("a finished ticket that built what it did not plan says built differently, 
   assert.match(diagram(asBuilt), /restore/);
   assert.doesNotMatch(diagram(asPlanned), /restore/);
   assert.match(asBuilt, /\(5\) TDM-6 +● done +Archive a payment {2}built differently/);
-  assert.match(asBuilt, /drawn as built · f draws it as planned/);
-  assert.match(asBuilt, /built, not planned {2}archived -> paid : restore/);
-  assert.match(asPlanned, /drawn as planned · f draws it as built/);
+  assert.match(asBuilt, /drawn as built · f draws it as the ticket says/);
+  assert.match(asBuilt, /built, not in the ticket {2}archived -> paid : restore/);
+  assert.match(asPlanned, /drawn as the ticket says · f draws it as built/);
   assert.match(asBuilt, /\(6\) TDM-7 +● done +Reset a failed payment {2}built chart not stated/);
   assert.match(asBuilt, /App chart .*1 built differently · 1 not stated/);
 

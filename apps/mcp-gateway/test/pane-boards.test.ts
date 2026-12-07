@@ -697,7 +697,7 @@ test("each board is two lines: its name and code, then its facts in order; space
   // Line 2: the counts first (bar, done of total, waiting, working), then changed, the other folder, made, the policy.
   assert.match(text(ui, 140), /› Shop +SHOP0001\n {2}│ [█▓]{10} 4\/5 done · 2 waiting · 1 working · changed 2h · used from ~\/elsewhere · made 3d ago · approve by exception\n/);
   // Uncounted: the facts alone; an empty policy is epic; the two "gate test" told apart by their second lines.
-  assert.match(text(ui), / {4}tandem planning +TAND0001\n {4}changed 4h · made Nov 10 · each plan needs approval\n/);
+  assert.match(text(ui), / {4}tandem planning +TAND0001\n {4}changed 4h · made Nov 10 · each epic needs approval\n/);
   assert.match(text(ui), / {4}gate test +GATE0001\n {4}changed 7h · made today · each ticket needs approval\n/);
   assert.match(text(ui), / {4}gate test +GATE0002\n {4}changed 9h · made 2d ago · agents review\n/);
   // The name is not cut while the screen has room for it.

@@ -47,7 +47,7 @@ test("at 200x60 with a plan open in full: the side column has the Fleet and Rece
       assert.ok(side.some((l) => /fleet-alpha/.test(l)), `${section}: a Fleet card`);
       // The plan is drawn whole in the main column, the side column beside it.
       const text = plain.join("\n");
-      assert.match(text, /PLAN {2}Board export/);
+      assert.match(text, /EPIC {2}Board export/);
       assert.match(text, /IF APPROVED/);
       // The side column is never the focused box: the plan's is.
       if (color) assert.equal(lines.join("\n").split("\x1b[38;2;210;165;83m╭").length - 1, 1, `${section}: one box in the accent, the plan's`);

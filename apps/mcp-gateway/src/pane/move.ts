@@ -338,8 +338,8 @@ export function noMoveSentence(t: MoveTarget): string {
   const name = t.kind === "epic" ? moveTargetLabel(t) : (t.ref ?? moveTargetLabel(t));
   if (t.state !== "proposed") return `${name} is ${t.state}: the server has no move from there.`;
   return t.kind === "epic"
-    ? `${name} is proposed: no move takes it out. Approve it (A, in its plan) or reject it (X).`
-    : `${name} is proposed: no move takes it out. Approve it (A, under Waiting or in its plan) or reject it (X).`;
+    ? `${name} is proposed: no move takes it out. Approve it (A, in its epic) or reject it (X).`
+    : `${name} is proposed: no move takes it out. Approve it (A, under Waiting or in its epic) or reject it (X).`;
 }
 
 /** "TDM-1", "TDM-1 and TDM-2", "TDM-1, TDM-2 and 3 more". */

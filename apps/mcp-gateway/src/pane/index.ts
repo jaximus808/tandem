@@ -434,19 +434,19 @@ export function paneHelp(): string {
     `\n` +
     `Keys: up/down (or j/k) move over the rows, and past a section's last row\n` +
     `(or first) on to the next section (or the previous one); tab and shift-tab\n` +
-    `switch section too. An open ticket, a plan and the other full views keep\n` +
+    `switch section too. An open ticket, an open epic and the other full views keep\n` +
     `up/down to themselves. i shows the selected row in full (esc hides it), q\n` +
     `or Ctrl-C quits.\n` +
     `Number keys jump to a section: 1 Waiting, 2 Board, 3 Behaviour, 4 Fleet,\n` +
     `5 Recent, 6 Rules, each heading showing its number. A section not on\n` +
     `screen is skipped (3 does nothing with no machine drawn); the others keep\n` +
-    `their numbers. In a plan the number keys jump to its blocks in the order\n` +
-    `drawn (DECISIONS, TOUCHES, FLOW when the plan declares an order, TICKETS),\n` +
+    `their numbers. In an open epic the number keys jump to its blocks in the order\n` +
+    `drawn (DECISIONS, TOUCHES, FLOW when the epic declares an order, TICKETS),\n` +
     `each head showing its number. A number keeps its own meaning on a question\n` +
     `card with several lines (it picks a line), in the policy list, a move's\n` +
     `list and home's board list; no heading shows a number then.\n` +
     `Moving is the same in every list and scrolling view (sections, the Board, a\n` +
-    `ticket, a plan, the board list, home, documents, settings, the app chart, the\n` +
+    `ticket, an epic, the board list, home, documents, settings, the app chart, the\n` +
     `repos, a session, the rules):\n` +
     `  j/k, up/down                a row or a line\n` +
     `  gg, Home                    to the first row or the top\n` +
@@ -490,8 +490,8 @@ export function paneHelp(): string {
     `change it numbered on it and listed under it. j/k move over the machines,\n` +
     `h/l switch machine, tab moves between the machines, the tickets and the\n` +
     `diagram (j/k scroll it), enter opens a ticket in full, esc or c closes it.\n` +
-    `A finished ticket that built differently from its plan says so; f flips it\n` +
-    `between the planned chart and the built one. M offers a legend ticket's moves.\n` +
+    `A finished ticket that built differently from its own chart says so; f flips\n` +
+    `it between the ticket's chart and the built one. M offers a legend ticket's moves.\n` +
     `o writes the chart to one HTML file and opens it. On a board with no app\n` +
     `chart yet, S lists the repo's top-level units in the editor as regions;\n` +
     `after a y it adds one task per region asking an agent for its built charts.\n` +
@@ -539,15 +539,15 @@ export function paneHelp(): string {
     `the card at once, or press 1-9 first to answer one line alone. u undoes the\n` +
     `last answer.\n` +
     `A ticket the proposal check held back (it trips a rule or names\n` +
-    `something new) is a card too, after the landing questions: PLAN on its\n` +
-    `heading in place of a landing question's CODE. There y asks to approve it\n` +
-    `and a second y sends it; n rejects it once a reason is typed and enter\n` +
-    `pressed; neither saves a rule. Y (capital) approves it and saves an allow\n` +
+    `something new) is a card too, after the landing questions: TICKET\n` +
+    `DECISION on its heading in place of a landing question's CODE DECISION.\n` +
+    `There y asks to approve it and a second y sends it; n rejects it once a\n` +
+    `reason is typed and enter pressed; neither saves a rule. Y (capital) approves it and saves an allow\n` +
     `rule for each thing that tripped, in this repo; N (capital) rejects it and\n` +
     `saves the reason as a deny rule. Y and N count the rules first and wait\n` +
     `for a y. i shows the ticket, each thing that tripped and its text.\n` +
     `Two or more held back under one epic are ONE card, for the epic: y approves\n` +
-    `the epic, which releases them all, and i opens its plan; there A or X on a\n` +
+    `the epic, which releases them all, and i opens the epic; there A or X on a\n` +
     `ticket open in full answers that ticket alone.\n` +
     `Enter answers in own words instead: the typed text is the sentence an\n` +
     `agent reads when the rule refuses it. Start with yes, ok, sure, fine, allow\n` +
@@ -555,9 +555,9 @@ export function paneHelp(): string {
     `refuse. Anything else asks once, y or n. Esc cancels and writes nothing.\n` +
     `\n` +
     `i on a proposed epic (its Board heading, or its row under Waiting)\n` +
-    `opens its plan; p opens the plan of any epic, from its heading or one of\n` +
-    `its tickets on the Board. A plan reads top-down: the hits on a rule or on\n` +
-    `the repo's detectors (DECISIONS), the packages and files it names with the\n` +
+    `opens it in full; p opens any epic in full, from its heading or one of\n` +
+    `its tickets on the Board. An open epic reads top-down: the hits on a rule\n` +
+    `or on the repo's detectors (DECISIONS), the packages and files it names with the\n` +
     `ones two tickets share (TOUCHES), the order its After: lines declare as\n` +
     `waves (FLOW), its progress, then the tickets, one line each. j moves from\n` +
     `the top to each of those, then over the tickets, the\n` +
@@ -569,11 +569,11 @@ export function paneHelp(): string {
     `it starts every ticket under it: y approves, any other key cancels. Only in local mode\n` +
     `(checked each time) and only from the owner's terminal; otherwise approve on\n` +
     `the web page. Approving an epic releases every proposed ticket under it,\n` +
-    `held-back ones included. In an open plan A approves its epic (again, when\n` +
+    `held-back ones included. In an open epic A approves it (again, when\n` +
     `it is approved and tickets under it still wait), or the ticket open in full.\n` +
     `\n` +
     `X (capital) rejects the proposed epic or ticket selected under Waiting\n` +
-    `or on the Board, or the plan (or its ticket open in full). It asks for\n` +
+    `or on the Board, or the open epic (or its ticket open in full). It asks for\n` +
     `a reason first (the agent reads it, word for word; empty does nothing).\n` +
     `Enter on the reason rejects one ticket at once. For an epic it then says\n` +
     `the effect of rejecting: y rejects, any other key cancels. Rejecting an epic\n` +
@@ -601,7 +601,7 @@ export function paneHelp(): string {
     `recent commits it would have caught, and y saves it.\n` +
     `\n` +
     `M (capital) moves the selected ticket (on the Board, in Working or the\n` +
-    `Fleet, or open in full) or epic (its Board heading, or an open plan): it\n` +
+    `Fleet, or open in full) or epic (its Board heading, or open in full): it\n` +
     `lists the moves the server allows from its state, numbered. A ticket:\n` +
     `start or send back to proposed; mark done, mark failed or release;\n` +
     `re-queue; reopen to the queue or to proposed; re-propose. An epic: send\n` +
@@ -893,8 +893,8 @@ const RULES_FILTERED_HINT = "↑↓ move · / edit filter · esc all rules · x 
 /** On a suggested rule: take it or dismiss it. */
 const SUGGESTED_HINT = "↑↓ move · a take it · x dismiss it · / filter · tab/1-6 section · q quit";
 
-/** The footer with Behaviour focused: its machine scrolls, h/l go round the plan's machines, and p opens the plan whole. */
-export const BEHAVE_HINT = "j/k scroll · h/l machine · p plan · tab/1-6 section · q quit";
+/** The footer with Behaviour focused: its machine scrolls, h/l go round the epic's machines, and p opens the epic whole. */
+export const BEHAVE_HINT = "j/k scroll · h/l machine · p epic · tab/1-6 section · q quit";
 
 /**
  * The browse hint on the Board: what `i` does to the selected row, the filter,
@@ -913,9 +913,9 @@ export function boardHint(ui: PaneUi, width = Infinity): string {
     ? ["j/k scroll", ...(approve ? [approve] : []), ...(reject ? [reject] : []), ...(moves ? [moves] : []), "esc back to the list", "tab/1-6 section", "q quit"]
     : [
         "↑↓ move",
-        !row ? "" : row.kind === "ticket" ? "i open" : row.epic.state === "proposed" ? "i plan" : row.folded ? "i unfold" : "i fold",
+        !row ? "" : row.kind === "ticket" ? "i open" : row.epic.state === "proposed" ? "i open" : row.folded ? "i unfold" : "i fold",
         // p: the plan of the epic in any state, from its heading or one of its tickets.
-        row && (row.kind === "epic" ? row.epic.state !== "proposed" : !!row.ticket.epicId) ? "p plan" : "",
+        row && (row.kind === "epic" ? row.epic.state !== "proposed" : !!row.ticket.epicId) ? "p epic" : "",
         // m: the next machine of the plan Behaviour draws under the Board.
         behavePlanOf(ui) ? "m machine" : "",
         approve,
@@ -928,7 +928,7 @@ export function boardHint(ui: PaneUi, width = Infinity): string {
       ].filter(Boolean);
   let hint = parts.join(" · ");
   const dropped: string[] = [];
-  for (const drop of ["q quit", "tab/1-6 section", "N add", "m machine", "p plan"]) {
+  for (const drop of ["q quit", "tab/1-6 section", "N add", "m machine", "p epic"]) {
     if (visibleWidth(hint) <= width) break;
     dropped.push(drop);
     hint = parts.filter((p) => !dropped.includes(p)).join(" · ");
@@ -948,7 +948,7 @@ export function planHint(ui: PaneUi, width = Infinity): string {
   const n = p && !p.open ? planBlocks(ui).length : 0;
   const blocks = n > 1 ? `1-${n} block` : n === 1 ? "1 block" : "";
   const parts = p?.open
-    ? ["j/k scroll", ...(approveTarget(ui) ? ["A approve"] : []), ...reject, ...(movable(ui) ? ["M move"] : []), "esc back to the plan", "q quit"]
+    ? ["j/k scroll", ...(approveTarget(ui) ? ["A approve"] : []), ...reject, ...(movable(ui) ? ["M move"] : []), "esc back to the epic", "q quit"]
     : ["j/k move", ...(blocks ? [blocks] : []), "i open", ...(approveTarget(ui) ? ["A approve"] : []), ...reject, "esc back", "q quit"];
   let hint = parts.join(" · ");
   // On a narrow screen `q quit` goes first, then the blocks' number keys.
@@ -3451,13 +3451,13 @@ function runLive(opts: LiveOptions): Promise<number> {
         if (shown && before.plan?.epicId !== shown.id) {
           plan = { epicId: shown.id };
           readPlan(shown.id);
-          notice = ui.plan?.started ? `Started on its own: "${shown.title}". This is its plan. esc for the list.` : `The Board shows the new plan: "${shown.title}". esc for the list.`;
+          notice = ui.plan?.started ? `Started on its own: "${shown.title}". This is the epic in full. esc for the list.` : `The Board shows the new epic: "${shown.title}". esc for the list.`;
         } else {
           const waiting = arrived.find((e) => e.state === "proposed");
           const started = arrived.filter((e) => e.state === "approved").pop();
-          if (waiting && ui.plan?.from === "board") notice = `Another plan is waiting: "${waiting.title}". It is under Waiting.`;
+          if (waiting && ui.plan?.from === "board") notice = `Another epic is waiting: "${waiting.title}". It is under Waiting.`;
           // A start is announced by its pop-up (keys.ts startedShown); the line is for a start the pop-up does not cover.
-          else if (!waiting && started && !ui.started?.includes(started.id)) notice = `Started on its own: "${started.title}". Its plan is on the Board.`;
+          else if (!waiting && started && !ui.started?.includes(started.id)) notice = `Started on its own: "${started.title}". It is on the Board.`;
         }
       }
       // A plan waiting on the owner that this read put on screen by itself (keys.ts withWaitingPlan): read it.

@@ -72,7 +72,7 @@ test("at 80x24 in \"Share a note\" j scrolls the plan's top line by line, then p
   // The plan's top as the box draws it (the box is the screen's width less BOX_INSET): every line above DECISIONS and the blank before it.
   const { body, landmarks } = renderPlanView(state, plan, { width: W - BOX_INSET, inset: BOX_INSET });
   const decisionsAt = landmarks.find((m) => m.name === "DECISIONS")!.line;
-  assert.deepEqual(landmarks.slice(0, 4).map((m) => m.name), ["PLAN", "NOW", "DESCRIPTION", "HOW IT WILL BEHAVE"]);
+  assert.deepEqual(landmarks.slice(0, 4).map((m) => m.name), ["EPIC", "NOW", "DESCRIPTION", "HOW IT WILL BEHAVE"]);
   const topLines = body.slice(0, decisionsAt - 1).map((l) => strip(l).trimEnd());
   /** Exactly one cursor: at the top the PLAN heading in the box's corner and nothing else marked; at a landmark one bar. */
   const oneCursor = (ui: PaneUi, lines: string[], how: string) => {
@@ -81,7 +81,7 @@ test("at 80x24 in \"Share a note\" j scrolls the plan's top line by line, then p
     const arrows = lines.filter((l) => l.includes("›")).length;
     const bars = lines.filter((l) => l.includes("┃")).length;
     if (!ui.plan?.at) {
-      assert.ok(lines.some((l) => /┌ PLAN {2}Share a note/.test(l)), `the PLAN heading is the cursor line: ${name}`);
+      assert.ok(lines.some((l) => /┌ EPIC {2}Share a note/.test(l)), `the EPIC heading is the cursor line: ${name}`);
       assert.deepEqual([arrows, bars], [0, 0], `nothing else marked: ${name}`);
     } else assert.deepEqual([arrows, bars], [0, 1], `one bar at the landmark: ${name}`);
   };
@@ -112,7 +112,7 @@ test("at 80x24 in \"Share a note\" j scrolls the plan's top line by line, then p
     const view = boxText(lines);
     views.push(view);
     // The PLAN heading pinned first, the lines above the window counted, then the window: one more line of the top per j.
-    assert.match(view[0], /^PLAN {2}Share a note/, `the heading stays: j ${presses}`);
+    assert.match(view[0], /^EPIC {2}Share a note/, `the heading stays: j ${presses}`);
     const shown = shownOf(view);
     const last = firstView.length + presses - 1;
     const cut = last - shown.length + 1;

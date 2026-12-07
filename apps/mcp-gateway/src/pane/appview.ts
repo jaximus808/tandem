@@ -241,7 +241,7 @@ function machineModel(mv: MachineView, numbers: Map<string, number>, rowOf: Map<
 }
 
 function summaryOf(t: TicketOnMachine, touched: number, verdict?: string): string {
-  if (verdict === "not_stated") return "its plan is drawn as not built: the app chart was not updated for it";
+  if (verdict === "not_stated") return "its chart is drawn as not built: the app chart was not updated for it";
   if (t.open) {
     if (t.change) return docLine(t.change.summary);
     const bad = t.planned?.problems.find((p) => p.level === "error");
@@ -462,7 +462,7 @@ export const APP_SIDE_MIN = 110;
 
 /** The key hint under the view. */
 export function appChartHint(view: AppChartView, width = Infinity, entry?: LegendEntry): string {
-  const flip = entry?.verdict === "differs" ? [view.flip ? "f as built" : "f as planned"] : [];
+  const flip = entry?.verdict === "differs" ? [view.flip ? "f as built" : "f as the ticket says"] : [];
   const parts = view.open
     ? ["j/k scroll", "M move", "esc chart", "q quit"]
     : !view.read?.ok
@@ -482,9 +482,9 @@ export function appChartHint(view: AppChartView, width = Infinity, entry?: Legen
 export const NO_CHART_LINE = "No app chart yet. S files tasks that chart what is already built.";
 
 /** The one line saying how each style reads, colour or not. */
-export const STYLE_LINE = "solid built · ┄ dashed planned · × removed · (n) ticket";
+export const STYLE_LINE = "solid built · ┄ dashed not built yet · × removed · (n) ticket";
 /** The same for a plan's machines, where what a ticket adds is drawn by how far that ticket is. */
-export const PLAN_STYLE_LINE = "solid built · ╍ being built · ┄ dashed planned · × removed · (n) the plan's ticket";
+export const PLAN_STYLE_LINE = "solid built · ╍ being built · ┄ dashed not built yet · × removed · (n) the epic's ticket";
 
 const say = (text: string, width: number, paint: Paint, tone?: Tone) => wrapText(text, Math.max(1, width - 2)).map((l) => fit(`  ${tone ? paint(tone, l) : l}`, width));
 
@@ -703,10 +703,10 @@ const arrowText = (t: { from: string; to: string; event: string; guard?: string 
 export function detailItems(m: MachineModel, e: LegendEntry): { verb: string; text: string }[] {
   const items: { verb: string; text: string }[] = [];
   if (e.verdict === "differs" && e.diff) {
-    for (const t of e.diff.onlyBuilt) items.push({ verb: "built, not planned", text: arrowText(t) });
-    for (const t of e.diff.onlyPlanned) items.push({ verb: "planned, not built", text: arrowText(t) });
+    for (const t of e.diff.onlyBuilt) items.push({ verb: "built, not in the ticket", text: arrowText(t) });
+    for (const t of e.diff.onlyPlanned) items.push({ verb: "in the ticket, not built", text: arrowText(t) });
     for (const s of e.diff.statesOnlyBuilt) items.push({ verb: "state built only", text: docLine(s) });
-    for (const s of e.diff.statesOnlyPlanned) items.push({ verb: "state planned only", text: docLine(s) });
+    for (const s of e.diff.statesOnlyPlanned) items.push({ verb: "state in the ticket only", text: docLine(s) });
     return items;
   }
   const c = e.on.change;
@@ -738,7 +738,7 @@ function detailLines(m: MachineModel, e: LegendEntry, width: number, paint: Pain
   const verbW = Math.max(0, ...items.map((x) => x.verb.length)) + 2;
   const said =
     e.verdict === "differs"
-      ? [fit(`${" ".repeat(indent)}${paint("accent", flip ? "drawn as planned · f draws it as built" : "drawn as built · f draws it as planned")}`, width)]
+      ? [fit(`${" ".repeat(indent)}${paint("accent", flip ? "drawn as the ticket says · f draws it as built" : "drawn as built · f draws it as the ticket says")}`, width)]
       : [];
   const out = items.slice(0, DETAIL_LINES).map((x) => {
     const tone: Tone = x.verb === "error" ? "failed" : x.verb === "warning" ? "yellow" : x.verb.includes(" only") || x.verb.includes(", not ") ? "accent" : "dim";
@@ -821,7 +821,7 @@ function applyBuildProgress(m: MachineModel, ticketOf: (ref: string) => PlanChar
 function buildStatus(t: PlanChartTicket | undefined): string {
   if (t?.state === "executing") return `being built${t.holder ? ` by ${docLine(t.holder)}` : ""}${t.minutesHeld !== undefined ? ` · ${Math.max(0, Math.round(t.minutesHeld))}m` : ""}`;
   if (t?.state !== "done") return "";
-  return t.built === "not_stated" ? "done, no chart stated" : t.built === "differs" ? "done, its note states a different chart: dashed is what its plan has and the app chart does not" : "done";
+  return t.built === "not_stated" ? "done, no chart stated" : t.built === "differs" ? "done, its note states a different chart: dashed is in its ticket and not in the app chart" : "done";
 }
 
 const NO_CHART: StoredAppChart = { regions: [], problems: [], exists: false };

@@ -165,7 +165,7 @@ export function notifications(alerts: PaneAlert[]): string[] {
   }
 
   for (const a of alerts) {
-    if (a.kind === "plan") lines.push(`plan "${a.ref}" waits for approval${a.tickets ? `, ${a.tickets} ${a.tickets === 1 ? "ticket" : "tickets"}` : ""}.`);
+    if (a.kind === "plan") lines.push(`epic "${a.ref}" waits for approval${a.tickets ? `, ${a.tickets} ${a.tickets === 1 ? "ticket" : "tickets"}` : ""}.`);
   }
 
   // Several loose proposals at once are one line, so a burst of task_propose does not drown the rest.
