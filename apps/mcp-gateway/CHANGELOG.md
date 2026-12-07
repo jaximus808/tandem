@@ -1,5 +1,44 @@
 # Changelog — tdmcli
 
+## 0.5.5 (2026-12-07)
+
+Fixes from building Cut Sheet with Tandem (11 tickets, TDM-121..128 and
+TDM-130..132). Pairs with server v0.5.5 (unchanged since v0.2.5).
+
+- **Epics stack** (TDM-121). When a ticket's `After:` names a done ticket of
+  another epic, the first claim in its epic starts the epic's branch at the
+  tip of the branch that work landed on, so the worktree has it. Branches that
+  diverge: the base, as before, with one line saying that work is not there.
+  An existing epic branch is never moved.
+- **`After: 1` names the first ticket of the same epic** (TDM-124), so one
+  `epic_propose` call can order its own tickets. A position past the epic's
+  last ticket blocks with a reason.
+- **Workers start in the board's own repo** (TDM-126). `agent_launch` and the
+  keeper find the folder whose `.mcp.json` names the board. A launch from
+  another repo moves there and says so; with no such folder it warns.
+- **A repo setting `agent`** (TDM-130) names the harness and model every
+  worker of a repo runs on (`tdmcli repos set . agent="claude opus"`, or in
+  the pane). A ticket's `Agent:` line and an explicit call still win.
+- **The local server is found on the port it was started on** (TDM-132).
+  `up` records its port in the data folder; every command uses it when
+  `API_URL` is not set. Other commands still do not read `PORT`.
+- **`init --write` reaches Claude Code** (TDM-127). With no agent file it
+  writes `AGENTS.md` and a `CLAUDE.md` that imports it; with one, it adds the
+  import. The section says work starts at once on an `auto` board.
+- **Statechart lines need no indent** (TDM-123). The empty-chart error says
+  where the lines go.
+- **Answers say the right thing on an `auto` board** (TDM-122). Ticket
+  warnings no longer tell an agent to amend tickets already approved;
+  `rule_propose`'s line for the owner ends at the pane; `setup`'s last line
+  says board, not canvas.
+- **`rule_propose` replays a rule over the repo it names** (TDM-131), not the
+  gateway's folder.
+- **`task_propose` answers are compact** (TDM-128): each ticket is
+  `{ id, ticketId, title, state }`, listed as `tasks` (was `actions`, the
+  whole rows).
+- **A held ticket's full view in the pane shows its worker's memory and CPU**
+  (TDM-125), in the same colours as the Fleet.
+
 ## 0.5.4 (2026-12-07)
 
 Worker memory and CPU are colour-coded in the pane. Pairs with server v0.2.5
