@@ -1,5 +1,26 @@
 # Changelog — tdmcli
 
+## 0.5.3 (2026-12-07)
+
+Rules can match across lines, `tdmcli shipped` finds every landed commit, and
+the pane drops the word "plan". Pairs with server v0.2.5 (unchanged).
+
+- **Block rules** (TDM-120). A rule can now match across a run of added lines
+  in one file: `tdmcli rule "..." --deny --block '<regex>'`, and `block` in
+  `rule_propose`. A block is consecutive added lines of one hunk, joined with a
+  line break; two hunks or two files never join. A dot does not cross a line
+  end, so a pattern that spans lines uses `[\s\S]`. Example, an `await` inside
+  a loop written over several lines:
+  `--block 'for\s*\([^)]*\)\s*\{[^}]*\bawait\b'`. A question raised by a
+  block rule takes only a one-time answer, like a line pattern.
+- **`tdmcli shipped` finds landed commits** (TDM-116, TDM-119): by the
+  Tandem-Ticket trailer, and for commits older than the trailer, by the
+  "Landed <sha> on <branch>" line in the ticket's result.
+- **The pane says epic and ticket, not plan** (TDM-117). `p` opens the epic,
+  the chart legend says "not built yet", and the epic row shows ready, in
+  motion or finished. The approval policy is still named `plan`.
+- **README** rewritten, with the two diagrams removed (TDM-118).
+
 ## 0.5.2 (2026-12-07)
 
 Launched workers can run and test their own ticket, and the pane lists only
