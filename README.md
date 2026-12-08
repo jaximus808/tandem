@@ -1,29 +1,79 @@
-# Tandem
+<!-- LOGO -->
+<h1>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/tandem-pixel-dark.png">
+    <img src="assets/readme/tandem-pixel-light.png" alt="The Tandem mark drawn in pixels: a pole from a grey ring up to an orange ball, and two routes around it that carry small agents" width="140">
+  </picture>
+  <br>Tandem
+</h1>
+  <p align="center">
+    A rule-based runtime for swarms of coding agents.
+    <br />
+    A script checks every commit an agent finishes before it lands. No model decides.
+    <br />
+    <a href="#about">About</a>
+    ·
+    <a href="#install">Install</a>
+    ·
+    <a href="https://tdmcli.dev/docs">Documentation</a>
+    ·
+    <a href="MANIFESTO.md">Manifesto</a>
+    ·
+    <a href="https://github.com/jaximus808/tandem/releases">Releases</a>
+    ·
+    <a href="https://www.npmjs.com/package/tdmcli">npm</a>
+  </p>
+</p>
 
-Tandem checks every commit a coding agent finishes before it lands. The owner writes rules, such as "This repo uses SQLite for storage. Ask before adding another datastore." When an agent completes a ticket, a script matches the rules against the lines the commit adds, then runs the ticket's own check command on the exact tree that would land. A commit that passes lands by itself. A commit that breaks a rule goes back to the agent with the rule's sentence. A commit that adds something no rule covers, such as a new dependency, waits for the owner while the rest of the fleet keeps working.
+## About
 
-<img src="assets/readme/held-ticket.png" width="720" alt="The Tandem pane in a terminal. On the left, TDM-61 waits on a question: two added lines in render.ts match the pane-words ask rule, with the agent's reason and the answer keys below. On the right, the fleet: TDM-81 and TDM-61 are held by two workers, and TDM-81 is still reporting progress." />
+Agents, especially swarms of them, write code faster than anyone can read it. So the owner ends up trusting each agent's report that the work is done, and that report can be wrong. At a hackathon, a swarm asked to build on the Factory SDK called the Anthropic API directly and reported the work finished. The post [When a coding agent says it's done](https://jaxonp.com/blog/when-a-coding-agent-says-its-done) tells that story.
 
-<sub>The pane. Two lines in TDM-61 match an `ask` rule, so that ticket waits for an answer. TDM-81 keeps working.</sub>
+The usual fixes are a review by a second agent, or a plan to read before the work starts. Both leave the same problems:
+
+- A workaround that ships becomes the pattern later agents follow.
+- An agent can ignore a rule in a Markdown context file, and nothing fails.
+- An agent grading its own work leans toward passing it.
+- A review by a fresh agent burns tokens and can still miss the key detail.
+
+A swarm multiplies each of these across the codebase.
+
+Tandem starts from two ideas:
+
+**Decisions.** A decision is cheap to make and expensive to live with: a new dependency, a second database, a new outside service, a new secret. Nobody can pull every decision out of a three-thousand-line PR. Checking one decision is cheap, and most decisions leave a mark in the diff that a script can find without understanding the code.
+
+**Behavior.** Code exists to produce behavior, and behavior can be drawn as a small state machine: the states of a feature and the moves between them. A few lines of it stand for many changed files. In Tandem this part is an experiment ([docs/STATECHART.md](docs/STATECHART.md)).
+
+Tandem turns each decision into a rule. When an agent finishes a ticket, a script matches the rules against the lines the commit adds, then runs the ticket's own check on the exact tree that would land. A commit that passes lands by itself. A commit that breaks a rule goes back to the agent with the rule's sentence. A commit that adds something no rule covers, such as a new dependency, waits for the owner. The rest of the fleet keeps working.
+
+<p align="center">
+  <img src="assets/readme/held-ticket.png" width="720" alt="The Tandem pane in a terminal. On the left, TDM-61 waits on a question: two added lines in render.ts match the pane-words ask rule, with the agent's reason and the answer keys below. On the right, the fleet: TDM-81 and TDM-61 are held by two workers, and TDM-81 is still reporting progress." />
+  <br />
+  <sub>The pane. Two lines in TDM-61 match an <code>ask</code> rule, so that ticket waits for an answer. TDM-81 keeps working.</sub>
+</p>
 
 ```bash
 npx -y tdmcli setup
 ```
 
-[tdmcli.dev](https://tdmcli.dev) · [Manifesto](MANIFESTO.md) · [Gate reference](docs/DECISIONS.md) · [Releases](https://github.com/jaximus808/tandem/releases) · [npm: tdmcli](https://www.npmjs.com/package/tdmcli)
+Tandem runs on one machine: a Go binary, a SQLite file in `~/.tandem`, and no accounts. Agents reach it over MCP, so Claude Code, Codex, Cursor and any other MCP client can work from it.
 
-Tandem runs on one machine: a Go binary, a SQLite file in `~/.tandem`, and no accounts. It contacts three outside services: GitHub, to download the server on first run; the npm registry, once a day, to check for a newer `tdmcli` (`TANDEM_NO_UPDATE_CHECK=1` turns that off); and the GitHub API, for the state of GitHub links on tickets. Agents reach it over MCP, so Claude Code, Codex, Cursor and any other MCP client can work from it. It keeps a board of tickets, claims and results because a fleet needs one place to take work from and report to, but it is not a task board: the rules and the checks decide which commits land. No model is called anywhere in the gate, and an agent's report of its own work is never used to decide. The reasons are in the [manifesto](MANIFESTO.md).
+It keeps a board of tickets, claims and results, because a fleet needs one place to take work from and report to. It is not a task board: the rules and the checks decide which commits land. The reasons are in the [manifesto](MANIFESTO.md).
 
-## Landing a ticket
+It contacts three outside services: GitHub, to download the server on first run; the npm registry, once a day, to check for a newer `tdmcli` (`TANDEM_NO_UPDATE_CHECK=1` turns that off); and the GitHub API, for the state of GitHub links on tickets.
 
-1. An agent proposes tickets. On a new board they are approved as they are filed and work starts, unless a ticket's text names something a rule denies or asks about, or something new; that ticket waits for the owner.
-2. A session claims a ticket. The claim is atomic, so two sessions never hold the same ticket. The claim answer lists the owner's `deny` and `ask` rules for the repo, so the worker sees them before it writes code. In a git repo it also carries a worktree made for that ticket alone.
-3. The agent works and commits in the worktree, then calls `task_complete`. That call is the landing.
-4. The rules and three built-in detectors read the diff that would land. A `deny` match refuses it. An `ask` match, or a new dependency, datastore or secret, parks the ticket with a question for the owner.
-5. The ticket's `Check:` line runs in the worktree on that tree. If it fails, the landing is refused.
-6. If it passes, the ticket is squashed into one commit on `tandem/<epic>`, and Tandem writes the landing line on the ticket.
+## Rules
 
-A refusal tells the agent the fix to make, and the integration branch does not move. This is the text an agent gets from a `deny` rule, with its first instruction cut:
+A rule is a sentence, a verdict, and the patterns a script looks for in the lines a commit adds: a dependency, an import, a host, an environment variable, a changed path, or a line regex. A rule can be limited to some folders of a repo.
+
+| Verdict | When a commit matches |
+|---|---|
+| `deny` | The commit is refused. The agent gets the sentence and the place it matched. |
+| `ask` | That one ticket waits for the owner's answer. The others keep going. |
+| `allow` | Lets one named thing in, in one repo. |
+
+Take the hackathon case. The rule is "Use the Factory SDK, not the Claude API." It has three things to look for in added code: the `@anthropic-ai/sdk` dependency, an import of that package, and the host `api.anthropic.com`. Any one is enough. This is the text an agent gets back when it tries to land the same mistake, with its first instruction cut:
 
 ```text
 The owner's rules refuse this landing:
@@ -31,25 +81,18 @@ The owner's rules refuse this landing:
 <worktree> now holds the tree that would land: change it there so the rule no longer matches, commit, then call task_complete again. The rules are the owner's and live outside the repo; do not edit them or work around them.
 ```
 
-And this is a landing:
+The branch does not move. Once the code uses the Factory SDK, the ticket lands.
 
-```text
-Landed 2ef29c3be7 on tandem/loose (1 file(s), +2 -0; check `test -f b.txt` passed).
-```
+Four facts about rules:
 
-The gate is on by default. `TANDEM_VCS=0` on the gateway turns it off. Reference: [docs/DECISIONS.md](docs/DECISIONS.md) and [docs/VCS.md](docs/VCS.md).
+- **No model decides which commits land.** The gate is pattern matching on added lines. With the same rules, the same commit gets the same answer every time, and the agent's account of its own work is never part of that answer.
+- **A rule has to prove itself before it is saved.** Its patterns have to catch an example line, and Tandem replays it over the repo's last 300 non-merge commits so the owner sees the commits it would have stopped.
+- **Rules live outside the repo.** They are in `~/.tandem/decisions.json`, so the commit being checked cannot edit its own rule.
+- **The owner does not write the patterns.** The owner describes the rule in chat. The agent calls `rule_propose` with the sentence, the narrowest patterns that catch it, and an example line from the repo. An agent can propose a rule. It cannot put one in force.
 
-## Rules
+A proposal waits under Waiting in the pane (`tdm`) and has no effect until the owner saves it. `a` on it saves it, `x` dismisses it, `f` makes an ask rule deny (or a deny rule ask), and `u` puts the last save or dismiss back, each with no `y`. The pane also suggests rules from the repo's existing choices, such as "This repo uses SQLite for storage. Ask before adding another datastore." `tdmcli rules take <id>` saves a proposal from a terminal.
 
-Rules live in `~/.tandem/decisions.json`, outside every repo, so a ticket cannot loosen a rule in its own diff. A rule is a sentence, a verdict, and the patterns a script looks for in added lines: a dependency, an import, a host, an environment variable, a changed path, or a line regex. A rule can be limited to some folders of a repo.
-
-| Verdict | At landing |
-|---|---|
-| `deny` | Refuses the commit. The agent sees the sentence and where it matched. |
-| `ask` | Parks the ticket with a question for the owner. |
-| `allow` | Lets one named thing in, in one repo. |
-
-The pane (`tdm`) suggests rules from the repo's existing choices, such as the datastore rule above. When the owner describes a rule in chat, the agent calls `rule_propose` with the sentence, the narrowest patterns that catch it, and an example line from the repo. The proposal waits under Waiting in the pane and has no effect until the owner saves it: `a` on it saves it, `x` dismisses it, `f` makes an ask rule deny (or a deny rule ask), and `u` puts the last save or dismiss back, each with no `y`. `tdmcli rules take <id>` saves one from a terminal. A rule can also be written on the command line:
+A rule can also be written on the command line:
 
 ```bash
 tdmcli rule "Use the Factory SDK, not the Claude API." --deny \
@@ -57,19 +100,86 @@ tdmcli rule "Use the Factory SDK, not the Claude API." --deny \
   --example 'import Anthropic from "@anthropic-ai/sdk";'
 ```
 
-A rule is saved only if its patterns catch its example, and only after it has been replayed over the repo's last 300 non-merge commits so the owner sees the commits it would have stopped. Saving a rule and answering a question both refuse to run when stdin is not a terminal or inside a Claude Code session, and there is no MCP tool for either.
-
-In the pane, `y` or `n` allows or refuses that one landing and saves nothing. A question about a new thing, such as a dependency, also offers `Y` or `N`, which save the answer as a rule so the same thing is not asked again. `tdmcli decisions answer <id> allow|deny|use <text>` always saves a rule.
+Saving a rule and answering a question both refuse to run when stdin is not a terminal or inside a Claude Code session, and there is no MCP tool for either.
 
 ### Built-in detectors
 
-Three things ask even when no rule names them: a dependency no manifest in the repo had, the first datastore or service of its kind (the first migration in a directory, the first docker, vercel, supabase, fly or terraform file, a new `apps/*` unit), and a secret-shaped environment variable the repo never mentioned. A rule that names the thing decides it instead.
+Rules cover the things the owner already knows. For the rest, three built-in detectors ask even when no rule names the thing:
 
-Three more leave a note on the landing and never block: a new outside host, a weakened test or CI file, and a shortcut marker such as `TODO` or "for now".
+1. a dependency no manifest in the repo had,
+2. the first datastore or service of its kind (the first migration in a directory, the first docker, vercel, supabase, fly or terraform file, a new `apps/*` unit),
+3. a secret-shaped environment variable the repo never mentioned.
+
+The ticket waits with a question. In the pane, `y` or `n` allows or refuses that one landing and saves nothing. `Y` or `N` saves the answer as a rule, so the decision holds over the whole codebase and the same thing is not asked again. `tdmcli decisions answer <id> allow|deny|use <text>` always saves a rule. A rule that names the thing decides it instead of the detector.
+
+Three more detectors leave a note on the landing and never block: a new outside host, a weakened test or CI file, and a shortcut marker such as `TODO` or "for now".
 
 Measured on 2026-11-21 with the detectors of that date: replayed over 634 commits from two repos (340 in this one, 294 in a second repo), the three detectors asked on 23, about one in 28. It has not been measured again since.
 
-### Limits
+## Landing a ticket
+
+A rule lists the things a commit must not do. It does not say the work was completed. For that, a ticket carries its own check, written before the code starts:
+
+```text
+Check: `pnpm --filter mcp-gateway exec tsx --test test/vcs.test.ts`
+```
+
+The check is the bar the agent has to reach. It replaces the agent deciding that its own work is complete. A ticket goes through these steps:
+
+1. An agent proposes tickets. On a new board they are approved as they are filed and work starts. A ticket whose text names something a rule denies or asks about, or something new, waits for the owner.
+2. A session claims a ticket. The claim answer lists the owner's `deny` and `ask` rules for the repo, so the worker sees them before it writes code. In a git repo the claim also carries a worktree made for that ticket alone.
+3. The agent works and commits in the worktree, then calls `task_complete`. That call is the landing.
+4. Tandem combines the worker's changes with the commits already on the epic's branch and builds one candidate commit.
+5. The rules and the three detectors read the lines the candidate adds. A `deny` match refuses it. An `ask` match, or a new dependency, datastore or secret, parks the ticket with a question for the owner.
+6. The ticket's `Check:` line runs on the candidate's tree. A failing check leaves the ticket with its worker to fix.
+7. A pass lands one commit on `tandem/<epic>`, and Tandem writes the landing line on the ticket:
+
+```text
+Landed 2ef29c3be7 on tandem/loose (1 file(s), +2 -0; check `test -f b.txt` passed).
+```
+
+The order matters. Two workers can each pass a test in their own worktree. By the time the second one finishes, the first one's code may be on the branch. So the check runs on the result of putting them together, and if the branch moves during the check, Tandem builds the candidate and checks again.
+
+A refusal tells the agent the fix to make, and the branch does not move. An agent's summary is not evidence. The landing line is. The owner still decides when to merge or push.
+
+The gate is on by default. `TANDEM_VCS=0` on the gateway turns it off. Reference: [docs/DECISIONS.md](docs/DECISIONS.md) and [docs/VCS.md](docs/VCS.md).
+
+### Without a board
+
+The same gate runs on a diff with no ticket, whichever agent wrote it: `tdmcli check`, or `tdmcli init --gate` to install it as a `pre-commit` hook and at the end of an agent's turn.
+
+## A runtime with no model in it
+
+Checking a commit takes no model, and neither does running the fleet. A fleet needs something that decides which workers start, the limits on each one, and the response to a fault. The usual answer is one more agent on top. But that agent has to be alive and watching for a dead worker to be noticed.
+
+`tdm keep` is a loop with no model in it. It runs until the board drains:
+
+- **Starts.** One worker for each ready ticket, at most three at a time by default, and only when the machine has room: enough free memory left after the new process, and load under a limit.
+- **Limits.** The owner can set a memory limit and a time limit for each worker. A worker that goes over is stopped, and the reason is posted on its ticket.
+- **Deaths.** A claim has to be renewed by progress. After about 15 minutes of silence, the ticket is started again with a new worker.
+
+Workers run in `claude`, `codex`, or a harness the owner defined in `~/.tandem/harnesses.json`. A ticket or a repo can never define a command. An agent can start the same workers with `agent_launch`. Reference: [docs/LAUNCH.md](docs/LAUNCH.md).
+
+### Atomic claims
+
+<img src="assets/demo/claim-race.gif" width="720" alt="Two agent sessions claim from the same Tandem queue; one claim wins and the other is told which session holds the task and moves on" />
+
+Workers take tickets from one queue. A claim is a conditional update in SQLite, so two workers never hold the same ticket. The first one changes it from ready to executing. The second gets the name of the worker holding it and goes back for another. Two tests cover this:
+
+- [`TestClaimRaceHasOneWinner`](https://github.com/jaximus808/tandem/blob/main/apps/api/internal/store/sqlite/sqlite_test.go#L362-L421): 8 goroutines race one SQLite row. One winner, seven losers, and every loser is told the holder.
+- [`TestConcurrentWorkerClaimsProduceOneWinner`](https://github.com/jaximus808/tandem/blob/main/apps/api/internal/api/edge_claim_test.go#L290-L333): two workers claim the same task concurrently through the HTTP handler. One `200`, one `409`, and the `409` names the winner.
+
+`cd apps/api && go test ./internal/store/sqlite ./internal/api -run 'ClaimRace|ConcurrentWorkerClaims'` runs both.
+
+The models write the code. Starting a worker, its limits, the definition of done and the landing are each a rule a script enforces, and none of them depends on an agent telling the truth.
+
+## Results so far
+
+The first full test was an app called Cut Sheet, on 2026-12-07: open an MP4, step to exact frames, pick some, reorder them, export a sheet with timecodes. It was one epic of 9 tickets from an empty repo, 8 with an acceptance check and one for the README. `tdm keep` ran one Claude Code worker on Opus per ticket, at most three at once. All 9 landed on the first start, in 19 minutes, with no input from the owner. All 8 acceptance checks pass on a clean checkout. The repo is [jaximus808/cut-sheet](https://github.com/jaximus808/cut-sheet).
+
+Building it turned up 15 rough edges in Tandem itself. A second run, on this repo, fixed 13 of them: 12 tickets in about 75 minutes, with the same setup.
+
+## Limits
 
 - A resource made from a command line leaves no diff. A cloud database created with a CLI is invisible to the landing gate.
 - The gate does not judge the check. A weak check written by the same fleet that does the work can pass wrong work.
@@ -80,16 +190,11 @@ Measured on 2026-11-21 with the detectors of that date: replayed over 634 commit
 - An agent session that can write files outside the repo can edit `~/.tandem/decisions.json`.
 - Landing runs in the gateway on the owner's machine. Agents on other machines are not covered.
 
-### Without a board
-
-The same gate runs on a diff with no ticket, whichever agent wrote it: `tdmcli check`, or `tdmcli init --gate` to install it as a `pre-commit` hook and at the end of an agent's turn.
-
 ## Running a fleet
 
 - `tdm` opens the pane: the board and the open questions in the current terminal, beside the agent session, answered with single keys. [docs/PANE.md](docs/PANE.md)
 - A new board is on the `auto` approval policy: tickets are approved as they are filed, and only one that trips a rule or detector waits. `strict`, `epic` and `peer` put a human or a reviewer agent in front of the queue; `s` then `P` in the pane changes it. [docs/ORCHESTRATION.md](docs/ORCHESTRATION.md)
-- `tdm keep` keeps a run going with no agent session alive. It has no model in it: it starts a worker for each ready ticket, and again for one a dead worker left executing, until the board drains. [docs/LAUNCH.md](docs/LAUNCH.md)
-- An agent can start workers with `agent_launch` in `claude`, `codex`, or a harness defined in `~/.tandem/harnesses.json`. A ticket or a repo can never define a command.
+- `tdm keep` keeps a run going with no agent session alive, and an agent can start workers with `agent_launch`. Both are described under [A runtime with no model in it](#a-runtime-with-no-model-in-it).
 - Every session on the machine reads one queue. A claim nobody heartbeats for about 15 minutes can be taken over. After 30 minutes with no report the server marks the task failed.
 - A ticket that changes behaviour can carry a small state machine, drawn in the pane's Behaviour section. This is an experiment. [docs/STATECHART.md](docs/STATECHART.md)
 - When an epic finishes, Tandem computes the epic's changes from git history and writes them to the board. `tdmcli shipped` recomputes it.
@@ -144,17 +249,6 @@ stateDiagram-v2
 ```
 
 The browser and the pane are the owner of every board in local mode. Anything that connects with a board code over MCP is an agent. Agents can propose work and rules, and claim. Only the owner can reject a ticket or save a rule.
-
-### Claims
-
-<img src="assets/demo/claim-race.gif" width="720" alt="Two agent sessions claim from the same Tandem queue; one claim wins and the other is told which session holds the task and moves on" />
-
-When two sessions go for the same ticket, exactly one wins and the other is told which session holds it. Two tests cover this:
-
-- [`TestClaimRaceHasOneWinner`](https://github.com/jaximus808/tandem/blob/main/apps/api/internal/store/sqlite/sqlite_test.go#L362-L421): 8 goroutines race one SQLite row. One winner, seven losers, and every loser is told the holder.
-- [`TestConcurrentWorkerClaimsProduceOneWinner`](https://github.com/jaximus808/tandem/blob/main/apps/api/internal/api/edge_claim_test.go#L290-L333): two workers claim the same task concurrently through the HTTP handler. One `200`, one `409`, and the `409` names the winner.
-
-`cd apps/api && go test ./internal/store/sqlite ./internal/api -run 'ClaimRace|ConcurrentWorkerClaims'` runs both.
 
 ## Install
 
@@ -325,6 +419,14 @@ The default surface is 20 tools: `canvas_connect`, `canvas_create`, `agent_regis
 ## Shared instances
 
 Everything above is local mode: one machine, one user, no sign-in. Running a shared instance with accounts, importing boards from the old hosted Tandem, and the parts the move to local cut are in [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md).
+
+## Next steps
+
+None of these is built yet.
+
+- **Lean verification.** A ticket's check can run any command and read its exit code. The plan is for an agent to prove in Lean that its code meets the spec, and for Tandem to run the proof checker before the commit lands. A test checks the cases someone wrote down. A proof covers every input the spec names.
+- **Cross-device orchestration.** Today the board lives on one machine. The plan is for workers on several machines to claim tickets from one board, with the worktrees and the commits staying on the machine that holds the repo.
+- **Harness.** Today the keeper starts workers in Claude Code or Codex, and sandboxing and spend limits depend on that harness. The plan is for Tandem to run the agent loop itself, so a script enforces the sandbox, the commands each worker can run, and the amount it can spend.
 
 ## Credits
 
