@@ -618,12 +618,12 @@ Browse:
 | `n` | Deny everything on the card, or the one picked line. |
 | `1` to `9` | On a card with several lines (Waiting focused, no epic open): pick that line, so `y`, `n` and Enter act on it alone. The same number again un-picks it. A number past the card's lines does nothing; it does not jump. While such a card is up no heading shows a number and the hint reads `tab section`. |
 | Enter | Answer in the owner's own words (prompt mode). |
-| `u` | Undo the last answer. |
+| `u` | Undo the last answer, the last proposed rule saved or dismissed, or the last suggested rule dismissed in this pane session, whichever came last. |
 | `A` (capital) | Approve the selected epic or ticket under Waiting, or the open epic. One ticket is approved at once; an epic, which starts every ticket under it, after asking (approve mode). With tickets picked (space) under Waiting: all of them, after asking (batch mode). |
-| `a` | In Rules, on a suggested rule: save it, after you read it in full and press `y` (suggest mode). Elsewhere it does nothing. |
+| `a` | In Rules, on a suggested rule: save it at once, with no `y`. Elsewhere it does nothing. |
 | space | Under Waiting: pick the selected proposed ticket row, or un-pick it, so `A` and `X` act on every picked one. An epic row cannot be picked. Elsewhere it does nothing. |
 | `X` (capital) | Reject a proposed epic or ticket, with your reason: the selected row under Waiting, the selected epic heading or ticket row on the Board (or the ticket open there in full), and in an epic its epic, or the epic's ticket open in full. It opens the prompt for the reason (prompt mode). For one ticket, Enter on the reason rejects it; for an epic it then asks (reject mode). With tickets picked under Waiting: all of them, with one reason (batch mode). On anything not proposed it does nothing. In Rules it does what `x` does. |
-| `x` | In Rules: retire the selected rule, or bring back the selected retired one, after asking (rule mode); on a suggested rule, dismiss it for good, after a `y` (suggest mode). Under Waiting with the offer of approve by exception on screen: hide the offer for this board for good. Elsewhere it does nothing. |
+| `x` | In Rules: retire the selected rule at once, or bring back the selected retired one at once, with no `y`; `x` again on the same rule undoes either, and the footer says so. On a suggested rule: dismiss it in this repo at once; `u` puts it back. Under Waiting with the offer of approve by exception on screen: hide the offer for this board for good. Elsewhere it does nothing. |
 | `P` (capital) | Under Waiting with the offer of approve by exception on screen: change this board's policy to `auto`, after you type `auto` and Enter (prompt mode). In the settings: change the policy (below). Elsewhere it does nothing. |
 | `M` (capital) | Move a ticket or an epic: the selected ticket row or epic heading on the Board (or the ticket open there in full), an open epic or its ticket open in full, the selected Working row, or the ticket the selected Fleet card holds. It lists the moves the server allows from its state (move mode, below). Under Waiting, in Recent and in Rules it does nothing. Lowercase `m` is another key (next row). |
 | `m` | On the main view, from any section: the next machine of the epic Behaviour draws, back to the first after the last (Behaviour, below). With an epic open, or on a board with no charted epic, it does nothing. |
@@ -821,19 +821,9 @@ Rule form (after `R` and the sentence; each step names its keys in the footer):
 | `y` | At the review: saves it. One that does not catch its example is not saved, and the footer says why. |
 | Esc, any other key | Closes the form. Nothing is written. |
 
-Suggest (after `a` or `x` on a suggested rule):
-
-| Key | What it does |
-|---|---|
-| `y` | Saves the rule (`a`), or dismisses it for good in this repo (`x`). |
-| Any other key | Cancels. Nothing is written. |
-
-Rule (after `x` in Rules):
-
-| Key | What it does |
-|---|---|
-| `y` | Retires the rule, or brings it back. |
-| Any other key | Cancels. Nothing is written. |
+Retiring a rule, bringing one back, and taking or dismissing a suggested rule
+open no mode: each is the one key in browse mode (`x`, `a`), carried out at
+once behind the terminal check, with no confirm line.
 
 ## Home
 
@@ -2980,7 +2970,7 @@ list without a key, in labelled blocks:
   │   last stopped TDM-29 in notes-29
   │
   │ TO RETIRE
-  │   x retires it, after a y.
+  │   x retires it at once. x on it again brings it back.
   │   Anything it matches will no longer be refused in any repo, and may be
   │   asked about instead.
   └   or in a terminal: tdmcli rules drop factory-sdk
@@ -3000,10 +2990,13 @@ The last block's account of `x`:
 
 | Rule | It says |
 |---|---|
-| Active allow | `x` retires it. The next ticket that adds something it matches in that repo will ask again. |
-| Active deny | `x` retires it. Anything it matches will no longer be refused, and may be asked about instead. |
-| Active ask | `x` retires it. Anything it matches will no longer stop to ask. |
-| Retired (TO BRING BACK) | `x` brings it back. It is enforced again from the next landing. |
+| Active allow | `x` retires it at once; `x` on it again brings it back. The next ticket that adds something it matches in that repo will ask again. |
+| Active deny | `x` retires it at once; `x` on it again brings it back. Anything it matches will no longer be refused, and may be asked about instead. |
+| Active ask | `x` retires it at once; `x` on it again brings it back. Anything it matches will no longer stop to ask. |
+| Retired (TO BRING BACK) | `x` brings it back at once; `x` on it again retires it. It is enforced again from the next landing. |
+
+Neither asks for a `y`: each undoes the other, so no confirm line is drawn.
+The footer after either says the act and that `x` on the rule takes it back.
 
 A retired rule's view starts with `RETIRED on <day>. Not enforced: the gate
 does not read it.` and the rule's old verdict (`was deny ...`), then the same
@@ -3037,19 +3030,19 @@ gate does not read them. The heading counts them (`2 suggested`).
 
 Selected, one shows in full: its sentence, `SUGGESTED ASK`, `REASON` (the
 thing the repo has, and its manifest), the things it would match, its example,
-and `KEYS`. `a` asks in two lines, the sentence staying in the view above:
+and `KEYS`. Each key acts at once, with no `y` and no confirm line:
 
-```text
-Save as an ask rule in every repo
-y save · any key cancels
-```
-
-`y` saves it through the same check as `tdmcli rule` (the terminal check, then
-its example must be caught). `x` asks `Dismiss for good in this repo: it is
-not suggested again` over `y dismiss · any key cancels`; `y` records that in
-`suggestions.json` in the data dir, and it is not suggested again. Any other
-key cancels. Once saved, the rule is an active rule like any other, and the
-kind is not suggested again while a rule names it.
+- `a` saves it through the same check as `tdmcli rule` (the terminal check,
+  then its example must be caught). The footer says `Saved: ask "<sentence>"
+  x on it in Rules retires it.` Once saved, the rule is an active rule like
+  any other, and the kind is not suggested again while a rule names it.
+- `x` records it in `suggestions.json` in the data dir, after the terminal
+  check, and it is not suggested again in this repo. The footer says
+  `Dismissed in this repo: "<sentence>" It is not suggested again. u puts it
+  back.`
+- `u`, while that dismissal is the last act of this pane session, takes it out
+  of `suggestions.json` again (the same check) and the rule is listed under
+  Suggested again.
 
 They are worked out from the repo at HEAD (one `git ls-tree` and one `git
 cat-file`, kept for 30 seconds) each time the local files are read, and add no

@@ -258,6 +258,8 @@ test("the footer sentences that name a section name it as it is now, and hold no
   const said: [string, string][] = [
     ["a suggestion taken", describeSuggestion({ action: "accept", suggestion, done: true })],
     ["a suggestion dismissed", describeSuggestion({ action: "dismiss", suggestion, done: true })],
+    ["a suggestion put back", describeSuggestion({ action: "restore", suggestion, done: true })],
+    ["a suggestion not put back", describeSuggestion({ action: "restore", suggestion, done: false, refused: "writing is off here: stdin is not a terminal" })],
     ["a correction saved", describeCorrection({ saved })],
     ["a correction saved in every repo", describeCorrection({ saved: { ...saved, scope: {} } })],
     ["no move for a proposed ticket", noMoveSentence({ kind: "ticket", id: "t-35", ref: "TDM-35", title: "Switch boards", state: "proposed" })],
@@ -270,5 +272,5 @@ test("the footer sentences that name a section name it as it is now, and hold no
     assert.doesNotMatch(text, /Your rules|Your todos|Waiting on/, `${name}: no section by its old name`);
   }
   const text = said.map(([, t]) => t).join("\n");
-  for (const part of ["x on it in Rules retires it.", "x in Rules retires it.", "(A, under Waiting or in its epic)", 'Added the todo TDM-61 "Call the bank", under Todos on the Board.']) assert.ok(text.includes(part), `said: ${part}`);
+  for (const part of ["x on it in Rules retires it.", "u puts it back.", "is suggested again under Rules.", "x in Rules retires it.", "(A, under Waiting or in its epic)", 'Added the todo TDM-61 "Call the bank", under Todos on the Board.']) assert.ok(text.includes(part), `said: ${part}`);
 });

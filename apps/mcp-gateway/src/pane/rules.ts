@@ -3,6 +3,10 @@
  * section shows (active rules, then retired ones), the filter over it, and
  * retiring or bringing back the selected rule.
  *
+ * `x` on a rule in force retires it at once and `x` on a retired rule brings
+ * it back at once, with no `y`: each undoes the other, and the footer after
+ * either says so.
+ *
  * Retiring is `dropRule` and bringing back is `restoreRule`, the functions
  * `tdmcli rules drop` and `tdmcli rules restore` call, so the rules
  * file is written the one checked, atomic way. Before either, `changeRule`
@@ -11,8 +15,8 @@
  * no. The check is a required argument, as for `applyAnswer`: there is no
  * default that skips it and no flag or env var that turns it off.
  *
- * The words for what a change does are here too, so the rule's full view, the
- * question after `x` and the footer after `y` all say the same thing.
+ * The words for what a change does are here too, so the rule's full view and
+ * the footer after `x` say the same thing.
  */
 import { dropRule, restoreRule } from "../decisions-cli.js";
 import type { Verdict } from "../decisions.js";
@@ -81,7 +85,7 @@ export function filterRules(rows: RuleRow[], filter: string | undefined): RuleRo
 
 // ── what a change does ──
 
-/** What `x` and then `y` would do: retire an active rule, or bring back a retired one. */
+/** What `x` does at once: retire an active rule, or bring back a retired one. */
 export type RuleTarget = {
   action: "retire" | "restore";
   id: string;
@@ -122,14 +126,9 @@ export function ruleConsequence(t: RuleTarget): string {
 
 const quoted = (t: RuleTarget) => `"${oneLine(t.say) || t.id}"`;
 
-/** The confirm's first line after `x`: the act, the rule's verdict and its repo. Its sentence and `ruleConsequence` are in the rule's view above. */
-export function ruleAct(t: RuleTarget): string {
-  return `${t.action === "retire" ? "Retire" : "Bring back"} the ${t.verdict ? `${t.verdict} ` : ""}rule ${inRepo(t)}`;
-}
-
-/** Its second line's key: `y` with the verb of the act. */
-export function ruleActKeys(t: RuleTarget): string {
-  return t.action === "retire" ? "y retire" : "y bring back";
+/** What `x` on the rule in full does, before it is pressed: at once, and `x` again takes it back. */
+export function ruleKeyDoes(t: RuleTarget): string {
+  return t.action === "retire" ? "x retires it at once. x on it again brings it back." : "x brings it back at once. x on it again retires it.";
 }
 
 // ── the write ──
@@ -171,8 +170,8 @@ const AFTER: Record<Verdict, string> = {
 };
 
 /**
- * The footer after `y`: what was done, the rule's sentence in quotes, what that
- * means, and how to undo it. Or why nothing was written.
+ * The footer after `x`: what was done, the rule's sentence in quotes, what that
+ * means, and that `x` on it again takes it back. Or the reason nothing was written.
  */
 export function describeRuleChange(o: RuleChangeOutcome): string {
   const t = o.target;

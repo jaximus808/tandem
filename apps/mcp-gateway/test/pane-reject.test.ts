@@ -202,10 +202,11 @@ test("X works only on proposed work, only where it is shown; in Rules it is x; b
   assert.equal((press(plan, "i", X).ui.prompt?.purpose as { target: RejectTarget }).target.id, "t-41");
   // Working and Recent: nothing to reject.
   assert.equal(press(ui, "tab", "tab", X).ui.mode, "browse");
-  // Rules: X asks to retire the selected rule, as x does.
+  // Rules: X retires the selected rule at once, as x does.
   const rules: RuleRow[] = [{ kind: "active", id: "r-1", rule: { id: "r-1", verdict: "deny", say: "No Supabase." } } as RuleRow];
   const inRules = { ...ui, section: "rules" as const, ruleRows: rules };
-  assert.deepEqual([press(inRules, X).ui.mode, press(inRules, X).ui.ruleChange?.id], ["rule", "r-1"]);
+  const retired = press(inRules, X);
+  assert.deepEqual([retired.ui.mode, retired.intent?.type, (retired.intent as { target?: { id: string } }).target?.id], ["browse", "rule", "r-1"]);
 
   const blocked = withState(initialUi({ answerBlocked: "stdin is not a terminal" }), rejectState());
   assert.equal(press(blocked, X).ui.mode, "browse");

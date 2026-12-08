@@ -16,7 +16,6 @@ import { initialUi, withState, type PaneMode, type PaneUi } from "../src/pane/ke
 import { movesFor, type MoveOption, type MoveTarget } from "../src/pane/move.js";
 import { heldTickets, type HeldGroup } from "../src/pane/render.js";
 import type { ReposData, ReposView } from "../src/pane/repos.js";
-import { ruleList } from "../src/pane/rules.js";
 import type { SettingsRead } from "../src/pane/settings.js";
 import { paneRulesOf, type PaneState, type PaneTicket, type PaneTicketRow, type PaneWorkingRow, type PlanDecisions, type PlanRead } from "../src/pane/state.js";
 import type { Suggestion } from "../src/suggest.js";
@@ -493,7 +492,6 @@ export type PaneConfirm = { name: string; kind: PaneMode | "repos"; state: PaneS
  */
 export function paneConfirms(): PaneConfirm[] {
   const board = paneRenderBoard();
-  const rules = paneRuleRows();
   const { ticket } = paneHeld();
   // One held-back ticket with a rule's deny hit (no allow rule outranks it) and three detector findings, and one with a single finding.
   const held = (id: string, n: number) => ({ id, ticketId: `TDM-${n}`, title: `Export piece ${n}`, held: true as const, body: ticket.body });
@@ -514,10 +512,7 @@ export function paneConfirms(): PaneConfirm[] {
   const one = { kind: "ticket" as const, id: "t-90", ref: "TDM-90", title: "Export piece 90" };
   const picked = [70, 71, 72, 73, 74].map((n) => ({ id: `p-${n}`, ref: `TDM-${n}`, title: `Export piece ${n}` }));
   const holder: MoveTarget = { kind: "ticket", id: "t-32", ref: "TDM-32", title: "Board view: epics, their tickets, and a ticket opened in full", state: "executing", holder: "board-view-worker", minutesHeld: 12, lease: "live" };
-  const suggestion = rules.suggestions![0];
-  // The row a rule's confirm is asked on: selected, so the rule is drawn in full above the footer.
-  const rows = ruleList(rules.rules, rules.suggestions);
-  const onRule = (kind: string, id: string, ui: Partial<PaneUi>): PaneUi => on(rules, { section: "rules", selected: rows.findIndex((r) => r.kind === kind && r.id === id), ...ui });
+  // Retiring, bringing back, taking and dismissing a rule are one key each, with no confirm (TDM-160).
   const sdk = "Use the Factory SDK, not the Claude API.";
   const beta = "/Users/owner/ws/beta";
   const keys = (k: string) => `${k} · any key cancels`;
@@ -583,27 +578,6 @@ export function paneConfirms(): PaneConfirm[] {
       sentences: [sdk],
       says: ["Reject TDM-90 and save its reason as 4 deny rules in shop", keys("y reject")],
     },
-    { name: "retire a rule", kind: "rule", state: rules, ui: onRule("active", "factory-sdk", { mode: "rule", ruleChange: { action: "retire", id: "factory-sdk", verdict: "deny", say: sdk } }), max: 2, sentences: [sdk], says: ["Retire the deny rule in any repo", keys("y retire")] },
-    {
-      name: "bring a rule back",
-      kind: "rule",
-      state: rules,
-      ui: onRule("retired", "allow-old-key", { mode: "rule", ruleChange: { action: "restore", id: "allow-old-key", verdict: "allow", say: "Allow the env var AWS_SECRET_ACCESS_KEY in notes-23.", scope: "notes-23" } }),
-      max: 2,
-      sentences: ["Allow the env var AWS_SECRET_ACCESS_KEY in notes-23."],
-      says: ["Bring back the allow rule in notes-23", keys("y bring back")],
-    },
-    { name: "save a suggested rule", kind: "suggest", state: rules, ui: onRule("suggested", suggestion.key, { mode: "suggest", suggesting: { action: "accept", suggestion } }), max: 2, sentences: [suggestion.rule.say], says: ["Save as an ask rule in every repo", keys("y save")] },
-    {
-      name: "save a suggested rule kept to one repo",
-      kind: "suggest",
-      state: rules,
-      ui: onRule("suggested", suggestion.key, { mode: "suggest", suggesting: { action: "accept", suggestion: { ...suggestion, rule: { ...suggestion.rule, scope: { repos: ["/Users/owner/work/shop"] } } } } }),
-      max: 2,
-      sentences: [suggestion.rule.say],
-      says: ["Save as an ask rule in shop", keys("y save")],
-    },
-    { name: "dismiss a suggested rule", kind: "suggest", state: rules, ui: onRule("suggested", suggestion.key, { mode: "suggest", suggesting: { action: "dismiss", suggestion } }), max: 2, sentences: [suggestion.rule.say], says: ["Dismiss for good in this repo: it is not suggested again", keys("y dismiss")] },
     { name: "approve the picked tickets", kind: "batch", state: board, ui: on(board, { mode: "batch", batch: { verb: "approve", tickets: picked.slice(0, 3) } }), max: 2, says: ["Approve 3 tickets: TDM-70, TDM-71 and TDM-72", keys("y approve")] },
     { name: "reject the picked tickets", kind: "batch", state: board, ui: on(board, { mode: "batch", batch: { verb: "reject", tickets: picked, reason } }), max: 2, says: ['Reject 5 tickets: TDM-70, TDM-71, TDM-72 and 2 more, reason "The Board already…"', keys("y reject")] },
     {

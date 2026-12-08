@@ -224,18 +224,17 @@ test("the answer keys act only while Waiting has the focus: elsewhere y, n, Ente
   assert.equal(press(back, "right").ui.card, 1);
 });
 
-test("in Rules, y confirms a retire and a second y allows nothing", async () => {
+test("in Rules, x retires at once and a y after it allows nothing", async () => {
   const { env, load } = paneCardsEnv();
   applyAnswer(["q-cards003"], { verdict: "allow" }, { check: ok, env });
   const before = fs.readFileSync(env.TANDEM_DECISIONS, "utf8");
   const rules = paneFocus(withState(initialUi(), await load()), "rules");
   assert.ok(rules.cards.length > 0, "a card is still waiting, off screen");
-  const asked = press(rules, "x").ui;
-  assert.equal(asked.mode, "rule");
-  const retire = press(asked, "y");
-  assert.equal(retire.intent?.type, "rule", "y in rule mode still confirms");
+  const retire = press(rules, "x");
+  assert.equal(retire.intent?.type, "rule", "x alone retires");
+  assert.equal(retire.ui.mode, "browse");
   const again = press(retire.ui, "y");
-  assert.equal(again.intent, undefined, "the second y answers nothing");
+  assert.equal(again.intent, undefined, "a y in Rules answers nothing");
   assert.equal(again.ui.mode, "browse");
   assert.equal(fs.readFileSync(env.TANDEM_DECISIONS, "utf8"), before, "the rules file is untouched by the keys");
 });

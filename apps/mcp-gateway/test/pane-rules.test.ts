@@ -11,9 +11,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { execFileSync } from "node:child_process";
+
 import { restoreRule } from "../src/decisions-cli.js";
-import { matchRules, RulesFileError } from "../src/decisions.js";
+import { loadRules, matchRules, RulesFileError } from "../src/decisions.js";
+import { acceptSuggestion, describeSuggestion, dismissSuggestion, restoreSuggestion, suggestRules } from "../src/suggest.js";
 import { initialUi, reduceKey, shownRuleRows, withState, type PaneKey, type PaneUi } from "../src/pane/keys.js";
+import { frameFooter } from "../src/pane/index.js";
 import { renderPane, renderRuleRowView } from "../src/pane/render.js";
 import { changeRule, describeRuleChange, type RuleTarget } from "../src/pane/rules.js";
 import { loadPaneRules, withRulesHere, type PaneState } from "../src/pane/state.js";
@@ -92,15 +96,14 @@ const selectedId = (ui: PaneUi) => {
   return row ? `${row.kind} ${row.id}` : "none";
 };
 
-test("x then y retires an active rule, it shows under Retired with the selection on it, and x then y there brings it back", () => {
+test("x retires an active rule at once, it shows under Retired with the selection on it, and x there brings it back at once", () => {
   const { env, file } = paneRulesEnv();
   let state = paneRulesState(env);
   let ui = selectRule(state, "allow-resend");
 
-  const asked = press(ui, "x");
-  assert.equal(asked.ui.mode, "rule");
-  assert.equal(asked.intent, undefined, "x alone writes nothing");
-  const yes = press(asked.ui, "y");
+  // One key: no y, no confirm mode.
+  const yes = press(ui, "x");
+  assert.equal(yes.ui.mode, "browse", "x opens no confirm");
   assert.equal(yes.intent?.type, "rule");
   const target = (yes.intent as { target: RuleTarget }).target;
   assert.deepEqual([target.action, target.id], ["retire", "allow-resend"]);
@@ -116,8 +119,9 @@ test("x then y retires an active rule, it shows under Retired with the selection
   assert.match(screen, /Retired {2}2 · not enforced\n› allow +"Allow the dependency resend/);
   assert.match(screen, /RETIRED on \d{4}-\d\d-\d\d\. Not enforced/);
 
-  // Back again: the rule is read by the gate, and a diff it matches is caught.
-  const back = press(ui, "x", "y");
+  // Back again, on one key: the rule is read by the gate, and a diff it matches is caught.
+  const back = press(ui, "x");
+  assert.equal(back.ui.mode, "browse");
   const restore = (back.intent as { target: RuleTarget }).target;
   assert.deepEqual([restore.action, restore.id], ["restore", "allow-resend"]);
   const done = changeRule(restore, { check: PASS, env });
@@ -130,15 +134,15 @@ test("x then y retires an active rule, it shows under Retired with the selection
   assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).retired.length, 1, "only the other retired rule is left there");
 });
 
-test("x then any other key writes nothing; with the terminal check failing neither retire nor restore writes; a bad file has no x", () => {
+test("no confirm line is drawn for x; with the terminal check failing neither retire nor restore writes; a bad file has no x", () => {
   const { env, file } = paneRulesEnv();
   const before = fs.readFileSync(file, "utf8");
   const state = paneRulesState(env);
-  const ui = selectRule(state, "factory-sdk");
-  for (const other of ["n", "escape", "x", "q"]) {
-    const out = press(ui, "x", other);
-    assert.equal(out.intent, undefined, other);
-    assert.equal(out.ui.mode, "browse", other);
+  for (const id of ["factory-sdk", "allow-resend-key"]) {
+    const out = press(selectRule(state, id), "x");
+    assert.equal(out.intent?.type, "rule", id);
+    const footer = frameFooter(state, out.ui, { width: 100, height: 40, color: false }).join("\n");
+    assert.doesNotMatch(footer, /\by (retire|bring back|save|dismiss)\b|any key cancels/, `${id}: no confirm line`);
   }
 
   const refused = ["stdin is not a terminal"];
@@ -147,13 +151,73 @@ test("x then any other key writes nothing; with the terminal check failing neith
   assert.deepEqual([retire.done, restore.done], [false, false]);
   assert.equal(describeRuleChange(retire), "Not retired: stdin is not a terminal.");
   assert.equal(fs.readFileSync(file, "utf8"), before, "the file is byte-identical");
-  // Answering off in this process: x does not even ask.
-  assert.equal(press(withState(initialUi({ answerBlocked: "stdin is not a terminal" }), state), "tab", "tab", "tab", "tab", "x").ui.mode, "browse");
+  // Answering off in this process: x sends nothing.
+  assert.equal(press(withState(initialUi({ answerBlocked: "stdin is not a terminal" }), state), "tab", "tab", "tab", "tab", "x").intent, undefined);
 
   fs.writeFileSync(file, '{ "rules": [ { "id": "half" } ] }\n');
   const bad = paneRulesState(env);
   assert.ok(bad.rules.error);
-  assert.equal(press(withState(initialUi(), bad), "tab", "tab", "tab", "tab", "x").ui.mode, "browse", "no row, so no x");
+  assert.equal(press(withState(initialUi(), bad), "tab", "tab", "tab", "tab", "x").intent, undefined, "no row, so no x");
+});
+
+/** A git repo whose package.json has one datastore and one HTTP client, so both are suggested; the rules file and the dismissed list in a temp data dir. */
+function suggestingRepo() {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tandem-pane-suggest-")));
+  const data = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tandem-pane-suggest-data-")));
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "app", dependencies: { "better-sqlite3": "^11.0.0", axios: "^1.7.0" } }));
+  const git = (...args: string[]) => execFileSync("git", ["-C", root, "-c", "user.email=t@t", "-c", "user.name=t", ...args], { stdio: "ignore" });
+  git("init", "-q");
+  git("add", "-A");
+  git("commit", "-q", "-m", "init");
+  return { root, env: { TANDEM_DATA_DIR: data, TANDEM_DECISIONS: path.join(data, "decisions.json") } };
+}
+
+test("a takes a suggested rule and x dismisses one, each on one key with no confirm line; u puts the dismissed one back", () => {
+  const { root, env } = suggestingRepo();
+  const suggestions = suggestRules(root, { env });
+  const store = suggestions.find((s) => s.kind === "datastore")!;
+  const http = suggestions.find((s) => s.kind === "http-client")!;
+  assert.ok(store && http, "both suggested");
+  const state: PaneState = { ...paneRulesState(env), suggestions };
+  const noConfirm = (ui: PaneUi, name: string) => {
+    const footer = frameFooter(state, ui, { width: 100, height: 40, color: false }).join("\n");
+    assert.doesNotMatch(footer, /\by (retire|bring back|save|dismiss)\b|any key cancels/, `${name}: no confirm line`);
+  };
+
+  // a: the save, at once.
+  const take = press(selectRule(state, store.key), "a");
+  assert.equal(take.ui.mode, "browse", "a opens no confirm");
+  assert.deepEqual(take.intent, { type: "suggestion", action: "accept", suggestion: store });
+  noConfirm(take.ui, "a");
+  const saved = acceptSuggestion(store, { env, check: PASS });
+  assert.equal(saved.done, true, saved.refused);
+  assert.deepEqual(loadRules(env).rules.map((r) => r.id), [store.rule.id], "in force");
+
+  // x: the dismissal, at once; the footer names u.
+  const leave = press(selectRule(state, http.key), "x");
+  assert.equal(leave.ui.mode, "browse", "x opens no confirm");
+  assert.deepEqual(leave.intent, { type: "suggestion", action: "dismiss", suggestion: http });
+  noConfirm(leave.ui, "x");
+  const gone = dismissSuggestion(http, root, { env, check: PASS });
+  assert.equal(gone.done, true, gone.refused);
+  assert.match(describeSuggestion(gone), /^Dismissed in this repo: ".+" It is not suggested again\. u puts it back\.$/);
+  assert.ok(!suggestRules(root, { env }).some((s) => s.key === http.key), "not suggested once dismissed");
+
+  // u: the undo intent, which the screen carries out through restoreSuggestion.
+  assert.deepEqual(press(leave.ui, "u").intent, { type: "undo" });
+  const dismissed = path.join(env.TANDEM_DATA_DIR, "suggestions.json");
+  const before = fs.readFileSync(dismissed, "utf8");
+  const refused = restoreSuggestion(http, root, { env, check: () => ["stdin is not a terminal"] });
+  assert.deepEqual([refused.done, describeSuggestion(refused)], [false, "Not put back: writing is off here: stdin is not a terminal."]);
+  assert.equal(fs.readFileSync(dismissed, "utf8"), before, "the terminal check still guards it");
+  const back = restoreSuggestion(http, root, { env, check: PASS });
+  assert.equal(back.done, true, back.refused);
+  assert.match(describeSuggestion(back), /^Put back: ".+" is suggested again under Rules\.$/);
+  assert.ok(suggestRules(root, { env }).some((s) => s.key === http.key), "suggested again");
+
+  // Answering off in this process: neither key sends anything.
+  const blocked = { ...selectRule(state, http.key), answerBlocked: "stdin is not a terminal" };
+  assert.deepEqual([press(blocked, "a").intent, press(blocked, "x").intent, press(blocked, "u").intent], [undefined, undefined, undefined]);
 });
 
 test("restoreRule refuses an id an active rule already has, and leaves the file byte-identical", () => {
@@ -171,7 +235,7 @@ test("restoreRule refuses an id an active rule already has, and leaves the file 
   const at = shownRuleRows(ui).findIndex((r) => r.kind === "retired" && r.id === "factory-sdk");
   const view = renderPane(state, { width: 62, section: "rules", selected: at, color: false, now: NOW }).join("\n").replace(/\n {2}[│└] {3}/g, " ");
   assert.match(view, /An active rule has the id factory-sdk, so this one cannot come back until that one is retired/);
-  assert.equal(press({ ...ui, selected: at }, "x").ui.mode, "browse");
+  assert.equal(press({ ...ui, selected: at }, "x").intent, undefined);
 });
 
 test("typing /resend leaves only the rules that mention resend, active and retired, as it is typed; Esc brings the rest back", () => {
@@ -207,9 +271,9 @@ for (const width of [100, 50]) {
     const state = paneRulesState(env);
     const rows = shownRuleRows(withState(initialUi(), state));
     for (const [id, does] of [
-      ["allow-resend", /x retires it, after a y\. The next ticket that adds something it matches in notes-31 will ask again\./],
-      ["factory-sdk", /x retires it, after a y\. Anything it matches will no longer be refused in any repo, and may be asked about instead\./],
-      ["allow-resend-key", /RETIRED on 2026-11-28\. Not enforced[^]*x brings it back, after a y\. It is enforced again from the next landing\./],
+      ["allow-resend", /x retires it at once\. x on it again brings it back\. The next ticket that adds something it matches in notes-31 will ask again\./],
+      ["factory-sdk", /x retires it at once\. x on it again brings it back\. Anything it matches will no longer be refused in any repo, and may be asked about instead\./],
+      ["allow-resend-key", /RETIRED on 2026-11-28\. Not enforced[^]*x brings it back at once\. x on it again retires it\. It is enforced again from the next landing\./],
     ] as const) {
       const row = rows.find((r) => r.id === id)!;
       for (const color of [false, true]) {

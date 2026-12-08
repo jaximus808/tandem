@@ -24,7 +24,7 @@ import type { BoardFlash } from "./live.js";
 import { watchDetail, watchLines, type WatchData } from "./watch.js";
 import { canSaveRules, heldByWords, heldRules, heldSentence, matchWords, previewAnswer, ruleScope, rulesNear, type AnswerPreview, type HeldTicket } from "./answer.js";
 import { caughtLine } from "../decisions-cli.js";
-import { filterRules, ruleConsequence, ruleList, SUGGESTIONS_SHOWN, type RuleRow } from "./rules.js";
+import { filterRules, ruleConsequence, ruleKeyDoes, ruleList, SUGGESTIONS_SHOWN, type RuleRow } from "./rules.js";
 import { suggestionMatches, type Suggestion } from "../suggest.js";
 import { proposalKeys, proposalRows, proposalsElsewhere, proposalView, type PaneProposal } from "./proposed.js";
 import { BOX_INSET, ELLIPSIS, FRAME_CHARS, STATE_TONE, box, dot, dropColumns, fit, joinColumns, padTo, painter, rule, spread, visibleWidth, type Color, type Paint, type Tone } from "./theme.js";
@@ -1784,8 +1784,9 @@ function writtenFor(rule: PaneRule, paint: Paint): string {
 /**
  * The last block of the rule view: what `x` does to this rule, before he
  * presses it. Retire an active rule (and what then happens to what it
- * matches), or bring back a retired one, with the command that does the same
- * from a terminal. Where the key does nothing, why.
+ * matches), or bring back a retired one, at once with no `y`, and that `x`
+ * again takes it back, with the command that does the same from a terminal.
+ * Where the key does nothing, the reason.
  */
 function changeBlock(rule: PaneRule, opts: RuleViewOptions, wrap: (text: string, indent: number, max?: number, style?: Style) => string[], paint: Paint): string[] {
   const restoring = !!opts.retired;
@@ -1798,7 +1799,7 @@ function changeBlock(rule: PaneRule, opts: RuleViewOptions, wrap: (text: string,
   const lines = [label];
   const keys = opts.keys !== false;
   if (keys && opts.blocked) lines.push(...wrap(`x is off here: ${clean(opts.blocked)}.`, 2, 3, "yellow"));
-  else if (keys) lines.push(...wrap(`${paint("bold", "x")} ${restoring ? "brings it back" : "retires it"}, after a ${paint("bold", "y")}.`, 2));
+  else if (keys) lines.push(...wrap(ruleKeyDoes(target).replace(/\bx\b/g, paint("bold", "x")), 2));
   lines.push(...wrap(ruleConsequence(target), 2, 4));
   lines.push(...wrap(`${keys && !opts.blocked ? "or in a terminal" : "In the owner's terminal"}: ${command}`, 2, 3, "dim"));
   return lines;
@@ -1879,7 +1880,7 @@ export function renderRuleView(rule: PaneRule, opts: RuleViewOptions): string[] 
 /**
  * A suggested rule in full: its sentence, that it is an ask rule not saved yet,
  * why it is suggested (what the repo has), what it matches, its example, and
- * what `a` and `x` do.
+ * what `a` and `x` do: each at once, with no `y`; `u` puts a dismissal back.
  */
 function suggestionView(s: Suggestion, opts: Omit<RuleViewOptions, "retired">): string[] {
   const paint = painter(opts.color);
@@ -1900,7 +1901,7 @@ function suggestionView(s: Suggestion, opts: Omit<RuleViewOptions, "retired">): 
         ? wrap("Take it or dismiss it under Rules in the live pane.", 2, 2)
         : opts.blocked
           ? wrap(`a and x are off here: ${clean(opts.blocked)}.`, 2, 3, "yellow")
-          : wrap("a saves it, after a y. x dismisses it for good in this repo.", 2, 2)),
+          : wrap("a saves it at once. x dismisses it in this repo at once, and u puts it back.", 2, 2)),
     ],
   ];
   const body = blocks.flatMap((b, i) => (i > 0 && level < 1 ? ["", ...b] : b));

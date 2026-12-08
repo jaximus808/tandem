@@ -41,7 +41,7 @@ import {
   type RenderOptions,
 } from "../src/pane/render.js";
 import { describeRepoSave, renderRepos, reposHint, reposStepLines, ROW_KEYS, type ReposStep, type ReposView } from "../src/pane/repos.js";
-import { describeRuleChange, ruleAct, ruleActKeys, ruleConsequence, ruleList, type RuleTarget } from "../src/pane/rules.js";
+import { describeRuleChange, ruleConsequence, ruleKeyDoes, ruleList, type RuleTarget } from "../src/pane/rules.js";
 import {
   describePolicyChange,
   EXCEPTION_LIMIT,
@@ -479,7 +479,7 @@ for (const width of PANE_WORDS_WIDTHS) {
       "SUGGESTED ASK not saved: it would park a landing that adds something it matches until it is answered",
       "REASON This repo has exactly one of this kind: tailwindcss, in package.json.",
       "REASON apps/web has exactly one of this kind: react, in package.json.",
-      "KEYS a saves it, after a y. x dismisses it for good in this repo.",
+      "KEYS a saves it at once. x dismisses it in this repo at once, and u puts it back.",
       "KEYS Take it or dismiss it under Rules in the live pane.",
       "KEYS a and x are off here: stdin is not a terminal.",
       "This entry is no longer a valid rule",
@@ -590,7 +590,7 @@ for (const width of PANE_WORDS_WIDTHS) {
       for (const [how, lines] of paneWordsFrames(c.state, c.ui, width, c.more)) seen.draw(`confirm, ${c.name}, ${how}`, lines);
     }
     // The acts are read whole at 80 columns and wider; narrower, the line is cut.
-    if (width >= 80) for (const part of ["Stop the keeper (pid 4100). The workers it started keep running.", "y add for agents · h add as a todo · any key cancels", "tdm there stops listing it. The board itself is not touched.", "Approve TDM-91 and save an allow rule in shop", "Save as an ask rule in shop", "y bring back · any key cancels"]) seen.has(part);
+    if (width >= 80) for (const part of ["Stop the keeper (pid 4100). The workers it started keep running.", "y add for agents · h add as a todo · any key cancels", "tdm there stops listing it. The board itself is not touched.", "Approve TDM-91 and save an allow rule in shop"]) seen.has(part);
   });
 }
 
@@ -602,7 +602,7 @@ test("the sentences rules.ts, answer.ts, settings.ts and repos.ts hand the foote
       for (const scope of [undefined, "notes-31"]) {
         const t: RuleTarget = { action, id: `${verdict}-rule`, verdict, say: "Use the Factory SDK, not the Claude API.", ...(scope ? { scope } : {}) };
         const name = `${action} ${verdict}${scope ? ` in ${scope}` : ""}`;
-        said.push([`${name}: consequence`, ruleConsequence(t)], [`${name}: confirm`, ruleAct(t)], [`${name}: keys`, ruleActKeys(t)]);
+        said.push([`${name}: consequence`, ruleConsequence(t)], [`${name}: keys`, ruleKeyDoes(t)]);
         said.push([`${name}: done`, describeRuleChange({ target: t, refused: [], done: true })]);
         said.push([`${name}: refused`, describeRuleChange({ target: t, refused: [PANE_WORDS_BLOCKED], done: false })]);
         said.push([`${name}: failed`, describeRuleChange({ target: t, refused: [], done: false, error: "the rule is gone" })]);
@@ -661,8 +661,8 @@ test("the sentences rules.ts, answer.ts, settings.ts and repos.ts hand the foote
     "The next ticket that adds something it matches in notes-31 will ask again.",
     "Anything it matches will no longer be refused in any repo, and may be asked about instead.",
     "Anything it matches will no longer stop to ask in any repo.",
-    "Retire the ask rule in notes-31",
-    "Bring back the deny rule in any repo",
+    "x retires it at once. x on it again brings it back.",
+    "x brings it back at once. x on it again retires it.",
     "Change the approval policy from strict to plan. No ticket on the board moves.",
     "Epics and rejecting stay with the owner",
     "each epic needs approval",

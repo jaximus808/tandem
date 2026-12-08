@@ -102,7 +102,7 @@ import { defaultDataDir, resolveApiUrl } from "../up.js";
 import { defaultUpdateCheck } from "../update-check.js";
 import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, startedBytes, type PaneMarks } from "./alert.js";
 import { answerHeld, applyAnswer, describeHeld, describeOutcome, describeUndo, heldRules, matchWords, ruleScope, undoAnswer, type AnswerOutcome } from "./answer.js";
-import { acceptSuggestion, describeSuggestion, dismissSuggestion, suggestRules, type Suggestion } from "../suggest.js";
+import { acceptSuggestion, describeSuggestion, dismissSuggestion, restoreSuggestion, suggestRules, type Suggestion } from "../suggest.js";
 import { SUGGESTIONS_SHOWN } from "./rules.js";
 import { applyProposal, PROPOSED_HINT, undoProposal } from "./proposed.js";
 import type { ProposalUndo } from "../proposals.js";
@@ -194,7 +194,7 @@ import {
 } from "./render.js";
 import type { ProposalReason } from "../decisions.js";
 import { findRepo, fromWords } from "../vcs.js";
-import { changeRule, describeRuleChange, ruleAct, ruleActKeys } from "./rules.js";
+import { changeRule, describeRuleChange } from "./rules.js";
 import { colorDepth, keyCaps, type Color } from "./theme.js";
 import { cleanLogLines, createFleetLog, fleetEventOfMessage, FLEET_FRAME_MS, FLEET_SETTLE_MS, type FleetRenderView, type LaunchLogData } from "./fleet.js";
 import { launchLogPath, launchStatePath, readLaunches, stopProcess, type Launch, type StopResult } from "../launch/spawn.js";
@@ -539,12 +539,13 @@ export function paneHelp(): string {
     `Rules lists every rule, deny first, then ask, then allow, then\n` +
     `the retired ones; tab to it and the selected rule shows in full. / filters\n` +
     `the list while typing (enter keeps it, esc clears it). x retires the selected\n` +
-    `rule, or brings a retired one back, after a y; any other key cancels.\n` +
+    `rule at once, or brings a retired one back at once: x again undoes either.\n` +
     `Open questions show as cards, one ticket's questions to a card; questions\n` +
     `from \`tdmcli check\` have no ticket, so one repo and branch's go on a\n` +
     `card. Left/right (or h/l) flip cards; y allows and n denies everything on\n` +
     `the card at once, or press 1-9 first to answer one line alone. u undoes the\n` +
-    `last answer, or the last proposed rule saved or dismissed.\n` +
+    `last answer, the last proposed rule saved or dismissed, or the last\n` +
+    `suggested rule dismissed.\n` +
     `A ticket the proposal check held back (it trips a rule or names\n` +
     `something new) is a card too, after the landing questions: TICKET\n` +
     `DECISION on its heading in place of a landing question's CODE DECISION.\n` +
@@ -593,8 +594,9 @@ export function paneHelp(): string {
     `a line with their refs. Esc there drops every pick.\n` +
     `\n` +
     `In Rules, rules suggested from this repo are listed\n` +
-    `under Suggested: a saves the selected one and x dismisses it for good, each\n` +
-    `after a y. tdmcli rules suggest prints the same list.\n` +
+    `under Suggested: a saves the selected one and x dismisses it, each at\n` +
+    `once, and u puts the last dismissed one back. tdmcli rules suggest prints\n` +
+    `the same list.\n` +
     `\n` +
     `Rules agents proposed (rule_propose) are rows under Waiting, not in\n` +
     `force: a saves the selected one at once, x dismisses it at once, and u\n` +
@@ -1219,22 +1221,6 @@ function seedLines(ui: PaneUi, width: number, bold: (s: string) => string): stri
   return [fit(seedAct(ui.seeding?.regions ?? []), width), keysLine(width, bold, ["y add"])];
 }
 
-/** The suggest footer, two lines: the act and the repo it holds in, then `y`. The rule is in full above it. */
-function suggestLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
-  const t = ui.suggesting;
-  if (!t) return [fit("any key cancels", width)];
-  if (t.action === "dismiss") return [fit("Dismiss for good in this repo: it is not suggested again", width), keysLine(width, bold, ["y dismiss"])];
-  const scope = ruleScope(t.suggestion.rule);
-  return [fit(`Save as an ask rule in ${scope || "every repo"}`, width), keysLine(width, bold, ["y save"])];
-}
-
-/** The retire / bring back footer, two lines: the act, then `y`. The rule is in full above it. */
-function ruleChangeLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
-  const t = ui.ruleChange;
-  if (!t) return [fit("any key cancels", width)];
-  return [fit(ruleAct(t), width), keysLine(width, bold, [ruleActKeys(t)])];
-}
-
 /** At most this many footer lines for what the last answer wrote; the rest are counted. */
 const NOTICE_LINES = 6;
 
@@ -1612,8 +1598,6 @@ export function frameFooter(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     footer = approveLines(ui, width, bold, state);
   } else if (ui.mode === "reject") {
     footer = rejectLines(ui, width, bold, state);
-  } else if (ui.mode === "rule") {
-    footer = ruleChangeLines(ui, width, bold);
   } else if (ui.mode === "batch") {
     footer = batchLines(ui, width, bold);
   } else if (ui.mode === "compose") {
@@ -1624,8 +1608,6 @@ export function frameFooter(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     footer = boardChangeLines(ui, width, bold);
   } else if (ui.mode === "ruleForm") {
     footer = ruleFormLines(ui, width, bold);
-  } else if (ui.mode === "suggest") {
-    footer = suggestLines(ui, width, bold);
   } else if (ui.mode === "seed") {
     footer = seedLines(ui, width, bold);
   } else if (ui.mode === "stop") {
@@ -1977,8 +1959,8 @@ function runLive(opts: LiveOptions): Promise<number> {
     refreshSuggestions(s.rules);
     return { ...s, suggestions };
   };
-  /** The newest act of this run that `u` undoes: an answer that wrote a rule, or a proposed rule saved or dismissed. */
-  let lastAct: { answer: AnswerOutcome } | { proposal: ProposalUndo } | undefined;
+  /** The newest act of this run that `u` undoes: an answer that wrote a rule, a proposed rule saved or dismissed, or a suggested rule dismissed (in the repo `root`). */
+  let lastAct: { answer: AnswerOutcome } | { proposal: ProposalUndo } | { suggestion: Suggestion; root: string } | undefined;
   /** What is marked "new" on screen, until the owner has seen it. */
   let marks: PaneMarks = NO_MARKS;
   let ended = false;
@@ -2734,6 +2716,16 @@ function runLive(opts: LiveOptions): Promise<number> {
 
     const busyNotice = (what: keyof typeof OWNER_CALL_WORD) => `${OWNER_CALL_WORD[what].replace(/^a/, "A")} is already on its way.`;
 
+    /** After a suggested rule is saved, dismissed or put back: the rules file (and so the list) as it is now, and the suggestions worked out again with it. */
+    const suggestionsAgain = () => {
+      refreshSuggestions(state?.rules);
+      if (state) {
+        state = withSuggestions(state);
+        ui = withState(ui, state);
+      }
+      feed.reloadLocal();
+    };
+
     /** What the screen does for an intent from the reducer. */
     const handleIntent = (intent: PaneIntent) => {
       switch (intent.type) {
@@ -2761,6 +2753,14 @@ function runLive(opts: LiveOptions): Promise<number> {
             if (put.outcome.done) lastAct = undefined;
             notice = put.notice;
             feed.reloadLocal();
+            return;
+          }
+          if ("suggestion" in lastAct) {
+            // The dismissal out of suggestions.json (restoreSuggestion, after the terminal check): it is suggested again.
+            const back = restoreSuggestion(lastAct.suggestion, lastAct.root, { check: answerRefusals, env: opts.env });
+            if (back.done) lastAct = undefined;
+            notice = describeSuggestion(back);
+            suggestionsAgain();
             return;
           }
           const out = undoAnswer(lastAct.answer, { check: answerRefusals, env: opts.env });
@@ -3302,15 +3302,11 @@ function runLive(opts: LiveOptions): Promise<number> {
           return;
         }
         case "suggestion": {
+          // At once, with no y: acceptSuggestion and dismissSuggestion each run the terminal check (answerRefusals) before they write.
           const out = intent.action === "accept" ? acceptSuggestion(intent.suggestion, { env: opts.env }) : repoRoot ? dismissSuggestion(intent.suggestion, repoRoot, { env: opts.env }) : undefined;
           notice = out ? describeSuggestion(out) : "Not dismissed: the pane is not running inside a repo.";
-          // The rules file (and so the list) as it is now; the suggestions worked out again with it.
-          refreshSuggestions(state?.rules);
-          if (state) {
-            state = withSuggestions(state);
-            ui = withState(ui, state);
-          }
-          feed.reloadLocal();
+          if (out?.done && out.action === "dismiss" && repoRoot) lastAct = { suggestion: intent.suggestion, root: repoRoot };
+          suggestionsAgain();
           return;
         }
         case "proposal": {

@@ -91,7 +91,7 @@ test("accepting saves it through saveRule and it is not suggested again; a dismi
   }
 });
 
-test("in Your rules a suggested row takes a (then y) or x (then y); any other key writes nothing; Home counts them", async () => {
+test("in Rules a suggested row takes a or x at once, with no y; Home counts them", async () => {
   const { initialUi, reduceKey, withState } = await import("../src/pane/keys.js");
   const { renderHome } = await import("../src/pane/home.js");
   const r = repo({ "package.json": pkg({ "better-sqlite3": "^11.0.0" }) });
@@ -105,12 +105,12 @@ test("in Your rules a suggested row takes a (then y) or x (then y); any other ke
     let ui = withState(initialUi(), state);
     for (let i = 0; i < 4; i++) ui = reduceKey(ui, { name: "tab" }).ui;
     assert.equal(ui.section, "rules");
-    const take = reduceKey(ui, { name: "a", sequence: "a" }).ui;
-    assert.equal(take.mode, "suggest");
-    assert.deepEqual(reduceKey(take, { name: "y", sequence: "y" }).intent, { type: "suggestion", action: "accept", suggestion: suggestions[0] });
-    assert.equal(reduceKey(take, { name: "n", sequence: "n" }).intent, undefined);
-    const leave = reduceKey(ui, { name: "x", sequence: "x" }).ui;
-    assert.deepEqual(reduceKey(leave, { name: "y", sequence: "y" }).intent, { type: "suggestion", action: "dismiss", suggestion: suggestions[0] });
+    const take = reduceKey(ui, { name: "a", sequence: "a" });
+    assert.equal(take.ui.mode, "browse");
+    assert.deepEqual(take.intent, { type: "suggestion", action: "accept", suggestion: suggestions[0] });
+    const leave = reduceKey(ui, { name: "x", sequence: "x" });
+    assert.equal(leave.ui.mode, "browse");
+    assert.deepEqual(leave.intent, { type: "suggestion", action: "dismiss", suggestion: suggestions[0] });
     const home = renderHome({ width: 80, height: 24, boards: [], selected: 0, info: { version: "3.2.0", host: "h", server: "up", folder: "~" } as never, suggested: 3 }).join("\n");
     assert.match(home, /3 suggested rules for this repo {2}· {2}r/);
   } finally {
