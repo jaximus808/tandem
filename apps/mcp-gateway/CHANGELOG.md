@@ -1,6 +1,8 @@
 # Changelog — tdmcli
 
-## Unreleased
+## 0.5.8 (2026-12-07)
+
+One fix to the gate at proposal time. Pairs with server v0.5.8.
 
 - **A line-regex rule no longer holds a plan** (TDM-165, TDM-166). Plan text
   (`epic_propose` and `task_propose`, on every approval policy) is read only
