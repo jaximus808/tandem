@@ -49,7 +49,7 @@ Rules live in `~/.tandem/decisions.json`, outside every repo, so a ticket cannot
 | `ask` | Parks the ticket with a question for the owner. |
 | `allow` | Lets one named thing in, in one repo. |
 
-The pane (`tdm`) suggests rules from what the repo already uses, such as the datastore rule above. When the owner describes a rule in chat, the agent calls `rule_propose` with the sentence, the narrowest patterns that catch it, and an example line from the repo; the proposal waits in the pane's Rules and has no effect until the owner saves it there or with `tdmcli rules take <id>`. A rule can also be written on the command line:
+The pane (`tdm`) suggests rules from the things the repo already uses, such as the datastore rule above. When the owner describes a rule in chat, the agent calls `rule_propose` with the sentence, the narrowest patterns that catch it, and an example line from the repo. The proposal waits under Waiting in the pane and has no effect until the owner saves it: `a` on it saves it, `x` dismisses it, `f` makes an ask rule deny (or a deny rule ask), and `u` puts the last save or dismiss back, each with no `y`. `tdmcli rules take <id>` saves one from a terminal. A rule can also be written on the command line:
 
 ```bash
 tdmcli rule "Use the Factory SDK, not the Claude API." --deny \

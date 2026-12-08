@@ -65,7 +65,8 @@
  * pane/approve.ts. An epic, which releases every ticket under it, is asked
  * about first (`approve` mode): `y` sends the intent; any other key cancels.
  * A held-back ticket's card asks first too: `y` (or `Y`) on it opens the same
- * confirm, so the key always changes the screen. Lowercase `a` is unbound.
+ * confirm, so the key always changes the screen. Lowercase `a` approves
+ * nothing: it only saves a proposed or suggested rule.
  *
  * "Board" is the second section: every epic and its tickets. j and k move over
  * epic headings and ticket rows as one list, the selection held by the row's

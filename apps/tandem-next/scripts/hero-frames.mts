@@ -61,12 +61,15 @@ const SLIDE_MS = 420;
 const SPLASH_MS = 1_100;
 /** What the owner asks for, typed from TYPE_ASK and sent at SEND_ASK. */
 const ASK = "build refunds with tandem. claude on the app, codex on the webhooks";
-/** Before any work: the owner takes the rules Tandem suggests for this repo, in "Rules". `a` on one, then `y`, every RULE_GAP. */
+/** Before any work: the owner takes the rules Tandem suggests for this repo, in "Rules". `a` on one saves it at once, every RULE_GAP. */
 const RULES_FROM = OPEN + SPLASH_MS + 1_500;
 const RULE_GAP = 1_900;
-const RULE_YES = 1_000;
 const RULE_COUNT = 3;
-const TYPE_ASK = RULES_FROM + (RULE_COUNT - 1) * RULE_GAP + RULE_YES + 1_700;
+/** The pane reads the rules file again this long after an `a`, and lists the saved rule. */
+const RULE_SAVED = 150;
+/** After the last `a`, the footer naming the saved rule is read this long before the owner types. */
+const RULE_READ = 2_700;
+const TYPE_ASK = RULES_FROM + (RULE_COUNT - 1) * RULE_GAP + RULE_READ;
 const TYPE_ASK_MS = 34;
 const SEND_ASK = TYPE_ASK + ASK.length * TYPE_ASK_MS + 300;
 /** The orchestrator calls epic_propose, and PROPOSE is when the server has it. The board is on `auto`: the epic and its tickets are approved as they are filed, and nothing waits on the owner. */
@@ -167,7 +170,7 @@ function story(): { facts: Fact[]; end: number; firstDone: number; lastDone: num
   const at = (t: number, fn: (w: World) => void) => facts.push({ t, fn });
   const live = (w: World, n: number) => w.tickets.get(n)!;
 
-  for (let i = 0; i < RULE_COUNT; i++) at(RULES_FROM + i * RULE_GAP + RULE_YES + 150, (w) => (w.taken = i + 1));
+  for (let i = 0; i < RULE_COUNT; i++) at(RULES_FROM + i * RULE_GAP + RULE_SAVED, (w) => (w.taken = i + 1));
   at(PROPOSE, (w) => {
     w.epic = "approved";
     w.epicAt = PROPOSE;
@@ -587,12 +590,9 @@ const STEP = 125;
 /** The slide is looked at more often, so the pane moves a few columns a frame. */
 const SLIDE_STEP = 35;
 
-/** What the owner presses in the pane, and when: `a` then `y` takes each suggested rule, and `N` refuses what the rule asked about and saves that as a rule (`n` would refuse this one landing and save nothing). Every key goes through the pane's own key handling. */
+/** What the owner presses in the pane, and when: `a` takes each suggested rule at once, and `N` refuses what the rule asked about and saves that as a rule (`n` would refuse this one landing and save nothing). Every key goes through the pane's own key handling. */
 const KEYS: { t: number; key: PaneKey }[] = [
-  ...Array.from({ length: RULE_COUNT }, (_, i) => [
-    { t: RULES_FROM + i * RULE_GAP, key: { name: "a" } },
-    { t: RULES_FROM + i * RULE_GAP + RULE_YES, key: { name: "y" } },
-  ]).flat(),
+  ...Array.from({ length: RULE_COUNT }, (_, i) => ({ t: RULES_FROM + i * RULE_GAP, key: { name: "a" } })),
   { t: STORY.answerAt, key: { name: "n", sequence: "N", shift: true } },
 ];
 
@@ -669,7 +669,7 @@ function framesFor(size: Size): { t: number; rows: Cell[][] }[] {
         ui = reduceKey(ui, { name: "tab" }, now).ui;
       }
       // The last rule is saved: up to the top of the list, where the newest one is.
-      if (t >= RULES_FROM + (RULE_COUNT - 1) * RULE_GAP + RULE_YES + 150 && ui.section === "rules" && !topped) {
+      if (t >= RULES_FROM + (RULE_COUNT - 1) * RULE_GAP + RULE_SAVED && ui.section === "rules" && !topped) {
         for (let n = 0; n < RULE_COUNT; n++) ui = reduceKey(ui, { name: "k" }, now).ui;
         topped = true;
       }
@@ -682,11 +682,12 @@ function framesFor(size: Size): { t: number; rows: Cell[][] }[] {
         // As the live screen does: a key clears what the last one said.
         notice = undefined;
         let r = reduceKey(ui, KEYS[pressed].key, now);
-        // `a` acts on a suggested rule: down the list until one is selected.
-        for (let n = 0; KEYS[pressed].key.name === "a" && r.ui.mode !== "suggest" && n < 6; n++) {
+        // `a` saves a suggested rule at once: down the list until one is selected.
+        for (let n = 0; KEYS[pressed].key.name === "a" && r.intent?.type !== "suggestion" && n < 6; n++) {
           ui = reduceKey(ui, { name: "j" }, now).ui;
           r = reduceKey(ui, KEYS[pressed].key, now);
         }
+        if (KEYS[pressed].key.name === "a" && r.intent?.type !== "suggestion") throw new Error("hero-frames: a reached no suggested rule to save");
         ui = r.ui;
         if (r.intent?.type === "suggestion") notice = describeSuggestion({ action: r.intent.action, suggestion: r.intent.suggestion, done: true });
         // The answer is written as a rule, and the footer says so in the pane's own words.

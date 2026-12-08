@@ -600,9 +600,11 @@ export function paneHelp(): string {
     `once, and u puts the last dismissed one back. tdmcli rules suggest prints\n` +
     `the same list.\n` +
     `\n` +
-    `Rules agents proposed (rule_propose) are rows under Waiting, not in\n` +
-    `force: a saves the selected one at once, x dismisses it at once, and u\n` +
-    `puts the last of either back.\n` +
+    `Rules agents proposed (rule_propose) are rows under Waiting, counted in\n` +
+    `its total, not in force. a saves the selected one at once, x dismisses it\n` +
+    `at once, and u puts the last of either back. f makes a proposed ask rule\n` +
+    `deny, and f again makes it ask; a then saves the verdict shown. i shows\n` +
+    `one in full, these keys at the top under its verdict.\n` +
     `\n` +
     `R (capital), right after a rejection or a send-back with a reason, while\n` +
     `the footer offers it: turn the reason into a rule. Edit its sentence, pick\n` +

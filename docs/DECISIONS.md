@@ -291,21 +291,31 @@ from the repo. The owner is never handed a `tdmcli rule` command to type.
 The proposal goes through the check `tdmcli rule --dry-run` runs: the patterns
 must be valid, they must catch the example, and the rule is replayed over the
 last 300 non-merge commits of the gateway's project folder. One that passes is
-kept in `proposed-rules.json`, beside the rules file, and waits in the pane's
-Rules. One that does not pass writes nothing, and the agent gets a refusal code
-and the reason. Any connected agent may propose. A proposal with the id of one
-already waiting replaces it. An id a rule in force already has is refused.
+kept in `proposed-rules.json`, beside the rules file, and waits on the owner:
+in the pane it is a row under Waiting, counted in that section's total and the
+header's `N waiting`. The Rules section only counts proposals. One that does
+not pass writes nothing, and the agent gets a refusal code and the reason. Any
+connected agent may propose. A proposal with the id of one already waiting
+replaces it. An id a rule in force already has is refused.
 
 A proposal is not in force. It is not read at proposal, at claim or at landing
-until the owner saves it: `a` in the pane, or `tdmcli rules take <id>` from a
-terminal. `x` in the pane, or `tdmcli rules pass <id>`, dismisses it. Neither
-asks for a `y`: in the pane `u` puts the last save or dismiss back, so the
-proposal waits again and, after a save, the rule leaves the rules file with no
-entry under `retired`. Both files then hold their bytes from before the act,
-unless something else wrote them since; then only that act is taken out. A
-save goes through `saveRule`, as `tdmcli rule` does, and the rule's provenance
-is the owner and the day of the save. The agent's name stays in the proposal.
-No tool writes `decisions.json`.
+until the owner saves it: `a` on it under Waiting in the pane, or `tdmcli rules
+take <id>` from a terminal. `x` in the pane, or `tdmcli rules pass <id>`,
+dismisses it. Neither asks for a `y`: in the pane `u` puts the last save or
+dismiss back, so the proposal waits again and, after a save, the rule leaves
+the rules file with no entry under `retired`. Both files then hold their bytes
+from before the act, unless something else wrote them since; then only that
+act is taken out. A save goes through `saveRule`, as `tdmcli rule` does, and
+the rule's provenance is the owner and the day of the save. The agent's name
+stays in the proposal. No tool writes `decisions.json`.
+
+`f` on a proposed ask rule makes it deny, and `f` again makes it ask, in
+`proposed-rules.json`, before it is saved; `a` then saves the verdict shown.
+`f` on an ask or deny rule in force, in the pane's Rules, switches it the same
+way in `decisions.json`; the entry keeps its place and every other field. An
+allow rule has no switch. `i` on a proposal shows it in full, with these keys
+at the top, under its verdict. Every one of these acts needs the owner's own
+terminal, as `tdmcli rule` does.
 
 | Input | Meaning |
 |---|---|

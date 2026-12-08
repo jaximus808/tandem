@@ -1193,7 +1193,7 @@ function refuseWrite(what: string, dryRunHint: boolean): number | undefined {
       `Only the owner changes the rules, by typing this command in their own terminal. An agent ` +
       (what === "rule"
         ? `does not write a rule and does not ask the owner to type this command: it calls the MCP tool ` +
-          `\`rule_propose\`, and the proposal waits for the owner in the pane's Rules.\n`
+          `\`rule_propose\`, and the proposal waits for the owner under Waiting in the pane.\n`
         : `must not write or drop a rule; tell the human what rule you think is needed.\n`) +
       (dryRunHint ? `\`--dry-run\` checks the example and replays history without writing, from anywhere.\n` : "")
   );
@@ -1246,11 +1246,16 @@ export function ruleHelp(): string {
     `  tdmcli rules suggest [-C dir]      Rules suggested from what the repo already has. Saves nothing.\n` +
     `  tdmcli rules restore <id> Bring a retired rule back.\n` +
     `  tdmcli rules proposed         List the rules agents proposed. None is in force.\n` +
-    `  tdmcli rules take <id>        Save a proposed rule.\n` +
-    `  tdmcli rules pass <id>        Dismiss a proposed rule.\n` +
+    `  tdmcli rules take <id>        Save a proposed rule. Asks no y.\n` +
+    `  tdmcli rules pass <id>        Dismiss a proposed rule. Asks no y.\n` +
     `\n` +
-    `A rule is saved to ${decisionsPath()} only when its patterns catch the example,\n` +
-    `and only after you type y. Writing, dropping and restoring only work from your own terminal.\n`
+    `A rule is saved to ${decisionsPath()} only when its patterns catch the example.\n` +
+    `tdmcli rule, rules drop and rules restore ask for a y first. Writing, dropping,\n` +
+    `restoring, taking and passing only work from your own terminal.\n` +
+    `\n` +
+    `In the pane (tdm) a proposed rule is a row under Waiting: a saves it, x dismisses it,\n` +
+    `f switches an ask or deny one to the other, and u puts the last save or dismiss back.\n` +
+    `None of these asks for a y.\n`
   );
 }
 

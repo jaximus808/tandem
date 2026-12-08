@@ -7,7 +7,9 @@ agent, because it reads Tandem, not the agent.
 
 It is a viewer. It never starts the Tandem server: `tdmcli up` does. The only
 things it writes are answers to decision questions (as rules), the undo of the
-last one, a rule retired or brought back from Rules, a rule made from a
+last one, a rule retired, brought back or switched between ask and deny from
+Rules, a proposed or suggested rule saved or dismissed (and put back with
+`u`), a proposed rule switched between ask and deny, a rule made from a
 rejection or a send-back (`R`, below), and, in local mode, an approval, a
 rejection or a move of a ticket, a task added, a document's note edited, the
 board's approval policy, or a board made, renamed or deleted, once confirmed.
@@ -33,12 +35,12 @@ From the top. Each section has a number, `1` to `6`, the key that jumps to it
 | Header | `Tandem`, the canvas name and code, then the board's source when it was not passed (`this folder` or `picked`, below), then one dim word for the board's feed: `live` or `polling` (below), or `reading…` just after a switch to another board, until its first read is in. Or `no canvas for this folder`, with a line under it: `b` lists the boards, or start with `--code CODE`. On the live screen it is one bar with counts (The screen, below). |
 | `OFFLINE` banner | Only when a canvas code was found but the board could not be read. It gives the reason, then `Showing local questions and rule fires only.` The pane keeps polling until the server is back. |
 | Problems | One `!` entry per local file that could not be read (a malformed questions or rules file, a `.mcp.json` that is not JSON), wrapped over up to 4 lines so the bad rule's id is never cut off. |
-| 1 Waiting | The open decision questions as cards (below), then the proposed epics and the proposed tickets outside a proposed epic, one row each (8 tickets at most, then `and N more`). An epic's row has the start of its description under it (2 lines at most), and `i` on it opens it in full (below). When nothing but proposed epics waits there and the section has the focus, the first one's epic is drawn in the section's place without a key (An epic in full waiting for approval, below). Last, on a board on `strict` or `epic`, the offer of approve by exception (Approve by exception, below), until it is taken or hidden. Not in `--once`. |
+| 1 Waiting | The open decision questions as cards (below), then the rules agents proposed for this repo, one row each (Proposed rules, below), then the proposed epics and the proposed tickets outside a proposed epic, one row each (8 tickets at most, then `and N more`). An epic's row has the start of its description under it (2 lines at most), and `i` on it opens it in full (below). When nothing but proposed epics waits there and the section has the focus, the first one's epic is drawn in the section's place without a key (An epic in full waiting for approval, below). Last, on a board on `strict` or `epic`, the offer of approve by exception (Approve by exception, below), until it is taken or hidden. Not in `--once`. |
 | 2 Board | The epics with a ticket executing, then the owner's todos, then every other epic, each epic with its tickets (below). Without the focus: how many epics and tickets are done, one line per unfinished epic with a count per ticket state (on the live screen its bar and done out of total first, the bars in one column), a line counting the todos when there are any (under the epics with a ticket executing, first when there is none), and a count of the finished epics. In a `--once` snapshot a proposed epic's line also counts the decisions its epic has (`3 decisions`), from the ticket text the board read already holds. A board with no tickets (no canvas, offline, empty) leaves it out. |
 | 3 Behaviour | Live screen only, and only on a board where an epic or one of its tickets carries a statechart: one machine of one epic, drawn as the epic in full draws it (Behaviour, below). Unless the selection is on another charted epic, the epic is the one an agent is working now, and the heading names the state the epic shown is in. `m` shows the next machine. From 150 columns the side column also shows the machine in flight in short (The side column, below). |
 | 4 Working | Every claimed ticket: ref, holder, minutes held, minutes since its last report (from 5), `slow`, title and the newest progress line: `TDM-1  fleet-alpha  42m · quiet 11m · slow  Fleet ticket 1`. A claim past its lease with no heartbeat is marked `stalled`. On the live screen this is the Fleet instead: the board's keeper when it has one, one card per agent, and the processes `agent_launch` started (Fleet, below). |
 | 5 Recent | The landings and checks the rules fired on, from the newest 20 rule fires, and the tickets the server stopped for going quiet, newest first: one row per landing, check or stopped ticket (below). |
-| 6 Rules | Every rule the gate reads in this repo, deny first, then ask, then allow, then the retired ones (below), with the proposals made for this repo above them. The rules file and the proposals file are one per machine: rules and proposals for other repos are counted on the heading (`7 in other repos`) and on one closing line, not listed. A pane outside a git repo lists them all. |
+| 6 Rules | Every rule the gate reads in this repo, deny first, then ask, then allow, then the retired ones (below). The proposals made for this repo are rows under Waiting, not here: the heading counts them (`2 proposed`) and one dim line says they are under Waiting. The rules file and the proposals file are one per machine: rules and proposals for other repos are counted on the heading (`7 in other repos`) and on one closing line, not listed. A pane outside a git repo lists them all. |
 
 With nothing at all it reads `Nothing waiting, nothing in flight.` and names
 the board and files it watches.
@@ -620,10 +622,11 @@ Browse:
 | Enter | Answer in the owner's own words (prompt mode). |
 | `u` | Undo the last answer, the last proposed rule saved or dismissed, or the last suggested rule dismissed in this pane session, whichever came last. |
 | `A` (capital) | Approve the selected epic or ticket under Waiting, or the open epic. One ticket is approved at once; an epic, which starts every ticket under it, after asking (approve mode). With tickets picked (space) under Waiting: all of them, after asking (batch mode). |
-| `a` | In Rules, on a suggested rule: save it at once, with no `y`. Elsewhere it does nothing. |
+| `a` | Under Waiting, on a proposed rule: save it at once, with the verdict it shows, with no `y`; `u` puts it back. In Rules, on a suggested rule: save it at once, with no `y`. Elsewhere it does nothing. |
+| `f` | Under Waiting, on a proposed ask or deny rule (its row or its full view): switch it to the other verdict at once, in the proposals file; `f` again switches it back. In Rules, on an ask or deny rule in force: the same, in the rules file. On an allow rule, a retired or suggested one, and elsewhere, it does nothing. |
 | space | Under Waiting: pick the selected proposed ticket row, or un-pick it, so `A` and `X` act on every picked one. An epic row cannot be picked. Elsewhere it does nothing. |
 | `X` (capital) | Reject a proposed epic or ticket, with your reason: the selected row under Waiting, the selected epic heading or ticket row on the Board (or the ticket open there in full), and in an epic its epic, or the epic's ticket open in full. It opens the prompt for the reason (prompt mode). For one ticket, Enter on the reason rejects it; for an epic it then asks (reject mode). With tickets picked under Waiting: all of them, with one reason (batch mode). On anything not proposed it does nothing. In Rules it does what `x` does. |
-| `x` | In Rules: retire the selected rule at once, or bring back the selected retired one at once, with no `y`; `x` again on the same rule undoes either, and the footer says so. On a suggested rule: dismiss it in this repo at once; `u` puts it back. Under Waiting with the offer of approve by exception on screen: hide the offer for this board for good. Elsewhere it does nothing. |
+| `x` | In Rules: retire the selected rule at once, or bring back the selected retired one at once, with no `y`; `x` again on the same rule undoes either, and the footer says so. On a suggested rule: dismiss it in this repo at once; `u` puts it back. Under Waiting, on a proposed rule: dismiss it at once, with no `y`; `u` puts it back. Under Waiting with the offer of approve by exception on screen: hide the offer for this board for good. Elsewhere it does nothing. |
 | `P` (capital) | Under Waiting with the offer of approve by exception on screen: change this board's policy to `auto`, after you type `auto` and Enter (prompt mode). In the settings: change the policy (below). Elsewhere it does nothing. |
 | `M` (capital) | Move a ticket or an epic: the selected ticket row or epic heading on the Board (or the ticket open there in full), an open epic or its ticket open in full, the selected Working row, or the ticket the selected Fleet card holds. It lists the moves the server allows from its state (move mode, below). Under Waiting, in Recent and in Rules it does nothing. Lowercase `m` is another key (next row). |
 | `m` | On the main view, from any section: the next machine of the epic Behaviour draws, back to the first after the last (Behaviour, below). With an epic open, or on a board with no charted epic, it does nothing. |
@@ -639,7 +642,7 @@ Browse:
 | `w` | In the Fleet: open the selected agent's Claude Code session in the Fleet's place (Watching an agent, below). On a launched process with no card, on the keeper line or a ticket the keeper gave up on, and elsewhere, it does nothing. |
 | `o` | In the Fleet, on a launched process (a card that names one in its bottom border, or a process's own row): open the tail of its log in the Fleet's place (Launched processes, below). On the row of a ticket the keeper gave up on: the log of the last worker started for it, in the same view (The keeper, below). Elsewhere it does nothing. |
 | `T` (capital) | In the Fleet, on a launched process that is still alive: stop it, after asking (stop mode). On the keeper line, while the keeper is alive: stop the keeper and nothing else, after asking (The keeper, below). On one that has ended, on a card with no process, and elsewhere, it does nothing. Lowercase `t` does nothing. |
-| `i` | Show the selected row (or the card) in full. Again to hide it. In Rules, the selected rule is already in full under the list; `i` gives it its roomiest layout, the list shrinking to a few rows around it. On the Board: on a ticket, open it in full in place of the list; on a proposed epic's heading, open it in full; on any other epic heading, fold or unfold it; with a ticket open, back to the list. Under Waiting, on a proposed epic's row: open it in full. In an epic: open the selected ticket in full; again, back to the epic. In the Fleet: open the ticket the selected card holds, in full on the Board (Esc there goes back to the Board's list); on a card that holds nothing, nothing. |
+| `i` | Show the selected row (or the card) in full. Again to hide it. In Rules, the selected rule is already in full under the list; `i` gives it its roomiest layout, the list shrinking to a few rows around it. On the Board: on a ticket, open it in full in place of the list; on a proposed epic's heading, open it in full; on any other epic heading, fold or unfold it; with a ticket open, back to the list. Under Waiting, on a proposed epic's row: open it in full; on a proposed rule's row: show it in full in Waiting's place (Proposed rules, below). In an epic: open the selected ticket in full; again, back to the epic. In the Fleet: open the ticket the selected card holds, in full on the Board (Esc there goes back to the Board's list); on a card that holds nothing, nothing. |
 | Esc | Under Waiting, with tickets picked: drop every pick. Else un-pick the picked line and hide the details. When neither is showing, in Rules: clear the filter. So with `i` on and a filter kept, the first Esc closes `i` and the second brings every rule back. On the Board: close the open ticket, back on the same row; with none open, clear the filter. In an epic: close the ticket opened from it, back on the same ticket; then close the epic, back on the row it was opened from. |
 | `q` | Quit. |
 
@@ -3055,31 +3058,92 @@ request to a board read.
 
 ### Retiring and bringing back
 
-`x` on an active rule asks in two lines. The rule's sentence and the
-consequence stay in its view above, so the confirm names the verdict and the
-repo:
-
-```text
-Retire the allow rule in notes-31
-y retire · any key cancels
-```
-
-`y` retires it through `dropRule`, the function `tdmcli rules drop` calls;
-another key cancels and writes nothing. `x` on a retired rule asks the same
-way to bring it back, and `y` restores it through `restoreRule`, the function
-`tdmcli rules restore` calls. Both run the terminal check first, as
-answering does, and write nothing when it refuses.
+`x` on an active rule retires it at once, with no `y` and no confirm line,
+through `dropRule`, the function `tdmcli rules drop` calls. `x` on a retired
+rule brings it back at once through `restoreRule`, the function `tdmcli rules
+restore` calls. Both run the terminal check first, as answering does, and
+write nothing when it refuses.
 
 After the write the list is read again, the selection stays on the same rule
-(now in the other list), and the footer says it:
+(now in the other list), and the footer says it and names the key that takes
+it back:
 
 ```text
 Retired: "Allow the dependency resend in notes-31." It will ask again. x on it
 under Retired brings it back.
 ```
 
-`u` is unchanged: it only undoes the last answer this pane wrote, and never a
-retire or a restore.
+`x` on the same rule again is the undo. `u` does not undo a retire or a
+restore.
+
+### Switching ask and deny
+
+`f` on an ask or deny rule in force switches it to the other verdict at once,
+with no `y`, behind the same terminal check. The entry in the rules file keeps
+its place and every other field, its provenance included; only `verdict`
+changes. The footer says the new verdict and that `f` switches it back:
+
+```text
+Now a deny rule: a landing it matches is refused, from the next landing. f
+switches it back.
+```
+
+The hint line names the key while such a rule is selected (`f deny` or `f
+ask`). An allow rule has no switch, and `f` on a retired or suggested rule
+does nothing. `u` does not undo a switch; `f` again does.
+
+### Proposed rules
+
+A rule an agent proposed with `rule_propose` (DECISIONS.md, A rule an agent
+proposes) waits on the owner, so it is a row under Waiting, after the
+question cards and before the proposed epics and tickets, counted in
+Waiting's heading and in the header's `N waiting`:
+
+```text
+› rule proposed  ask    "Use the Factory SDK, not the Claude API."  by worker-1
+  a saves it · x dismisses it · u puts either back · i shows it in full · f makes it deny
+```
+
+The line under the rows names the keys while a proposal is selected and
+Waiting has the focus. Each acts at once, with no `y` and no confirm line:
+
+- `a` saves it with the verdict it shows, through `takeProposal`, the save
+  path of `tdmcli rules take` and `tdmcli rule` (the terminal check, then its
+  example must be caught). Its row leaves Waiting, and the footer says
+  `Saved as an ask rule in every repo. u puts it back.`
+- `x` dismisses it: it leaves the proposals file and no rule is written. The
+  footer says `Dismissed the proposed ask rule. No rule was saved. u puts it
+  back.`
+- `u`, while that save or dismiss is the last act of this pane session, puts
+  it back: the proposal waits under Waiting again and, after a save, the rule
+  leaves the rules file with no entry under Retired.
+- `f` switches a proposed ask rule to deny, or a deny one to ask, in the
+  proposals file. The row, the full view and the replay's wording follow it,
+  and `a` then saves the verdict shown. `f` again switches it back. An allow
+  proposal has no switch.
+
+`i` shows the selected proposal in full in Waiting's place. Its keys come
+first, under the verdict line, then the blocks:
+
+```text
+"Use the Factory SDK, not the Claude API."
+PROPOSED ASK  not in force: it would park a landing it matches until the owner answers
+  a saves it as an ask rule
+  f makes it a deny rule
+  x dismisses it
+  u puts the last act back
+
+APPLIES
+...
+In a terminal: tdmcli rules take factory-sdk
+```
+
+A proposal the check no longer passes (its example is not caught, or a rule
+in force has its id) says `cannot be saved` on its row, and its view names
+the reason and `x` alone. Where the terminal check refuses (inside a Claude
+Code session), one line in the keys' place names the keys it stops and the
+reason. The Rules section does not list proposals: its heading counts them
+and one dim line says they are under Waiting.
 
 When the rules file cannot be read, the section says so and that every landing
 is refused until the file is fixed; the fault, with the bad rule named, is at

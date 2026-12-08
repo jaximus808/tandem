@@ -139,7 +139,7 @@ test("rule_propose's tellHuman sends the owner to the pane and names no command"
     reason: "The owner said so.",
   })) as Record<string, any>;
   assert.equal(answer.proposed, true, JSON.stringify(answer));
-  assert.match(answer.tellHuman, /It is not in force until the owner saves it: a in the pane\.$/);
+  assert.match(answer.tellHuman, /It is not in force until the owner saves it: a on it under Waiting in the pane\.$/);
   assert.doesNotMatch(answer.tellHuman, /tdmcli|rules take|terminal/);
 });
 

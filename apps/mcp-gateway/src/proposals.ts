@@ -27,7 +27,9 @@
  * written, and `putBackProposal`, which takes back the rule it just saved
  * (`takeBackRule`), after the same check. A proposal is not read by the gate.
  *
- * Saving or dismissing one is one act, with no y: `putBackProposal` undoes the
+ * In the pane a proposal is a row under Waiting, since it waits on the owner
+ * (pane/proposed.ts). `a` on it saves it (`takeProposal`) and `x` dismisses
+ * it (`passProposal`), each at once, with no y: `putBackProposal` undoes the
  * last one (the pane's `u`), so both files are as they were before it.
  * `switchProposalVerdict` (the pane's `f`) switches a proposal between ask and
  * deny in the proposals file before it is saved; the same act again switches
@@ -578,8 +580,8 @@ export async function proposeRule(
       ...(outrankedBy.length ? { outrankedBy } : {}),
       file: written.path,
       tellHuman:
-        `A proposed rule waits in the pane's Rules: ${rule.verdict} "${rule.say}" (${rule.id}). ${replayed} ` +
-        `It is not in force until the owner saves it: a in the pane.`,
+        `A proposed rule waits: ${rule.verdict} "${rule.say}" (${rule.id}). ${replayed} ` +
+        `It is not in force until the owner saves it: a on it under Waiting in the pane.`,
       _next:
         "Relay `tellHuman` to the human in the next message. The rule is not in force and no tool saves it: only the owner does, " +
         "in the pane or a terminal. Do not wait on that, carry on with the work. To change the proposal, call rule_propose again with the same `id`." +
@@ -614,7 +616,7 @@ export const RULE_PROPOSE_TOOL: RawTool = {
     "twice. `say` is the rule in the owner's words. Give the narrowest patterns that catch it, `in` when it is about one part " +
     "of the repo, and `example`: one line the rule must catch, taken from the repo when the repo has one. It gets " +
     "`tdmcli rule --dry-run`'s check: valid patterns that catch `example`, and a replay over the repo's last 300 commits. " +
-    "One that passes is kept in a proposals file and waits in the pane's Rules: relay the answer's `tellHuman` line to " +
+    "One that passes is kept in a proposals file and waits under Waiting in the pane: relay the answer's `tellHuman` line to " +
     "the owner. It is not in force until the owner saves it there. Never hand the owner a `tdmcli rule` command to type, " +
     "and never write decisions.json. A call with the `id` of a proposal already waiting replaces it. One that does not " +
     "pass writes nothing and answers { proposed: false, refusal, reason } as data, not as an error. Takes the `session` " +
@@ -874,7 +876,8 @@ export function proposedText(env: Env = process.env): string {
   return (
     `${proposals.length} proposed rule${proposals.length === 1 ? "" : "s"} in ${file}, not in force:\n\n` +
     proposals.map(formatProposal).join("\n\n") +
-    `\n\nFrom a terminal: tdmcli rules take <id> saves one as a rule, tdmcli rules pass <id> dismisses one.\n`
+    `\n\nIn the pane each is a row under Waiting: a saves it, x dismisses it, f switches an ask or deny one to the other, u puts the last save or dismiss back.\n` +
+    `From a terminal: tdmcli rules take <id> saves one as a rule, tdmcli rules pass <id> dismisses one.\n`
   );
 }
 
