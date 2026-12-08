@@ -40,6 +40,12 @@
  * carries out through pane/rules.ts behind the terminal check; any other key
  * cancels. `u` still only undoes this run's last answer.
  *
+ * A rule an agent proposed is a row under "Waiting", above the epics and
+ * tickets there (render.ts `approvalRows`), not a row of "Your rules". With
+ * one selected, `i` shows it in full in Waiting's place, `a` asks to save it
+ * and `x` to dismiss it (`proposal` mode, proposed.ts): `y` sends the
+ * `proposal` intent; any other key cancels.
+ *
  * Approving is `A` (capital: a stray lowercase key cannot hit it) on a proposed
  * epic or ticket row of the waiting section. One ticket is approved at once:
  * `A` sends the `approve` intent, which the screen carries out through
@@ -199,7 +205,7 @@ import { CANDIDATES_SHOWN, literalOf, type CandidateRead, type CorrectionSource,
 import type { Rule } from "../decisions.js";
 import { machineAddress, parseStatecharts } from "../statechart.js";
 import type { Suggestion } from "../suggest.js";
-import { askProposal, cancelProposal, confirmProposal, type ProposalAsk, type ProposalIntent } from "./proposed.js";
+import { askProposal, cancelProposal, confirmProposal, type PaneProposal, type ProposalAsk, type ProposalIntent } from "./proposed.js";
 import type { PaneBoardList, PaneState, PaneTicketRow } from "./state.js";
 
 /**
@@ -568,7 +574,7 @@ export type PaneIntent =
   | { type: "ruleSave"; form: PaneRuleForm }
   /** Take a suggested rule, or dismiss it for good (a or x in Your rules, then y). */
   | { type: "suggestion"; action: "accept" | "dismiss"; suggestion: Suggestion }
-  /** Save a proposed rule, or dismiss it (a or x in Your rules, then y). */
+  /** Save a proposed rule, or dismiss it (a or x on its row under Waiting, then y). */
   | ProposalIntent;
 
 /** A key as `node:readline`'s keypress event reports it. */
@@ -885,6 +891,13 @@ export function shownRuleRows(ui: PaneUi): RuleRow[] {
 /** The rule row selected in "Your rules"; none in another section. */
 export function selectedRuleRow(ui: PaneUi): RuleRow | undefined {
   return ui.section === "rules" ? shownRuleRows(ui)[ui.selected] : undefined;
+}
+
+/** The proposed rule whose row is selected under Waiting; none in another section, or with a plan open there. */
+export function selectedWaitingRule(ui: PaneUi): PaneProposal | undefined {
+  if (ui.section !== "waiting" || planOpen(ui)) return undefined;
+  const row = ui.approvals[ui.selected];
+  return row?.kind === "rule" ? row.proposal : undefined;
 }
 
 /** Rows the selection moves over in the focused section; in "Your rules", those the filter leaves. */
@@ -1475,6 +1488,8 @@ const toggleExpanded: Binding = (ui, key) => {
   if (ui.section === "working" && ui.fleet.length) return fleetInfo(ui);
   const row = ui.section === "waiting" ? ui.approvals[ui.selected] : undefined;
   if (row?.kind === "epic") return openPlan(ui, row.id, "waiting");
+  // A proposed rule: its full view in Waiting's place (render.ts waitingRuleSection), or back to the rows.
+  if (row?.kind === "rule") return { ui: { ...ui, expanded: !ui.expanded } };
   // The card of an epic's held-back tickets: its plan, where one ticket is approved or rejected by itself.
   const held = heldEpicOnScreen(ui);
   if (held && ui.board.epics.some((e) => e.id === held.id)) return openPlan(ui, held.id, "waiting");
@@ -1679,7 +1694,7 @@ export function approveTarget(ui: PaneUi): ApproveTarget | undefined {
   }
   if (ui.section !== "waiting") return undefined;
   const row = ui.approvals[ui.selected];
-  if (row && row.kind !== "count") return row;
+  if (row?.kind === "epic" || row?.kind === "ticket") return row;
   // No row to approve: the card of an epic's held-back tickets, when that is what is on screen.
   return heldEpicOnScreen(ui);
 }
@@ -1757,7 +1772,7 @@ export function rejectTarget(ui: PaneUi): RejectTarget | undefined {
   if (ui.section === "board") return asRejectTarget(ui, boardTarget(ui));
   if (ui.section !== "waiting") return undefined;
   const row = ui.approvals[ui.selected];
-  return row && row.kind !== "count" ? row : undefined;
+  return row?.kind === "epic" || row?.kind === "ticket" ? row : undefined;
 }
 
 /** `X`: the prompt for the reason. In "Your rules", `x` (as before `X` was bound). Nothing where there is none to reject. */
@@ -1931,15 +1946,21 @@ const askRuleChange: Binding = (ui) => {
   if (ui.answerBlocked) return { ui };
   const row = selectedRuleRow(ui);
   if (row?.kind === "suggested") return { ui: { ...ui, mode: "suggest", suggesting: { action: "dismiss", suggestion: row.suggestion } } };
-  if (row?.kind === "proposed") return askProposal(ui, row.proposal, "pass");
   const target = row ? ruleTarget(row) : undefined;
   return target ? { ui: { ...ui, mode: "rule", ruleChange: target } } : { ui };
 };
 
-/** `a` in Your rules on a suggested rule: asks, showing the rule in full; `y` saves it. Nothing on any other row. */
+/** `x`: on a proposed rule under Waiting, ask to dismiss it; else the offer's `x`, else the one in "Your rules". */
+const askDismiss: Binding = (ui, key) => {
+  const proposal = selectedWaitingRule(ui);
+  return proposal ? askProposal(ui, proposal, "pass") : hideOfferOr(askRuleChange)(ui, key);
+};
+
+/** `a` on a proposed rule under Waiting: asks to save it. In Your rules on a suggested rule: asks, showing the rule in full; `y` saves it. Nothing on any other row. */
 const askAcceptSuggestion: Binding = (ui) => {
+  const proposal = selectedWaitingRule(ui);
+  if (proposal) return askProposal(ui, proposal, "take");
   const row = selectedRuleRow(ui);
-  if (row?.kind === "proposed") return askProposal(ui, row.proposal, "take");
   if (ui.answerBlocked || row?.kind !== "suggested") return { ui };
   return { ui: { ...ui, mode: "suggest", suggesting: { action: "accept", suggestion: row.suggestion } } };
 };
@@ -3091,7 +3112,7 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     u: undo,
     A: askApprove,
     X: askReject,
-    x: hideOfferOr(askRuleChange),
+    x: askDismiss,
     P: takeOffer,
     M: askMove,
     space: toggleMark,

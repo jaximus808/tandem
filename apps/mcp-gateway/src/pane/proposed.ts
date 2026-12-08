@@ -2,15 +2,17 @@
  * Proposed rules in the pane: a rule an agent worked out with `rule_propose`
  * (proposals.ts), waiting in `proposed-rules.json` for the owner.
  *
- * They are the first rows of the Rules section, each `proposed  ask
- * "<sentence>"  by <agent>`. `i` shows one in full: the sentence, the verdict,
- * the scope, what it matches, the example, the agent's reason and the replay.
- * `a` then `y` saves it through `takeProposal`, the save path `tdmcli rules
- * take` and `tdmcli rule` use (`saveRule`, after the terminal check). `x` then
- * `y` dismisses it through `passProposal`: it leaves the proposals file and no
- * rule is written. A proposal the check no longer passes (its example is not
- * caught, or a rule in force holds its id) says so on its row and `a` does
- * nothing on it.
+ * A proposal waits on the owner, so it is a row under Waiting, after the
+ * questions: `rule proposed  ask  "<sentence>"  by <agent>`, counted in the
+ * section's heading and in the header's `N waiting`. The Rules section only
+ * counts them, with one line saying they are under Waiting. `i` on the row
+ * shows one in full: the sentence, the verdict, the scope, what it matches,
+ * the example, the agent's reason and the replay. `a` then `y` saves it
+ * through `takeProposal`, the save path `tdmcli rules take` and `tdmcli rule`
+ * use (`saveRule`, after the terminal check). `x` then `y` dismisses it
+ * through `passProposal`: it leaves the proposals file and no rule is written.
+ * A proposal the check no longer passes (its example is not caught, or a rule
+ * in force holds its id) says so on its row and `a` does nothing on it.
  *
  * Everything the pane draws or does for a proposal is here; render.ts,
  * keys.ts, state.ts and index.ts only call in.
@@ -59,11 +61,6 @@ export function loadPaneProposals(env: Env, rules: Rule[], toPane: (r: Rule) => 
   };
 }
 
-/** The text the Rules filter looks in for a proposal. */
-export function proposalHaystack(p: PaneProposal): string {
-  return [p.rule.id, p.rule.say, p.proposedBy, p.reason, p.pane.scope, ...p.pane.matches].filter(Boolean).join("\n").toLowerCase();
-}
-
 // ── drawing ────────────────────────────────────────────────────────────────
 
 const clean = (s: string | undefined) => (s ?? "").replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\s+/g, " ").trim();
@@ -91,38 +88,45 @@ function wrapWords(text: string, width: number, max: number): string[] {
 /** The word on a proposal's row after its sentence: who proposed it. */
 const byWord = (p: PaneProposal) => `by ${fit(clean(p.proposedBy), 20)}`;
 const STALE_WORD = "cannot be saved";
+/** The kind of row, first on it: a rule, proposed, under Waiting. */
+const ROW_WORD = "rule proposed";
 
 /**
- * Proposal rows: `proposed  ask  "<sentence>"  by <agent>`, the sentence cut
- * to fit, and `cannot be saved` on one the check no longer passes. `selected`
- * indexes `rows` (-1: none); `mark` draws the row cursor (render.ts `rowMark`).
+ * Proposal rows under Waiting: `rule proposed  ask  "<sentence>"  by <agent>`,
+ * the sentence cut to fit, and `cannot be saved` on one the check no longer
+ * passes. `selected` indexes `rows` (-1: none); `mark` draws the row cursor
+ * (render.ts `rowMark`), `lead` columns wide.
  */
-export function proposalRows(rows: PaneProposal[], selected: number, width: number, paint: Paint, mark: (on: boolean) => string): string[] {
+export function proposalRows(rows: PaneProposal[], selected: number, width: number, paint: Paint, mark: (on: boolean) => string, lead = 2): string[] {
   const byWidth = Math.max(0, ...rows.map((p) => visibleWidth(byWord(p))));
   const staleWidth = rows.some((p) => p.stale) ? 2 + STALE_WORD.length : 0;
   const longest = Math.max(0, ...rows.map((p) => visibleWidth(clean(p.rule.say)) + 2));
-  const sayWidth = Math.min(longest, Math.max(8, width - 2 - 8 - 2 - 5 - 2 - 2 - byWidth - staleWidth));
+  const sayWidth = Math.min(longest, Math.max(8, width - lead - ROW_WORD.length - 2 - 5 - 2 - 2 - byWidth - staleWidth));
   return rows.map((p, i) => {
     const say = clean(p.rule.say);
     const quoted = visibleWidth(say) + 2 <= sayWidth ? `"${say}"` : `"${fit(say, sayWidth - 2)}"`;
     const line =
-      `${paint("accent", "proposed")}  ${paint(VERDICT_TONE[p.rule.verdict], pad(p.rule.verdict, 5))}  ${pad(quoted, sayWidth)}  ` +
+      `${paint("accent", ROW_WORD)}  ${paint(VERDICT_TONE[p.rule.verdict], pad(p.rule.verdict, 5))}  ${pad(quoted, sayWidth)}  ` +
       `${paint("dim", pad(byWord(p), byWidth))}${p.stale ? `  ${paint("yellow", STALE_WORD)}` : ""}`;
     return fit(`${mark(i === selected)}${line}`.trimEnd(), width);
   });
 }
 
-/** Rows the Rules section shows without the focus; the rest are counted. */
-const SUMMARY_ROWS = 3;
+/**
+ * The line under the Waiting rows while a proposal is selected there and the
+ * section has the focus: the keys that act on it. Off in this process (the
+ * terminal check): the reason instead.
+ */
+export function proposalKeys(p: PaneProposal, blocked: string | undefined, paint: Paint): string {
+  if (blocked) return paint("dim", `Saving a rule here is off: ${clean(blocked)}.`);
+  const key = (k: string, does: string) => `${paint("bold", k)} ${paint("dim", does)}`;
+  const parts = [...(p.stale ? [] : [key("a", "saves it, after a y")]), key("x", "dismisses it, after a y"), key("i", "shows it in full")];
+  return parts.join(paint("dim", " · "));
+}
 
-/** The proposals above the rules when the section has no focus: a few rows, then how many more. */
-export function proposalSummary(rows: PaneProposal[], width: number, paint: Paint, mark: (on: boolean) => string, keys: boolean): string[] {
-  if (!rows.length) return [];
-  const lines = proposalRows(rows.slice(0, SUMMARY_ROWS), -1, width, paint, mark);
-  const more = rows.length - SUMMARY_ROWS;
-  const how = keys ? " · tab here, then a saves one" : "";
-  lines.push(fit(`  ${paint("dim", `${more > 0 ? `and ${more} more proposed` : rows.length === 1 ? "1 proposed rule, not in force" : `${rows.length} proposed rules, not in force`}${how}`)}`, width));
-  return lines;
+/** The one line under the Rules heading while proposals wait: they are rows under Waiting, not here. */
+export function proposalsElsewhere(count: number, paint: Paint): string {
+  return paint("dim", count === 1 ? "1 proposed rule, not in force: under Waiting" : `${count} proposed rules, not in force: under Waiting`);
 }
 
 /** What each verdict does to a landing, beside the verdict in the full view. */
@@ -210,8 +214,8 @@ export type ProposalAsk = { action: "take" | "pass"; proposal: PaneProposal };
 /** The intent `y` sends: save or dismiss the proposal with this id. */
 export type ProposalIntent = { type: "proposal"; action: "take" | "pass"; id: string; say: string };
 
-/** The browse hint on a proposed rule. */
-export const PROPOSED_HINT = "↑↓ move · a save · x dismiss · i in full · / filter · tab section · q quit";
+/** The browse hint on a proposed rule under Waiting. */
+export const PROPOSED_HINT = "↑↓ move · a save · x dismiss · i in full · tab section · q quit";
 
 /**
  * `a` (take) or `x` (pass) on a proposed rule: the two-line confirm. Nothing
@@ -225,10 +229,12 @@ export function askProposal(ui: PaneUi, proposal: PaneProposal, action: Proposal
 
 const endProposal = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", proposing: undefined });
 
-/** `y` in `proposal` mode: the intent that saves or dismisses it. */
+/** `y` in `proposal` mode: the intent that saves or dismisses it. Its row leaves Waiting, so the view `i` opened on it closes. */
 export function confirmProposal(ui: PaneUi): KeyResult {
   const ask = ui.proposing;
-  return ask ? { ui: endProposal(ui), intent: { type: "proposal", action: ask.action, id: ask.proposal.rule.id, say: ask.proposal.rule.say } } : { ui: endProposal(ui) };
+  return ask
+    ? { ui: { ...endProposal(ui), expanded: false }, intent: { type: "proposal", action: ask.action, id: ask.proposal.rule.id, say: ask.proposal.rule.say } }
+    : { ui: endProposal(ui) };
 }
 
 /** Any other key in `proposal` mode: nothing is written. */

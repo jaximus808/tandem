@@ -143,6 +143,7 @@ import {
   ruleFilterOf,
   selectedBoardRow,
   selectedRuleRow,
+  selectedWaitingRule,
   shownRuleRows,
   startAtHome,
   switchedUi,
@@ -1649,7 +1650,7 @@ export function frameFooter(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     const hint = boardListHint(ui.boards, width);
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(hint, width, color) : fit(dim(hint), width)];
   } else {
-    const hint = planOpen(ui) ? planHint(ui, width) : ui.section === "board" ? boardHint(ui, width) : ui.section === "behave" ? BEHAVE_HINT : ui.section !== "rules" ? keyHint(width, ui) : selectedRuleRow(ui)?.kind === "proposed" && !ui.answerBlocked ? PROPOSED_HINT : selectedRuleRow(ui)?.kind === "suggested" && !ui.answerBlocked ? SUGGESTED_HINT : ui.ruleFilter ? RULES_FILTERED_HINT : RULES_HINT;
+    const hint = planOpen(ui) ? planHint(ui, width) : ui.section === "board" ? boardHint(ui, width) : ui.section === "behave" ? BEHAVE_HINT : selectedWaitingRule(ui) && !ui.answerBlocked ? PROPOSED_HINT : ui.section !== "rules" ? keyHint(width, ui) : selectedRuleRow(ui)?.kind === "suggested" && !ui.answerBlocked ? SUGGESTED_HINT : ui.ruleFilter ? RULES_FILTERED_HINT : RULES_HINT;
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(hint, width, color) : fit(dim(hint), width)];
   }
   return footer;
@@ -1684,8 +1685,8 @@ function frameUnder(state: PaneState | null, ui: PaneUi, opts: FrameOptions): st
           // The card previews against the rules this same read loaded.
           rules: state.rules?.rules,
           rulesError: state.rules?.error,
-          // `i` on a rule: its view at its fullest, in place under the list.
-          ruleFull: ui.expanded && ui.section === "rules",
+          // `i` on a rule: its view at its fullest, in place under the list; on a proposed rule under Waiting, in Waiting's place.
+          ruleFull: ui.expanded && (ui.section === "rules" || !!selectedWaitingRule(ui)),
           // As it is typed, in the prompt.
           ruleFilter: ruleFilterOf(ui),
           board: {
@@ -1802,8 +1803,8 @@ function frameUnder(state: PaneState | null, ui: PaneUi, opts: FrameOptions): st
   if (height < 3) return ui.mode === "browse" ? pane(height).slice(0, height) : footer.slice(-height);
 
   const room = height - footer.length;
-  // A rule is already shown in full in its own section: `i` there makes room for it in place.
-  const detail = state && ui.expanded && ui.section !== "rules" && ui.section !== "board" ? [fit(dim("─".repeat(width)), width), ...renderDetail(state, ui, width, opts.now)].slice(0, Math.floor(room / 2)) : [];
+  // A rule is already shown in full in its own section, and a proposed rule in Waiting's place: `i` there makes room for it in place.
+  const detail = state && ui.expanded && ui.section !== "rules" && ui.section !== "board" && !selectedWaitingRule(ui) ? [fit(dim("─".repeat(width)), width), ...renderDetail(state, ui, width, opts.now)].slice(0, Math.floor(room / 2)) : [];
   const bodyHeight = room - detail.length;
   const body = pane(bodyHeight).slice(0, bodyHeight);
   while (body.length < bodyHeight) body.push("");
