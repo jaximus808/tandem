@@ -2211,7 +2211,8 @@ const gateDenied = (check: ProposalCheck | undefined, i: number) =>
 // ── An agent's own hold on an 'auto' board (TDM-96) ─────────────────────────
 //
 // On 'auto' the only thing that holds a plan is deterministic: the owner's rules
-// and the built-in detectors over its text, each with a reason the owner can read.
+// and the built-in detectors over the dependencies, imports, hosts and env vars
+// its text names (never a `lines` regex), each with a reason the owner can read.
 // An agent's own `requiresApproval` names no such reason, so there it is dropped
 // from the write and the answer says it was ignored and why. Under every other
 // policy, and when the policy cannot be read, the flag holds as it always did.
@@ -2291,9 +2292,11 @@ function decisionAnswer(
     ...(trips ? { held: trips } : {}),
     decisionWarnings: check.warnings,
     _decisionWarnings:
-      "This text names something the owner's rules cover, or something new to the repo (a " +
-      "dependency, a datastore or service, a secret-shaped env var), matched by a script, not " +
-      "judged. Each ticket it names was proposed with requiresApproval true: no policy births it " +
+      "This text names a dependency, import, host or env var the owner's rules cover, or " +
+      "something new to the repo (a dependency, a datastore or service, a secret-shaped env " +
+      "var), matched by a script, not judged. Plan text is read for those names only: a rule's " +
+      "`lines`, `blocks`, `paths` and `commands` patterns are read against the real diff, at " +
+      "landing. Each ticket it names was proposed with requiresApproval true: no policy births it " +
       "approved, and it waits until the owner approves it or the epic it is under. " +
       (check.epicHeld
         ? "The epic's own text tripped one, so the epic and EVERY ticket under it wait, and one " +
@@ -5180,9 +5183,9 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
     description:
       SESSION_CONVENTION +
       " " +
-      "Propose work for LATER sessions: one task, or a whole plan at once via `tasks` (preferred " +
-      "over repeated calls). On 'auto', the default, a proposal is born " +
-      "approved unless an owner rule or detector trips on its text; in plan mode it waits as " +
+      "Propose work for LATER sessions: one task, or a whole plan via `tasks`. On 'auto', the " +
+      "default, a proposal is born approved unless an owner rule or detector trips on a " +
+      "dependency, import, host or env var it names; in plan mode it waits as " +
       "'proposed' for a human. Keep `body` a tight brief (what to do, acceptance criteria); put " +
       "heavy context in notes referenced by `linkedIds`, which task_get hydrates. For a whole " +
       "plan, prefer epic_propose: it creates the epic " +
@@ -5391,10 +5394,10 @@ export const FACADE_RAW_TOOLS: RawTool[] = [
       "no real body, a title that restates the epic's, an epic with one ticket; fix them all " +
       "and call again. Other gaps come back as non-blocking `warnings`, each naming a ticket: " +
       "amend with task_amend while 'proposed'. NEXT is the board's policy. On 'auto', the " +
-      "default, the epic and its tasks are born approved and work starts at once, UNLESS the " +
-      "owner's rules or the built-in detectors trip: a hit on the epic's text holds the whole " +
-      "plan, on one ticket holds that ticket and the epic; your `requiresApproval` is ignored " +
-      "there. In plan mode the epic lands 'proposed' and ONE human approval cascades to every " +
+      "default, the epic and its tasks are born approved and work starts at once, UNLESS an " +
+      "owner rule or detector trips on a dependency, import, host or env var it names: one in " +
+      "the epic's text holds the whole plan, in one ticket holds that ticket and the epic. " +
+      "In plan mode the epic lands 'proposed' and ONE human approval cascades to every " +
       "task; `requiresApproval: true` on the call holds the whole plan, on one ticket holds " +
       "that ticket and the epic. Either way ONE approval of the epic releases everything held: " +
       "never flag every ticket one by one. The answer's `state`, each task's `state` and `held` " +

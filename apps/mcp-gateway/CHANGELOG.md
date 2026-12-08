@@ -1,5 +1,19 @@
 # Changelog — tdmcli
 
+## Unreleased
+
+- **A line-regex rule no longer holds a plan** (TDM-165, TDM-166). Plan text
+  (`epic_propose` and `task_propose`, on every approval policy) is read only
+  for the dependencies, imports, hosts and env vars it names, against the
+  owner's rules and the built-in detectors. A rule's `lines` patterns join
+  `blocks`, `paths` and `commands` as patterns read only against a real diff,
+  at landing, so a quoted sentence in a ticket's prose no longer matches a
+  regex written for code. A rule whose only patterns are `lines` never holds
+  a plan; the landing gate still reads it against every added line, so
+  nothing lands that was stopped before. `docs/DECISIONS.md`, the
+  `_decisionWarnings` answer and the `task_propose` / `epic_propose`
+  descriptions say so.
+
 ## 0.5.7 (2026-12-07)
 
 Launch-eve fixes from a fresh-install test and a claim audit (TDM-134..136,

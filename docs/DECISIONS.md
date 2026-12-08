@@ -20,7 +20,7 @@ never read to decide.
 
 | Point | What happens |
 |---|---|
-| `task_propose` / `epic_propose` | The ticket and epic text is matched against your rules and read by the three detectors (below). Each reason comes back on `decisionWarnings` and in `tellHuman`. A ticket with a deny or ask reason is proposed with `requiresApproval: true`, so no policy births it approved: it waits until you approve it, or approve the epic it is under (the plan lists it with its reasons before you do). The rest are untouched, so under `auto` they start at once. The proposal is never refused. |
+| `task_propose` / `epic_propose` | The ticket and epic text is read for the dependencies, imports, hosts and env vars it names, against your rules and the three detectors (below). A rule's `lines`, `blocks`, `paths` and `commands` patterns are not read there: only a real diff, at landing, is read against them. Each reason comes back on `decisionWarnings` and in `tellHuman`. A ticket with a deny or ask reason is proposed with `requiresApproval: true`, so no policy births it approved: it waits until you approve it, or approve the epic it is under (the plan lists it with its reasons before you do). The rest are untouched, so under `auto` they start at once. The proposal is never refused. |
 | `agent_launch` | A worker's launch is read against the model rules (Model rules, below): a deny refuses it, an ask parks it with a question. |
 | `task_claim` | The answer carries `_decisions`: your deny and ask rules for this repo, one line each, so the worker knows them before it writes code. A deny model rule that catches the claiming agent's stated model refuses the claim before anything is made (Model rules, below). |
 | `task_complete` | The landing gate. The rules and three built-in detectors run over exactly the commit that would land, before the ticket's check. This is the one that holds. Before the diff, the model rules read the claim holder's model and the usage rules read what the ticket's workers used (Usage rules, below). |
@@ -121,6 +121,11 @@ How each verdict reads the path scope:
 |---|---|---|
 | `deny`, `ask` | Only in files inside `--in` and outside `--not-in`. | Only in a ticket that names a path inside `--in` and outside `--not-in` (Proposal-time matching, below). A ticket that names no path is not held by a rule with `--in`. |
 | `allow` | An exception in those files only. It outranks a wider `deny` or `ask` there. | Only in a ticket whose named paths are all inside it. |
+
+The proposal column applies to a rule's named things only (`deps`, `imports`,
+`hosts`, `env`). The pane rule above has only a `lines` pattern, so it never
+holds a ticket at proposal, whatever paths the ticket names: a regex written for
+code is read against the diff at landing, not against a plan's prose.
 
 A rule with `--in` outranks every rule without it at the same place, whatever
 the verdicts: an `ask` limited to `src/pane/**` is applied there in place of an
@@ -719,7 +724,13 @@ The questions file `decision-questions.json` and the fire log
 ## Proposal-time matching
 
 At proposal there is only text, so the check reads what the text says it will
-bring in. It runs in the gateway unless `TANDEM_VCS=0`, against the repo's main
+bring in: the names of dependencies, imports, hosts and env vars that a rule or
+a built-in detector covers, and nothing else. A rule's `lines`, `blocks`,
+`paths` and `commands` patterns are read only against a real diff, at landing. A
+`lines` regex is written for code; read against prose, it matches a quoted
+sentence or a word in a description by accident. So a rule whose only patterns
+are `lines` never holds a plan, on any approval policy, and the landing gate
+still reads it against every added line. It runs in the gateway unless `TANDEM_VCS=0`, against the repo's main
 checkout at HEAD. In a plain folder holding repos (VCS.md, "Workspaces") each
 ticket is checked in every repo its `Repo:` line or paths name, so a rule
 scoped to one repo and the detectors apply there; a ticket whose repos cannot
@@ -729,7 +740,7 @@ holds; everything else gets no flag.
 
 | Reason | Held back when |
 |---|---|
-| Rule | A deny or ask rule matches the text. `deps` and `imports` match whole names, `hosts` and `env` anywhere, `lines` per line. `paths` and `commands` are not read. A rule limited to a folder is read only in a ticket that names a path in it (A rule limited to a folder, below). |
+| Rule | A deny or ask rule matches the text. `deps` and `imports` match whole names, `hosts` and `env` anywhere. `lines`, `blocks`, `paths` and `commands` are not read. A rule limited to a folder is read only in a ticket that names a path in it (A rule limited to a folder, below). |
 | Dependency | The text adds a package that no manifest at HEAD lists, read with the landing detector's manifest readers. |
 | Datastore or service | The text names a datastore or service the repo has no file or dependency for: the landing detector's infra kinds (docker, vercel, supabase, fly, terraform) found by the same file patterns, plus postgres, mysql, sqlite, mongodb, redis, dynamodb, firebase, elasticsearch, kafka, rabbitmq, s3, cloudflare, netlify, heroku, kubernetes, clickhouse, pinecone, qdrant, weaviate and planetscale, found by a dependency or a tracked path naming them. |
 | Secret-shaped env var | The text names a variable matching the landing detector's pattern that appears nowhere in the repo. |
