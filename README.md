@@ -12,9 +12,9 @@ npx -y tdmcli setup
 
 [tdmcli.dev](https://tdmcli.dev) · [Manifesto](MANIFESTO.md) · [Gate reference](docs/DECISIONS.md) · [Releases](https://github.com/jaximus808/tandem/releases) · [npm: tdmcli](https://www.npmjs.com/package/tdmcli)
 
-Tandem runs on one machine: a Go binary, a SQLite file in `~/.tandem`, and no accounts. It contacts three outside services: GitHub, to download the server on first run; the npm registry, once a day, to check for a newer `tdmcli` (`TANDEM_NO_UPDATE_CHECK=1` turns that off); and the GitHub API, for the state of GitHub links on tickets. Agents reach it over MCP, so Claude Code, Codex, Cursor and any other MCP client can work from it. It keeps a board of tickets, claims and results because a fleet needs one place to take work from and report to, but it is not a task board: the rules and the checks decide what lands. No model is called anywhere in the gate, and an agent's report of its own work is never used to decide. The reasons are in the [manifesto](MANIFESTO.md).
+Tandem runs on one machine: a Go binary, a SQLite file in `~/.tandem`, and no accounts. It contacts three outside services: GitHub, to download the server on first run; the npm registry, once a day, to check for a newer `tdmcli` (`TANDEM_NO_UPDATE_CHECK=1` turns that off); and the GitHub API, for the state of GitHub links on tickets. Agents reach it over MCP, so Claude Code, Codex, Cursor and any other MCP client can work from it. It keeps a board of tickets, claims and results because a fleet needs one place to take work from and report to, but it is not a task board: the rules and the checks decide which commits land. No model is called anywhere in the gate, and an agent's report of its own work is never used to decide. The reasons are in the [manifesto](MANIFESTO.md).
 
-## How a ticket lands
+## Landing a ticket
 
 1. An agent proposes tickets. On a new board they are approved as they are filed and work starts, unless a ticket's text names something a rule denies or asks about, or something new; that ticket waits for the owner.
 2. A session claims a ticket. The claim is atomic, so two sessions never hold the same ticket. The claim answer lists the owner's `deny` and `ask` rules for the repo, so the worker sees them before it writes code. In a git repo it also carries a worktree made for that ticket alone.
@@ -23,12 +23,12 @@ Tandem runs on one machine: a Go binary, a SQLite file in `~/.tandem`, and no ac
 5. The ticket's `Check:` line runs in the worktree on that tree. If it fails, the landing is refused.
 6. If it passes, the ticket is squashed into one commit on `tandem/<epic>`, and Tandem writes the landing line on the ticket.
 
-A refusal tells the agent what to fix, and the integration branch does not move. This is the text an agent gets from a `deny` rule:
+A refusal tells the agent the fix to make, and the integration branch does not move. This is the text an agent gets from a `deny` rule, with its first instruction cut:
 
 ```text
 The owner's rules refuse this landing:
 - Rule factory-sdk: "Use the Factory SDK, not the Claude API." Found: deps @anthropic-ai/sdk at package.json:6; imports @anthropic-ai/sdk at src/summary.ts:1; hosts api.anthropic.com at src/summary.ts:3.
-Do what the rule says instead. <worktree> now holds the tree that would land: change it there so the rule no longer matches, commit, then call task_complete again. The rules are the owner's and live outside the repo; do not edit them or work around them.
+<worktree> now holds the tree that would land: change it there so the rule no longer matches, commit, then call task_complete again. The rules are the owner's and live outside the repo; do not edit them or work around them.
 ```
 
 And this is a landing:
@@ -49,7 +49,7 @@ Rules live in `~/.tandem/decisions.json`, outside every repo, so a ticket cannot
 | `ask` | Parks the ticket with a question for the owner. |
 | `allow` | Lets one named thing in, in one repo. |
 
-The pane (`tdm`) suggests rules from what the repo already uses, such as the datastore rule above. When the owner describes a rule in chat, the agent calls `rule_propose` with the sentence, the narrowest patterns that catch it, and an example line from the repo; the proposal waits in the pane's Rules and has no effect until the owner saves it there or with `tdmcli rules take <id>`. A rule can also be written on the command line:
+The pane (`tdm`) suggests rules from the repo's existing choices, such as the datastore rule above. When the owner describes a rule in chat, the agent calls `rule_propose` with the sentence, the narrowest patterns that catch it, and an example line from the repo; the proposal waits in the pane's Rules and has no effect until the owner saves it there or with `tdmcli rules take <id>`. A rule can also be written on the command line:
 
 ```bash
 tdmcli rule "Use the Factory SDK, not the Claude API." --deny \
@@ -57,7 +57,7 @@ tdmcli rule "Use the Factory SDK, not the Claude API." --deny \
   --example 'import Anthropic from "@anthropic-ai/sdk";'
 ```
 
-A rule is saved only if its patterns catch its example, and only after it has been replayed over the repo's last 300 non-merge commits so the owner sees what it would have stopped. Saving a rule and answering a question both refuse to run when stdin is not a terminal or inside a Claude Code session, and there is no MCP tool for either.
+A rule is saved only if its patterns catch its example, and only after it has been replayed over the repo's last 300 non-merge commits so the owner sees the commits it would have stopped. Saving a rule and answering a question both refuse to run when stdin is not a terminal or inside a Claude Code session, and there is no MCP tool for either.
 
 In the pane, `y` or `n` allows or refuses that one landing and saves nothing. A question about a new thing, such as a dependency, also offers `Y` or `N`, which save the answer as a rule so the same thing is not asked again. `tdmcli decisions answer <id> allow|deny|use <text>` always saves a rule.
 
@@ -74,7 +74,7 @@ Measured on 2026-11-21 with the detectors of that date: replayed over 634 commit
 - A resource made from a command line leaves no diff. A cloud database created with a CLI is invisible to the landing gate.
 - The gate does not judge the check. A weak check written by the same fleet that does the work can pass wrong work.
 - A bad choice that leaves no pattern is invisible to a script: the wrong algorithm, a second copy of a helper, a design that works and ages badly.
-- How often the detectors miss has not been measured.
+- The detectors' miss rate has not been measured.
 - A ticket with no `Check:` line lands after the rule check alone.
 - Worktrees and the landing check need the MCP server started inside the git repo.
 - An agent session that can write files outside the repo can edit `~/.tandem/decisions.json`.
@@ -92,15 +92,15 @@ The same gate runs on a diff with no ticket, whichever agent wrote it: `tdmcli c
 - An agent can start workers with `agent_launch` in `claude`, `codex`, or a harness defined in `~/.tandem/harnesses.json`. A ticket or a repo can never define a command.
 - Every session on the machine reads one queue. A claim nobody heartbeats for about 15 minutes can be taken over. After 30 minutes with no report the server marks the task failed.
 - A ticket that changes behaviour can carry a small state machine, drawn in the pane's Behaviour section. This is an experiment. [docs/STATECHART.md](docs/STATECHART.md)
-- When an epic finishes, Tandem computes what changed from git history and writes it to the board. `tdmcli shipped` recomputes it.
+- When an epic finishes, Tandem computes the epic's changes from git history and writes them to the board. `tdmcli shipped` recomputes it.
 
 ## For agents
 
-Tandem records the work an agent is given and checks what it finishes.
+Tandem records the work an agent is given and checks the work it finishes.
 
 - Start with `canvas_connect` and the board's code, then `queue_next`. Work only a ticket claimed with `task_claim`. `claimed: false` means another session holds it: take a different one.
 - The claim answer may carry a `workspace` (a git worktree for that ticket) and `_decisions` (the owner's rules for the repo). Work in that worktree and build to those rules from the start.
-- `task_complete` is the landing. If it answers `completed: false`, read its `landing` block and do what it says: change the code so the rule no longer matches, fix the failing check, or tell the owner a question is waiting. The ticket's check is the whole bar: add no gate above it.
+- `task_complete` is the landing. If it answers `completed: false`, read its `landing` block and follow it: change the code so the rule no longer matches, fix the failing check, or tell the owner a question is waiting. The ticket's check is the whole bar: add no gate above it.
 - The rules belong to the owner and live outside the repo. Do not edit them, do not work around them, and do not use `--no-verify`.
 - When the owner describes a rule, or corrects the same thing twice, call `rule_propose` and relay its `tellHuman` line. Never hand the owner a `tdmcli rule` command to type.
 - An agent cannot approve work and never carries a human's yes.
@@ -147,11 +147,11 @@ The browser and the pane are the owner of every board in local mode. Anything th
 
 ### Claims
 
-<img src="assets/demo/claim-race.gif" width="720" alt="Two agent sessions claim from the same Tandem queue; one claim wins and the other is told who holds the task and moves on" />
+<img src="assets/demo/claim-race.gif" width="720" alt="Two agent sessions claim from the same Tandem queue; one claim wins and the other is told which session holds the task and moves on" />
 
-When two sessions go for the same ticket, exactly one wins and the other is told who holds it. Two tests cover this:
+When two sessions go for the same ticket, exactly one wins and the other is told which session holds it. Two tests cover this:
 
-- [`TestClaimRaceHasOneWinner`](https://github.com/jaximus808/tandem/blob/main/apps/api/internal/store/sqlite/sqlite_test.go#L362-L421): 8 goroutines race one SQLite row. One winner, seven losers, and every loser is told who holds it.
+- [`TestClaimRaceHasOneWinner`](https://github.com/jaximus808/tandem/blob/main/apps/api/internal/store/sqlite/sqlite_test.go#L362-L421): 8 goroutines race one SQLite row. One winner, seven losers, and every loser is told the holder.
 - [`TestConcurrentWorkerClaimsProduceOneWinner`](https://github.com/jaximus808/tandem/blob/main/apps/api/internal/api/edge_claim_test.go#L290-L333): two workers claim the same task concurrently through the HTTP handler. One `200`, one `409`, and the `409` names the winner.
 
 `cd apps/api && go test ./internal/store/sqlite ./internal/api -run 'ClaimRace|ConcurrentWorkerClaims'` runs both.
@@ -212,9 +212,9 @@ Every session:
    each commit message with the ticket ID, e.g. `TDM-7: add rate limiter`.
    On long work, call `task_progress` with one line per step; it also renews
    the claim, which otherwise lapses after about 15 minutes.
-5. `task_complete` with a `result` saying what was done and where, with the
-   commit hash. If it answers `completed: false`, do what its `landing`
-   block says and call it again.
+5. `task_complete` with a `result` naming the change, the files it touched
+   and the commit hash. If it answers `completed: false`, follow its
+   `landing` block and call it again.
 
 New work goes through `epic_propose` (an epic and its tickets in one call) or
 `task_propose`. On an `auto` board it starts at once. A ticket the answer
@@ -229,8 +229,8 @@ decisions.json.
 
 A planner that dispatches subagents pastes each ready ticket's `handoff`
 block from `queue_next` into one subagent per ticket. The subagents claim;
-the planner claims nothing and never hands over its `session` handle. The
-board code is what travels.
+the planner claims nothing and never hands over its `session` handle. Only
+the board code travels.
 ````
 
 ## Commands
@@ -243,18 +243,18 @@ All from `npx -y tdmcli <command>`, or `tdmcli <command>` and `tdm <command>` af
 | `setup` | First run: register the MCP server with Claude Code, add the CLAUDE.md section, download and start the server, open the board. |
 | `init` | Set up the current repo: create a board, write `.mcp.json`, print the agent section. `--write` appends it; `--pane` and `--gate` add the pane and the gate's hooks. |
 | `rule "<sentence>" --deny\|--ask\|--allow …` | Write a rule. Checked against its example and replayed over git history before it is saved. |
-| `rules` | List the rules. `rules suggest` prints rules suggested from what the repo already uses; `rules drop <id>` retires one. `rules proposed` lists the rules agents proposed with `rule_propose`; `rules take <id>` saves one and `rules pass <id>` dismisses one. |
+| `rules` | List the rules. `rules suggest` prints rules suggested from the repo's existing choices; `rules drop <id>` retires one. `rules proposed` lists the rules agents proposed with `rule_propose`; `rules take <id>` saves one and `rules pass <id>` dismisses one. |
 | `decisions` | List the gate's open questions. `decisions answer <id> allow\|deny\|use <text>` answers one as a rule. |
 | `check` | Run the gate over a diff with no ticket: `--staged`, `--worktree`, or `<base>..<head>`. Exit 0 clean, 1 refused, 2 asked. |
 | `keep` | Keep a board's run going with no agent session alive, until the board drains. |
 | `shipped [EPIC]` | An epic's shipped map, computed from git history. |
-| `trace <TDM-n\|sha>` | Who made a ticket's commit and how it got there, one fact per line. |
+| `trace <TDM-n\|sha>` | The makers of a ticket's commit and its path to landing, one fact per line. |
 | `gc` | List the worktrees of done or deleted tickets and remove them after `y`. |
 | `chart` | Print the board's app chart: regions, then machines. |
 | `repos` | The repos of the workspace here, and their settings. |
 | `up` / `open [CODE]` / `down` | Start the local server, open a board, stop the server. |
 | `listen --exec '…'` | Run a command when work is approved (local webhook listener). |
-| *(no command)* | Run as the stdio MCP server, which is what an MCP client spawns. |
+| *(no command)* | Run as the stdio MCP server, the process an MCP client spawns. |
 
 The MCP server also starts the backend the first time a tool call finds nothing listening locally. `TANDEM_AUTOSTART=0` turns that off.
 
@@ -272,7 +272,7 @@ The MCP server also starts the backend the first time a tool call finds nothing 
 | `~/.tandem/images/`, `~/.tandem/logs/` | Uploaded images; the detached server's log. |
 | `~/.tandem/bin/tandem` | The downloaded binary. `TANDEM_BIN` or a `tandem` on the `PATH` takes precedence. |
 
-`TANDEM_DATA_DIR` moves the whole directory; `PORT` moves the port. In local mode the server listens on 127.0.0.1 only; under `TANDEM_AUTH=google` it listens on all interfaces. `TANDEM_BIND=<host>` sets the host in either mode. In local mode anyone who can reach that host opens the board as owner. The server answers `GET /healthz` and `GET /api/config` (`{auth, local, version}`). Every server setting is in [`apps/api/.env.example`](apps/api/.env.example), and none is required.
+`TANDEM_DATA_DIR` moves the whole directory; `PORT` moves the port. In local mode the server listens on 127.0.0.1 only; under `TANDEM_AUTH=google` it listens on all interfaces. `TANDEM_BIND=<host>` sets the host in either mode. In local mode anyone able to reach that host opens the board as owner. The server answers `GET /healthz` and `GET /api/config` (`{auth, local, version}`). Every server setting is in [`apps/api/.env.example`](apps/api/.env.example), and none is required.
 
 ## Run from source
 
@@ -316,7 +316,7 @@ The server version is `apps/api/VERSION`, and it follows the `tdmcli` version. T
 git tag v0.5.4 && git push origin v0.5.4
 ```
 
-[`release.yml`](.github/workflows/release.yml) builds darwin / linux / windows × amd64 / arm64 and attaches them (plus `SHA256SUMS`) to the GitHub Release, which is what `up` downloads (`TANDEM_VERSION` pins one; default latest). The gateway is published to npm from the owner's machine (`apps/mcp-gateway/publish.sh`, see [PUBLISHING.md](apps/mcp-gateway/PUBLISHING.md)) and tagged `tdmcli-v*`. [`tests.yml`](.github/workflows/tests.yml) builds and tests both on every push to `main`.
+[`release.yml`](.github/workflows/release.yml) builds darwin / linux / windows × amd64 / arm64 and attaches them (plus `SHA256SUMS`) to the GitHub Release, the release `up` downloads from (`TANDEM_VERSION` pins one; default latest). The gateway is published to npm from the owner's machine (`apps/mcp-gateway/publish.sh`, see [PUBLISHING.md](apps/mcp-gateway/PUBLISHING.md)) and tagged `tdmcli-v*`. [`tests.yml`](.github/workflows/tests.yml) builds and tests both on every push to `main`.
 
 ## MCP tools
 
@@ -324,8 +324,8 @@ The default surface is 20 tools: `canvas_connect`, `canvas_create`, `agent_regis
 
 ## Shared instances
 
-Everything above is local mode: one machine, one user, no sign-in. Running a shared instance with accounts, importing boards from the old hosted Tandem, and what the move to local cut are in [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md).
+Everything above is local mode: one machine, one user, no sign-in. Running a shared instance with accounts, importing boards from the old hosted Tandem, and the parts the move to local cut are in [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md).
 
 ## Credits
 
-Several of the ideas here come from Lauren Tan's talk [All Code Is Slop (Except Mine)](https://www.youtube.com/watch?v=O_zcc6Xl12g) and the pstack plugin. They are paraphrased, not quoted. What Tandem took from pstack, and what it did not, is in [docs/PSTACK.md](docs/PSTACK.md).
+Several of the ideas here come from Lauren Tan's talk [All Code Is Slop (Except Mine)](https://www.youtube.com/watch?v=O_zcc6Xl12g) and the pstack plugin. They are paraphrased, not quoted. The ideas Tandem took from pstack, and the ones it left, are in [docs/PSTACK.md](docs/PSTACK.md).
