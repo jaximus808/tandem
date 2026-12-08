@@ -45,7 +45,7 @@ export const metadata: Metadata = {
   },
 };
 
-// Structured data: only what the page itself says.
+// Structured data: only claims the page itself makes.
 const JSON_LD = {
   "@context": "https://schema.org",
   "@graph": [
@@ -66,7 +66,7 @@ const JSON_LD = {
       featureList: [
         "Rules (deny, ask, allow) are checked by script on every commit an agent finishes",
         "A ticket's own check command runs on the commit before it lands",
-        "Rules suggested from what the repo already uses",
+        "Rules suggested from the stack the repo already uses",
         "One git worktree per claimed ticket, and one commit when it lands",
         "Atomic claims: when two sessions go for the same task exactly one wins",
         "The board in a terminal: tdm",
