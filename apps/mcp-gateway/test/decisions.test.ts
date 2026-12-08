@@ -122,19 +122,32 @@ const tdm79Words = (scope?: { paths?: string[]; except?: string[] }) => ({
   example: { file: `${TDM79_FOLDER}/render.ts`, text: 'const empty = "your rules";' },
 });
 
-/** Three tickets that quote the word: one names a file in the folder, one names files outside it, one names no file. */
+/**
+ * The same kind of rule over a named thing, an env var. Plan text is read for named
+ * things only (TDM-165), so the proposal-time scope tests use this one.
+ */
+const tdm79Env = (scope?: { paths?: string[]; except?: string[] }) => ({
+  id: scope ? "pane-env" : "env",
+  say: "Pane code reads no token. Ask before a line adds PANE_TOKEN.",
+  verdict: "ask",
+  ...(scope ? { scope } : {}),
+  match: { env: ["PANE_TOKEN"] },
+  example: { file: `${TDM79_FOLDER}/render.ts`, text: "const token = process.env.PANE_TOKEN;" },
+});
+
+/** Three tickets that quote the word and name the env var: one names a file in the folder, one names files outside it, one names no file. */
 const TDM79_TICKETS = {
   inside: {
     title: "Rules section: the empty line",
-    body: `Surface: ${TDM79_FOLDER}/render.ts (the Rules section).\nThe empty line reads "your rules". Done when it reads "Rules".`,
+    body: `Surface: ${TDM79_FOLDER}/render.ts (the Rules section).\nThe empty line reads "your rules" and prints PANE_TOKEN. Done when it reads "Rules".`,
   },
   outside: {
     title: "Status answer names the ticket",
-    body: 'Surface: apps/api/internal/api/task_status_handler.go, apps/api/internal/api/routes.go.\nThe 409 body says "your ticket". Done when it names the ticket ref.',
+    body: 'Surface: apps/api/internal/api/task_status_handler.go, apps/api/internal/api/routes.go.\nThe 409 body says "your ticket" and prints PANE_TOKEN. Done when it names the ticket ref.',
   },
   none: {
     title: "Decide the wording of the claim refusal",
-    body: 'The refusal says "your claim was lost". Done when the owner has picked a sentence.',
+    body: 'The refusal says "your claim was lost" and prints PANE_TOKEN. Done when the owner has picked a sentence.',
   },
 };
 const tdm79Text = (t: { title: string; body: string }) => `${t.title}\n${t.body}`;
@@ -142,13 +155,18 @@ const tdm79Held = (rule: unknown, t: { title: string; body: string }) =>
   proposalReasons(tdm79Text(t), undefined, parseRules(JSON.stringify({ rules: [rule] }))).map((r) => r.ruleId);
 
 test("at proposal, a rule limited to a folder holds only the ticket that names a file in it; an unscoped one holds all three", () => {
-  const scoped = tdm79Words({ paths: [`${TDM79_FOLDER}/**`] });
-  assert.deepEqual(tdm79Held(scoped, TDM79_TICKETS.inside), ["pane-words"]);
+  const scoped = tdm79Env({ paths: [`${TDM79_FOLDER}/**`] });
+  assert.deepEqual(tdm79Held(scoped, TDM79_TICKETS.inside), ["pane-env"]);
   assert.deepEqual(tdm79Held(scoped, TDM79_TICKETS.outside), []);
   assert.deepEqual(tdm79Held(scoped, TDM79_TICKETS.none), []);
 
-  const unscoped = tdm79Words();
-  for (const t of Object.values(TDM79_TICKETS)) assert.deepEqual(tdm79Held(unscoped, t), ["words"]);
+  const unscoped = tdm79Env();
+  for (const t of Object.values(TDM79_TICKETS)) assert.deepEqual(tdm79Held(unscoped, t), ["env"]);
+
+  // The `lines` rule over the same quoted word holds none of the three, scoped or not (TDM-165).
+  for (const rule of [tdm79Words({ paths: [`${TDM79_FOLDER}/**`] }), tdm79Words()]) {
+    for (const t of Object.values(TDM79_TICKETS)) assert.deepEqual(tdm79Held(rule, t), [], t.title);
+  }
 });
 
 test("at landing, the rule limited to a folder still catches a line added in it, whatever the ticket said", () => {
@@ -206,16 +224,57 @@ test("at proposal, a folder named without a file counts, and `except` takes a pa
   const parse = (rule: unknown) => parseRules(JSON.stringify({ rules: [rule] }));
   const ids = (rule: unknown, text: string) => matchText(parse(rule), { text }).map((h) => h.ruleId);
 
-  const scoped = tdm79Words({ paths: [`${TDM79_FOLDER}/**`], except: [`${TDM79_FOLDER}/fixtures/**`] });
-  assert.deepEqual(ids(scoped, `The side column in ${TDM79_FOLDER} says "your".`), ["pane-words"]);
-  assert.deepEqual(ids(scoped, `Only ${TDM79_FOLDER}/fixtures/board.ts says "your".`), []);
-  assert.deepEqual(ids(scoped, `${TDM79_FOLDER}/fixtures/board.ts and ${TDM79_FOLDER}/keys.ts say "your".`), ["pane-words"]);
+  const scoped = tdm79Env({ paths: [`${TDM79_FOLDER}/**`], except: [`${TDM79_FOLDER}/fixtures/**`] });
+  assert.deepEqual(ids(scoped, `The side column in ${TDM79_FOLDER} prints PANE_TOKEN.`), ["pane-env"]);
+  assert.deepEqual(ids(scoped, `Only ${TDM79_FOLDER}/fixtures/board.ts prints PANE_TOKEN.`), []);
+  assert.deepEqual(ids(scoped, `${TDM79_FOLDER}/fixtures/board.ts and ${TDM79_FOLDER}/keys.ts print PANE_TOKEN.`), ["pane-env"]);
 
   // `except` with no `paths`: in force everywhere but there, and in a ticket that names no path.
-  const allBut = tdm79Words({ except: ["docs/**"] });
-  assert.deepEqual(ids(allBut, 'docs/PANE.md says "your".'), []);
-  assert.deepEqual(ids(allBut, 'docs/PANE.md and apps/web/src/App.tsx say "your".'), ["pane-words"]);
-  assert.deepEqual(ids(allBut, 'The line says "your".'), ["pane-words"]);
+  const allBut = tdm79Env({ except: ["docs/**"] });
+  assert.deepEqual(ids(allBut, "docs/PANE.md prints PANE_TOKEN."), []);
+  assert.deepEqual(ids(allBut, "docs/PANE.md and apps/web/src/App.tsx print PANE_TOKEN."), ["pane-env"]);
+  assert.deepEqual(ids(allBut, "The line prints PANE_TOKEN."), ["pane-env"]);
+});
+
+// ── plan text is read for named things only (TDM-165) ────────────────────────
+
+/** A ticket that names a file in the pane folder, quotes a sentence the `lines` regex matches, and adds a dependency. */
+const TDM165_TEXT = [
+  "Rules section: the empty line",
+  `Surface: ${TDM79_FOLDER}/render.ts (the Rules section).`,
+  'The empty line reads "your rules". Add `chalk` to colour it. Done when it reads "Rules".',
+].join("\n");
+const tdm165Deps = {
+  id: "pane-deps",
+  say: "The pane draws with plain ANSI. Ask before adding a colour library.",
+  verdict: "ask",
+  scope: { paths: [`${TDM79_FOLDER}/**`] },
+  match: { deps: ["chalk"] },
+  example: { file: "apps/mcp-gateway/package.json", text: '    "chalk": "^5.3.0",' },
+};
+const tdm165Ids = (rules: unknown[], text: string) =>
+  matchText(parseRules(JSON.stringify({ rules })), { text }).map((h) => [h.ruleId, h.kind, h.found]);
+
+test("TDM-165: a `lines` rule limited to a folder gives no hit on ticket text that names a file there and quotes a matching line", () => {
+  assert.deepEqual(tdm165Ids([tdm79Words({ paths: [`${TDM79_FOLDER}/**`] })], TDM165_TEXT), []);
+});
+
+test("TDM-165: the same ticket text still hits a rule with a `deps` pattern, beside the silent `lines` rule", () => {
+  assert.deepEqual(tdm165Ids([tdm165Deps], TDM165_TEXT), [["pane-deps", "deps", "chalk"]]);
+  assert.deepEqual(tdm165Ids([tdm79Words({ paths: [`${TDM79_FOLDER}/**`] }), tdm165Deps], TDM165_TEXT), [["pane-deps", "deps", "chalk"]]);
+});
+
+test("TDM-165: the diff matcher still catches the `lines` rule on an added line in the folder", () => {
+  const rules = parseRules(JSON.stringify({ rules: [tdm79Words({ paths: [`${TDM79_FOLDER}/**`] })] }));
+  const change: Change = {
+    repo: "/work/tandem",
+    files: [`${TDM79_FOLDER}/render.ts`],
+    added: [{ file: `${TDM79_FOLDER}/render.ts`, line: 12, text: '  const empty = "your rules";' }],
+  };
+  assert.deepEqual(
+    matchRules(rules, change).map((h) => [h.ruleId, h.verdict, h.kind, h.file, h.line]),
+    [["pane-words", "ask", "lines", `${TDM79_FOLDER}/render.ts`, 12]]
+  );
 });
 
 test("at proposal, an allow limited to a folder silences a broader rule only when every named path is in the folder", () => {
