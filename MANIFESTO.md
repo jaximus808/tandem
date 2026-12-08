@@ -46,14 +46,14 @@ Not the code. Two other things.
 - **Not a style guide.** It holds the line your repo already chose. It does not choose one for you.
 - **Not an agent CLI.** You keep the agent you already use. Tandem runs beside it.
 
-## Current limits
+## Next for Tandem
 
-A gate that is trusted more than it deserves is worse than none, so:
+Each of these starts from something the gate does not do today. None is built yet.
 
-- A resource created from a command line leaves no diff, and the gate does not see it.
-- The gate does not judge the check. A weak check written by the fleet that does the work can pass wrong work.
-- A bad choice that leaves no mark is invisible to a script: the wrong algorithm, a design that works and ages badly.
-- The gate's miss rate has not been measured.
+- **See the commands, not only the diff.** A resource created from a command line leaves no diff, so the gate does not see it. Next, Tandem runs the agent loop itself, so a script reads each command a worker runs before it runs.
+- **Proofs as checks.** The gate runs a ticket's check and does not judge it, so a weak check written by the fleet that does the work can pass wrong work. Next, an agent proves in Lean that its code meets the spec, and Tandem runs the proof checker before the commit lands. A test covers the cases someone wrote down. A proof covers every input the spec names.
+- **Behavior on the ticket.** A bad choice that leaves no pattern is invisible to a script: the wrong algorithm, a design that works and ages badly. Next, an epic carries its behavior as a state machine, and Tandem compares it with the code that lands.
+- **A measured miss rate.** The gate's miss rate has not been measured. Next, the rules and the detectors are replayed over git histories with known bad commits, and the number is published.
 
 ## Where it came from
 
