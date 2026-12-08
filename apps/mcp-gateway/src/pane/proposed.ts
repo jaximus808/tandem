@@ -6,8 +6,9 @@
  * questions: `rule proposed  ask  "<sentence>"  by <agent>`, counted in the
  * section's heading and in the header's `N waiting`. The Rules section only
  * counts them, with one line saying they are under Waiting. `i` on the row
- * shows one in full: the sentence, the verdict, the scope, what it matches,
- * the example, the agent's reason and the replay. `a` saves it at once
+ * shows one in full: the sentence, the verdict, the keys that act on it, the
+ * scope, what it matches, the example, the agent's reason, the replay and the
+ * terminal command. `a` saves it at once
  * through `takeProposal`, the save path `tdmcli rules take` and `tdmcli rule`
  * use (`saveRule`, after the terminal check). `x` dismisses it at once
  * through `passProposal`: it leaves the proposals file and no rule is written.
@@ -175,10 +176,37 @@ export type ProposalViewOptions = {
 };
 
 /**
+ * The keys a proposal's full view names under its verdict line, one per line:
+ * `a` saves it with the verdict shown, `f` makes it the other verdict, `x`
+ * dismisses it, `u` puts the last act back. A proposal the check no longer
+ * passes: the reason `a` cannot save it, and `x` alone. Off in this process:
+ * the reason instead of the keys. A snapshot (`keys: false`): none.
+ */
+function viewKeys(p: PaneProposal, opts: ProposalViewOptions, paint: Paint, wrap: (text: string, indent: number, max?: number, tone?: Tone) => string[], inner: number): string[] {
+  const lines = p.stale ? wrap(`Cannot be saved: ${clean(p.stale)}.`, 2, 3, "yellow") : [];
+  if (opts.keys === false) return lines;
+  const to = p.stale ? undefined : switchedVerdict(p.rule.verdict);
+  if (opts.blocked) {
+    const off = p.stale ? ["x"] : ["a", ...(to ? [VERDICT_KEY] : []), "x", "u"];
+    const named = off.length === 1 ? `${off[0]} is` : `${off.slice(0, -1).join(", ")} and ${off.at(-1)} are`;
+    return [...lines, ...wrap(`${named} off here: ${clean(opts.blocked)}.`, 2, 3, "yellow")];
+  }
+  const key = (k: string, does: string) => fit(`  ${paint("bold", k)} ${does}`, inner);
+  if (p.stale) return [...lines, key("x", "dismisses it")];
+  return [
+    key("a", `saves it as ${aVerdict(p.rule.verdict)} rule`),
+    ...(to ? [key(VERDICT_KEY, `makes it ${aVerdict(to)} rule`)] : []),
+    key("x", "dismisses it"),
+    key("u", "puts the last act back"),
+  ];
+}
+
+/**
  * A proposal in full, in labelled blocks like a rule's: the sentence, the
- * verdict and that it is not in force, APPLIES, MATCHES, EXAMPLE, PROPOSED
- * (who, when, the reason given), REPLAY (how many of the last commits it would
- * have caught, the newest 5), and last TO SAVE: what `a`, `x` and `f` do.
+ * verdict and that it is not in force, and under that the keys that act on it
+ * (`viewKeys`); then APPLIES, MATCHES, EXAMPLE, PROPOSED (who, when, the reason
+ * given), REPLAY (how many of the last commits it would have caught, the
+ * newest 5), and last one dim line: the terminal command.
  */
 export function proposalView(p: PaneProposal, opts: ProposalViewOptions): string[] {
   const paint = painter(opts.color);
@@ -193,7 +221,7 @@ export function proposalView(p: PaneProposal, opts: ProposalViewOptions): string
   const head = wrapWords(`not in force: it ${VERDICT_DOES[verdict]}`, Math.max(1, inner - word.length - 2), 3).map(
     (l, i) => `${i === 0 ? paint(VERDICT_TONE[verdict], word) : " ".repeat(word.length)}  ${paint("dim", l)}`
   );
-  const blocks: string[][] = [[...wrap(`"${clean(r.say)}"`, 0, 6, "bold"), ...head]];
+  const blocks: string[][] = [[...wrap(`"${clean(r.say)}"`, 0, 6, "bold"), ...head, ...viewKeys(p, opts, paint, wrap, inner)]];
 
   const applies = wrap(r.repos.length ? `in ${r.repos.map(clean).join(", ")} only` : "in every repo", 2);
   if (r.paths.length) applies.push(...wrap(`only to files under ${r.paths.map(clean).join(", ")}`, 2, 3));
@@ -218,18 +246,13 @@ export function proposalView(p: PaneProposal, opts: ProposalViewOptions): string
   if (p.outrankedBy?.length) replay.push(...wrap(`At its example the rule in force ${p.outrankedBy.map(clean).join(", ")} outranks it, so the gate would apply that one.`, 2, 3, "yellow"));
   blocks.push(replay);
 
+  // The terminal command, one dim line: a snapshot names both, since it has no keys.
   const id = clean(p.rule.id);
-  const save: string[] = [label("TO SAVE")];
-  if (p.stale) save.push(...wrap(`Cannot be saved: ${clean(p.stale)}.`, 2, 3, "yellow"));
-  if (opts.keys === false) save.push(...wrap(`In a terminal: tdmcli rules take ${id} saves it, tdmcli rules pass ${id} dismisses it.`, 2, 3, "dim"));
-  else if (opts.blocked) save.push(...wrap(`a and x are off here: ${clean(opts.blocked)}.`, 2, 3, "yellow"));
-  else {
-    save.push(...wrap(p.stale ? "x dismisses it. u puts it back." : "a saves it. x dismisses it. u puts either back. Nothing is in force before a.", 2, 3));
-    const to = switchedVerdict(verdict);
-    if (to) save.push(...wrap(`${VERDICT_KEY} makes it ${to}; ${VERDICT_KEY} again makes it ${verdict}.`, 2, 2));
-    save.push(...wrap(`or in a terminal: tdmcli rules take ${id}`, 2, 2, "dim"));
-  }
-  blocks.push(save);
+  const take = `tdmcli rules take ${id}`;
+  const pass = `tdmcli rules pass ${id}`;
+  const command =
+    opts.keys === false ? (p.stale ? `In a terminal: ${pass} dismisses it.` : `In a terminal: ${take} saves it, ${pass} dismisses it.`) : `In a terminal: ${p.stale ? pass : take}`;
+  blocks.push(wrap(command, 0, 3, "dim"));
 
   const level = Math.max(0, Math.min(1, opts.level ?? 0));
   const body = blocks.flatMap((b, i) => (i > 0 && level < 1 ? ["", ...b] : b));
@@ -241,8 +264,13 @@ export function proposalView(p: PaneProposal, opts: ProposalViewOptions): string
 /** The intent `a` or `x` sends at once: save or dismiss the proposal with this id. */
 export type ProposalIntent = { type: "proposal"; action: "take" | "pass"; id: string; say: string };
 
-/** The browse hint on a proposed rule under Waiting, with the verdict `f` makes it, when it has one. */
+/**
+ * The browse hint on a proposed rule under Waiting: the keys its full view
+ * names, with the verdict `f` makes it, when it has one. One the check no
+ * longer passes: `x` alone, as its view.
+ */
 export function proposedHint(p: PaneProposal): string {
+  if (p.stale) return "↑↓ move · x dismiss · i in full · tab section · q quit";
   const to = switchedVerdict(p.rule.verdict);
   return `↑↓ move · a save · x dismiss · u put back · i in full${to ? ` · ${VERDICT_KEY} ${to}` : ""} · tab section · q quit`;
 }

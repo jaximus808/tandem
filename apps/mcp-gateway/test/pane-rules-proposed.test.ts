@@ -22,6 +22,7 @@ import { renderFrame } from "../src/pane/index.js";
 import { headerBar, renderPane } from "../src/pane/render.js";
 import { applyProposal, applyProposalSwitch, undoProposal, type ProposalIntent } from "../src/pane/proposed.js";
 import { loadPaneRules, type PaneState } from "../src/pane/state.js";
+import { painter } from "../src/pane/theme.js";
 
 const NOW = "2026-12-05T12:00:00Z";
 const PASS = () => [];
@@ -189,7 +190,8 @@ test("one proposal: Waiting counts it, i shows it in full in Waiting's place at 
       /abc1234 {2}2026-12-04 {2}Add the agent/,
       /0011223 {2}2026-12-01 {2}Call the model from the worker/,
       /and 15 older/,
-      /TO SAVE a saves it\. x dismisses it\. u puts either back\. Nothing is in force before a\./,
+      /owner answers a saves it as an ask rule f makes it a deny rule x dismisses it u puts the last act back\n {2}│ APPLIES/,
+      / In a terminal: tdmcli rules take factory-sdk\n/,
     ]) {
       assert.match(full, want, `${want} at ${width}`);
     }
@@ -356,7 +358,7 @@ test("a proposal the check no longer passes says so on its row and a does nothin
   const text = screen(state, 100).join("\n");
   assert.match(text, /› rule proposed {2}ask .*by worker-7 {2}cannot be saved/);
   assert.match(text, /\n {2}x dismisses it · u puts either back · i shows it in full/);
-  assert.match(flat(screen(state, 100, { ruleFull: true })), /Cannot be saved: its patterns no longer catch its example\. x dismisses it\. u puts it back\./);
+  assert.match(flat(screen(state, 100, { ruleFull: true })), /not in force: .* Cannot be saved: its patterns no longer catch its example\. x dismisses it\n {2}│ APPLIES/);
   const ui = waitingUi(state);
   assert.equal(press(ui, "a").intent, undefined);
   assert.equal(press(ui, "a").ui.mode, "browse");
@@ -376,7 +378,7 @@ test("TDM-161: f switches a proposed ask rule to deny and back in the proposals 
   assert.match(screen(state, 100).join("\n"), /\n {2}a saves it · x dismisses it · u puts either back · i shows it in full · f makes it deny/);
   const frame = renderFrame(state, ui, { width: 100, height: 40, color: false, frames: true });
   assert.match(frame[frame.length - 1], /a save · x dismiss · u put back · i in full · f deny/);
-  assert.match(flat(screen(state, 100, { ruleFull: true })), /Nothing is in force before a\. f makes it deny; f again makes it ask\./);
+  assert.match(flat(screen(state, 100, { ruleFull: true })), /a saves it as an ask rule f makes it a deny rule x dismisses it/);
 
   // In the full view, one key: the intent at once, still browsing, the view still open.
   const opened = press(ui, "i");
@@ -400,7 +402,7 @@ test("TDM-161: f switches a proposed ask rule to deny and back in the proposals 
   const view = flat(screen(state, 100, { ruleFull: true }));
   assert.match(view, /PROPOSED DENY {2}not in force: it would refuse a landing it matches/);
   assert.match(view, /REPLAY 17 of the last 300 commits of hackathon would have been refused\./);
-  assert.match(view, /f makes it ask; f again makes it deny\./);
+  assert.match(view, /a saves it as a deny rule f makes it an ask rule x dismisses it/);
   assert.match(frameFooter161(state, after), /i in full · f ask/);
 
   // f again: back to ask, the entry as the agent proposed it.
@@ -427,6 +429,73 @@ test("TDM-161: f switches a proposed ask rule to deny and back in the proposals 
   assert.equal(refused.notice, "Not switched: writing is off here: stdin is not a terminal.");
   assert.deepEqual(bytes159(again), was);
   assert.equal(press(withState(initialUi({ answerBlocked: "stdin is not a terminal" }), stateOf158(again.env)), "f").intent, undefined);
+});
+
+/** A proposal's full view in a screen, its border and indent dropped: "" for a blank line. */
+const viewLines162 = (lines: string[]) => lines.filter((l) => /^ {2}[┌│└]/.test(l)).map((l) => l.slice(4));
+/** The view's lines from the one after the verdict line (and its wrap) on. */
+function underVerdict162(view: string[]): string[] {
+  const at = view.findIndex((l) => /^PROPOSED (ASK|DENY) {2}not in force/.test(l));
+  assert.ok(at >= 1, view.join("\n"));
+  let next = at + 1;
+  while (/^ {14,}\S/.test(view[next] ?? "")) next++;
+  return view.slice(next);
+}
+
+test("TDM-162: a proposal's full view names its keys under the verdict line and above APPLIES, has no TO SAVE block, and ends on the terminal command, dim", () => {
+  const { env } = proposedEnv158({ two: true });
+  const state = stateOf158(env);
+  for (const width of [80, 120]) {
+    const view = viewLines162(screen(state, width, { ruleFull: true }));
+    assert.equal(view[0], '"Use the Factory SDK, not the Claude API."');
+    assert.match(view[1], /^PROPOSED ASK {2}not in force: it would park a landing/);
+    assert.deepEqual(
+      underVerdict162(view).slice(0, 6),
+      ["  a saves it as an ask rule", "  f makes it a deny rule", "  x dismisses it", "  u puts the last act back", "", "APPLIES"],
+      `the keys, directly under the verdict line and above APPLIES, at ${width}`
+    );
+    assert.ok(!view.some((l) => /TO SAVE/.test(l)), "no TO SAVE block");
+    assert.deepEqual(view.slice(-2), ["", "In a terminal: tdmcli rules take factory-sdk"], "the command is one line, last");
+    assert.equal(view.filter((l) => /tdmcli/.test(l)).length, 1);
+    for (const l of view) assert.ok(!BANNED.test(l), `banned word in: ${l}`);
+  }
+  // In colour, the keys are bold and the command is dim.
+  const coloured = screen(state, 100, { ruleFull: true, color: true });
+  const paint = painter(true);
+  assert.ok(coloured.some((l) => l.includes(`${paint("bold", "f")} makes it a deny rule`)));
+  assert.ok(coloured.some((l) => l.includes(paint("dim", "In a terminal: tdmcli rules take factory-sdk"))));
+
+  // A proposed deny rule: f names ask, and a saves it as the deny rule shown.
+  const deny = viewLines162(screen(state, 100, { ruleFull: true, selected: 1 }));
+  assert.match(deny[1], /^PROPOSED DENY/);
+  assert.deepEqual(underVerdict162(deny).slice(0, 4), ["  a saves it as a deny rule", "  f makes it an ask rule", "  x dismisses it", "  u puts the last act back"]);
+  assert.equal(deny.at(-1), "In a terminal: tdmcli rules take no-left-pad");
+
+  // The hint line lists the same keys.
+  assert.match(frameFooter161(state, waitingUi(state)), /a save · x dismiss · u put back · i in full · f deny/);
+
+  // Off in this process: the reason in the keys' place, naming every key it stops.
+  const blocked = viewLines162(screen(state, 100, { ruleFull: true, answerBlocked: "stdin is not a terminal" }));
+  assert.deepEqual(underVerdict162(blocked).slice(0, 3), ["  a, f, x and u are off here: stdin is not a terminal.", "", "APPLIES"]);
+
+  // A snapshot has no keys: the verdict line, then APPLIES; the command names both acts.
+  const snap = viewLines162(screen(state, 100, { ruleFull: true, keys: false }));
+  assert.deepEqual(underVerdict162(snap).slice(0, 2), ["", "APPLIES"]);
+  assert.match(snap.slice(-2).join(" "), /^In a terminal: tdmcli rules take factory-sdk saves it, tdmcli rules pass factory-sdk dismisses it\.$/);
+});
+
+test("TDM-162: a stale proposal's view names only x and the reason a cannot save it; its hint lists x alone", () => {
+  const { env } = proposedEnv158({ example: '"left-pad": "^1.0.0",' });
+  const state = stateOf158(env);
+  for (const width of [80, 120]) {
+    const view = viewLines162(screen(state, width, { ruleFull: true }));
+    assert.deepEqual(underVerdict162(view).slice(0, 4), ["  Cannot be saved: its patterns no longer catch its example.", "  x dismisses it", "", "APPLIES"], `at ${width}`);
+    assert.ok(!view.some((l) => /^ {2}[afu] /.test(l) || /TO SAVE/.test(l)), view.join("\n"));
+    assert.equal(view.at(-1), "In a terminal: tdmcli rules pass factory-sdk");
+  }
+  assert.equal(frameFooter161(state, waitingUi(state)), "↑↓ move · x dismiss · i in full · tab section · q quit");
+  const blocked = viewLines162(screen(state, 100, { ruleFull: true, answerBlocked: "stdin is not a terminal" }));
+  assert.deepEqual(underVerdict162(blocked).slice(0, 3), ["  Cannot be saved: its patterns no longer catch its example.", "  x is off here: stdin is not a terminal.", ""]);
 });
 
 test("with no proposals file Waiting and Rules draw as before", () => {
