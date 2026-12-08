@@ -16,13 +16,15 @@
  * default that skips it and no flag or env var that turns it off.
  *
  * The words for what a change does are here too, so the rule's full view and
- * the footer after `x` say the same thing.
+ * the footer after `x` say the same thing, and the keys that act on a rule
+ * (`ruleKeys`), so its full view (under the verdict line) and the hint line
+ * name the same ones.
  *
  * `f` (VERDICT_KEY) on a rule in force switches it between ask and deny at
  * once, behind the same terminal check (`switchRule`); `f` again switches it
  * back. An allow rule has no such switch.
  */
-import { dropRule, restoreRule, switchRuleVerdict, type VerdictSwitch } from "../decisions-cli.js";
+import { dropRule, restoreRule, switchedVerdict, switchRuleVerdict, type VerdictSwitch } from "../decisions-cli.js";
 import type { Verdict } from "../decisions.js";
 import type { AnswerCheck } from "./answer.js";
 import type { PaneRetiredRule, PaneRule, PaneRules } from "./state.js";
@@ -130,9 +132,27 @@ export function ruleConsequence(t: RuleTarget): string {
 
 const quoted = (t: RuleTarget) => `"${oneLine(t.say) || t.id}"`;
 
-/** What `x` on the rule in full does, before it is pressed: at once, and `x` again takes it back. */
-export function ruleKeyDoes(t: RuleTarget): string {
-  return t.action === "retire" ? "x retires it at once. x on it again brings it back." : "x brings it back at once. x on it again retires it.";
+/** One key that acts on a rule: the key, what it does in the rule's full view, and its few words in the hint line. */
+export type RuleKey = { key: string; does: string; hint: string };
+
+/**
+ * The keys that act on a rule, in the order its full view names them under
+ * the verdict line and the hint line lists them: on an ask or deny rule in
+ * force, `f` (VERDICT_KEY) with the verdict it switches to and what that
+ * verdict does; then `x`, which retires it (or, on a retired rule, brings it
+ * back), with what then happens to what it matches. An allow rule and a
+ * retired rule: `x` alone.
+ */
+export function ruleKeys(t: RuleTarget): RuleKey[] {
+  const keys: RuleKey[] = [];
+  const to = t.action === "retire" && t.verdict ? switchedVerdict(t.verdict) : undefined;
+  if (to) keys.push({ key: VERDICT_KEY, does: `makes it ${to === "deny" ? "a deny" : "an ask"} rule: ${NOW_DOES[to]}`, hint: `${VERDICT_KEY} ${to}` });
+  keys.push(
+    t.action === "retire"
+      ? { key: "x", does: `retires it. ${ruleConsequence(t)}`, hint: "x retire" }
+      : { key: "x", does: `brings it back. ${ruleConsequence(t)}`, hint: "x bring back" }
+  );
+  return keys;
 }
 
 // ── the write ──

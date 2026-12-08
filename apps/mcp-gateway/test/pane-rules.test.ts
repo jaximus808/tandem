@@ -155,7 +155,7 @@ test("f on an ask rule in force rewrites it as deny with every other field uncha
   const before = fs.readFileSync(file, "utf8");
   let state = paneRulesState(env);
   let ui = selectRule(state, "ask-redis");
-  assert.match(frameFooter(state, ui, { width: 100, height: 40, color: false }).join("\n"), /x retire\/restore · f deny/, "the footer names the key");
+  assert.match(frameFooter(state, ui, { width: 100, height: 40, color: false }).join("\n"), /f deny · x retire/, "the footer names the key");
 
   // One key: the intent at once, no y, no confirm mode.
   const switched = press(ui, "f");
@@ -187,7 +187,7 @@ test("f on an ask rule in force rewrites it as deny with every other field uncha
   assert.equal(selectedId(ui), "active ask-redis");
   const row = shownRuleRows(ui)[ui.selected];
   assert.equal(row.kind === "active" ? row.rule.verdict : undefined, "deny");
-  assert.match(frameFooter(state, ui, { width: 100, height: 40, color: false }).join("\n"), /x retire\/restore · f ask/);
+  assert.match(frameFooter(state, ui, { width: 100, height: 40, color: false }).join("\n"), /f ask · x retire/);
 
   // f again: back to ask, the file holding what it held before.
   assert.deepEqual(press(ui, "f").intent, { type: "verdict", of: "rule", id: "ask-redis" });
@@ -309,7 +309,7 @@ test("restoreRule refuses an id an active rule already has, and leaves the file 
   const state = paneRulesState(env);
   const ui = press(withState(initialUi(), state), "tab", "tab", "tab", "tab").ui;
   const at = shownRuleRows(ui).findIndex((r) => r.kind === "retired" && r.id === "factory-sdk");
-  const view = renderPane(state, { width: 62, section: "rules", selected: at, color: false, now: NOW }).join("\n").replace(/\n {2}[│└] {3}/g, " ");
+  const view = renderPane(state, { width: 62, section: "rules", selected: at, color: false, now: NOW }).join("\n").replace(/\n {2}[│└] {3}/g, " ").replace(/ +/g, " ");
   assert.match(view, /An active rule has the id factory-sdk, so this one cannot come back until that one is retired/);
   assert.equal(press({ ...ui, selected: at }, "x").intent, undefined);
 });
@@ -347,16 +347,16 @@ for (const width of [100, 50]) {
     const state = paneRulesState(env);
     const rows = shownRuleRows(withState(initialUi(), state));
     for (const [id, does] of [
-      ["allow-resend", /x retires it at once\. x on it again brings it back\. The next ticket that adds something it matches in notes-31 will ask again\./],
-      ["factory-sdk", /x retires it at once\. x on it again brings it back\. Anything it matches will no longer be refused in any repo, and may be asked about instead\./],
-      ["allow-resend-key", /RETIRED on 2026-11-28\. Not enforced[^]*x brings it back at once\. x on it again retires it\. It is enforced again from the next landing\./],
+      ["allow-resend", /x retires it\. The next ticket that adds something it matches in notes-31 will ask again\./],
+      ["factory-sdk", /f makes it an ask rule: a landing it matches parks with a question for the owner x retires it\. Anything it matches will no longer be refused in any repo, and may be asked about instead\./],
+      ["allow-resend-key", /RETIRED on 2026-11-28\. Not enforced[^]*x brings it back\. It is enforced again from the next landing\./],
     ] as const) {
       const row = rows.find((r) => r.id === id)!;
       for (const color of [false, true]) {
         const lines = renderRuleRowView(row, { width, color, now: Date.parse(NOW) });
         for (const l of lines) assert.ok(visible(l) <= width, `${id} too wide (${visible(l)}): ${JSON.stringify(l)}`);
         if (color) continue;
-        const text = lines.join("\n").replace(/\n {2}[│└] {3}/g, " ").replace(/\n {2}[│└] /g, " ");
+        const text = lines.join("\n").replace(/\n {2}[│└] {3}/g, " ").replace(/\n {2}[│└] /g, " ").replace(/ +/g, " ");
         const r = row.kind === "active" ? row.rule : row.retired.rule!;
         assert.ok(text.includes(r.say), `${id}: its sentence`);
         assert.match(text, new RegExp(`in ${r.repos[0] ?? "every repo"}`), `${id}: where it applies`);
@@ -364,6 +364,84 @@ for (const width of [100, 50]) {
         assert.match(text, does, `${id}: what x does`);
       }
     }
+  });
+}
+
+/** TDM-164: an ask, a deny and an allow rule in force, and a retired rule. */
+function ruleKeysEnv164() {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tandem-tdm164-")));
+  const env = { TANDEM_DECISIONS: path.join(root, "decisions.json"), TANDEM_DATA_DIR: root };
+  const doc = {
+    rules: [
+      rule("ask-redis", "ask", "Ask before adding redis.", "/work/shop", { deps: ["redis"] }, { file: "package.json", text: '"redis": "^4.0.0",' }, "2026-11-29T08:00:00Z"),
+      rule("deny-token", "deny", "Do not add the env var AWS_SESSION_TOKEN.", undefined, { env: ["AWS_SESSION_TOKEN"] }, "AWS_SESSION_TOKEN=", "2026-11-28T09:00:00Z"),
+      rule("allow-zod", "allow", "Allow the dependency zod in shop.", "/work/shop", { deps: ["zod"] }, { file: "package.json", text: '"zod": "^3.0.0",' }, "2026-11-28T10:00:00Z"),
+    ],
+    retired: [{ ...rule("allow-resend-key", "allow", "Allow the env var RESEND_API_KEY in notes-31.", "/work/notes-31", { env: ["RESEND_API_KEY"] }, "RESEND_API_KEY=", "2026-11-27T10:00:00Z"), retiredAt: "2026-11-28" }],
+  };
+  fs.writeFileSync(env.TANDEM_DECISIONS, JSON.stringify(doc, null, 2));
+  return { env };
+}
+
+/** A rule view's lines without the frame: the text after "│ ", up to the first blank line (the verdict block), and the whole. */
+function ruleViewBlocks164(lines: string[]) {
+  const bare = lines.map((l) => l.replace(/^ {2}[┌│└] ?/, ""));
+  const blank = bare.indexOf("");
+  return { head: bare.slice(0, blank), all: bare };
+}
+
+for (const width of [80, 120]) {
+  test(`at width ${width}: a rule's full view names its keys under the verdict line and above APPLIES; no TO RETIRE, no y; the hint lists the same keys`, () => {
+    const { env } = ruleKeysEnv164();
+    const state = paneRulesState(env);
+    const rows = shownRuleRows(withState(initialUi(), state));
+    const view = (id: string, more: { blocked?: string; keys?: boolean } = {}) => ruleViewBlocks164(renderRuleRowView(rows.find((r) => r.id === id)!, { width, now: Date.parse(NOW), ...more }));
+    // The key lines, each joined back to one line: a key's line, then its lines indented past the key.
+    const keyLines = (head: string[]) => head.slice(head.findIndex((l) => /^ {2}\S/.test(l))).reduce<string[]>((out, l) => (/^ {4}\S/.test(l) ? [...out.slice(0, -1), `${out.at(-1)} ${l.trim()}`] : [...out, l.trim()]), []);
+    const hint = (id: string) => frameFooter(state, selectRule(state, id), { width: 200, height: 40, color: false }).at(-1)!;
+
+    const cases: [string, RegExp, string[], string][] = [
+      [
+        "ask-redis",
+        /^ASK {2}parks a landing/,
+        ["f makes it a deny rule: a landing it matches is refused", "x retires it. Anything it matches will no longer stop to ask in shop."],
+        "↑↓ move · / filter · f deny · x retire · tab/1-6 section · q quit",
+      ],
+      [
+        "deny-token",
+        /^DENY {2}refuses a landing/,
+        ["f makes it an ask rule: a landing it matches parks with a question for the owner", "x retires it. Anything it matches will no longer be refused in any repo, and may be asked about instead."],
+        "↑↓ move · / filter · f ask · x retire · tab/1-6 section · q quit",
+      ],
+      ["allow-zod", /^ALLOW {2}lets a landing/, ["x retires it. The next ticket that adds something it matches in shop will ask again."], "↑↓ move · / filter · x retire · tab/1-6 section · q quit"],
+      ["allow-resend-key", /^was allow {2}lets a landing/, ["x brings it back. It is enforced again from the next landing."], "↑↓ move · / filter · x bring back · tab/1-6 section · q quit"],
+    ];
+    for (const [id, verdict, keys, hinted] of cases) {
+      const { head, all } = view(id);
+      const at = head.findIndex((l) => verdict.test(l));
+      assert.ok(at >= 0, `${id}: the verdict line`);
+      assert.deepEqual(keyLines(head.slice(at + 1)), keys, `${id}: the keys, directly under the verdict line`);
+      assert.equal(all[head.length + 1], "APPLIES", `${id}: then APPLIES`);
+      const text = all.join("\n");
+      assert.doesNotMatch(text, /TO RETIRE|TO BRING BACK|after a y|\by (retire|bring back)\b/, `${id}: no block at the bottom, no y`);
+      assert.equal(all.at(-1), `In a terminal: tdmcli rules ${id === "allow-resend-key" ? "restore" : "drop"} ${id}`, `${id}: the command, one line at the end`);
+      assert.equal(hint(id), hinted, `${id}: the hint lists the same keys`);
+    }
+
+    // Off in this process: one yellow line in the keys' place, naming the keys it stops; the hint names none.
+    assert.deepEqual(view("deny-token", { blocked: "stdin is not a terminal" }).head.slice(-1), ["  f and x are off here: stdin is not a terminal."]);
+    assert.deepEqual(view("allow-zod", { blocked: "stdin is not a terminal" }).head.slice(-1), ["  x is off here: stdin is not a terminal."]);
+    const blocked = { ...selectRule(state, "deny-token"), answerBlocked: "stdin is not a terminal" };
+    assert.equal(frameFooter(state, blocked, { width: 200, height: 40, color: false }).at(-1), "↑↓ move · / filter · tab/1-6 section · q quit");
+    // A snapshot: no keys under the verdict, and the command says what it does.
+    const snap = view("ask-redis", { keys: false });
+    assert.match(snap.head.at(-1)!, /^ASK {2}parks a landing/);
+    assert.equal(snap.all.at(-1), "In the owner's terminal: tdmcli rules drop ask-redis retires it.");
+    // In colour: the key in bold, the command dim.
+    const colored = renderRuleRowView(rows.find((r) => r.id === "ask-redis")!, { width, color: true, now: Date.parse(NOW) });
+    assert.ok(colored.some((l) => l.includes("\x1b[1mf\x1b[") && l.includes("makes it a deny rule")), "f in bold");
+    assert.ok(colored.some((l) => l.includes("\x1b[1mx\x1b[") && l.includes("retires it")), "x in bold");
+    assert.match(colored.at(-1)!, /\x1b\[2mIn a terminal: tdmcli rules drop ask-redis/);
   });
 }
 

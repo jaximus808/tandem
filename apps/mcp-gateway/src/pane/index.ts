@@ -94,7 +94,7 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 
-import { answerRefusals, switchedVerdict } from "../decisions-cli.js";
+import { answerRefusals } from "../decisions-cli.js";
 import { boardsForFolder, folderChain, folderRootSync, foldersPath, forgetBoardInFolder, readFolders } from "../folders.js";
 import { Gateway } from "../gateway.js";
 import { VERSION } from "../server.js";
@@ -194,7 +194,7 @@ import {
 } from "./render.js";
 import type { ProposalReason } from "../decisions.js";
 import { findRepo, fromWords } from "../vcs.js";
-import { changeRule, describeRuleChange, describeRuleSwitch, switchRule, VERDICT_KEY } from "./rules.js";
+import { changeRule, describeRuleChange, describeRuleSwitch, ruleKeys, ruleTarget, switchRule } from "./rules.js";
 import { colorDepth, keyCaps, type Color } from "./theme.js";
 import { cleanLogLines, createFleetLog, fleetEventOfMessage, FLEET_FRAME_MS, FLEET_SETTLE_MS, type FleetRenderView, type LaunchLogData } from "./fleet.js";
 import { launchLogPath, launchStatePath, readLaunches, stopProcess, type Launch, type StopResult } from "../launch/spawn.js";
@@ -902,18 +902,22 @@ const movable = (ui: PaneUi) => {
 };
 /** The hint while an agent's session is open over the Fleet. */
 const WATCH_HINT = "k/j scroll · G latest · esc back · q quit";
-/** The browse hint in Your rules: what `x` does is in the rule's last block. */
-const RULES_HINT = "↑↓ move · / filter · x retire/restore · tab/1-6 section · q quit";
-const RULES_FILTERED_HINT = "↑↓ move · / edit filter · esc all rules · x retire/restore";
 /** On a suggested rule: take it or dismiss it. */
 const SUGGESTED_HINT = "↑↓ move · a take it · x dismiss it · / filter · tab/1-6 section · q quit";
 
-/** The browse hint in Rules; on an ask or deny rule in force, with the verdict `f` makes it. */
+/**
+ * The browse hint in Rules: on the selected rule, the keys its full view names
+ * under the verdict line, in the same order (rules.ts `ruleKeys`): `f` with the
+ * verdict it makes an ask or deny rule, then `x retire`, or `x bring back` on a
+ * retired rule. No key where none acts: off in this process, or a retired rule
+ * that cannot come back.
+ */
 function rulesHint(ui: PaneUi): string {
   const row = selectedRuleRow(ui);
-  const to = row?.kind === "active" && !ui.answerBlocked ? switchedVerdict(row.rule.verdict) : undefined;
-  const hint = ui.ruleFilter ? RULES_FILTERED_HINT : RULES_HINT;
-  return to ? hint.replace("x retire/restore", `x retire/restore · ${VERDICT_KEY} ${to}`) : hint;
+  const target = row && !ui.answerBlocked ? ruleTarget(row) : undefined;
+  const keys = target ? ruleKeys(target).map((k) => k.hint) : [];
+  const parts = ui.ruleFilter ? ["↑↓ move", "/ edit filter", "esc all rules", ...keys] : ["↑↓ move", "/ filter", ...keys, "tab/1-6 section", "q quit"];
+  return parts.join(" · ");
 }
 
 /** The footer with Behaviour focused: its machine scrolls, h/l go round the epic's machines, and p opens the epic whole. */

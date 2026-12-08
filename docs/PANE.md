@@ -2951,6 +2951,10 @@ list without a key, in labelled blocks:
 ```text
   ┌ "Use the Factory SDK, not the Claude API."
   │ DENY  refuses a landing it matches, and the agent is shown this sentence
+  │   f makes it an ask rule: a landing it matches parks with a question for
+  │     the owner
+  │   x retires it. Anything it matches will no longer be refused in any repo,
+  │     and may be asked about instead.
   │
   │ APPLIES
   │   in every repo, for every agent
@@ -2969,42 +2973,43 @@ list without a key, in labelled blocks:
   │   2 times, last 40m ago (2026-11-29)
   │   last stopped TDM-29 in notes-29
   │
-  │ TO RETIRE
-  │   x retires it at once. x on it again brings it back.
-  │   Anything it matches will no longer be refused in any repo, and may be
-  │   asked about instead.
-  └   or in a terminal: tdmcli rules drop factory-sdk
+  └ In a terminal: tdmcli rules drop factory-sdk
 ```
 
 | Block | Holds |
 |---|---|
-| Sentence and verdict | The rule's sentence in quotes, bold; the verdict in its colour and what it does to a landing. |
+| Sentence, verdict and keys | The rule's sentence in quotes, bold; the verdict in its colour and what it does to a landing; under it, one line per key that acts on the rule, the key in bold. |
 | Applies | Every repo, or the repos by folder name, plus any paths it is limited to (`only to`) or kept off (`never to`). |
 | Matches | Everything it catches, in plain words, one line each. |
 | Example | The line the rule was tested against, with its file. |
 | Written | Who wrote it, when, and the ticket it answered, or for an answer to a check the thing checked, its branch and repo (`answering a commit check on main in shop`). A rule written by hand says the file does not say. |
 | Fired | How many times, when last, and the ticket it last stopped, asked about or let through, or the check (`last stopped a commit on main in shop`). |
-| To retire | What `x` does to this rule, in words that fit it, and the command that does the same from a terminal. |
+| Last line, dim | The command that does the same as `x` from a terminal. |
 
-The last block's account of `x`:
+The keys under the verdict line, in order:
 
-| Rule | It says |
+| Rule | Keys |
 |---|---|
-| Active allow | `x` retires it at once; `x` on it again brings it back. The next ticket that adds something it matches in that repo will ask again. |
-| Active deny | `x` retires it at once; `x` on it again brings it back. Anything it matches will no longer be refused, and may be asked about instead. |
-| Active ask | `x` retires it at once; `x` on it again brings it back. Anything it matches will no longer stop to ask. |
-| Retired (TO BRING BACK) | `x` brings it back at once; `x` on it again retires it. It is enforced again from the next landing. |
+| Active ask | `f makes it a deny rule: a landing it matches is refused`, then `x retires it. Anything it matches will no longer stop to ask.` |
+| Active deny | `f makes it an ask rule: a landing it matches parks with a question for the owner`, then `x retires it. Anything it matches will no longer be refused, and may be asked about instead.` |
+| Active allow | `x retires it. The next ticket that adds something it matches in that repo will ask again.` |
+| Retired | `x brings it back. It is enforced again from the next landing.` |
 
-Neither asks for a `y`: each undoes the other, so no confirm line is drawn.
-The footer after either says the act and that `x` on the rule takes it back.
+None asks for a `y`: `f` again switches the verdict back, and `x` on a retired
+rule brings it back, so no confirm line is drawn. The footer after each says
+the act and the key that takes it back. The hint line on a selected rule lists
+the same keys in the same order (`f deny · x retire`, `x bring back`).
 
 A retired rule's view starts with `RETIRED on <day>. Not enforced: the gate
-does not read it.` and the rule's old verdict (`was deny ...`), then the same
-blocks as an active rule. Where `x` does nothing, the block gives the reason instead: a
-retired rule whose id an active rule now has cannot come back until that one is
-retired; a retired entry that is no longer a valid rule (edited by hand) says
-so; where the terminal check refuses (inside a Claude Code session), it says
-`x is off here` and the reason. In a snapshot (`--once`) it names the command only.
+does not read it.` and the rule's old verdict (`was deny ...`), then its keys
+and the same blocks as an active rule. Where no key acts, the keys' place
+holds the reason instead: a retired rule whose id an active rule now has
+cannot come back until that one is retired; a retired entry that is no longer
+a valid rule (edited by hand) says so; where the terminal check refuses
+(inside a Claude Code session), it says `f and x are off here` (or `x is off
+here`) and the reason, and the hint lists neither. In a snapshot (`--once`)
+there are no keys, and the last line names the command and the act
+(`tdmcli rules drop factory-sdk retires it.`).
 
 On a short screen the blank lines between blocks go first, then the list
 shrinks to a window of rows around the selected one (`↑ N more`, `↓ N more`).

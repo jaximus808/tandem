@@ -24,7 +24,7 @@ import type { BoardFlash } from "./live.js";
 import { watchDetail, watchLines, type WatchData } from "./watch.js";
 import { canSaveRules, heldByWords, heldRules, heldSentence, matchWords, previewAnswer, ruleScope, rulesNear, type AnswerPreview, type HeldTicket } from "./answer.js";
 import { caughtLine } from "../decisions-cli.js";
-import { filterRules, ruleConsequence, ruleKeyDoes, ruleList, SUGGESTIONS_SHOWN, type RuleRow } from "./rules.js";
+import { filterRules, ruleKeys, ruleList, SUGGESTIONS_SHOWN, type RuleRow, type RuleTarget } from "./rules.js";
 import { suggestionMatches, type Suggestion } from "../suggest.js";
 import { proposalKeys, proposalRows, proposalsElsewhere, proposalView, type PaneProposal } from "./proposed.js";
 import { BOX_INSET, ELLIPSIS, FRAME_CHARS, STATE_TONE, box, dot, dropColumns, fit, joinColumns, padTo, painter, rule, spread, visibleWidth, type Color, type Paint, type Tone } from "./theme.js";
@@ -1781,36 +1781,57 @@ function writtenFor(rule: PaneRule, paint: Paint): string {
   return `, answering ${what} on ${paint("bold", clean(p.branch))}${repo}`;
 }
 
+/** What `x` acts on in this rule's view: retiring it, or bringing a retired one back. */
+const viewTarget = (rule: PaneRule, opts: RuleViewOptions): RuleTarget => ({
+  action: opts.retired ? "restore" : "retire",
+  id: rule.id,
+  verdict: rule.verdict,
+  say: rule.say,
+  ...(rule.scope ? { scope: rule.scope } : {}),
+});
+
 /**
- * The last block of the rule view: what `x` does to this rule, before he
- * presses it. Retire an active rule (and what then happens to what it
- * matches), or bring back a retired one, at once with no `y`, and that `x`
- * again takes it back, with the command that does the same from a terminal.
- * Where the key does nothing, the reason.
+ * The lines directly under a rule's verdict line: the keys that act on it
+ * (rules.ts `ruleKeys`), one per key, the key in bold and what it does beside
+ * it: on an ask or deny rule in force, `f` with the verdict it switches to,
+ * then `x` with what retiring it does; on an allow rule `x` alone; on a
+ * retired rule `x`, which brings it back. Off in this process: one yellow
+ * line naming the keys it stops. A retired rule whose id an active rule
+ * holds: the reason it cannot come back. A snapshot (`keys: false`): none.
  */
-function changeBlock(rule: PaneRule, opts: RuleViewOptions, wrap: (text: string, indent: number, max?: number, style?: Style) => string[], paint: Paint): string[] {
-  const restoring = !!opts.retired;
-  const label = paint("dim", restoring ? "TO BRING BACK" : "TO RETIRE");
-  const command = `tdmcli rules ${restoring ? "restore" : "drop"} ${clean(rule.id)}`;
-  if (opts.retired?.clash) {
-    return [label, ...wrap(`An active rule has the id ${clean(rule.id)}, so this one cannot come back until that one is retired.`, 2, 4, "yellow")];
+function ruleViewKeys(rule: PaneRule, opts: RuleViewOptions, inner: number, paint: Paint): string[] {
+  // A key's line, and under it, indented past the key, the rest of what it does.
+  const hang = (text: string, max: number, style?: Style) =>
+    wrapWords(text, Math.max(1, inner - 4), max).map((l, i) => `${" ".repeat(i === 0 ? 2 : 4)}${style ? paint(style, l) : l}`);
+  if (opts.retired?.clash) return hang(`An active rule has the id ${clean(rule.id)}, so this one cannot come back until that one is retired.`, 4, "yellow");
+  if (opts.keys === false) return [];
+  const keys = ruleKeys(viewTarget(rule, opts));
+  if (opts.blocked) {
+    const named = keys.length === 1 ? `${keys[0].key} is` : `${keys.slice(0, -1).map((k) => k.key).join(", ")} and ${keys[keys.length - 1].key} are`;
+    return hang(`${named} off here: ${clean(opts.blocked)}.`, 3, "yellow");
   }
-  const target = { action: restoring ? "restore" : "retire", id: rule.id, verdict: rule.verdict, say: rule.say, ...(rule.scope ? { scope: rule.scope } : {}) } as const;
-  const lines = [label];
-  const keys = opts.keys !== false;
-  if (keys && opts.blocked) lines.push(...wrap(`x is off here: ${clean(opts.blocked)}.`, 2, 3, "yellow"));
-  else if (keys) lines.push(...wrap(ruleKeyDoes(target).replace(/\bx\b/g, paint("bold", "x")), 2));
-  lines.push(...wrap(ruleConsequence(target), 2, 4));
-  lines.push(...wrap(`${keys && !opts.blocked ? "or in a terminal" : "In the owner's terminal"}: ${command}`, 2, 3, "dim"));
-  return lines;
+  return keys.flatMap((k) => hang(`${paint("bold", k.key)} ${k.does}`, 4));
+}
+
+/**
+ * The rule view's last line, dim: the command that does what `x` does, from a
+ * terminal. A snapshot, or a process the keys are off in, also says what the
+ * command does, since no key line does. None for a retired rule that cannot
+ * come back.
+ */
+function ruleViewCommand(rule: PaneRule, opts: RuleViewOptions, wrap: (text: string, indent: number, max?: number, style?: Style) => string[]): string[] {
+  if (opts.retired?.clash) return [];
+  const command = `tdmcli rules ${opts.retired ? "restore" : "drop"} ${clean(rule.id)}`;
+  if (opts.keys !== false && !opts.blocked) return wrap(`In a terminal: ${command}`, 0, 3, "dim");
+  return wrap(`In the owner's terminal: ${command} ${opts.retired ? "brings it back" : "retires it"}.`, 0, 3, "dim");
 }
 
 /**
  * One rule in full, in labelled blocks like the decision card: the sentence
  * in quotes, the verdict (or, for a retired rule, when it was retired and that
- * it is not enforced), APPLIES, MATCHES, EXAMPLE, WRITTEN, FIRED, and last
- * TO RETIRE or TO BRING BACK: what `x` does, and the command that does it.
- * Every line fits `width`.
+ * it is not enforced), and directly under that the keys that act on it
+ * (`ruleViewKeys`); then APPLIES, MATCHES, EXAMPLE, WRITTEN, FIRED, and last
+ * one dim line: the terminal command. Every line fits `width`.
  */
 export function renderRuleView(rule: PaneRule, opts: RuleViewOptions): string[] {
   const paint = painter(opts.color);
@@ -1831,9 +1852,14 @@ export function renderRuleView(rule: PaneRule, opts: RuleViewOptions): string[] 
       ...wrap(`"${clean(rule.say)}"`, 0, 6),
       ...wrap(`${paint("yellow", "RETIRED")}${when}. Not enforced: the gate does not read it.`, 0, 3),
       ...means(`was ${rule.verdict}`, "dim", VERDICT_MEANS[rule.verdict]),
+      ...ruleViewKeys(rule, opts, inner, paint),
     ]);
   } else {
-    blocks.push([...wrap(`"${clean(rule.say)}"`, 0, 6, "bold"), ...means(rule.verdict.toUpperCase(), VERDICT_STYLE[rule.verdict], VERDICT_MEANS[rule.verdict])]);
+    blocks.push([
+      ...wrap(`"${clean(rule.say)}"`, 0, 6, "bold"),
+      ...means(rule.verdict.toUpperCase(), VERDICT_STYLE[rule.verdict], VERDICT_MEANS[rule.verdict]),
+      ...ruleViewKeys(rule, opts, inner, paint),
+    ]);
   }
 
   const repos = rule.repos.map((r) => paint("repo", clean(r)));
@@ -1871,7 +1897,8 @@ export function renderRuleView(rule: PaneRule, opts: RuleViewOptions): string[] 
       ];
   blocks.push([label("FIRED"), ...fired.flatMap((t) => wrap(t, 2))]);
 
-  blocks.push(changeBlock(rule, opts, wrap, paint));
+  const command = ruleViewCommand(rule, opts, wrap);
+  if (command.length) blocks.push(command);
 
   const body = blocks.flatMap((b, i) => (i > 0 && level < 1 ? ["", ...b] : b));
   return body.map((l, i) => fit(`  ${paint("dim", i === 0 ? "┌ " : i === body.length - 1 ? "└ " : "│ ")}${l}`.trimEnd(), opts.width));
