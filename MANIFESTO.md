@@ -48,8 +48,6 @@ Not the code. Two other things.
 
 ## Next for Tandem
 
-Each of these starts from something the gate does not do today. None is built yet.
-
 - **See the commands, not only the diff.** A resource created from a command line leaves no diff, so the gate does not see it. Next, Tandem runs the agent loop itself, so a script reads each command a worker runs before it runs.
 - **Proofs as checks.** The gate runs a ticket's check and does not judge it, so a weak check written by the fleet that does the work can pass wrong work. Next, an agent proves in Lean that its code meets the spec, and Tandem runs the proof checker before the commit lands. A test covers the cases someone wrote down. A proof covers every input the spec names.
 - **Behavior on the ticket.** A bad choice that leaves no pattern is invisible to a script: the wrong algorithm, a design that works and ages badly. Next, an epic carries its behavior as a state machine, and Tandem compares it with the code that lands.

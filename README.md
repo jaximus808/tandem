@@ -78,7 +78,7 @@ The pane starts no work by itself. With no agent session it shows an empty board
 | Workers in Claude Code | Shipped |
 | Workers in Codex | Shipped. No Codex worker has landed a code commit yet. |
 | A ticket's behavior drawn as a state machine | Experiment |
-| Lean proofs as checks, workers on several machines, Tandem's own harness | Planned |
+| Lean proofs as checks, workers on several machines, Tandem's own harness | Planned, see [Roadmap](#roadmap) |
 
 ### Rules
 
@@ -129,22 +129,13 @@ The same gate runs on a diff with no ticket: `tdmcli check`, or `tdmcli init --g
 
 A claim is one conditional update in SQLite, so two workers never hold the same ticket. The loser gets the name of the holder and takes another.
 
-## Limits
-
-- A resource made from a command line leaves no diff, so the gate does not see it.
-- The gate does not judge the check. A weak check written by the same fleet that does the work can pass wrong work.
-- A bad choice that leaves no pattern is invisible to a script: the wrong algorithm, a design that works and ages badly.
-- The detectors' miss rate has not been measured.
-- An agent session that can write files outside the repo can edit `~/.tandem/decisions.json`.
-- Landing runs on the owner's machine. Agents on other machines are not covered.
-
 ## Roadmap
 
-None of these is built yet.
-
-- **Lean verification.** An agent proves in Lean that its code meets the spec, and Tandem runs the proof checker before the commit lands.
-- **Cross-device orchestration.** Workers on several machines claim tickets from one board.
-- **Harness.** Tandem runs the agent loop itself, so a script enforces the sandbox, the commands a worker can run, and the amount it can spend.
+- **Harness.** Today a resource made from a command line leaves no diff, so the gate does not see it, and an agent session that can write files outside the repo can edit `~/.tandem/decisions.json`. Next, Tandem runs the agent loop itself, so a script enforces the sandbox, the commands a worker can run, and the amount it can spend.
+- **Lean verification.** Today the gate runs a ticket's check and does not judge it, so a weak check written by the same fleet that does the work can pass wrong work. Next, an agent proves in Lean that its code meets the spec, and Tandem runs the proof checker before the commit lands.
+- **Behavior checks.** Today a bad choice that leaves no pattern is invisible to a script: the wrong algorithm, a design that works and ages badly. Next, an epic carries its behavior as a state machine, and Tandem compares it with the code that lands.
+- **A measured miss rate.** Today the detectors' miss rate has not been measured. Next, the rules and the detectors are replayed over git histories with known bad commits, and the number is published.
+- **Cross-device orchestration.** Today landing runs on the owner's machine, and agents on other machines are not covered. Next, workers on several machines claim tickets from one board.
 
 ## Developing
 
