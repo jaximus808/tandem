@@ -26,7 +26,7 @@ const SECTIONS: DocsSection[] = [
     id: "install",
     title: "Install",
     children: [
-      { id: "what-setup-does", title: "What setup does" },
+      { id: "setup", title: "Setup" },
       { id: "other-clients", title: "Cursor, Codex, other clients" },
     ],
   },
@@ -39,8 +39,8 @@ const SECTIONS: DocsSection[] = [
     ],
   },
   {
-    id: "how-it-works",
-    title: "How it works",
+    id: "architecture",
+    title: "Architecture",
     children: [
       { id: "task-lifecycle", title: "A task's life" },
       { id: "atomic-claims", title: "Atomic claims" },
@@ -74,7 +74,7 @@ const MCP_JSON = `{
   }
 }`;
 
-// Verbatim what `tdmcli init` writes (agentSnippet in apps/mcp-gateway/src/init.ts).
+// The section `tdmcli init` writes, verbatim (agentSnippet in apps/mcp-gateway/src/init.ts).
 const SNIPPET = `<!-- tandem:queue -->
 ## Tandem task queue — auth-service (\`AB3XK9QZ\`)
 
@@ -86,7 +86,7 @@ Start every session from the queue — never by reading the whole board.
 3. \`task_get\` it for the full brief, then \`task_claim\` before touching anything.
    \`claimed: false\` means a parallel session won it — go back to \`queue_next\`.
 4. \`task_progress\` with one line whenever long work moves or changes direction.
-5. \`task_complete\` with what you did and where (files / commit) when it's done.
+5. \`task_complete\` with a result (the change, its files / commit) when it's done.
 
 New work goes through \`epic_propose\` (an epic and its tickets in one call) or \`task_propose\`; on an \`auto\` board it starts at once.
 A ticket the answer lists under \`held\` waits for the owner: relay the answer's \`tellHuman\` line, then call \`queue_wait\`.
@@ -124,7 +124,7 @@ const TOOLS: [string, string][] = [
   ],
   [
     "task_get",
-    "One task with its linked notes, roadmap items and epic hydrated, plus any review block explaining why it came back.",
+    "One task with its linked notes, roadmap items and epic hydrated. A task that came back also carries a review block with the decider's reason.",
   ],
   [
     "task_claim",
@@ -231,7 +231,7 @@ export default function DocsPage() {
                 copy="claude mcp list"
               />
 
-              <h3 id="what-setup-does">What setup does</h3>
+              <h3 id="setup">Setup</h3>
               <ol>
                 <li>
                   Registers the MCP server with Claude Code at user scope, so
@@ -383,9 +383,9 @@ export default function DocsPage() {
               <CodeBlock code={SNIPPET} />
             </section>
 
-            {/* ---- How it works -------------------------------------------- */}
-            <section className="docs-section" id="how-it-works">
-              <h2>How it works</h2>
+            {/* ---- Architecture -------------------------------------------- */}
+            <section className="docs-section" id="architecture">
+              <h2>Architecture</h2>
               <p>
                 Your MCP client starts <Ref>tdmcli</Ref>, a small stdio
                 proxy that forwards tool calls over HTTP to the{" "}
@@ -584,8 +584,8 @@ export default function DocsPage() {
                 proposal waits in the pane&rsquo;s Rules and has no effect until
                 the owner saves it there. A rule is saved only if its patterns
                 catch its example, and only after it has been replayed over the
-                repo&rsquo;s last 300 non-merge commits, so the owner sees what
-                it would have stopped. The claim answer lists the
+                repo&rsquo;s last 300 non-merge commits, so the owner sees the
+                commits it would have stopped. The claim answer lists the
                 owner&rsquo;s <Ref>deny</Ref> and <Ref>ask</Ref> rules for the
                 repo, so a worker sees them before it writes code.
               </p>
@@ -699,7 +699,7 @@ export default function DocsPage() {
                 the propose call returns, so they know something is waiting for
                 approval. Then call <Ref>queue_wait</Ref> instead of ending the
                 turn. It waits on the server and returns as soon as work is
-                approved. The <Ref>status</Ref> field says what happened:
+                approved. The <Ref>status</Ref> field names the outcome:
               </p>
               <table>
                 <thead>
@@ -727,7 +727,7 @@ export default function DocsPage() {
                       A ticket you proposed came back, with the reason verbatim.
                     </td>
                     <td>
-                      Fix what the reason names and <Ref>task_amend</Ref> the
+                      Fix the problem the reason names and <Ref>task_amend</Ref> the
                       same ticket with a <Ref>note</Ref>. Don&rsquo;t file a
                       fresh copy.
                     </td>
@@ -780,7 +780,7 @@ export default function DocsPage() {
                 A board is on exactly one policy, set by its owner in the
                 board&rsquo;s share dialog or with <Ref>s</Ref> then{" "}
                 <Ref>P</Ref> in the pane. It decides which state an
-                agent-proposed task is born in and who may approve it. A new
+                agent-proposed task is born in and which party may approve it. A new
                 board is on <Ref>auto</Ref>.
               </p>
               <table>
@@ -789,7 +789,7 @@ export default function DocsPage() {
                     <th>Policy</th>
                     <th>An agent-proposed task is born</th>
                     <th>Epic approval cascades</th>
-                    <th>Who approves a task</th>
+                    <th>Approver</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -823,7 +823,7 @@ export default function DocsPage() {
                       rule or detector is <Ref>proposed</Ref>, and so is its
                       epic
                     </td>
-                    <td>Yes, for what was held</td>
+                    <td>Yes, for held work</td>
                     <td>Nothing, unless a rule or detector trips; then human</td>
                   </tr>
                   <tr>
@@ -883,16 +883,16 @@ export default function DocsPage() {
                 <thead>
                   <tr>
                     <th>Tool</th>
-                    <th>What it does</th>
+                    <th>Description</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {TOOLS.map(([name, what]) => (
+                  {TOOLS.map(([name, desc]) => (
                     <tr key={name}>
                       <td>
                         <Ref>{name}</Ref>
                       </td>
-                      <td>{what}</td>
+                      <td>{desc}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -918,13 +918,13 @@ export default function DocsPage() {
                 All from <Ref>npx -y tdmcli &lt;command&gt;</Ref>,
                 or <Ref>tdmcli &lt;command&gt;</Ref> after{" "}
                 <Ref>npm i -g tdmcli</Ref>. With no command it runs
-                as the stdio MCP server, which is what your client spawns.
+                as the stdio MCP server, the process an MCP client spawns.
               </p>
               <table className="docs-cli">
                 <thead>
                   <tr>
                     <th>Command</th>
-                    <th>What it does</th>
+                    <th>Description</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1050,7 +1050,7 @@ export default function DocsPage() {
                 <thead>
                   <tr>
                     <th>Path</th>
-                    <th>What it is</th>
+                    <th>Contents</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1095,7 +1095,7 @@ export default function DocsPage() {
                     <tr>
                       <th>Variable</th>
                       <th>Default</th>
-                      <th>What it does</th>
+                      <th>Effect</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1139,7 +1139,7 @@ export default function DocsPage() {
                         <Ref>15</Ref>
                       </td>
                       <td>
-                        How long a claim with no report is honored before the
+                        Minutes a claim with no report is honored before the
                         next <Ref>task_claim</Ref> may take it over.{" "}
                         <Ref>0</Ref> disables expiry.
                       </td>
@@ -1152,7 +1152,7 @@ export default function DocsPage() {
                         <Ref>15m</Ref>
                       </td>
                       <td>
-                        How long past an expired claim before the server marks
+                        The wait after a claim expires before the server marks
                         the task failed. <Ref>0</Ref> turns that off.
                       </td>
                     </tr>
@@ -1276,7 +1276,7 @@ export default function DocsPage() {
                   for the owner, or a rule or detector held the work. Tasks
                   under a still-<Ref>proposed</Ref> epic are not in the ready
                   queue; approve the epic on the board or in the pane.{" "}
-                  <Ref>board_status</Ref> shows what is waiting and where.
+                  <Ref>board_status</Ref> shows the waiting work and where it waits.
                 </dd>
 
                 <dt>

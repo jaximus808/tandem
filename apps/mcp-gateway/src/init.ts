@@ -332,7 +332,7 @@ export function agentSnippet(opts: { code: string; url: string; canvasName?: str
     "3. `task_get` it for the full brief, then `task_claim` before touching anything.",
     "   `claimed: false` means a parallel session won it — go back to `queue_next`.",
     "4. `task_progress` with one line whenever long work moves or changes direction.",
-    "5. `task_complete` with what you did and where (files / commit) when it's done.",
+    "5. `task_complete` with a result (the change, its files / commit) when it's done.",
     "",
     "New work goes through `epic_propose` (an epic and its tickets in one call) or `task_propose`; on an `auto` board it starts at once.",
     "A ticket the answer lists under `held` waits for the owner: relay the answer's `tellHuman` line, then call `queue_wait`.",

@@ -2,8 +2,8 @@ import CopyButton from "@/components/CopyButton";
 
 /** A mono block with a copy button. No highlighter: the only things dimmed
  *  are `#` comment lines and a leading `$ ` prompt, which is all a shell
- *  snippet needs to read. `copy` overrides what the button copies (default:
- *  the whole block minus prompts and comments). */
+ *  snippet needs to read. `copy` overrides the text the button copies
+ *  (default: the whole block minus prompts and comments). */
 export default function CodeBlock({ code, copy, label }: { code: string; copy?: string; label?: string }) {
   const lines = code.replace(/\n$/, "").split("\n");
   const toCopy =
