@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
-import { SITE_URL } from "@/lib/site";
+import { LINK_PREVIEW, SITE_URL } from "@/lib/site";
 
 // JetBrains Mono carries the landing page, which is set like the terminal pane,
 // and commands, tool names and ticket ids everywhere; 700 is the bold the
@@ -34,13 +34,13 @@ export const metadata: Metadata = {
     title: TITLE,
     description: DESCRIPTION,
     url: "/",
-    images: [{ url: "/og-image.png", width: 1200, height: 630 }],
+    images: [LINK_PREVIEW],
   },
   twitter: {
     card: "summary_large_image",
     title: TITLE,
     description: DESCRIPTION,
-    images: ["/og-image.png"],
+    images: [LINK_PREVIEW],
   },
 };
 

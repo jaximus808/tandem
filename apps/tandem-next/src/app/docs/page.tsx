@@ -3,14 +3,19 @@ import SiteFooter from "@/components/SiteFooter";
 import SiteNav from "@/components/SiteNav";
 import CodeBlock from "@/components/docs/CodeBlock";
 import DocsNav, { type DocsSection } from "@/components/docs/DocsNav";
-import { REPO_URL, SETUP_CMD } from "@/lib/site";
+import { LINK_PREVIEW, REPO_URL, SETUP_CMD } from "@/lib/site";
 
+const DOCS_TITLE = "Tandem docs";
+const DOCS_DESCRIPTION =
+  "Tandem checks every commit a coding agent finishes before it lands: the owner's rules, then the ticket's own check. Install, quick start, rules, checks, the pane, tools, CLI and configuration.";
+
+// A page's openGraph and twitter replace the layout's whole, so each names the picture again.
 export const metadata: Metadata = {
   title: "Docs · Tandem",
-  description:
-    "Tandem checks every commit a coding agent finishes before it lands: the owner's rules, then the ticket's own check. Install, quick start, rules, checks, the pane, tools, CLI and configuration.",
+  description: DOCS_DESCRIPTION,
   alternates: { canonical: "/docs" },
-  openGraph: { title: "Tandem docs", url: "/docs" },
+  openGraph: { type: "website", siteName: "Tandem", title: DOCS_TITLE, description: DOCS_DESCRIPTION, url: "/docs", images: [LINK_PREVIEW] },
+  twitter: { card: "summary_large_image", title: DOCS_TITLE, description: DOCS_DESCRIPTION, images: [LINK_PREVIEW] },
 };
 
 const ext = { target: "_blank", rel: "noopener noreferrer" } as const;
