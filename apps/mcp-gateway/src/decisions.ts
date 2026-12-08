@@ -881,10 +881,13 @@ export function replayUsage(rule: Rule, runs: readonly UsageRun[]): { tickets: n
 //   deps, imports  a whole name in the text (`@scope/pkg`, `supabase`,
 //                  `github.com/x/y`), ignoring case and a trailing `@version`
 //   hosts, env     the host or variable name anywhere in the text, as in a diff
-//   lines          the regex, over each line of the text
 //
 // `paths` and `commands` are not read: a path a ticket mentions is not a file
-// the change touches. Nor is `blocks`: prose is not a block of added code.
+// the change touches. Nor is `blocks`: prose is not a block of added code. Nor
+// is `lines`: a regex written for code is not read against prose, where a quoted
+// sentence or a word in a description matches it by accident. A rule whose only
+// patterns are `lines` never holds a ticket; the landing gate still reads it
+// against every added line of the diff.
 //
 // Where a rule is in force. A ticket has no diff, so the paths its text names
 // (`pathsNamedIn`) stand in for the files it will change. Each line of the text
@@ -955,10 +958,7 @@ function matchProse(rule: Rule, line: string, names: Named[]): Pick<Hit, "kind" 
     const m = new RegExp(envRe(pattern).source, "g");
     for (const hit of line.matchAll(m)) if (adds(hit.index ?? 0)) return { kind: "env", pattern, found: hit[1] };
   }
-  for (const pattern of match.lines ?? []) {
-    const m = new RegExp(pattern).exec(line);
-    if (m) return { kind: "lines", pattern, found: m[0] };
-  }
+  // `lines` is not read here: see the note above (a regex written for code).
   return undefined;
 }
 
