@@ -1,5 +1,22 @@
 # Changelog — tdmcli
 
+## 0.5.10 (2026-12-08)
+
+`setup` installs `/tdm`, and an empty pane names the program that fills it.
+Pairs with server v0.5.10.
+
+- **`tdmcli setup` writes the `/tdm` skill** to `~/.claude/skills/tdm/SKILL.md`
+  (`./.claude/skills/tdm` with `--project`). Typing `/tdm` in a Claude Code
+  session in any repo opens the pane beside it, with nothing installed
+  globally: the skill runs `npx -y tdmcli pane --open`. A `tdm` skill already
+  there, the owner's own or one `init --pane` wrote, is left as it is.
+  `--no-skill` skips it.
+- **Setup's closing lines say the work is asked for in an agent session**:
+  build the usual way, tell the agent to use Tandem, `/tdm` opens the pane.
+- **A board with no tickets says an agent session files them.** The pane
+  alone starts no work, and it used to show only "No tickets on this board
+  yet."
+
 ## 0.5.9 (2026-12-07)
 
 Rules in the pane: a proposed rule waits under Waiting, one key acts on it,
