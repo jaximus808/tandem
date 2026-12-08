@@ -251,6 +251,13 @@ export default function DocsPage() {
                   instead of a markdown file.
                 </li>
                 <li>
+                  Writes the <Ref>/tdm</Ref> skill to{" "}
+                  <Ref>~/.claude/skills/tdm/SKILL.md</Ref>, so typing{" "}
+                  <Ref>/tdm</Ref> in a Claude Code session in any repo opens
+                  the <a href="#pane">pane</a> beside it. A <Ref>tdm</Ref>{" "}
+                  skill already there is left as it is.
+                </li>
+                <li>
                   Downloads this platform&rsquo;s <Ref>tandem</Ref> binary from
                   the latest GitHub release into <Ref>~/.tandem/bin</Ref>,
                   starts it on <Ref>http://127.0.0.1:7891</Ref>, and opens the
@@ -281,6 +288,12 @@ export default function DocsPage() {
                       <Ref>--no-claude-md</Ref>
                     </td>
                     <td>Skip the CLAUDE.md snippet.</td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <Ref>--no-skill</Ref>
+                    </td>
+                    <td>Skip the /tdm skill.</td>
                   </tr>
                   <tr>
                     <td>

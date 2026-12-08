@@ -189,6 +189,7 @@ test("setup's closing line asks for a Tandem board, not a canvas", async () => {
     {
       project: false,
       claudeMd: true,
+      skill: true,
       help: false,
       up: { port: 7891, dataDir: "/home/u/.tandem", open: true, foreground: false, help: false },
     },
@@ -200,7 +201,7 @@ test("setup's closing line asks for a Tandem board, not a canvas", async () => {
   const closing = out.slice(at, at + 2).map((l) => l.trim()).join(" ");
   assert.equal(
     closing,
-    'Then in any session: "make a Tandem board for this repo", or pin a repo to its own board with `tdmcli init --write` inside it.'
+    "Then in any session: build the usual way and tell the agent to use Tandem. /tdm opens the pane beside the session. `tdmcli init --write` inside a repo pins it to its own board."
   );
   assert.doesNotMatch(closing, /canvas/);
 });

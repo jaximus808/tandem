@@ -2824,6 +2824,8 @@ function boardSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
           ? "No tickets on this board yet."
           : "No canvas for this folder: b lists the boards.";
     lines.push(fit(`  ${paint("dim", why)}`, width));
+    // Tandem has no model in it, so an empty board says which program fills it.
+    if (!state.reading && !state.offline && state.code) lines.push(fit(`  ${paint("dim", "An agent session files them: tell the agent to use Tandem.")}`, width));
     return lines;
   }
   const key = view.selected ?? defaultBoardKey(model, view);

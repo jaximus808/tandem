@@ -8,15 +8,19 @@
  * USER scope (`claude mcp add --scope user …`), so the tools exist in every
  * project without per-repo config; (2) appends a short, idempotent snippet to
  * `~/.claude/CLAUDE.md` teaching sessions what a Tandem board is and how the
- * queue loop goes; (3) starts the
+ * queue loop goes; (3) writes the `/tdm` skill to `~/.claude/skills/tdm`, so
+ * typing `/tdm` in a Claude Code session in any repo opens the pane beside it;
+ * (4) starts the
  * local server and opens the board, via the same `up` logic as `tdmcli up`.
  *
  * `--project` does the same for ONE repo instead: `.mcp.json` (merged, never
- * clobbered — reusing init.ts's writer) and `./CLAUDE.md`. It does NOT create
+ * clobbered — reusing init.ts's writer), `./CLAUDE.md` and
+ * `./.claude/skills/tdm`. It does NOT create
  * a canvas or pin a code; that is `tdmcli init`.
  *
  * Re-running is safe: an already-registered server is reported as such, the
- * snippet is written once (marker match), `up` reuses a running server.
+ * snippet is written once (marker match), a `tdm` skill already there is left
+ * as it is, `up` reuses a running server.
  *
  * Everything but `nodeSetupDeps()` runs against injected deps (see SetupDeps),
  * the same pattern as init.ts / up.ts, so the flow is unit-testable without
@@ -33,6 +37,8 @@ import {
   mcpConfigPath,
   parseMcpConfig,
   serializeMcpConfig,
+  tdmSkill,
+  tdmSkillPath,
   type McpConfig,
   type McpServerEntry,
 } from "./init.js";
@@ -46,6 +52,13 @@ export const SETUP_MARKER = "<!-- tandem:setup -->";
 /** The user-scope registration command, verbatim — printed when `claude` is missing. */
 export const CLAUDE_MCP_ADD_ARGS = ["mcp", "add", "--scope", "user", MCP_SERVER_KEY, "--", "npx", "-y", "tdmcli"];
 export const CLAUDE_MCP_ADD_COMMAND = `claude ${CLAUDE_MCP_ADD_ARGS.join(" ")}`;
+
+/**
+ * The program the `/tdm` skill setup writes runs: the same `npx -y tdmcli` the
+ * MCP registration names, not the path of the process running setup. Under
+ * `npx` that path is inside npm's cache, which npm may clear.
+ */
+export const SETUP_SKILL_SELF = ["npx", "-y", "tdmcli"];
 
 /**
  * The lines that make "make a Tandem board" land on Tandem instead of a
@@ -77,6 +90,8 @@ export interface SetupOptions {
   project: boolean;
   /** Skip the CLAUDE.md snippet. */
   claudeMd: boolean;
+  /** Write the `/tdm` skill. False with `--no-skill`. */
+  skill: boolean;
   /** Passed through to `up`. */
   up: UpOptions;
   help: boolean;
@@ -93,7 +108,7 @@ export function parseSetupArgs(
   home: string = homedir(),
   recorded?: (dataDir: string) => number | null
 ): SetupOptions {
-  const own = { project: false, claudeMd: true, help: false };
+  const own = { project: false, claudeMd: true, skill: true, help: false };
   const rest: string[] = [];
   for (const arg of argv) {
     switch (arg) {
@@ -102,6 +117,9 @@ export function parseSetupArgs(
         break;
       case "--no-claude-md":
         own.claudeMd = false;
+        break;
+      case "--no-skill":
+        own.skill = false;
         break;
       case "--help":
       case "-h":
@@ -129,7 +147,7 @@ export function setupHelp(): string {
     `tdmcli setup — set up Claude Code for Tandem, everywhere, in one go.\n` +
     `\n` +
     `Usage:\n` +
-    `  tdmcli setup [--project] [--no-claude-md] [--web | --no-open] [--port N] [--data-dir P]\n` +
+    `  tdmcli setup [--project] [--no-claude-md] [--no-skill] [--web | --no-open] [--port N] [--data-dir P]\n` +
     `\n` +
     `What it does:\n` +
     `  1. Registers the \`tandem\` MCP server with Claude Code at USER scope\n` +
@@ -137,22 +155,27 @@ export function setupHelp(): string {
     `     exist in every repo. Prints the command instead if \`claude\` isn't on PATH.\n` +
     `  2. Appends a short section to ~/.claude/CLAUDE.md teaching sessions what a\n` +
     `     Tandem board is and the queue loop. Idempotent (marker ${SETUP_MARKER}).\n` +
-    `  3. Starts the local server and opens the board (same as \`tdmcli up\`):\n` +
+    `  3. Writes the /tdm skill to ~/.claude/skills/tdm/SKILL.md: typing /tdm in a\n` +
+    `     Claude Code session in any repo opens the pane beside it. A tdm skill\n` +
+    `     already there is left as it is.\n` +
+    `  4. Starts the local server and opens the board (same as \`tdmcli up\`):\n` +
     `     the pane beside this terminal when a split can be opened here, else\n` +
     `     the browser.\n` +
     `\n` +
     `Options:\n` +
     `  --project        Do this for the current repo only: ./.mcp.json (merged,\n` +
-    `                   never clobbered) and ./CLAUDE.md. Creates no board:\n` +
-    `                   \`tdmcli init\` does that.\n` +
+    `                   never clobbered), ./CLAUDE.md and ./.claude/skills/tdm.\n` +
+    `                   Creates no board: \`tdmcli init\` does that.\n` +
     `  --no-claude-md   Skip the CLAUDE.md snippet.\n` +
+    `  --no-skill       Skip the /tdm skill.\n` +
     `  --web            Open the board in the browser, not the pane.\n` +
     `  --no-open        Open neither.\n` +
     `  --port N         Server port (default $PORT, else the running server's, else 7891).\n` +
     `  --data-dir P     Data directory (default $TANDEM_DATA_DIR, else ~/.tandem).\n` +
     `  -h, --help       This help.\n` +
     `\n` +
-    `Safe to re-run. Restart Claude Code afterwards so it picks up the new server.\n`
+    `Safe to re-run. Restart Claude Code afterwards so it picks up the new server\n` +
+    `and the /tdm skill.\n`
   );
 }
 
@@ -312,6 +335,31 @@ export function writeClaudeMdSnippet(opts: SetupOptions, deps: SetupDeps): Setup
   return "written";
 }
 
+/** Path of the `/tdm` skill setup writes: under `~/.claude`, or the repo's `.claude` with --project. */
+export function setupSkillPath(opts: Pick<SetupOptions, "project">, home: string, cwd: string): string {
+  return tdmSkillPath(opts.project ? cwd : home);
+}
+
+/**
+ * Step 3: the `/tdm` skill, so the pane opens from inside any Claude Code
+ * session with nothing installed globally. Written only when no `tdm` skill is
+ * there: one already there is the owner's, or `init --pane`'s, and is left alone.
+ */
+export function writeTdmSkill(opts: SetupOptions, deps: SetupDeps): "written" | "unchanged" | "skipped" {
+  if (!opts.skill) {
+    deps.out(`  /tdm       skipped (--no-skill).`);
+    return "skipped";
+  }
+  const path = setupSkillPath(opts, deps.home, deps.cwd);
+  if (deps.readFile(path) !== null) {
+    deps.out(`  /tdm       ${path} is already there: left as is.`);
+    return "unchanged";
+  }
+  deps.writeFile(path, tdmSkill(SETUP_SKILL_SELF));
+  deps.out(`  /tdm       wrote ${path}: /tdm in a Claude Code session opens the pane beside it.`);
+  return "written";
+}
+
 /** `tdmcli setup`. Exit code: 0 unless the server could not start. */
 export async function runSetup(opts: SetupOptions, deps: SetupDeps): Promise<number> {
   if (opts.help) {
@@ -323,14 +371,17 @@ export async function runSetup(opts: SetupOptions, deps: SetupDeps): Promise<num
   deps.out("");
   await registerMcpServer(opts, deps);
   writeClaudeMdSnippet(opts, deps);
+  const skill = writeTdmSkill(opts, deps);
 
-  // Step 3: the server. runUp prints its own block (board URL, logs, stop).
+  // Step 4: the server. runUp prints its own block (board URL, logs, stop).
   const code = await runUp(opts.up, deps.up);
   if (code !== 0) return code;
 
-  deps.out(`  Restart Claude Code so it picks up the \`${MCP_SERVER_KEY}\` server.`);
-  deps.out(`  Then in any session: "make a Tandem board for this repo", or pin a repo to its own`);
-  deps.out(`  board with \`tdmcli init --write\` inside it.`);
+  // Tandem has no model in it: the work is asked for in an agent session, and the pane shows it.
+  const pane = skill === "skipped" ? "`npx -y tdmcli pane` opens the" : "/tdm opens the";
+  deps.out(`  Restart Claude Code so it picks up the \`${MCP_SERVER_KEY}\` server${skill === "skipped" ? "" : " and the /tdm skill"}.`);
+  deps.out(`  Then in any session: build the usual way and tell the agent to use Tandem. ${pane}`);
+  deps.out(`  pane beside the session. \`tdmcli init --write\` inside a repo pins it to its own board.`);
   deps.out("");
   return 0;
 }

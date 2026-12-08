@@ -37,7 +37,7 @@ npx -y tdmcli setup                    # registers the MCP server with Claude Co
                                        # downloads the binary, starts it, opens the board
 ```
 
-That's the whole install — restart Claude Code once so it picks up the new server. `setup` is safe to re-run, `--project` scopes it to one repo (`./.mcp.json` + `./CLAUDE.md`), `--no-claude-md` skips the snippet. The pieces are also available separately:
+That's the whole install — restart Claude Code once so it picks up the new server. `setup` is safe to re-run, `--project` scopes it to one repo (`./.mcp.json` + `./CLAUDE.md` + `./.claude/skills/tdm`), `--no-claude-md` skips the snippet. It also writes the `/tdm` skill to `~/.claude/skills/tdm` (`--no-skill` skips it): typing `/tdm` in a Claude Code session opens the pane beside it. Tandem has no model in it, so the work is asked for in an agent session: build the usual way and tell the agent to use Tandem. The pieces are also available separately:
 
 ```bash
 npx -y tdmcli up                       # just the server: downloads the binary on first run, starts it, opens the board

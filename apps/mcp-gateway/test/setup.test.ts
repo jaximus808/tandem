@@ -12,6 +12,7 @@ import {
   CLAUDE_MCP_ADD_ARGS,
   CLAUDE_MCP_ADD_COMMAND,
   SETUP_MARKER,
+  SETUP_SKILL_SELF,
   SETUP_SNIPPET,
   appendSetupSnippet,
   claudeMdPath,
@@ -19,11 +20,13 @@ import {
   mergeProjectMcpConfig,
   parseSetupArgs,
   runSetup,
+  setupSkillPath,
   type RunResult,
   type SetupDeps,
   type SetupOptions,
 } from "../src/setup.js";
 import { UpUsageError, type UpDeps } from "../src/up.js";
+import { TDM_SKILL_MARKER, planTdmSkill } from "../src/init.js";
 
 // ── Harness ──────────────────────────────────────────────────────────────────
 
@@ -95,6 +98,7 @@ function opts(over: Partial<SetupOptions> = {}): SetupOptions {
   return {
     project: false,
     claudeMd: true,
+    skill: true,
     help: false,
     up: { port: 7891, dataDir: "/home/u/.tandem", open: true, foreground: false, help: false },
     ...over,
@@ -245,6 +249,62 @@ test("--no-claude-md skips the snippet", async () => {
   await runSetup(opts({ claudeMd: false }), f.deps);
   assert.equal(f.files.has("/home/u/.claude/CLAUDE.md"), false);
   assert.ok(f.out.some((l) => /skipped \(--no-claude-md\)/.test(l)));
+});
+
+// ── The /tdm skill ───────────────────────────────────────────────────────────
+
+test("setup writes the /tdm skill at user scope, running `npx -y tdmcli pane --open`", async () => {
+  const f = fake();
+  assert.equal(await runSetup(opts(), f.deps), 0);
+  const path = "/home/u/.claude/skills/tdm/SKILL.md";
+  assert.equal(setupSkillPath({ project: false }, "/home/u", "/proj"), path);
+  const skill = f.files.get(path) ?? "";
+  assert.match(skill, /^name: tdm$/m);
+  assert.ok(skill.includes(TDM_SKILL_MARKER));
+  // Claude Code runs the skill's command only when allowed-tools names it exactly.
+  assert.match(skill, /^allowed-tools: Bash\(npx -y tdmcli pane --open\)$/m);
+  assert.ok(skill.includes("!`npx -y tdmcli pane --open`"));
+  assert.deepEqual(SETUP_SKILL_SELF, ["npx", "-y", "tdmcli"]);
+  assert.ok(f.out.some((l) => /\/tdm\s+wrote \/home\/u\/\.claude\/skills\/tdm\/SKILL\.md/.test(l)), f.out.join("\n"));
+  assert.ok(f.out.some((l) => /Restart Claude Code so it picks up the `tandem` server and the \/tdm skill\./.test(l)));
+});
+
+test("a tdm skill already there is left as it is: the owner's own, and one init --pane wrote", async () => {
+  const path = "/home/u/.claude/skills/tdm/SKILL.md";
+  const own = "---\nname: tdm\n---\nmine\n";
+  const f = fake({ files: { [path]: own } });
+  await runSetup(opts(), f.deps);
+  assert.equal(f.files.get(path), own);
+  assert.ok(f.out.some((l) => /\/tdm\s+.*already there: left as is/.test(l)));
+
+  // One init --pane wrote names the program that ran init; setup does not point it at npx.
+  const pane = planTdmSkill("/home/u", ["/usr/bin/node", "/src/dist/index.js"], null).content;
+  const g = fake({ files: { [path]: pane } });
+  await runSetup(opts(), g.deps);
+  assert.equal(g.files.get(path), pane);
+
+  // A second run writes nothing new.
+  const h = fake();
+  await runSetup(opts(), h.deps);
+  const first = h.files.get(path);
+  await runSetup(opts(), h.deps);
+  assert.equal(h.files.get(path), first);
+});
+
+test("--project puts the skill in the repo; --no-skill writes none and names the pane command", async () => {
+  const f = fake();
+  await runSetup(opts({ project: true }), f.deps);
+  assert.ok(f.files.has("/proj/.claude/skills/tdm/SKILL.md"));
+  assert.equal(f.files.has("/home/u/.claude/skills/tdm/SKILL.md"), false);
+
+  assert.equal(parseSetupArgs(["--no-skill"], {}, "/home/u").skill, false);
+  assert.equal(parseSetupArgs([], {}, "/home/u").skill, true);
+  const g = fake();
+  await runSetup(opts({ skill: false }), g.deps);
+  assert.equal(g.files.has("/home/u/.claude/skills/tdm/SKILL.md"), false);
+  assert.ok(g.out.some((l) => /\/tdm\s+skipped \(--no-skill\)/.test(l)));
+  assert.ok(g.out.some((l) => /`npx -y tdmcli pane` opens the/.test(l)));
+  assert.equal(g.out.some((l) => /and the \/tdm skill/.test(l)), false);
 });
 
 // ── The server half ──────────────────────────────────────────────────────────

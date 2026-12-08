@@ -59,7 +59,7 @@ npx -y tdmcli setup
 
 Tandem runs on one machine: a Go binary, a SQLite file in `~/.tandem`, and no accounts. Agents reach it over MCP, so Claude Code, Codex, Cursor and any other MCP client can work from it.
 
-Tandem has no model of its own, so the work is driven from an agent session such as Claude Code. After setup, restart Claude Code and build the usual way in a session, with one addition: tell the agent to use Tandem, for example "use Tandem and plan the export feature as an epic". The agent files the tickets, workers take them, and Tandem checks each commit as it lands. `tdm` opens the pane beside that session: the board, the fleet and the questions waiting for the owner. Opened alone on a new board, the pane is empty until an agent files tickets.
+Tandem has no model of its own, so the work is driven from an agent session such as Claude Code. After setup, restart Claude Code and build the usual way in a session, with one addition: tell the agent to use Tandem, for example "use Tandem and plan the export feature as an epic". The agent files the tickets, workers take them, and Tandem checks each commit as it lands. Typing `/tdm` in that session opens the pane beside it: the board, the fleet and the questions waiting for the owner. Opened alone on a new board, the pane is empty until an agent files tickets.
 
 It keeps a board of tickets, claims and results, because a fleet needs one place to take work from and report to. It is not a task board: the rules and the checks decide which commits land. The reasons are in the [manifesto](MANIFESTO.md).
 
@@ -260,7 +260,8 @@ npx -y tdmcli setup
 
 1. Registers the MCP server with Claude Code at user scope (`claude mcp add --scope user tandem -- npx -y tdmcli`), so every project can reach Tandem. If `claude` is not on the `PATH`, it prints the command instead.
 2. Appends a short Tandem section to `~/.claude/CLAUDE.md` (once; it is detected on a re-run) so sessions use the board instead of a markdown file.
-3. Downloads this platform's `tandem` binary from the [latest release](https://github.com/jaximus808/tandem/releases) into `~/.tandem/bin`, starts it on `http://127.0.0.1:7891`, and opens the board: the pane beside the terminal when it can split one, else the browser.
+3. Writes the `/tdm` skill to `~/.claude/skills/tdm/SKILL.md`, so typing `/tdm` in a Claude Code session in any repo opens the pane beside it. A `tdm` skill already there is left as it is.
+4. Downloads this platform's `tandem` binary from the [latest release](https://github.com/jaximus808/tandem/releases) into `~/.tandem/bin`, starts it on `http://127.0.0.1:7891`, and opens the board: the pane beside the terminal when it can split one, else the browser.
 
 Restart Claude Code afterwards and check:
 
@@ -271,13 +272,13 @@ claude mcp list
 
 ### First run
 
-1. Restart Claude Code, so it loads the `tandem` MCP server.
+1. Restart Claude Code, so it loads the `tandem` MCP server and the `/tdm` skill.
 2. In a session inside a repo, build the usual way and tell the agent to use Tandem: "use Tandem and plan the export feature as an epic". The agent files the tickets, and on a new board work starts as they are filed.
-3. Run `tdm` in a second terminal or a split. It opens the pane: the board, the fleet, and any question waiting for the owner. After `tdmcli init --pane` in a repo, typing `/tdm` in Claude Code opens the pane from inside the session.
+3. Type `/tdm` in that session. It opens the pane in a split beside it: the board, the fleet, and any question waiting for the owner. In a terminal that cannot be split, `npx -y tdmcli pane` in a second terminal is the same pane.
 
 The pane shows the work and takes the owner's answers. It does not start work by itself: with no agent session it shows an empty board.
 
-Flags: `--project` registers in the current repo's `.mcp.json` and `./CLAUDE.md` instead of user scope; `--no-claude-md` skips the section; `--web` opens the browser instead of the pane; `--no-open` opens neither. Cursor, Codex and any other stdio MCP client spawn the same command: `npx -y tdmcli`.
+Flags: `--project` registers in the current repo's `.mcp.json`, `./CLAUDE.md` and `./.claude/skills/tdm` instead of user scope; `--no-claude-md` skips the section; `--no-skill` skips the `/tdm` skill; `--web` opens the browser instead of the pane; `--no-open` opens neither. Cursor, Codex and any other stdio MCP client spawn the same command: `npx -y tdmcli`.
 
 The pane with nothing installed globally:
 
