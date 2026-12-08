@@ -18,7 +18,7 @@ export const PANE_CMD = "npx -y tdmcli pane";
 /** Puts `tdmcli` and `tdm` on the PATH. */
 export const GLOBAL_INSTALL_CMD = "npm install -g tdmcli";
 
-/** Lauren Tan, "All Code Is Slop (Except Mine)", AI Engineer: the talk the landing page's "What breaks" cites. */
+/** Lauren Tan, "All Code Is Slop (Except Mine)", AI Engineer: the talk the landing page's "Stop shipping slop" section cites. */
 export const TALK_URL = "https://www.youtube.com/watch?v=O_zcc6Xl12g";
 
 /** The link preview picture, on every page: the landing page's own hero, taken by

@@ -47,7 +47,7 @@ wins.
 5. **Colour comes from the tokens.** High-contrast neutrals and the one accent in `DESIGN.md`. No indigo, violet or purple, no diagonal gradient, no blurred glow. A flat solid colour where it works.
 6. **Space and type make the structure.** No card inside a card, no grid of identical bordered boxes, no tab or notch on a card's edge. The main work area is large; secondary detail is compact.
 7. **No emoji in the interface.** If a control needs an icon, it comes from the one icon set in use and it adds meaning.
-8. **Copy is literal.** Nouns and verbs that say what the thing does. Not: elevate, supercharge, unleash, streamline, empower, unlock, transform, seamless, intuitive, cutting-edge. No "it's not X, it's Y". No hint that repeats its button. No disabled button whose label is an instruction.
+8. **Copy is literal.** Nouns and verbs that say what the thing does. Not: elevate, supercharge, unleash, streamline, empower, unlock, transform, seamless, intuitive, cutting-edge. No "it's not X, it's Y". No hint that repeats its button. No disabled button whose label is an instruction. Public copy does not use the words how, why, what or who; it names the thing and states the fact ("Setup", not "What setup does").
 9. **No costume.** The answer to generic purple is not cream paper, an editorial serif, terracotta and decorative `//`. Tandem looks like what it is: a developer tool in a terminal and a browser, set in Inter and JetBrains Mono on the token grounds.
 10. **If a design choice only exists to announce that its maker knew how to make it, delete it.**
 
@@ -59,7 +59,7 @@ wins.
 | Eyebrows | mono tags and numbers only for terminal output and identifiers | `01 // OVERVIEW` above a heading |
 | Telemetry | badges only for a changed, critical or non-default state | a pulsing dot on something static |
 | Leakage | copy is about the reader's task | "built with", the stack, the prompt |
-| Copy voice | plain nouns and verbs | elevate, unleash, seamless, intuitive |
+| Copy voice | plain nouns and verbs | elevate, unleash, seamless, intuitive; a heading that starts with How, Why, What or Who |
 | Containers | space and type contrast structure the layout | twelve identical bordered cards |
 | Iconography | one icon set, each icon has a meaning | emoji on headings and buttons |
 
@@ -74,6 +74,8 @@ exceptions: a loading skeleton pulses, a pane heading is terminal output.
 Commandments 1, 6 and 10 leave no pattern a script can match, so they are held
 only by review: this file, the "UI commandments" note on the board, and
 whoever reviews the screen.
+
+The rule `copy-no-w-words` (`ask`), proposed 2026-12-07, holds commandment 8's four words (how, why, what, who) for the public copy files.
 
 ## Tokens (the retheme lever — semantic names KEEP, values change)
 

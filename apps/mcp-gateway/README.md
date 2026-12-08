@@ -21,11 +21,11 @@ claude mcp add --scope user tandem -e TANDEM_VCS=0 -- npx -y tdmcli
 
 Details: [`docs/VCS.md`](https://github.com/jaximus808/tandem/blob/main/docs/VCS.md) and [`docs/DECISIONS.md`](https://github.com/jaximus808/tandem/blob/main/docs/DECISIONS.md).
 
-## What it does
+## The board and the task queue
 
 `canvas_connect` binds the MCP session to one board by its code. From then on every tool call works on that board, and every write is sent over WebSocket to the pane, the browser and every other session on the same board.
 
-The core loop is the **task queue**: a session proposes work as tickets, grouped into epics. On a new board (the `auto` policy) a ticket is approved as it is filed, unless it trips a rule or a built-in detector; that ticket waits for the owner. Any number of parallel sessions pull the ready queue, claim tickets atomically (exactly one winner per ticket; a loser is told who holds it and moves on), and complete them. `task_complete` is the landing: the rules and the ticket's `Check:` line decide whether the commit lands. Every ticket carries a per-board ID (`TDM-7`) for commit messages, and every claim shows the claimant's name on the board.
+The core loop is the **task queue**: a session proposes work as tickets, grouped into epics. On a new board (the `auto` policy) a ticket is approved as it is filed, unless it trips a rule or a built-in detector; that ticket waits for the owner. Any number of parallel sessions pull the ready queue, claim tickets atomically (exactly one winner per ticket; a loser is told the holder's name and moves on), and complete them. `task_complete` is the landing: the rules and the ticket's `Check:` line decide whether the commit lands. Every ticket carries a per-board ID (`TDM-7`) for commit messages, and every claim shows the claimant's name on the board.
 
 ## Run it locally
 
@@ -55,7 +55,7 @@ claude mcp add --scope user tandem -- npx -y tdmcli                # just the re
 | `tdmcli down`                | Stop the server `up` started.                                                           |
 | `tdmcli pane`                | The board, the fleet and your open decision questions, live in this terminal. `--once` prints one snapshot, `--line` one summary line. |
 | `tdm [FOLDER]`               | The short command. With no subcommand it opens the pane (for `FOLDER` when given). `tdm <subcommand>` is `tdmcli <subcommand>`. |
-| `tdmcli shipped [EPIC]`      | Compute a finished epic's shipped map from git history (ship state, each ticket's commits, what changed by area, behaviour, tests, docs, checks) and write it to the board's `Shipped` tab. `--print` writes nothing, `--list` lists the finished epics. |
+| `tdmcli shipped [EPIC]`      | Compute a finished epic's shipped map from git history (ship state, each ticket's commits, the changes by area, behaviour, tests, docs, checks) and write it to the board's `Shipped` tab. `--print` writes nothing, `--list` lists the finished epics. |
 | `tdmcli chart`               | Print the board's app chart. `--check` exits 1 on a stored machine with an error, `--html [FILE]` writes it as one HTML file. |
 | `tdmcli decisions`           | List the decision gate's open questions. `decisions answer <id> allow\|deny\|use <text>` answers one as a rule. |
 | `tdmcli rule "<sentence>" --deny\|--ask\|--allow ...` | Write a rule, checked against its example and replayed over git history before it is saved. |
@@ -128,7 +128,7 @@ npm install -g tdmcli
 
 tdmcli asks npm for its latest version once a day and says when the one running is behind (in `canvas_connect`'s answer, the pane's top line and `tdmcli --version`); `TANDEM_NO_UPDATE_CHECK=1` turns it off.
 
-The command is deliberately `tdmcli`, not `tandem`: the Go server binary is called `tandem`, and a same-named npm shim on your PATH is what `up` must not mistake for it. (`npx tandem …` will **not** work either — `tandem` is an unrelated package on npm.)
+The command is deliberately `tdmcli`, not `tandem`: the Go server binary is called `tandem`, and `up` must not mistake a same-named npm shim on the PATH for it. (`npx tandem …` will **not** work either — `tandem` is an unrelated package on npm.)
 
 ### From source
 
@@ -209,7 +209,7 @@ One line per tool call, then a summary block when the session ends:
 | ----------- | ---------------------------------------------------------------------------------------- |
 | `ms`        | Total time inside the tool handler.                                                        |
 | `api`       | Sum of the HTTP round-trips to the Tandem API made during that call.                       |
-| `api_calls` | How many HTTP requests the call made — a `2` on a "single" operation is worth a look.      |
+| `api_calls` | The number of HTTP requests the call made. A `2` on a "single" operation is worth a look. |
 | `ok`/`error`| Whether the tool returned a result or an error payload.                                    |
 | `overhead`  | (summary) `handler − api`: everything that wasn't waiting on the API.                      |
 | `session`   | (summary) Wall-clock length of the whole session.                                          |
@@ -256,23 +256,23 @@ The default surface is a **20-tool intent facade** shaped like the work loop, no
 | `epic_propose`   | Propose an epic, optionally with its whole plan (`tasks: [...]`) in one call. On an `auto` board the plan is approved as it is filed unless it trips a rule or a detector; in plan mode the owner approves the epic once and that releases every ticket under it. |
 | `doc_write`      | Leave context behind as a markdown note; names a tab and creates it if new.                                  |
 | `doc_read`       | Read one document tab back — `document` is the tab's name (case-insensitive) or id; returns its notes with their markdown and `noteId`s, scoped server-side so it never pulls the rest of the canvas. Never creates a tab; an unknown name comes back naming the ones that exist. |
-| `board_status`   | Board-shaped overview — counts by state, epics, and every in-flight task as a report line (holder, claim age, last progress note, `staleClaim` past the lease) — without dumping the canvas. Compact by default: each epic is counts plus the first line of what it achieved, and `doneOmitted` says how many finished-ticket lines it is holding back. Pass `epic` (id, or enough of the title to name it) to expand exactly ONE batch into its per-ticket account. |
+| `board_status`   | Board-shaped overview — counts by state, epics, and every in-flight task as a report line (holder, claim age, last progress note, `staleClaim` past the lease) — without dumping the canvas. Compact by default: each epic is counts plus the first line of its summary, and `doneOmitted` gives the count of finished-ticket lines it is holding back. Pass `epic` (id, or enough of the title to name it) to expand exactly ONE batch into its per-ticket account. |
 | `agent_launch`   | Start one agent process in a named harness (`claude`, `codex`, or one the owner defined in `~/.tandem/harnesses.json`): `task` for a worker on one ready ticket, `epic` for a child orchestrator on one approved epic. The process connects under the caller and claims its own ticket; the caller claims and completes nothing. A refusal comes back as data: `{ launched: false, refusal, reason, _next }`. Not advertised with `TANDEM_LAUNCH=0` or on the HTTP gateway. See [`docs/LAUNCH.md`](https://github.com/jaximus808/tandem/blob/main/docs/LAUNCH.md). |
 | `rule_propose`   | Propose a rule the owner described in chat: the sentence, the narrowest patterns, a folder scope, an example line. Checked as `tdmcli rule --dry-run` checks one, then kept in `proposed-rules.json` until the owner saves it in the pane. Never writes `decisions.json`; never hand the owner a `tdmcli rule` command to type. |
 
 The loop: `canvas_connect` → `queue_next` → `task_get` → `task_claim` → work (`task_progress`, `doc_write`) → `task_complete`.
 
-Every tool but the two connectors (`canvas_connect`, `canvas_create`) takes the `session` handle — pass it on every call, since the MCP connection can reset between calls; the connectors are what RETURN it.
+Every tool but the two connectors (`canvas_connect`, `canvas_create`) takes the `session` handle. Pass it on every call, since the MCP connection can reset between calls. The connectors RETURN it.
 
 Reading a tab is `doc_read`, not a hand-built HTTP call: `context_get` lists the tabs, `doc_read` returns one tab's notes. Keep the `noteId` of anything you plan to revise — `doc_write` without it appends a second note instead of updating the one you read.
 
-`task_review` **replaced** `task_approve` on this manifest (it cost the surface no slot). `task_approve` stays **callable** with its old behaviour and response shape, so sessions and prompts that learned it keep working — it is just no longer advertised, and it only ever did the approve half. New work uses `task_review`. The review loop itself, including what it deliberately refuses to do, is documented in [`docs/ORCHESTRATION.md` §5](https://github.com/jaximus808/tandem/blob/main/docs/ORCHESTRATION.md).
+`task_review` **replaced** `task_approve` on this manifest (it cost the surface no slot). `task_approve` stays **callable** with its old behaviour and response shape, so sessions and prompts that learned it keep working — it is just no longer advertised, and it only ever did the approve half. New work uses `task_review`. The review loop itself, including the moves it deliberately refuses to make, is documented in [`docs/ORCHESTRATION.md` §5](https://github.com/jaximus808/tandem/blob/main/docs/ORCHESTRATION.md).
 
 ### The full CRUD surface
 
 Behind `TANDEM_FULL_TOOLS=1` (or `tdmcli --full-tools`) the gateway **also** advertises the ~40-tool CRUD surface — documents, notes, roadmap items, agent registration, epics — each with `add` / `update` / `delete` and `_batch` variants, plus `canvas_state_read`. It is additive: you get the facade *and* CRUD. Full schemas come back from the MCP `tools/list` request, or see [`src/tools.ts`](https://github.com/jaximus808/tandem/blob/main/apps/mcp-gateway/src/tools.ts).
 
-Those tools stay **callable** either way — the flag decides what's *advertised*, so existing prompts that name `canvas_task_list` keep working against the default manifest.
+Those tools stay **callable** either way. The flag decides which tools are *advertised*, so existing prompts that name `canvas_task_list` keep working against the default manifest.
 
 ## Example session
 
@@ -343,7 +343,7 @@ On top of your own environment:
 | `TANDEM_CANVAS_ID` | Canvas UUID straight from the event payload. Empty if absent. |
 | `TANDEM_TICKETS` | Every ticket coalesced into this run, comma-separated — `TDM-56,TDM-57`. Empty string when none of the events carried one. |
 
-### What it guarantees
+### Guarantees
 
 - **Verified.** `Tandem-Signature` is recomputed as HMAC-SHA256 over the **raw** `"<timestamp>.<body>"` bytes and compared in constant time. A missing, malformed, or stale `Tandem-Timestamp` (±60s replay window) is `400`; a missing, malformed, or mismatched signature is `401`. Everything that gets past verification is acked `200` — including duplicates and filtered-out event types — because a non-2xx would only earn a retry. An unsigned POST can never start a Claude on your machine.
 - **One run per approval.** Retries reuse `Tandem-Delivery-Id`, and a repeated id is acked without re-running.

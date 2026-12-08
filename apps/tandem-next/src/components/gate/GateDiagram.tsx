@@ -1,12 +1,12 @@
 "use client";
 
-/* GateDiagram — what happens to a commit between an agent and the repo.
+/* GateDiagram: the path of a commit from an agent to the repo.
 
    Four boxes in a row: the agent in its worktree, the owner's rules, the
    ticket's check, and the branch the commit lands on. One ticket is sent
    through three times: refused by a deny rule, refused by its check, then
    landed. Each attempt lights the boxes it reaches, and the line under the
-   diagram prints what Tandem said, ending on the landing line, which is the
+   diagram prints Tandem's answer, ending on the landing line, which is the
    proof. The wording of the refusals and the landing line is the gateway's own
    (docs/VCS.md, docs/DECISIONS.md); the ticket, hash and counts are made up.
 
@@ -21,11 +21,11 @@ type Tone = "idle" | "on" | "pass" | "fail";
 type LogTone = "plain" | "fail" | "pass";
 
 interface Frame {
-  /** How long this frame holds (ms). */
+  /** Hold time of this frame (ms). */
   ms: number;
   attempt: 1 | 2 | 3;
   nodes: Partial<Record<NodeId, Tone>>;
-  /** How many of the three arrows the commit has crossed. */
+  /** Arrows the commit has crossed, out of three. */
   crossed: number;
   /** A refusal on its way back to the worktree, and which gate sent it. */
   back?: "rules" | "check";

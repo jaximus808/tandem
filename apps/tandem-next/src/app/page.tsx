@@ -13,15 +13,15 @@ const ext = { target: "_blank", rel: "noopener noreferrer" } as const;
    is in, and choosing one moves the recording there, so the order here is the
    order of `phases` in scripts/hero-frames.mts. */
 const STEPS: HeroStep[] = [
-  { title: "Set the rules once", body: <>Suggested from what the repo already uses.</> },
-  { title: "See the planned behaviour", body: <>A state machine shows how the feature will behave. Work starts with no approval step.</> },
+  { title: "Set the rules once", body: <>Suggested from the stack the repo already uses.</> },
+  { title: "See the planned behaviour", body: <>A state machine shows the feature&apos;s behaviour. Work starts with no approval step.</> },
   { title: "A rule trips", body: <>That one ticket waits for the owner. The rest keep going.</> },
   { title: "Answer once", body: <>The answer is saved as a rule, and the ticket lands.</> },
 ];
 
 type Point = { title: string; body: ReactNode };
 
-/* What goes wrong when agents write faster than anyone reads. The first,
+/* The failures that come when agents write faster than anyone reads. The first,
    second and fifth are lessons from Lauren Tan's talk (TALK_URL); the third is
    from her pstack plugin (docs/PSTACK.md); the fourth is our own. Paraphrased,
    not quoted. */
@@ -107,7 +107,7 @@ export default function Page() {
             <p className="after">
               The last line is the proof, written by Tandem and not by the agent.{" "}
               <a className="tlink" href={`${REPO_URL}/blob/main/docs/DECISIONS.md`} {...ext}>
-                How the gate works <span aria-hidden="true">→</span>
+                The gate <span aria-hidden="true">→</span>
               </a>
             </p>
           </div>

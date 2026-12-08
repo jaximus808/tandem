@@ -2,14 +2,14 @@
 
 This page describes the product before September 2026. README.md is current.
 
-One line: **the shared state layer for teams running parallel agent sessions** — a durable
+One line: **the shared state layer for teams running parallel agent sessions**, with a durable
 task queue every session claims from without colliding, approval granted once per epic,
-a live board of who's doing what, and every task traceable to a commit. The spec stays
+a live board of each session's current work, and every task traceable to a commit. The spec stays
 in git; the coordination churn moves out of TODO.md into Tandem.
 
-## Mechanism (what only this product proves)
+## Mechanism (proven only by this product)
 Atomic task claiming over MCP: two sessions race `task_claim`, exactly one wins,
-the loser is told who beat it and takes the next task. Epics gate batches with ONE human
+the loser is told the winner's name and takes the next task. Epics gate batches with ONE human
 approval (`policy:epic` provenance). Tickets (TDM-n) tie tasks to commits both directions.
 
 ## Audience & scene
@@ -19,7 +19,7 @@ GitHub. Desk, dev machine, long sessions, frequently dark rooms. They are allerg
 "AI-generated" aesthetics and judge tools by craft in the first five seconds.
 
 ## Surfaces
-- Landing (Persuade): tandemcanvas.com — hero demo, villain, how-it-works, dogfood proof,
+- Landing (Persuade): tandemcanvas.com. Sections: hero demo, villain, mechanism, dogfood proof,
   receipts, quickstart, FAQ.
 - App (Operate): canvas workspace — Board (epic navigator + scoped kanban), Tasks sidebar,
   document tabs/modes (roadmap, docs, sheets, charts, map, itinerary), agent presence,
