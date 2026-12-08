@@ -1,5 +1,32 @@
 # Changelog — tdmcli
 
+## Unreleased
+
+Rules in the pane: a proposed rule waits under Waiting, one key acts on it,
+and one key makes a rule deny or ask (TDM-158..163).
+
+- **A proposed rule is a row under Waiting** (TDM-158), counted in Waiting's
+  heading and the header's `N waiting`, since it waits on the owner. The Rules
+  section only counts proposals, with one line saying they are under Waiting.
+- **`a` saves a proposed rule and `x` dismisses it, at once** (TDM-159). No
+  `y`, no confirm line. `u` puts the last save or dismiss back: both files
+  hold their bytes from before the act. `tdmcli rules take` and `tdmcli rules
+  pass` ask no `y` either.
+- **Rules in force and suggested rules act on one key** (TDM-160). `x`
+  retires a rule or brings a retired one back at once (`x` again undoes
+  either); on a suggested rule `a` saves it and `x` dismisses it at once, and
+  `u` puts a dismissal back.
+- **`f` switches a rule between ask and deny** (TDM-161), on a proposed rule
+  before it is saved and on a rule in force, at once; `f` again switches it
+  back. An allow rule has no switch.
+- **A proposal's full view names its keys at the top**, under the verdict
+  (TDM-162), in place of the TO SAVE block at the bottom.
+- **Help, tool answers and docs name the new keys** (TDM-163).
+  `rule_propose`'s `tellHuman` now ends "It is not in force until the owner
+  saves it: a on it under Waiting in the pane." `tdmcli pane --help`,
+  `tdmcli rules --help`, `tdmcli rules proposed`, docs/DECISIONS.md,
+  docs/PANE.md and both READMEs describe the same keys.
+
 ## 0.5.8 (2026-12-07)
 
 One fix to the gate at proposal time. Pairs with server v0.5.8.

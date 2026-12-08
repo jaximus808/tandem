@@ -8,7 +8,8 @@
  * rule: "This repo uses better-sqlite3 for storage. Ask before adding another
  * datastore." The rule asks on the other well-known names of that kind, never
  * denies, and is never saved without the owner: he accepts it (saved through
- * `saveRule`, after the terminal check) or dismisses it for good.
+ * `saveRule`, after the terminal check) or dismisses it, and `u` in the pane
+ * puts the last dismissed one back (`restoreSuggestion`).
  *
  * KINDS below is the whole list: each kind, the things of that kind by their
  * package names per ecosystem (or, for a deploy target, the files that mark
@@ -332,7 +333,8 @@ function suggestionRule(kind: Kind, f: { thing: Thing; name: string; file: strin
 
 // ── taking or leaving one ──
 
-export type SuggestionOutcome = { action: "accept" | "dismiss"; suggestion: Suggestion; done: boolean; refused?: string };
+/** `restore`: a dismissal taken back (`u` in the pane), so it is suggested again. */
+export type SuggestionOutcome = { action: "accept" | "dismiss" | "restore"; suggestion: Suggestion; done: boolean; refused?: string };
 
 /**
  * Accept: save its rule through `saveRule` (its example must be caught), after
@@ -350,30 +352,56 @@ export function acceptSuggestion(s: Suggestion, opts: { env?: Env; check?: () =>
   }
 }
 
-/** Dismiss it for good in this repo: its key goes in `suggestions.json` in the data dir. Never throws. */
+/** `suggestions.json` written whole, through a temp file and a rename. */
+function writeDismissed(env: Env, doc: Dismissed): void {
+  const file = dismissedPath(env);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`);
+  fs.renameSync(tmp, file);
+}
+
+/** Dismiss it in this repo: its key goes in `suggestions.json` in the data dir, and it is not suggested again until `restoreSuggestion`. Never throws. */
 export function dismissSuggestion(s: Suggestion, root: string, opts: { env?: Env; check?: () => string[]; now?: Date } = {}): SuggestionOutcome {
   const env = opts.env ?? process.env;
   const why = (opts.check ?? answerRefusals)();
   if (why.length) return { action: "dismiss", suggestion: s, done: false, refused: `writing is off here: ${why.join(", and ")}` };
   try {
-    const file = dismissedPath(env);
     const doc = readDismissed(env);
     if (!doc.dismissed.some((d) => d.key === s.key && d.repo === root)) doc.dismissed.push({ key: s.key, repo: root, at: (opts.now ?? new Date()).toISOString().slice(0, 10) });
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`);
-    fs.renameSync(tmp, file);
+    writeDismissed(env, doc);
     return { action: "dismiss", suggestion: s, done: true };
   } catch (err) {
     return { action: "dismiss", suggestion: s, done: false, refused: (err as Error).message };
   }
 }
 
-/** The footer after `y`. */
+/**
+ * Take a dismissal back: its key leaves `suggestions.json` for this repo, so
+ * it is suggested again, after the terminal check. The other entries stay as
+ * they are. Never throws.
+ */
+export function restoreSuggestion(s: Suggestion, root: string, opts: { env?: Env; check?: () => string[] } = {}): SuggestionOutcome {
+  const env = opts.env ?? process.env;
+  const why = (opts.check ?? answerRefusals)();
+  if (why.length) return { action: "restore", suggestion: s, done: false, refused: `writing is off here: ${why.join(", and ")}` };
+  try {
+    const doc = readDismissed(env);
+    const left = doc.dismissed.filter((d) => !(d.key === s.key && d.repo === root));
+    if (left.length !== doc.dismissed.length) writeDismissed(env, { ...doc, dismissed: left });
+    return { action: "restore", suggestion: s, done: true };
+  } catch (err) {
+    return { action: "restore", suggestion: s, done: false, refused: (err as Error).message };
+  }
+}
+
+/** The footer after `a`, `x` or `u` on a suggested rule: the act and the key that takes it back, or the reason nothing was written. */
 export function describeSuggestion(o: SuggestionOutcome): string {
   const said = `"${o.suggestion.rule.say}"`;
-  if (!o.done) return `Not ${o.action === "accept" ? "saved" : "dismissed"}: ${o.refused ?? "unknown"}.`;
-  return o.action === "accept" ? `Saved: ask ${said} x on it in Rules retires it.` : `Dismissed for good in this repo: ${said}`;
+  if (!o.done) return `Not ${o.action === "accept" ? "saved" : o.action === "dismiss" ? "dismissed" : "put back"}: ${o.refused ?? "unknown"}.`;
+  if (o.action === "accept") return `Saved: ask ${said} x on it in Rules retires it.`;
+  if (o.action === "dismiss") return `Dismissed in this repo: ${said} It is not suggested again. u puts it back.`;
+  return `Put back: ${said} is suggested again under Rules.`;
 }
 
 /** What it matches, in a few words: "pg, postgres, mysql2 and 14 more". */

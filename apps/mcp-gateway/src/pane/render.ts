@@ -24,9 +24,9 @@ import type { BoardFlash } from "./live.js";
 import { watchDetail, watchLines, type WatchData } from "./watch.js";
 import { canSaveRules, heldByWords, heldRules, heldSentence, matchWords, previewAnswer, ruleScope, rulesNear, type AnswerPreview, type HeldTicket } from "./answer.js";
 import { caughtLine } from "../decisions-cli.js";
-import { filterRules, ruleConsequence, ruleList, SUGGESTIONS_SHOWN, type RuleRow } from "./rules.js";
+import { filterRules, ruleKeys, ruleList, SUGGESTIONS_SHOWN, type RuleRow, type RuleTarget } from "./rules.js";
 import { suggestionMatches, type Suggestion } from "../suggest.js";
-import { proposalRows, proposalSummary, proposalView } from "./proposed.js";
+import { proposalKeys, proposalRows, proposalsElsewhere, proposalView, type PaneProposal } from "./proposed.js";
 import { BOX_INSET, ELLIPSIS, FRAME_CHARS, STATE_TONE, box, dot, dropColumns, fit, joinColumns, padTo, painter, rule, spread, visibleWidth, type Color, type Paint, type Tone } from "./theme.js";
 import {
   checkNotOnOwnLine,
@@ -97,7 +97,9 @@ export type RenderOptions = {
   /**
    * With "rules" focused, the selected rule is always shown in full under the
    * list (renderRuleView), tightened on a short screen. True (`i`): at its
-   * fullest, the list giving way to a few rows around the selected one.
+   * fullest, the list giving way to a few rows around the selected one. With
+   * "waiting" focused and a proposed rule's row selected there, true (`i`):
+   * that proposal in full, in Waiting's place (waitingRuleSection).
    */
   ruleFull?: boolean;
   /** The text "Your rules" is filtered by (the prompt's, while it is typed). Absent or empty: every rule. */
@@ -405,18 +407,19 @@ export const PANE_TICKETS_SHOWN = 8;
 /**
  * One row of the waiting section below the cards. A proposed epic and a
  * proposed ticket can be approved from the pane (`A`); the `count` row stands
- * for loose tickets whose ids could not be read, and cannot.
+ * for loose tickets whose ids could not be read, and cannot. A `rule` row is a
+ * rule an agent proposed (proposed.ts): `a` saves it, `x` dismisses it.
  */
 export type ApprovalRow =
   | { kind: "epic"; id: string; title: string; /** Its tickets still proposed. */ proposed: number; /** Their refs, when the asker has them: a held-back epic's card, which lists them. */ refs?: string[] }
   | { kind: "ticket"; id: string; /** "TDM-7", or the id's start. */ ref: string; title: string; /** Assigned to the owner: an agent proposed it for him. */ yours?: true }
-  | { kind: "count"; count: number };
+  | { kind: "count"; count: number }
+  | { kind: "rule"; /** The proposed rule's id. */ id: string; proposal: PaneProposal };
 
-/** The rows of the waiting section that j/k move over, top to bottom: the proposed epics, then the loose tickets. */
+/** The rows of the waiting section that j/k move over, top to bottom: the proposed rules (right under the questions), then the proposed epics, then the loose tickets. */
 export function approvalRows(state: PaneState): ApprovalRow[] {
-  const rows: ApprovalRow[] = state.epics
-    .filter((e) => e.state === "proposed")
-    .map((e) => ({ kind: "epic", id: e.id, title: clean(e.title), proposed: e.counts.proposed ?? 0 }));
+  const rows: ApprovalRow[] = (state.rules?.proposed ?? []).map((proposal) => ({ kind: "rule", id: proposal.rule.id, proposal }));
+  for (const e of state.epics) if (e.state === "proposed") rows.push({ kind: "epic", id: e.id, title: clean(e.title), proposed: e.counts.proposed ?? 0 });
   const listed = state.waitingOnYou.proposedTickets;
   if (listed) {
     for (const t of listed.filter((x) => !x.held).slice(0, PANE_TICKETS_SHOWN)) rows.push({ kind: "ticket", id: t.id, ref: clean(ticketRef({ taskId: t.id, ticketId: t.ticketId })), title: clean(t.title), ...(t.yours ? { yours: true as const } : {}) });
@@ -1122,7 +1125,7 @@ export function rowMark(selected: boolean, paint: Paint): string {
  * terminal check is what refuses.
  */
 function approveHint(rows: ApprovalRow[], blocked: string | undefined, keys: boolean, paint: Paint, focused: boolean, selected?: ApprovalRow): string {
-  const approvable = rows.some((r) => r.kind !== "count");
+  const approvable = rows.some((r) => r.kind === "epic" || r.kind === "ticket");
   if (!keys) return paint("dim", "Approve on the board.");
   if (approvable && blocked) return paint("dim", `Approve on the board. Approving here is off: ${clean(blocked)}.`);
   if (!approvable) return paint("dim", "Approve on the board.");
@@ -1145,14 +1148,16 @@ function heldPart(state: PaneState): string {
   return [plans.length ? `${plural(plans.length, "epic")} with ${grouped} held back` : "", alone ? `${alone} held back` : ""].filter(Boolean).join(" · ");
 }
 
-/** What the waiting section counts: questions, epics to approve, loose tickets to approve. Zero parts left out. */
+/** What the waiting section counts: questions, rules proposed, epics to approve, loose tickets to approve. Zero parts left out. */
 function waitingParts(state: PaneState): string[] {
   const { questions, proposedEpics } = state.waitingOnYou;
   const loose = looseProposedTasks(state);
+  const rules = state.rules?.proposed?.length ?? 0;
   return [
     // How many tickets they come from is the card's "n of m".
     questions.length ? plural(questions.length, "question") : "",
     heldPart(state),
+    rules ? `${plural(rules, "rule")} proposed` : "",
     proposedEpics ? `${plural(proposedEpics, "epic")} to approve` : "",
     loose ? `${plural(loose, "task")} to approve` : "",
   ].filter(Boolean);
@@ -1166,10 +1171,11 @@ const OFFER_SENTENCE = "agents start at once, and a ticket waits only when it tr
  * The offer of approve by exception, under Waiting on you: what it does, then
  * its keys where they work (focused, keys on, not refused here).
  */
-function offerLines(_offer: PolicyOffer, opts: RenderOptions, paint: Paint, focused: boolean): string[] {
+function offerLines(_offer: PolicyOffer, opts: RenderOptions, paint: Paint, focused: boolean, ruleSelected = false): string[] {
   const inner = Math.max(1, opts.width - 4);
   const words = wrapWords(`${OFFER_TITLE}: ${OFFER_SENTENCE}`, inner, 3);
   const lines = words.map((l, i) => fit(`  ${i === 0 ? `${paint("cyan", "◆")} ${paint("bold", l.slice(0, OFFER_TITLE.length))}${l.slice(OFFER_TITLE.length)}` : `  ${l}`}`, opts.width));
+  // With a proposed rule selected, `x` dismisses that rule (keys.ts), not this.
   const keys =
     opts.keys === false
       ? paint("dim", "s then P in the live pane changes the policy.")
@@ -1177,19 +1183,24 @@ function offerLines(_offer: PolicyOffer, opts: RenderOptions, paint: Paint, focu
         ? paint("dim", "tab: switch this board, or hide this")
         : opts.answerBlocked
           ? paint("dim", `Switching here is off: ${clean(opts.answerBlocked)}.`)
-          : `${paint("bold", "P")} ${paint("dim", "switches to it, after auto is typed ·")} ${paint("bold", "x")} ${paint("dim", "hides this")}`;
+          : ruleSelected
+            ? `${paint("bold", "P")} ${paint("dim", "switches to it, after auto is typed")}`
+            : `${paint("bold", "P")} ${paint("dim", "switches to it, after auto is typed ·")} ${paint("bold", "x")} ${paint("dim", "hides this")}`;
   return [...lines, fit(`    ${keys}`, opts.width)];
 }
 
 function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint, level = 0): string[] {
   const { width } = opts;
   const focused = (opts.section ?? "waiting") === "waiting";
+  const rows = approvalRows(state);
+  const selected = focused ? clamp(opts.selected ?? 0, 0, Math.max(0, rows.length - 1)) : -1;
+  const pick = rows[selected];
   // The offer goes last, under everything that waits on the owner now.
-  const offer = opts.offer ? offerLines(opts.offer, opts, paint, focused) : [];
+  const offer = opts.offer ? offerLines(opts.offer, opts, paint, focused, pick?.kind === "rule") : [];
   const cards = questionCards(state.waitingOnYou.questions);
   const parts = waitingParts(state);
   // Picks count only for rows still listed (a read may have taken one away before the keys catch up).
-  const listedIds = new Set(approvalRows(state).flatMap((r) => (r.kind === "ticket" ? [r.id] : [])));
+  const listedIds = new Set(rows.flatMap((r) => (r.kind === "ticket" ? [r.id] : [])));
   const marked = new Set((opts.marked ?? []).filter((id) => listedIds.has(id)));
   const picked = marked.size ? paint("ask", `${marked.size} picked`) : "";
   // The picks first: on a narrow column the heading is cut from the end.
@@ -1225,14 +1236,15 @@ function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint, lev
     const heldOpts = { ...cardOpts, fresh: opts.fresh?.board, at, of };
     lines.push(...(entry.kind === "epic" ? renderHeldGroupCard(entry.group, heldOpts) : renderHeldCard(entry.ticket, heldOpts)));
   }
-  // The approval rows below the card are what j/k select in this section.
-  const rows = approvalRows(state);
-  const selected = focused ? clamp(opts.selected ?? 0, 0, Math.max(0, rows.length - 1)) : -1;
+  // The rows below the card are what j/k select in this section: the proposed rules first, drawn by proposed.ts.
   // A plan or ticket that rang (Alerts) is marked `new` until a key is pressed.
   const freshRow = (id: string) => (opts.fresh?.board.includes(id) ? `${paint("magenta", "new")}  ` : "");
   // While any ticket is picked, each ticket row says whether it is: a filled dot in the accent, or a hollow one.
   const pickMark = (r: ApprovalRow) => (!marked.size ? "" : r.kind !== "ticket" ? "  " : marked.has(r.id) ? `${paint("ask", "●")} ` : `${paint("dim", "○")} `);
+  const proposals = rows.flatMap((r) => (r.kind === "rule" ? [r.proposal] : []));
+  lines.push(...proposalRows(proposals, selected, width, paint, (on) => rowMark(on, paint) + (marked.size ? "  " : ""), marked.size ? 4 : 2));
   rows.forEach((r, i) => {
+    if (r.kind === "rule") return;
     const mark = rowMark(i === selected, paint) + pickMark(r);
     if (r.kind === "epic") {
       lines.push(fit(`${mark}${paint("dim", "epic")}  ${freshRow(r.id)}${r.title || r.id}${r.proposed ? paint("dim", `  ${plural(r.proposed, "task")}`) : ""}`, width));
@@ -1256,13 +1268,43 @@ function waitingSection(state: PaneState, opts: RenderOptions, paint: Paint, lev
     lines.push(fit(`  ${paint("bold", "space")} ${paint("dim", "picks or un-picks ·")} ${paint("bold", "esc")} ${paint("dim", "drops every pick")}`, width));
     return [...lines, ...offer];
   }
-  if (rows.length) lines.push(fit(`  ${approveHint(rows, opts.answerBlocked, opts.keys !== false, paint, focused, rows[selected])}`, width));
+  // A proposed rule selected: its keys. Else the approval rows' hint, when there are any.
+  const approvals = rows.filter((r) => r.kind !== "rule");
+  if (pick?.kind === "rule" && opts.keys !== false) lines.push(fit(`  ${proposalKeys(pick.proposal, opts.answerBlocked, paint)}`, width));
+  else if (approvals.length) lines.push(fit(`  ${approveHint(approvals, opts.answerBlocked, opts.keys !== false, paint, focused, pick)}`, width));
   // `X` where it works: focused, keys on, answering not blocked, and an epic or ticket selected.
-  const pick = rows[selected];
-  if (keysHere && pick && pick.kind !== "count") {
+  if (keysHere && (pick?.kind === "epic" || pick?.kind === "ticket")) {
     lines.push(fit(`  ${paint("bold", "X")} ${paint("dim", "rejects the selected one, with a reason, after a y")}`, width));
   }
   return [...lines, ...offer];
+}
+
+/** The proposed rule `i` opened under Waiting: Waiting focused, `ruleFull`, no plan open there, and that rule's row selected. */
+function waitingRuleOpen(state: PaneState, opts: RenderOptions): PaneProposal | undefined {
+  if ((opts.section ?? "waiting") !== "waiting" || !opts.ruleFull || opts.plan) return undefined;
+  const rows = approvalRows(state);
+  const row = rows[clamp(opts.selected ?? 0, 0, Math.max(0, rows.length - 1))];
+  return row?.kind === "rule" ? row.proposal : undefined;
+}
+
+/**
+ * Waiting with a proposed rule open in full (`i` on its row): the heading, the
+ * proposed rules' rows, then the selected one's full view (proposed.ts
+ * `proposalView`, the view the Rules section drew), spacious when it fits in
+ * `maxLines`, else tight; the other rows give way to the selected one before
+ * the view is cut.
+ */
+function waitingRuleSection(state: PaneState, opts: RenderOptions, paint: Paint, open: PaneProposal, maxLines = Infinity): string[] {
+  const { width } = opts;
+  const proposals = approvalRows(state).flatMap((r) => (r.kind === "rule" ? [r.proposal] : []));
+  const selected = Math.max(0, proposals.indexOf(open));
+  const head = fit(heading("Waiting", waitingParts(state).join(" · "), true, paint, sectionNum(opts, "waiting")), width);
+  const list = proposalRows(proposals, selected, width, paint, (on) => rowMark(on, paint));
+  const view = (level: number) => ["", ...proposalView(open, { width, color: opts.color, level, keys: opts.keys, ...(opts.answerBlocked ? { blocked: opts.answerBlocked } : {}) })];
+  let detail = view(0);
+  if (1 + list.length + detail.length > maxLines) detail = view(RULE_VIEW_LEVELS - 1);
+  const rows = 1 + list.length + detail.length <= maxLines ? list : [list[selected]];
+  return [head, ...rows, ...detail];
 }
 
 function workingSection(state: PaneState, opts: RenderOptions, paint: Paint): string[] {
@@ -1664,7 +1706,6 @@ type ListRow = { verdict?: Verdict; say: string; scope?: string; hits?: number; 
 const listRowOf = (row: RuleRow): ListRow => {
   if (row.kind === "active") return { verdict: row.rule.verdict, say: row.rule.say, scope: row.rule.scope, hits: row.rule.hits, retired: false };
   if (row.kind === "suggested") return { verdict: "ask", say: row.suggestion.rule.say, scope: ruleScope(row.suggestion.rule), retired: false, suggested: true };
-  if (row.kind === "proposed") return { verdict: row.proposal.rule.verdict, say: row.proposal.rule.say, retired: false, suggested: true };
   const r = row.retired;
   return { verdict: r.rule?.verdict ?? r.verdict, say: r.rule?.say ?? r.say ?? r.id, scope: r.rule?.scope ?? r.scope, retired: true };
 };
@@ -1740,35 +1781,57 @@ function writtenFor(rule: PaneRule, paint: Paint): string {
   return `, answering ${what} on ${paint("bold", clean(p.branch))}${repo}`;
 }
 
+/** What `x` acts on in this rule's view: retiring it, or bringing a retired one back. */
+const viewTarget = (rule: PaneRule, opts: RuleViewOptions): RuleTarget => ({
+  action: opts.retired ? "restore" : "retire",
+  id: rule.id,
+  verdict: rule.verdict,
+  say: rule.say,
+  ...(rule.scope ? { scope: rule.scope } : {}),
+});
+
 /**
- * The last block of the rule view: what `x` does to this rule, before he
- * presses it. Retire an active rule (and what then happens to what it
- * matches), or bring back a retired one, with the command that does the same
- * from a terminal. Where the key does nothing, why.
+ * The lines directly under a rule's verdict line: the keys that act on it
+ * (rules.ts `ruleKeys`), one per key, the key in bold and what it does beside
+ * it: on an ask or deny rule in force, `f` with the verdict it switches to,
+ * then `x` with what retiring it does; on an allow rule `x` alone; on a
+ * retired rule `x`, which brings it back. Off in this process: one yellow
+ * line naming the keys it stops. A retired rule whose id an active rule
+ * holds: the reason it cannot come back. A snapshot (`keys: false`): none.
  */
-function changeBlock(rule: PaneRule, opts: RuleViewOptions, wrap: (text: string, indent: number, max?: number, style?: Style) => string[], paint: Paint): string[] {
-  const restoring = !!opts.retired;
-  const label = paint("dim", restoring ? "TO BRING BACK" : "TO RETIRE");
-  const command = `tdmcli rules ${restoring ? "restore" : "drop"} ${clean(rule.id)}`;
-  if (opts.retired?.clash) {
-    return [label, ...wrap(`An active rule has the id ${clean(rule.id)}, so this one cannot come back until that one is retired.`, 2, 4, "yellow")];
+function ruleViewKeys(rule: PaneRule, opts: RuleViewOptions, inner: number, paint: Paint): string[] {
+  // A key's line, and under it, indented past the key, the rest of what it does.
+  const hang = (text: string, max: number, style?: Style) =>
+    wrapWords(text, Math.max(1, inner - 4), max).map((l, i) => `${" ".repeat(i === 0 ? 2 : 4)}${style ? paint(style, l) : l}`);
+  if (opts.retired?.clash) return hang(`An active rule has the id ${clean(rule.id)}, so this one cannot come back until that one is retired.`, 4, "yellow");
+  if (opts.keys === false) return [];
+  const keys = ruleKeys(viewTarget(rule, opts));
+  if (opts.blocked) {
+    const named = keys.length === 1 ? `${keys[0].key} is` : `${keys.slice(0, -1).map((k) => k.key).join(", ")} and ${keys[keys.length - 1].key} are`;
+    return hang(`${named} off here: ${clean(opts.blocked)}.`, 3, "yellow");
   }
-  const target = { action: restoring ? "restore" : "retire", id: rule.id, verdict: rule.verdict, say: rule.say, ...(rule.scope ? { scope: rule.scope } : {}) } as const;
-  const lines = [label];
-  const keys = opts.keys !== false;
-  if (keys && opts.blocked) lines.push(...wrap(`x is off here: ${clean(opts.blocked)}.`, 2, 3, "yellow"));
-  else if (keys) lines.push(...wrap(`${paint("bold", "x")} ${restoring ? "brings it back" : "retires it"}, after a ${paint("bold", "y")}.`, 2));
-  lines.push(...wrap(ruleConsequence(target), 2, 4));
-  lines.push(...wrap(`${keys && !opts.blocked ? "or in a terminal" : "In the owner's terminal"}: ${command}`, 2, 3, "dim"));
-  return lines;
+  return keys.flatMap((k) => hang(`${paint("bold", k.key)} ${k.does}`, 4));
+}
+
+/**
+ * The rule view's last line, dim: the command that does what `x` does, from a
+ * terminal. A snapshot, or a process the keys are off in, also says what the
+ * command does, since no key line does. None for a retired rule that cannot
+ * come back.
+ */
+function ruleViewCommand(rule: PaneRule, opts: RuleViewOptions, wrap: (text: string, indent: number, max?: number, style?: Style) => string[]): string[] {
+  if (opts.retired?.clash) return [];
+  const command = `tdmcli rules ${opts.retired ? "restore" : "drop"} ${clean(rule.id)}`;
+  if (opts.keys !== false && !opts.blocked) return wrap(`In a terminal: ${command}`, 0, 3, "dim");
+  return wrap(`In the owner's terminal: ${command} ${opts.retired ? "brings it back" : "retires it"}.`, 0, 3, "dim");
 }
 
 /**
  * One rule in full, in labelled blocks like the decision card: the sentence
  * in quotes, the verdict (or, for a retired rule, when it was retired and that
- * it is not enforced), APPLIES, MATCHES, EXAMPLE, WRITTEN, FIRED, and last
- * TO RETIRE or TO BRING BACK: what `x` does, and the command that does it.
- * Every line fits `width`.
+ * it is not enforced), and directly under that the keys that act on it
+ * (`ruleViewKeys`); then APPLIES, MATCHES, EXAMPLE, WRITTEN, FIRED, and last
+ * one dim line: the terminal command. Every line fits `width`.
  */
 export function renderRuleView(rule: PaneRule, opts: RuleViewOptions): string[] {
   const paint = painter(opts.color);
@@ -1789,9 +1852,14 @@ export function renderRuleView(rule: PaneRule, opts: RuleViewOptions): string[] 
       ...wrap(`"${clean(rule.say)}"`, 0, 6),
       ...wrap(`${paint("yellow", "RETIRED")}${when}. Not enforced: the gate does not read it.`, 0, 3),
       ...means(`was ${rule.verdict}`, "dim", VERDICT_MEANS[rule.verdict]),
+      ...ruleViewKeys(rule, opts, inner, paint),
     ]);
   } else {
-    blocks.push([...wrap(`"${clean(rule.say)}"`, 0, 6, "bold"), ...means(rule.verdict.toUpperCase(), VERDICT_STYLE[rule.verdict], VERDICT_MEANS[rule.verdict])]);
+    blocks.push([
+      ...wrap(`"${clean(rule.say)}"`, 0, 6, "bold"),
+      ...means(rule.verdict.toUpperCase(), VERDICT_STYLE[rule.verdict], VERDICT_MEANS[rule.verdict]),
+      ...ruleViewKeys(rule, opts, inner, paint),
+    ]);
   }
 
   const repos = rule.repos.map((r) => paint("repo", clean(r)));
@@ -1829,7 +1897,8 @@ export function renderRuleView(rule: PaneRule, opts: RuleViewOptions): string[] 
       ];
   blocks.push([label("FIRED"), ...fired.flatMap((t) => wrap(t, 2))]);
 
-  blocks.push(changeBlock(rule, opts, wrap, paint));
+  const command = ruleViewCommand(rule, opts, wrap);
+  if (command.length) blocks.push(command);
 
   const body = blocks.flatMap((b, i) => (i > 0 && level < 1 ? ["", ...b] : b));
   return body.map((l, i) => fit(`  ${paint("dim", i === 0 ? "┌ " : i === body.length - 1 ? "└ " : "│ ")}${l}`.trimEnd(), opts.width));
@@ -1838,7 +1907,7 @@ export function renderRuleView(rule: PaneRule, opts: RuleViewOptions): string[] 
 /**
  * A suggested rule in full: its sentence, that it is an ask rule not saved yet,
  * why it is suggested (what the repo has), what it matches, its example, and
- * what `a` and `x` do.
+ * what `a` and `x` do: each at once, with no `y`; `u` puts a dismissal back.
  */
 function suggestionView(s: Suggestion, opts: Omit<RuleViewOptions, "retired">): string[] {
   const paint = painter(opts.color);
@@ -1859,7 +1928,7 @@ function suggestionView(s: Suggestion, opts: Omit<RuleViewOptions, "retired">): 
         ? wrap("Take it or dismiss it under Rules in the live pane.", 2, 2)
         : opts.blocked
           ? wrap(`a and x are off here: ${clean(opts.blocked)}.`, 2, 3, "yellow")
-          : wrap("a saves it, after a y. x dismisses it for good in this repo.", 2, 2)),
+          : wrap("a saves it at once. x dismisses it in this repo at once, and u puts it back.", 2, 2)),
     ],
   ];
   const body = blocks.flatMap((b, i) => (i > 0 && level < 1 ? ["", ...b] : b));
@@ -1887,7 +1956,6 @@ function retiredEntryView(r: PaneRetiredRule, opts: RuleViewOptions): string[] {
 export function renderRuleRowView(row: RuleRow, opts: Omit<RuleViewOptions, "retired">): string[] {
   if (row.kind === "active") return renderRuleView(row.rule, opts);
   if (row.kind === "suggested") return suggestionView(row.suggestion, opts);
-  if (row.kind === "proposed") return proposalView(row.proposal, opts);
   const r = row.retired;
   if (!r.rule) return retiredEntryView(r, opts);
   return renderRuleView(r.rule, { ...opts, retired: { ...(r.retiredAt ? { retiredAt: r.retiredAt } : {}), clash: row.clash } });
@@ -1913,6 +1981,9 @@ function rulesSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
   const active = book?.active ?? [];
   const everyRow = ruleList(book, state.suggestions);
   const suggested = everyRow.filter((r) => r.kind === "suggested").length;
+  // Proposed rules wait on the owner, so they are rows under Waiting: here, the heading's count and this line.
+  const proposed = book?.proposed?.length ?? 0;
+  if (proposed) lines.push(fit(`  ${proposalsElsewhere(proposed, paint)}`, width));
   // Rules and proposals for other repos are counted, not listed (state.ts `withRulesHere`).
   const elsewhere = book?.elsewhere ?? 0;
   const elsewhereLine = fit(`  ${paint("dim", `${plural(elsewhere, "more rule")} in other repos`)}`, width);
@@ -1921,9 +1992,8 @@ function rulesSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
     return lines;
   }
   if (!focused) {
-    lines.push(...proposalSummary(book?.proposed ?? [], width, paint, (on) => rowMark(on, paint), opts.keys !== false));
     if (!active.length) {
-      const retired = everyRow.length - suggested - (book?.proposed?.length ?? 0);
+      const retired = everyRow.length - suggested;
       if (!retired && !suggested) return lines;
       const what = [suggested ? plural(suggested, "suggested rule") : "", retired ? plural(retired, "retired rule") : ""].filter(Boolean).join(", ");
       lines.push(fit(`  ${paint("dim", `No active rules. ${what}${opts.keys === false ? "" : " · tab: all"}`)}`, width));
@@ -1945,8 +2015,7 @@ function rulesSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
     return lines;
   }
   const list = shown.map(listRowOf);
-  // Proposed rows are drawn by proposed.ts: the rules' columns line up without them.
-  const allRows = everyRow.filter((r) => r.kind !== "proposed").map(listRowOf);
+  const allRows = everyRow.map(listRowOf);
   const selected = clamp(opts.selected ?? 0, 0, shown.length - 1);
 
   // The list's lines, each with the row it shows (-1: a heading or a note).
@@ -1955,10 +2024,8 @@ function rulesSection(state: PaneState, opts: RenderOptions, paint: Paint, maxLi
   const firstSuggested = shown.findIndex((r) => r.kind === "suggested");
   const endActive = firstSuggested >= 0 ? firstSuggested : firstRetired;
   const activeCount = endActive < 0 ? shown.length : endActive;
-  const proposed = shown.flatMap((r) => (r.kind === "proposed" ? [r.proposal] : []));
-  proposalRows(proposed, selected, width, paint, (on) => rowMark(on, paint)).forEach((line, i) => display.push({ line, row: i }));
-  if (activeCount === proposed.length && !filter) display.push({ line: fit(`  ${paint("dim", "No active rules.")}`, width), row: -1 });
-  ruleRows(list.slice(proposed.length, activeCount), allRows, list[selected], width, paint).forEach((line, i) => display.push({ line, row: proposed.length + i }));
+  if (activeCount === 0 && !filter) display.push({ line: fit(`  ${paint("dim", "No active rules.")}`, width), row: -1 });
+  ruleRows(list.slice(0, activeCount), allRows, list[selected], width, paint).forEach((line, i) => display.push({ line, row: i }));
   if (firstSuggested >= 0) {
     const end = firstRetired < 0 ? shown.length : firstRetired;
     const how = opts.keys === false || opts.answerBlocked ? "" : " · a takes one, x dismisses it";
@@ -5336,6 +5403,15 @@ function renderMain(state: PaneState, opts: RenderOptions): string[] {
     return cut(lay([...top, ...asSection(rulesSection(state, o, paint, room(top)), true, room(top) + boxRow)]), h, width, paint);
   }
 
+  const ruleOpen = waitingRuleOpen(state, o);
+  if (ruleOpen) {
+    // A proposed rule open in full (`i` on its row) takes Waiting's height, as the Rules section does when focused;
+    // the other sections are their heading lines under it.
+    const below = [GAP, ...boardSummary(state, o, paint).slice(0, 1).map(asHead), ...behaveHead, ...workHeadLine, ...recentHeadLine(), asHead(rulesHeading(state, false, paint, o.width, "", sectionNum(o, "rules")))];
+    const top = [...pre, GAP];
+    return cut(lay([...top, ...asSection(waitingRuleSection(state, o, paint, ruleOpen, room(top, below)), true, room(top, below) + boxRow), ...below]), h, width, paint);
+  }
+
   if (opts.section === "behave" && behave && !behave.bare) {
     // Behaviour takes the screen, over the whole width: the machine whole, the other sections their heading lines.
     // A machine taller than the room left scrolls (j/k), the heading staying; the last row then says how much is below.
@@ -5781,12 +5857,13 @@ export const STRIP_FULL_ROWS = 30;
 /** Recent's entries in the whole strip. */
 export const STRIP_RECENT = 3;
 
-/** The view open in full in the main view, which the strip goes under: a plan, a ticket, the rules list, a question card on a one-column screen. Undefined: nothing. */
+/** The view open in full in the main view, which the strip goes under: a plan, a ticket, the rules list, a proposed rule, a question card on a one-column screen. Undefined: nothing. */
 function openInFull(state: PaneState, opts: RenderOptions): "view" | "card" | undefined {
   const section = opts.section ?? "waiting";
   if (opts.plan && (section === "board" || section === "waiting")) return "view";
   if (section === "board") return opts.board?.open ? "view" : undefined;
   if (section === "rules") return "view";
+  if (waitingRuleOpen(state, opts)) return "view";
   // From TWO_COLUMN_MIN the framed screen keeps the Fleet beside the card and Recent under it.
   const card = state.waitingOnYou.questions.length > 0 || heldCount(state) > 0;
   return section === "waiting" && card && !(opts.frames === true && Math.floor(opts.width) >= TWO_COLUMN_MIN) ? "card" : undefined;

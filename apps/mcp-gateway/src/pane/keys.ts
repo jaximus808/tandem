@@ -19,7 +19,9 @@
  * prompt instead, for an answer in the owner's own words: its first words pick
  * the verdict (ALLOW_WORDS, DENY_WORDS), and when they name none the pane asks
  * once, y or n (`confirm` mode). Either way the typed text is the rule's
- * sentence. `u` asks the screen to undo the last answer it wrote. Left and
+ * sentence. `u` asks the screen to undo the last answer it wrote, the last
+ * proposed rule it saved or dismissed, or the last suggested rule it
+ * dismissed, whichever came last. Left and
  * right flip between cards; j and k still move over the rows of the focused
  * section, and `i` shows the selected one in full. Past a section's last row
  * (or first) they go on to the next section (or the previous one), in tab
@@ -35,10 +37,27 @@
  * (the active rules, then on into the retired ones: one selection over both
  * lists), and the selected rule is shown in full under the list. `/` filters
  * the list as the owner types (the prompt, purpose `filter`); Esc clears it.
- * `x` asks to retire the selected active rule, or to bring back the selected
- * retired one (`rule` mode): `y` sends the `rule` intent, which the screen
- * carries out through pane/rules.ts behind the terminal check; any other key
- * cancels. `u` still only undoes this run's last answer.
+ * `x` retires the selected active rule, or brings back the selected retired
+ * one, at once with no `y`: it sends the `rule` intent, which the screen
+ * carries out through pane/rules.ts behind the terminal check. Each undoes
+ * the other (`x` again on the same rule), so `u` does not undo a retire. On a
+ * suggested rule `a` saves it and `x` dismisses it, each at once: the key
+ * sends the `suggestion` intent, and `u` puts the last dismissed one back.
+ * `f` on an ask or deny rule in force switches it to the other at once: it
+ * sends the `verdict` intent, which the screen writes through pane/rules.ts
+ * `switchRule` behind the terminal check, and `f` again switches it back. An
+ * allow rule has no switch. (`v` opens the repos from every section, `t` stays
+ * unbound beside `T` and `r` is no reload key, so the switch is `f`, beside
+ * `v`: rules.ts VERDICT_KEY.)
+ * No confirm is drawn for any of these.
+ *
+ * A rule an agent proposed is a row under "Waiting", above the epics and
+ * tickets there (render.ts `approvalRows`), not a row of "Your rules". With
+ * one selected, `i` shows it in full in Waiting's place, `a` saves it and `x`
+ * dismisses it, each at once with no y: the key sends the `proposal` intent
+ * (proposed.ts `actOnProposal`), and `u` then puts it back. `f`, on its row or
+ * in its full view, switches it between ask and deny at once (the `verdict`
+ * intent, proposed.ts `switchOnProposal`); `a` then saves the verdict shown.
  *
  * Approving is `A` (capital: a stray lowercase key cannot hit it) on a proposed
  * epic or ticket row of the waiting section. One ticket is approved at once:
@@ -46,7 +65,8 @@
  * pane/approve.ts. An epic, which releases every ticket under it, is asked
  * about first (`approve` mode): `y` sends the intent; any other key cancels.
  * A held-back ticket's card asks first too: `y` (or `Y`) on it opens the same
- * confirm, so the key always changes the screen. Lowercase `a` is unbound.
+ * confirm, so the key always changes the screen. Lowercase `a` approves
+ * nothing: it only saves a proposed or suggested rule.
  *
  * "Board" is the second section: every epic and its tickets. j and k move over
  * epic headings and ticket rows as one list, the selection held by the row's
@@ -194,12 +214,13 @@ import {
   type BoardStatsRead,
   type PaneSection,
 } from "./render.js";
-import { filterRules, ruleList, ruleTarget, type RuleRow, type RuleTarget } from "./rules.js";
+import { filterRules, ruleList, ruleTarget, VERDICT_KEY, type RuleRow, type RuleTarget } from "./rules.js";
 import { CANDIDATES_SHOWN, literalOf, type CandidateRead, type CorrectionSource, type RuleFormMatch } from "./correction.js";
 import type { Rule } from "../decisions.js";
 import { machineAddress, parseStatecharts } from "../statechart.js";
 import type { Suggestion } from "../suggest.js";
-import { askProposal, cancelProposal, confirmProposal, type ProposalAsk, type ProposalIntent } from "./proposed.js";
+import { actOnProposal, switchOnProposal, type PaneProposal, type ProposalIntent } from "./proposed.js";
+import { switchedVerdict } from "../decisions-cli.js";
 import type { PaneBoardList, PaneState, PaneTicketRow } from "./state.js";
 
 /**
@@ -209,7 +230,7 @@ import type { PaneBoardList, PaneState, PaneTicketRow } from "./state.js";
  * whether to reject it with the reason just typed (`reject`), or asking
  * whether to retire or bring back the selected rule (`rule`).
  */
-export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "reject" | "rule" | "move" | "batch" | "compose" | "policy" | "board" | "ruleForm" | "suggest" | "seed" | "stop" | "proposal";
+export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "reject" | "move" | "batch" | "compose" | "policy" | "board" | "ruleForm" | "seed" | "stop";
 
 /**
  * What a submitted prompt becomes. A new use of the prompt is a new kind here and a case in `submitPrompt`.
@@ -384,8 +405,6 @@ export type PaneUi = {
   ruleRows: RuleRow[];
   /** The filter "Your rules" is narrowed by, once Enter kept it; absent: none. */
   ruleFilter?: string;
-  /** What `rule` mode asks to do. */
-  ruleChange?: RuleTarget;
   /** What `move` mode lists or asks about. */
   moving?: PaneMoving;
   /** The Working rows' ticket ids, in the order Working lists them (without the Fleet), from the newest state (`withState`). */
@@ -466,10 +485,6 @@ export type PaneUi = {
   ruleOffer?: { source: CorrectionSource; repoName?: string };
   /** The rule being made from a correction: kept across its steps (prompt and `ruleForm` mode). */
   ruleForm?: PaneRuleForm;
-  /** What `suggest` mode asks: take a suggested rule (`a`), or dismiss it for good (`x`). */
-  suggesting?: { action: "accept" | "dismiss"; suggestion: Suggestion };
-  /** What `proposal` mode asks: save a proposed rule (`a`), or dismiss it (`x`). */
-  proposing?: ProposalAsk;
   /** The rows the screen shows (set by the screen, `withViewRows`): what Ctrl-d moves half of and Ctrl-f all of. Absent: 20. */
   viewRows?: number;
   /** When a first `g` was pressed (ms), while a second one within GG_MS goes to the top (`gg`). Absent: none pending. */
@@ -490,13 +505,13 @@ export type PaneIntent =
   | { type: "quit" }
   /** Write this answer for every question in `ids`. */
   | { type: "answer"; ids: string[]; answer: Answer }
-  /** Retire the rules the last answer of this run wrote. */
+  /** Undo this run's last answer that wrote a rule, its last proposed rule saved or dismissed, or its last suggested rule dismissed, whichever came last. */
   | { type: "undo" }
   /** Approve this proposed epic or ticket (the owner pressed A, or y on a held-back card, then y). `always`: Y on the card, so an allow rule is saved too. */
   | { type: "approve"; target: ApproveTarget; always?: true }
   /** Reject this proposed epic or ticket with this reason (X, or n on a held-back card, the reason, Enter, then y). `always`: N on the card, so a deny rule is saved too. */
   | { type: "reject"; target: RejectTarget; reason: string; always?: true }
-  /** Retire this rule, or bring it back (the owner pressed x, then y). */
+  /** Retire this rule, or bring it back (the owner pressed x on it, at once). */
   | { type: "rule"; target: RuleTarget }
   /** Approve, or reject with this reason, every one of these tickets in one request (the owner picked them, pressed A or X, then y). */
   | { type: "batch"; verb: "approve" | "reject"; tickets: BatchTicket[]; reason?: string }
@@ -566,10 +581,12 @@ export type PaneIntent =
   | { type: "ruleReview"; form: PaneRuleForm }
   /** Save the form's rule (the owner pressed y at its review). */
   | { type: "ruleSave"; form: PaneRuleForm }
-  /** Take a suggested rule, or dismiss it for good (a or x in Your rules, then y). */
+  /** Take a suggested rule, or dismiss it in this repo (a or x on its row in Rules, at once; u puts a dismissal back). */
   | { type: "suggestion"; action: "accept" | "dismiss"; suggestion: Suggestion }
-  /** Save a proposed rule, or dismiss it (a or x in Your rules, then y). */
-  | ProposalIntent;
+  /** Save a proposed rule, or dismiss it (a or x on its row under Waiting, at once). */
+  | ProposalIntent
+  /** Switch a proposed rule, or a rule in force, between ask and deny (f on it, at once; f again switches it back). */
+  | { type: "verdict"; of: "proposal" | "rule"; id: string };
 
 /** A key as `node:readline`'s keypress event reports it. */
 export type PaneKey = { name?: string; sequence?: string; ctrl?: boolean; meta?: boolean; shift?: boolean };
@@ -885,6 +902,13 @@ export function shownRuleRows(ui: PaneUi): RuleRow[] {
 /** The rule row selected in "Your rules"; none in another section. */
 export function selectedRuleRow(ui: PaneUi): RuleRow | undefined {
   return ui.section === "rules" ? shownRuleRows(ui)[ui.selected] : undefined;
+}
+
+/** The proposed rule whose row is selected under Waiting; none in another section, or with a plan open there. */
+export function selectedWaitingRule(ui: PaneUi): PaneProposal | undefined {
+  if (ui.section !== "waiting" || planOpen(ui)) return undefined;
+  const row = ui.approvals[ui.selected];
+  return row?.kind === "rule" ? row.proposal : undefined;
 }
 
 /** Rows the selection moves over in the focused section; in "Your rules", those the filter leaves. */
@@ -1475,6 +1499,8 @@ const toggleExpanded: Binding = (ui, key) => {
   if (ui.section === "working" && ui.fleet.length) return fleetInfo(ui);
   const row = ui.section === "waiting" ? ui.approvals[ui.selected] : undefined;
   if (row?.kind === "epic") return openPlan(ui, row.id, "waiting");
+  // A proposed rule: its full view in Waiting's place (render.ts waitingRuleSection), or back to the rows.
+  if (row?.kind === "rule") return { ui: { ...ui, expanded: !ui.expanded } };
   // The card of an epic's held-back tickets: its plan, where one ticket is approved or rejected by itself.
   const held = heldEpicOnScreen(ui);
   if (held && ui.board.epics.some((e) => e.id === held.id)) return openPlan(ui, held.id, "waiting");
@@ -1679,7 +1705,7 @@ export function approveTarget(ui: PaneUi): ApproveTarget | undefined {
   }
   if (ui.section !== "waiting") return undefined;
   const row = ui.approvals[ui.selected];
-  if (row && row.kind !== "count") return row;
+  if (row?.kind === "epic" || row?.kind === "ticket") return row;
   // No row to approve: the card of an epic's held-back tickets, when that is what is on screen.
   return heldEpicOnScreen(ui);
 }
@@ -1757,12 +1783,12 @@ export function rejectTarget(ui: PaneUi): RejectTarget | undefined {
   if (ui.section === "board") return asRejectTarget(ui, boardTarget(ui));
   if (ui.section !== "waiting") return undefined;
   const row = ui.approvals[ui.selected];
-  return row && row.kind !== "count" ? row : undefined;
+  return row?.kind === "epic" || row?.kind === "ticket" ? row : undefined;
 }
 
 /** `X`: the prompt for the reason. In "Your rules", `x` (as before `X` was bound). Nothing where there is none to reject. */
 const askReject: Binding = (ui, key) => {
-  if (ui.section === "rules") return askRuleChange(ui, key);
+  if (ui.section === "rules") return changeRuleNow(ui, key);
   const tickets = batchTickets(ui);
   if (tickets.length) return { ui: openPrompt(ui, "Reason", { kind: "batchReason", tickets }) };
   const target = rejectTarget(ui);
@@ -1926,41 +1952,49 @@ const cancelCompose: Binding = (ui) => ({ ui: endCompose(ui) });
 
 // ── your rules ──
 
-/** `x` in "Your rules": ask whether to retire the selected active rule, or bring back the selected retired one. */
-const askRuleChange: Binding = (ui) => {
+/**
+ * `x` in "Rules", at once with no `y`: retire the selected active rule, bring
+ * back the selected retired one, or dismiss the selected suggested one. The
+ * screen runs the terminal check before it writes. Nothing when this process
+ * may not write, or on a retired rule that cannot come back.
+ */
+const changeRuleNow: Binding = (ui) => {
   if (ui.answerBlocked) return { ui };
   const row = selectedRuleRow(ui);
-  if (row?.kind === "suggested") return { ui: { ...ui, mode: "suggest", suggesting: { action: "dismiss", suggestion: row.suggestion } } };
-  if (row?.kind === "proposed") return askProposal(ui, row.proposal, "pass");
+  if (row?.kind === "suggested") return { ui, intent: { type: "suggestion", action: "dismiss", suggestion: row.suggestion } };
   const target = row ? ruleTarget(row) : undefined;
-  return target ? { ui: { ...ui, mode: "rule", ruleChange: target } } : { ui };
+  return target ? { ui, intent: { type: "rule", target } } : { ui };
 };
 
-/** `a` in Your rules on a suggested rule: asks, showing the rule in full; `y` saves it. Nothing on any other row. */
-const askAcceptSuggestion: Binding = (ui) => {
+/** `x`: on a proposed rule under Waiting, dismiss it at once; else the offer's `x`, else the one in the Rules section. */
+const askDismiss: Binding = (ui, key) => {
+  const proposal = selectedWaitingRule(ui);
+  return proposal ? actOnProposal(ui, proposal, "pass") : hideOfferOr(changeRuleNow)(ui, key);
+};
+
+/** `a` on a proposed rule under Waiting, or on a suggested rule in the Rules section: saves it at once, with no `y`. Nothing on any other row. */
+const acceptRuleNow: Binding = (ui) => {
+  const proposal = selectedWaitingRule(ui);
+  if (proposal) return actOnProposal(ui, proposal, "take");
   const row = selectedRuleRow(ui);
-  if (row?.kind === "proposed") return askProposal(ui, row.proposal, "take");
   if (ui.answerBlocked || row?.kind !== "suggested") return { ui };
-  return { ui: { ...ui, mode: "suggest", suggesting: { action: "accept", suggestion: row.suggestion } } };
+  return { ui, intent: { type: "suggestion", action: "accept", suggestion: row.suggestion } };
 };
 
-const endSuggest = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", suggesting: undefined });
-
-/** `y` in `suggest` mode: take the suggestion, or dismiss it for good. */
-const confirmSuggest: Binding = (ui) =>
-  ui.suggesting ? { ui: endSuggest(ui), intent: { type: "suggestion", ...ui.suggesting } } : { ui: endSuggest(ui) };
-
-/** Any other key in `suggest` mode: nothing is written. */
-const cancelSuggest: Binding = (ui) => ({ ui: endSuggest(ui) });
-
-const endRuleChange = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", ruleChange: undefined });
-
-/** `y` in `rule` mode: the rule intent for what was asked about. */
-const confirmRuleChange: Binding = (ui) =>
-  ui.ruleChange ? { ui: endRuleChange(ui), intent: { type: "rule", target: ui.ruleChange } } : { ui: endRuleChange(ui) };
-
-/** Any other key in `rule` mode: nothing is written. */
-const cancelRuleChange: Binding = (ui) => ({ ui: endRuleChange(ui) });
+/**
+ * `f`, at once with no `y`: switch the selected proposed rule under Waiting
+ * (its row, or its full view) or the selected rule in force in Rules between
+ * ask and deny; `f` again switches it back. The screen runs the terminal check
+ * before it writes. Nothing on an allow rule, a retired or suggested one, any
+ * other row, or when this process may not write.
+ */
+const switchVerdictNow: Binding = (ui) => {
+  const proposal = selectedWaitingRule(ui);
+  if (proposal) return switchOnProposal(ui, proposal);
+  const row = selectedRuleRow(ui);
+  if (ui.answerBlocked || row?.kind !== "active" || !switchedVerdict(row.rule.verdict)) return { ui };
+  return { ui, intent: { type: "verdict", of: "rule", id: row.id } };
+};
 
 /** `/` in "Your rules" or on the Board: the prompt for the filter, holding the one kept so far (an open ticket closes). Nothing in another section. */
 const openFilter: Binding = (ui) => {
@@ -3091,7 +3125,7 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     u: undo,
     A: askApprove,
     X: askReject,
-    x: hideOfferOr(askRuleChange),
+    x: askDismiss,
     P: takeOffer,
     M: askMove,
     space: toggleMark,
@@ -3112,7 +3146,9 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     Y: heldOrSave(approveHeld(true), "allow", (ui) => ({ ui })),
     H: openHome,
     R: openRuleForm,
-    a: askAcceptSuggestion,
+    a: acceptRuleNow,
+    // Ask or deny, on a proposed rule under Waiting or a rule in force in Rules (rules.ts VERDICT_KEY).
+    [VERDICT_KEY]: switchVerdictNow,
     ...NUMBER_KEYS,
   },
   prompt: {
@@ -3132,9 +3168,6 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
   reject: {
     y: confirmReject,
   },
-  rule: {
-    y: confirmRuleChange,
-  },
   batch: {
     y: confirmBatch,
   },
@@ -3146,10 +3179,6 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     y: confirmBoardChange,
     e: createOnEpic,
   },
-  suggest: {
-    y: confirmSuggest,
-  },
-  proposal: { y: confirmProposal },
   ruleForm: {
     l: ruleFormPattern,
     d: ruleFormVerdict("deny"),
@@ -3182,15 +3211,12 @@ const FALLBACK: Partial<Record<PaneMode, Binding>> = {
   prompt: typeText,
   approve: cancelApprove,
   reject: cancelReject,
-  rule: cancelRuleChange,
   move: cancelMove,
   batch: cancelBatch,
   compose: cancelCompose,
   policy: cancelPolicy,
   board: cancelBoardChange,
   ruleForm: cancelRuleForm,
-  suggest: cancelSuggest,
-  proposal: cancelProposal,
   seed: cancelSeed,
   stop: cancelStop,
 };

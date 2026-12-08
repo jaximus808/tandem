@@ -1020,6 +1020,90 @@ export function dropRule(id: string, env: Env = process.env, now: Date = new Dat
   return { path: file, rule };
 }
 
+/** The verdict a switch turns a rule's into (`f` in the pane): ask and deny trade places. An allow rule has none. */
+export function switchedVerdict(v: Verdict): "ask" | "deny" | undefined {
+  return v === "ask" ? "deny" : v === "deny" ? "ask" : undefined;
+}
+
+/**
+ * What a switch between ask and deny did: the rule's id, its verdict before
+ * and after, its sentence; or the reason nothing was written.
+ */
+export type VerdictSwitch = { id: string; done: boolean; from?: Verdict; to?: Verdict; say?: string; refused?: string };
+
+/**
+ * Switch a rule in force between ask and deny (`f` in the pane): its entry
+ * keeps its place in `rules` and every other field, provenance included, and
+ * only `verdict` changes, so the same switch again puts the file back. The
+ * same checked write as `dropRule`: a malformed file throws and is left as it
+ * is, the new file is re-validated, and the write is atomic. Refuses an allow
+ * rule. No TTY check here: the pane runs the terminal check before it calls this.
+ */
+export function switchRuleVerdict(id: string, env: Env = process.env): { path: string; rule: Rule; from: Verdict } {
+  const file = decisionsPath(env);
+  const before = readRulesText(file);
+  if (before === undefined) throw new Error(`no rules file at ${file}`);
+  const rule = parseRules(before, file).find((r) => r.id === id);
+  if (!rule) throw new Error(`no rule "${id}" in force in ${file}`);
+  const to = switchedVerdict(rule.verdict);
+  if (!to) throw new Error(`"${id}" is an allow rule, and only ask and deny switch`);
+  const doc = JSON.parse(before) as Record<string, unknown> & { rules: Record<string, unknown>[] };
+  const i = doc.rules.findIndex((r) => typeof r?.id === "string" && r.id.trim() === id);
+  doc.rules[i] = { ...doc.rules[i], verdict: to };
+  const text = `${JSON.stringify(doc, null, 2)}\n`;
+  const written = parseRules(text, file).find((r) => r.id === id)!; // the whole file, re-validated
+  replaceRulesFile(file, before, text);
+  return { path: file, rule: written, from: rule.verdict };
+}
+
+/** Two JSON texts that hold the same document, whitespace aside. False when either does not parse. */
+function sameJson(a: string, b: string): boolean {
+  try {
+    return JSON.stringify(JSON.parse(a)) === JSON.stringify(JSON.parse(b));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Take back a rule just saved (`u` in the pane after a proposal was saved): its
+ * entry leaves `rules` and nothing goes under `retired`. `was` is the file's
+ * text before and after that save (undefined: no file). While the file is
+ * still exactly the text after, and taking the rule out leaves the document
+ * the text before held, the text before is written back byte for byte (no file
+ * before: the file is removed). Otherwise only the rule's entry is taken out,
+ * and every other change since stays. The same checked write as `dropRule`: a
+ * malformed file throws and is left as it is, the new file is re-validated,
+ * and the write is atomic.
+ */
+export function takeBackRule(id: string, env: Env = process.env, was?: { before?: string; after?: string }): { path: string; rule: Rule } {
+  const file = decisionsPath(env);
+  const current = readRulesText(file);
+  if (current === undefined) throw new Error(`no rules file at ${file}`);
+  const rule = parseRules(current, file).find((r) => r.id === id);
+  if (!rule) throw new Error(`no rule "${id}" in force in ${file}`);
+  const doc = JSON.parse(current) as Record<string, unknown> & { rules: Record<string, unknown>[] };
+  doc.rules.splice(
+    doc.rules.findIndex((r) => typeof r?.id === "string" && r.id.trim() === id),
+    1
+  );
+  const text = `${JSON.stringify(doc, null, 2)}\n`;
+  parseRules(text, file); // the whole file, re-validated
+  if (was && current === was.after) {
+    if (was.before === undefined && sameJson(text, `{"rules":[]}`)) {
+      if (readRulesText(file) !== current) throw new RulesFileError(`${file}: changed while the rule was being taken back; nothing was written, run it again`, file);
+      fs.rmSync(file, { force: true });
+      return { path: file, rule };
+    }
+    if (was.before !== undefined && sameJson(was.before, text)) {
+      replaceRulesFile(file, current, was.before);
+      return { path: file, rule };
+    }
+  }
+  replaceRulesFile(file, current, text);
+  return { path: file, rule };
+}
+
 /** One entry of the rules file's `retired` list: the rule as it was, when it parses as one, and the day it was retired. */
 export type RetiredRule = {
   id: string;
@@ -1109,7 +1193,7 @@ function refuseWrite(what: string, dryRunHint: boolean): number | undefined {
       `Only the owner changes the rules, by typing this command in their own terminal. An agent ` +
       (what === "rule"
         ? `does not write a rule and does not ask the owner to type this command: it calls the MCP tool ` +
-          `\`rule_propose\`, and the proposal waits for the owner in the pane's Rules.\n`
+          `\`rule_propose\`, and the proposal waits for the owner under Waiting in the pane.\n`
         : `must not write or drop a rule; tell the human what rule you think is needed.\n`) +
       (dryRunHint ? `\`--dry-run\` checks the example and replays history without writing, from anywhere.\n` : "")
   );
@@ -1162,11 +1246,16 @@ export function ruleHelp(): string {
     `  tdmcli rules suggest [-C dir]      Rules suggested from what the repo already has. Saves nothing.\n` +
     `  tdmcli rules restore <id> Bring a retired rule back.\n` +
     `  tdmcli rules proposed         List the rules agents proposed. None is in force.\n` +
-    `  tdmcli rules take <id>        Save a proposed rule.\n` +
-    `  tdmcli rules pass <id>        Dismiss a proposed rule.\n` +
+    `  tdmcli rules take <id>        Save a proposed rule. Asks no y.\n` +
+    `  tdmcli rules pass <id>        Dismiss a proposed rule. Asks no y.\n` +
     `\n` +
-    `A rule is saved to ${decisionsPath()} only when its patterns catch the example,\n` +
-    `and only after you type y. Writing, dropping and restoring only work from your own terminal.\n`
+    `A rule is saved to ${decisionsPath()} only when its patterns catch the example.\n` +
+    `tdmcli rule, rules drop and rules restore ask for a y first. Writing, dropping,\n` +
+    `restoring, taking and passing only work from your own terminal.\n` +
+    `\n` +
+    `In the pane (tdm) a proposed rule is a row under Waiting: a saves it, x dismisses it,\n` +
+    `f switches an ask or deny one to the other, and u puts the last save or dismiss back.\n` +
+    `None of these asks for a y.\n`
   );
 }
 
@@ -1276,7 +1365,7 @@ export async function runRulesCli(args: string[], env: Env = process.env): Promi
       const refusedHere = sub === "proposed" ? undefined : refuseWrite(`rules ${sub}`, false);
       if (refusedHere !== undefined) return refusedHere;
       const { runProposedCli } = await import("./proposals.js");
-      return await runProposedCli(sub, rest, env, { confirm });
+      return await runProposedCli(sub, rest, env, {});
     }
     if (sub !== "drop" && sub !== "restore") throw new DecisionsUsageError(`unknown subcommand "${sub}"`);
     const refused = refuseWrite(`rules ${sub}`, false);

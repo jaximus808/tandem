@@ -24,11 +24,20 @@
  *
  * Nothing here writes the rules file except `takeProposal`, which saves
  * through `saveRule` after the terminal check, like every other way a rule is
- * written. A proposal is not read by the gate.
+ * written, and `putBackProposal`, which takes back the rule it just saved
+ * (`takeBackRule`), after the same check. A proposal is not read by the gate.
+ *
+ * In the pane a proposal is a row under Waiting, since it waits on the owner
+ * (pane/proposed.ts). `a` on it saves it (`takeProposal`) and `x` dismisses
+ * it (`passProposal`), each at once, with no y: `putBackProposal` undoes the
+ * last one (the pane's `u`), so both files are as they were before it.
+ * `switchProposalVerdict` (the pane's `f`) switches a proposal between ask and
+ * deny in the proposals file before it is saved; the same act again switches
+ * it back.
  *
  *   tdmcli rules proposed        list them
- *   tdmcli rules take <id>       save one as a rule (terminal, after y)
- *   tdmcli rules pass <id>       dismiss one (terminal, after y)
+ *   tdmcli rules take <id>       save one as a rule (terminal)
+ *   tdmcli rules pass <id>       dismiss one (terminal)
  */
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -47,9 +56,12 @@ import {
   RuleNotCaughtError,
   ruleToJson,
   saveRule,
+  switchedVerdict,
+  takeBackRule,
   usageReplayText,
+  type VerdictSwitch,
 } from "./decisions-cli.js";
-import { decisionsPath, loadRules, matchRules, parseRules, pathMatches, repoInScope, RulesFileError, VERDICTS, type Rule, type Verdict } from "./decisions.js";
+import { decisionsPath, loadRules, matchRules, parseRules, pathMatches, repoInScope, RulesFileError, VERDICTS, type Change, type Rule, type Verdict } from "./decisions.js";
 import type { Gateway } from "./gateway.js";
 import type { RawTool } from "./tools.js";
 
@@ -203,16 +215,18 @@ const toEntry = (p: RuleProposal): Record<string, unknown> => ({ ...p, rule: rul
  * Read the file, change its entries, and replace it: a temp file renamed over
  * the original, so a reader never sees half a file. If the file changed while
  * this ran it is read again, a few times, before giving up with nothing
- * written. A malformed file throws and is left as it is.
+ * written. A malformed file throws and is left as it is. `change` sees the
+ * file's text as read, and may hand back the exact `text` to write in place of
+ * the entries written out.
  */
-function rewrite<T>(env: Env, change: (entries: unknown[]) => { entries: unknown[]; result: T }): T {
+function rewrite<T>(env: Env, change: (entries: unknown[], before: string | undefined) => { entries: unknown[]; result: T; text?: string }): T {
   const file = proposalsPath(env);
   for (let attempt = 0; ; attempt++) {
     const before = readText(file);
-    const { entries, result } = change([...rawEntries(file, before)]);
+    const { entries, result, text } = change([...rawEntries(file, before)], before);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const tmp = `${file}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
-    fs.writeFileSync(tmp, `${JSON.stringify({ proposals: entries }, null, 2)}\n`, { flag: "wx" });
+    fs.writeFileSync(tmp, text ?? `${JSON.stringify({ proposals: entries }, null, 2)}\n`, { flag: "wx" });
     try {
       if (readText(file) === before) {
         fs.renameSync(tmp, file);
@@ -394,6 +408,12 @@ async function replayFolders(rule: Rule, dir: string): Promise<{ folders: string
   return { folders: [...new Set(folders)], missing };
 }
 
+/** The rules in force that win over `rule` at its example's `change` (deny outranks ask, a narrower scope a wider one); none when it wins or ties. */
+function outrankers(rule: Rule, rules: Rule[], change: Change): string[] {
+  const winners = [...new Set(matchRules([...rules, rule], change).map((h) => h.ruleId))];
+  return winners.includes(rule.id) ? [] : winners;
+}
+
 function safeUser(): string {
   try {
     return os.userInfo().username || "owner";
@@ -486,8 +506,7 @@ export async function proposeRule(
       throw new Refused("example_not_caught", said.replace(/^not saved: the example/, "The example").replace(/--example-file says which file/, "`exampleFile` says which file"));
     }
     rule = { ...rule, example: caught.example };
-    const winners = [...new Set(matchRules([...rules, rule], caught.change).map((h) => h.ruleId))];
-    const outrankedBy = winners.includes(rule.id) ? [] : winners;
+    const outrankedBy = outrankers(rule, rules, caught.change);
 
     const runs: ProposalReplay[] = [];
     let noReplay: string | undefined;
@@ -561,8 +580,8 @@ export async function proposeRule(
       ...(outrankedBy.length ? { outrankedBy } : {}),
       file: written.path,
       tellHuman:
-        `A proposed rule waits in the pane's Rules: ${rule.verdict} "${rule.say}" (${rule.id}). ${replayed} ` +
-        `It is not in force until the owner saves it: a then y in the pane.`,
+        `A proposed rule waits: ${rule.verdict} "${rule.say}" (${rule.id}). ${replayed} ` +
+        `It is not in force until the owner saves it: a on it under Waiting in the pane.`,
       _next:
         "Relay `tellHuman` to the human in the next message. The rule is not in force and no tool saves it: only the owner does, " +
         "in the pane or a terminal. Do not wait on that, carry on with the work. To change the proposal, call rule_propose again with the same `id`." +
@@ -597,7 +616,7 @@ export const RULE_PROPOSE_TOOL: RawTool = {
     "twice. `say` is the rule in the owner's words. Give the narrowest patterns that catch it, `in` when it is about one part " +
     "of the repo, and `example`: one line the rule must catch, taken from the repo when the repo has one. It gets " +
     "`tdmcli rule --dry-run`'s check: valid patterns that catch `example`, and a replay over the repo's last 300 commits. " +
-    "One that passes is kept in a proposals file and waits in the pane's Rules: relay the answer's `tellHuman` line to " +
+    "One that passes is kept in a proposals file and waits under Waiting in the pane: relay the answer's `tellHuman` line to " +
     "the owner. It is not in force until the owner saves it there. Never hand the owner a `tdmcli rule` command to type, " +
     "and never write decisions.json. A call with the `id` of a proposal already waiting replaces it. One that does not " +
     "pass writes nothing and answers { proposed: false, refusal, reason } as data, not as an error. Takes the `session` " +
@@ -650,9 +669,46 @@ export async function ruleProposeTool(gateway: Gateway, args: Record<string, unk
 
 // ── the owner's side ────────────────────────────────────────────────────────
 
-export type ProposalOutcome = { action: "take" | "pass"; id: string; done: boolean; proposal?: RuleProposal; rule?: Rule; path?: string; refused?: string };
+/** A file's text before and after one write; undefined: no file then. */
+export type FileTexts = { before?: string; after?: string };
+
+/**
+ * What a save or dismiss changed, kept so `putBackProposal` can undo it: the
+ * proposal's entry exactly as the file held it and its place there, and each
+ * file's text around the act.
+ */
+export type ProposalUndo = {
+  action: "take" | "pass";
+  id: string;
+  entry: unknown;
+  index: number;
+  proposals: FileTexts;
+  /** The rules file around a save; absent after a dismiss, which writes no rule. */
+  rules?: FileTexts;
+};
+
+export type ProposalOutcome = {
+  action: "take" | "pass";
+  id: string;
+  done: boolean;
+  proposal?: RuleProposal;
+  rule?: Rule;
+  path?: string;
+  refused?: string;
+  /** Set when done: what `putBackProposal` needs to undo it. */
+  undo?: ProposalUndo;
+};
 
 type OwnerOpts = { env?: Env; check?: () => string[]; by?: string; now?: Date };
+
+/** The proposal's entry as the file holds it, its place, and the file's text; undefined: no proposal has this id. */
+function entryOf(id: string, env: Env): { entry: unknown; index: number; text?: string } | undefined {
+  const file = proposalsPath(env);
+  const text = readText(file);
+  const entries = rawEntries(file, text);
+  const index = entries.findIndex((e) => entryId(e) === id);
+  return index < 0 ? undefined : { entry: entries[index], index, text };
+}
 
 /**
  * Save a proposal as a rule and remove it from the proposals file. After the
@@ -667,11 +723,23 @@ export function takeProposal(id: string, opts: OwnerOpts = {}): ProposalOutcome 
   if (why.length) return { action: "take", id, done: false, refused: `writing a rule is off here: ${why.join(", and ")}` };
   try {
     const proposal = readProposals(env).proposals.find((p) => p.rule.id === id);
-    if (!proposal) return { action: "take", id, done: false, refused: `no proposed rule "${id}" in ${proposalsPath(env)}` };
+    const kept = entryOf(id, env);
+    if (!proposal || !kept) return { action: "take", id, done: false, refused: `no proposed rule "${id}" in ${proposalsPath(env)}` };
     const at = (opts.now ?? new Date()).toISOString().slice(0, 10);
+    const rulesFile = decisionsPath(env);
+    const rulesBefore = readText(rulesFile);
     const saved = saveRule({ ...proposal.rule, provenance: { by: opts.by ?? safeUser(), at } }, env);
+    const rulesAfter = readText(rulesFile);
     removeProposal(id, env);
-    return { action: "take", id, done: true, proposal, rule: saved.rule, path: saved.path };
+    const undo: ProposalUndo = {
+      action: "take",
+      id,
+      entry: kept.entry,
+      index: kept.index,
+      proposals: { before: kept.text, after: readText(proposalsPath(env)) },
+      rules: { before: rulesBefore, after: rulesAfter },
+    };
+    return { action: "take", id, done: true, proposal, rule: saved.rule, path: saved.path, undo };
   } catch (err) {
     return { action: "take", id, done: false, refused: err instanceof RuleNotCaughtError ? "it does not catch its own example" : (err as Error).message };
   }
@@ -683,11 +751,109 @@ export function passProposal(id: string, opts: OwnerOpts = {}): ProposalOutcome 
   const why = (opts.check ?? answerRefusals)();
   if (why.length) return { action: "pass", id, done: false, refused: `writing is off here: ${why.join(", and ")}` };
   try {
-    const proposal = removeProposal(id, env);
-    if (!proposal) return { action: "pass", id, done: false, refused: `no proposed rule "${id}" in ${proposalsPath(env)}` };
-    return { action: "pass", id, done: true, proposal, path: proposalsPath(env) };
+    const kept = entryOf(id, env);
+    const proposal = kept ? removeProposal(id, env) : undefined;
+    if (!kept || !proposal) return { action: "pass", id, done: false, refused: `no proposed rule "${id}" in ${proposalsPath(env)}` };
+    const undo: ProposalUndo = { action: "pass", id, entry: kept.entry, index: kept.index, proposals: { before: kept.text, after: readText(proposalsPath(env)) } };
+    return { action: "pass", id, done: true, proposal, path: proposalsPath(env), undo };
   } catch (err) {
     return { action: "pass", id, done: false, refused: (err as Error).message };
+  }
+}
+
+/**
+ * Switch a proposal's rule between ask and deny (`f` in the pane), in its
+ * place in the proposals file, so the choice holds across a restart and `a`
+ * then saves the rule with it. Only the rule's `verdict` changes, and which
+ * rules in force outrank it at its example (`outrankedBy`), worked out again
+ * since deny outranks ask. The replay kept with it counts the same commits
+ * either way: its sentence is worded from the verdict when it is drawn. After
+ * the terminal check. Refused for an allow rule. Never throws.
+ */
+export function switchProposalVerdict(id: string, opts: OwnerOpts = {}): VerdictSwitch {
+  const env = opts.env ?? process.env;
+  const why = (opts.check ?? answerRefusals)();
+  if (why.length) return { id, done: false, refused: `writing is off here: ${why.join(", and ")}` };
+  try {
+    const proposal = readProposals(env).proposals.find((p) => p.rule.id === id);
+    if (!proposal) return { id, done: false, refused: `no proposed rule "${id}" in ${proposalsPath(env)}` };
+    const from = proposal.rule.verdict;
+    const to = switchedVerdict(from);
+    if (!to) return { id, done: false, refused: `"${id}" is an allow rule, and only ask and deny switch` };
+    const outranked = outrankersAtExample({ ...proposal.rule, verdict: to }, env);
+    const found = rewrite(env, (entries, before) => {
+      const i = entries.findIndex((e) => entryId(e) === id);
+      const entry = entries[i];
+      // Gone since it was read: nothing is written.
+      if (i < 0 || !isObject(entry) || !isObject(entry.rule)) return { entries, result: false, ...(before !== undefined ? { text: before } : {}) };
+      const { outrankedBy: _was, ...rest } = entry;
+      entries[i] = {
+        ...(outranked === undefined ? entry : rest),
+        rule: { ...entry.rule, verdict: to },
+        ...(outranked?.length ? { outrankedBy: outranked } : {}),
+      };
+      return { entries, result: true };
+    });
+    if (!found) return { id, done: false, refused: `no proposed rule "${id}" in ${proposalsPath(env)}` };
+    return { id, done: true, from, to, say: proposal.rule.say };
+  } catch (err) {
+    return { id, done: false, refused: (err as Error).message };
+  }
+}
+
+/** Who outranks `rule` at its example now; undefined when that cannot be told (the example is not caught, the rules file does not parse). */
+function outrankersAtExample(rule: Rule, env: Env): string[] | undefined {
+  try {
+    const caught = catchExample(rule);
+    return caught ? outrankers({ ...rule, example: caught.example }, loadRules(env).rules, caught.change) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Two JSON texts that hold the same document, whitespace aside. False when either does not parse. */
+function sameJson(a: string | undefined, b: string): boolean {
+  if (a === undefined) return false;
+  try {
+    return JSON.stringify(JSON.parse(a)) === JSON.stringify(JSON.parse(b));
+  } catch {
+    return false;
+  }
+}
+
+export type PutBackOutcome = { action: "take" | "pass"; id: string; done: boolean; refused?: string };
+
+/**
+ * Undo a save or a dismiss (`u` in the pane): the proposal's entry goes back
+ * into the proposals file, in its place and as it was, and after a save the
+ * rule it wrote leaves the rules file through `takeBackRule`, with no entry
+ * under `retired`. A file nothing else wrote since the act gets its text from
+ * before the act back, byte for byte; one changed since keeps that change.
+ * After the terminal check. Refused, with nothing written, when a proposal
+ * with that id waits again or (after a save) the rule is no longer in force.
+ * Never throws.
+ */
+export function putBackProposal(undo: ProposalUndo, opts: OwnerOpts = {}): PutBackOutcome {
+  const env = opts.env ?? process.env;
+  const out = (refused?: string): PutBackOutcome => ({ action: undo.action, id: undo.id, done: !refused, ...(refused ? { refused } : {}) });
+  const why = (opts.check ?? answerRefusals)();
+  if (why.length) return out(`writing is off here: ${why.join(", and ")}`);
+  try {
+    if (entryOf(undo.id, env)) return out(`a proposed rule "${undo.id}" waits again already`);
+    if (undo.action === "take") {
+      if (!loadRules(env).rules.some((r) => r.id === undo.id)) return out(`the rule "${undo.id}" is no longer in force`);
+      takeBackRule(undo.id, env, undo.rules);
+    }
+    rewrite(env, (entries, before) => {
+      if (entries.some((e) => entryId(e) === undo.id)) return { entries, result: undefined };
+      entries.splice(Math.min(undo.index, entries.length), 0, undo.entry);
+      const text = `${JSON.stringify({ proposals: entries }, null, 2)}\n`;
+      const exact = before === undo.proposals.after && sameJson(undo.proposals.before, text);
+      return { entries, result: undefined, ...(exact ? { text: undo.proposals.before } : {}) };
+    });
+    return out();
+  } catch (err) {
+    return out((err as Error).message);
   }
 }
 
@@ -710,14 +876,13 @@ export function proposedText(env: Env = process.env): string {
   return (
     `${proposals.length} proposed rule${proposals.length === 1 ? "" : "s"} in ${file}, not in force:\n\n` +
     proposals.map(formatProposal).join("\n\n") +
-    `\n\nFrom a terminal: tdmcli rules take <id> saves one as a rule, tdmcli rules pass <id> dismisses one.\n`
+    `\n\nIn the pane each is a row under Waiting: a saves it, x dismisses it, f switches an ask or deny one to the other, u puts the last save or dismiss back.\n` +
+    `From a terminal: tdmcli rules take <id> saves one as a rule, tdmcli rules pass <id> dismisses one.\n`
   );
 }
 
 /** What the commands need of a terminal. A test passes its own. */
 export type OwnerTerminal = {
-  /** Asks a y/N question. */
-  confirm: (question: string) => Promise<boolean>;
   /** Why this process may not write. Default: `answerRefusals`. */
   refusals?: () => string[];
   out?: (s: string) => void;
@@ -725,9 +890,10 @@ export type OwnerTerminal = {
 
 /**
  * `tdmcli rules proposed | take <id> | pass <id>`. Returns the exit code.
- * `runRulesCli` refuses `take` and `pass` without a terminal before it calls
- * this, and `takeProposal` and `passProposal` check again. A usage error is
- * thrown as `DecisionsUsageError`, for `runRulesCli` to print with the help.
+ * `take` and `pass` are each one explicit command, so neither asks for a y.
+ * `runRulesCli` refuses them without a terminal before it calls this, and
+ * `takeProposal` and `passProposal` check again. A usage error is thrown as
+ * `DecisionsUsageError`, for `runRulesCli` to print with the help.
  */
 export async function runProposedCli(sub: "proposed" | "take" | "pass", rest: string[], env: Env, term: OwnerTerminal): Promise<number> {
   const out = term.out ?? ((s: string) => process.stdout.write(s));
@@ -743,10 +909,6 @@ export async function runProposedCli(sub: "proposed" | "take" | "pass", rest: st
   out(`Proposed rule: ${formatProposal(proposal)}\n`);
 
   if (sub === "pass") {
-    if (!(await term.confirm(`Dismiss this proposed rule? [y/N] `))) {
-      out(`Not changed.\n`);
-      return 1;
-    }
     const passed = passProposal(id, { env, check: term.refusals });
     if (!passed.done) throw new Error(`not dismissed: ${passed.refused}`);
     out(`Dismissed proposed rule ${id}. No rule was saved.\n`);
@@ -755,10 +917,6 @@ export async function runProposedCli(sub: "proposed" | "take" | "pass", rest: st
 
   if (loadRules(env).rules.some((r) => r.id === id)) {
     throw new Error(`a rule in force already has the id "${id}"; retire that one first (tdmcli rules drop ${id}), or dismiss this proposal`);
-  }
-  if (!(await term.confirm(`Save this rule to ${decisionsPath(env)}? [y/N] `))) {
-    out(`Not saved.\n`);
-    return 1;
   }
   const taken = takeProposal(id, { env, check: term.refusals });
   if (!taken.done || !taken.rule) throw new Error(`not saved: ${taken.refused}`);

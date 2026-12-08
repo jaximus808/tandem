@@ -581,8 +581,12 @@ export default function DocsPage() {
                 When the owner describes a rule in chat, the agent calls{" "}
                 <Ref>rule_propose</Ref> with the sentence, the narrowest
                 patterns that catch it, and an example line from the repo. The
-                proposal waits in the pane&rsquo;s Rules and has no effect until
-                the owner saves it there. A rule is saved only if its patterns
+                proposal waits under Waiting in the pane and has no effect
+                until the owner saves it there: <Ref>a</Ref> on it saves it,{" "}
+                <Ref>x</Ref> dismisses it, <Ref>f</Ref> makes an ask rule deny
+                (or a deny rule ask), and <Ref>u</Ref> puts the last save or
+                dismiss back, each with no <Ref>y</Ref>. A rule is saved only
+                if its patterns
                 catch its example, and only after it has been replayed over the
                 repo&rsquo;s last 300 non-merge commits, so the owner sees the
                 commits it would have stopped. The claim answer lists the

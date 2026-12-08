@@ -44,7 +44,7 @@ import type { AnswerCheck } from "./answer.js";
 import type { ApprovalRow } from "./render.js";
 
 /** What `A` can approve: a proposed epic or a proposed ticket. */
-export type ApproveTarget = Exclude<ApprovalRow, { kind: "count" }>;
+export type ApproveTarget = Extract<ApprovalRow, { kind: "epic" | "ticket" }>;
 
 /** The server's session cookie (apps/api/internal/api/auth_handler.go `sessionCookieName`). */
 export const OWNER_COOKIE = "tandem_session";

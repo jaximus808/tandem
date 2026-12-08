@@ -271,8 +271,10 @@ for (const width of [100, 50]) {
     assert.match(lines[row(says[2])], /notes-31 +1 hit$/);
     // The selected rule in full under the list, without a key.
     assert.match(text, /┌ "Use the Factory SDK, not the Claude API\."\n {2}│ DENY {2}refuses a landing/);
-    // The last block says what x does to this rule, and the command that does the same.
-    assert.match(text, /│ TO RETIRE\n {2}│ {3}x retires it, after a y\.\n {2}│ {3}Anything it matches will no longer be refused in any repo, and may be asked about instead\.\n {2}└ {3}or in a terminal: tdmcli rules drop factory-sdk/);
+    // Under the verdict, the keys: f with the verdict it makes it, then x with what retiring it does. Last, the command, one line.
+    assert.match(text, /│ DENY {2}refuses a landing it matches, and the agent is shown this sentence\n {2}│ {3}f makes it an ask rule: a landing it matches parks with a question for the owner\n {2}│ {3}x retires it\. Anything it matches will no longer be refused in any repo, and may be asked\n {2}│ {5}about instead\.\n {2}│\n {2}│ APPLIES\n/);
+    assert.match(text, /│ FIRED\n(.*\n)+ {2}│\n {2}└ In a terminal: tdmcli rules drop factory-sdk$/);
+    assert.doesNotMatch(text, /TO RETIRE|after a y/);
     // The other sections shrink to their headings.
     assert.match(text, /\n {2}Waiting\n {2}Working {2}1 working · 1 stalled\n {2}Recent {2}5 landings\n/);
   });
@@ -306,7 +308,8 @@ test("without the focus, Rules is its heading and the first three rows; i on a r
   assert.deepEqual([ui.section, ui.selected, ui.expanded], ["rules", 1, true]);
   const frame = renderFrame(state, ui, { width: 62, height: 44, color: false }).join("\n");
   assert.match(frame, /┌ "Do not add the env var AWS_SESSION_TOKEN in notes-23\."/);
-  for (const block of ["APPLIES", "MATCHES", "EXAMPLE", "WRITTEN", "FIRED", "TO RETIRE"]) assert.match(frame, new RegExp(`│ ${block}\n`), block);
+  for (const block of ["APPLIES", "MATCHES", "EXAMPLE", "WRITTEN", "FIRED"]) assert.match(frame, new RegExp(`│ ${block}\n`), block);
+  assert.doesNotMatch(frame, /TO RETIRE/);
   assert.match(frame, /in notes-23 only, for every agent/);
   assert.match(frame, /the env var AWS_SESSION_TOKEN in any added line/);
   assert.match(frame, /by owner on 2026-11-28 \(1d ago\), answering TDM-2/);
@@ -1281,7 +1284,8 @@ test("a folded finished epic says when it drained and what it delivered, or no s
 test("every confirm is two lines at 80 columns, three for a forget and for an epic's rejection: the act, then the keys; none says a rule's sentence again", () => {
   const confirms = paneConfirms();
   // Every mode that ends in a key, and the repos view's own confirmation. The rule form's review is a step of a form, not a confirm.
-  assert.deepEqual([...new Set(confirms.map((c) => c.kind))].sort(), ["approve", "batch", "board", "compose", "confirm", "move", "policy", "reject", "repos", "rule", "seed", "stop", "suggest"]);
+  // A rule retired, brought back, taken or dismissed is one key with no confirm (TDM-160): no `rule` or `suggest` mode.
+  assert.deepEqual([...new Set(confirms.map((c) => c.kind))].sort(), ["approve", "batch", "board", "compose", "confirm", "move", "policy", "reject", "repos", "seed", "stop"]);
   assert.deepEqual(
     confirms.filter((c) => c.max === 3).map((c) => c.name),
     ["forget a board", "reject an epic"],
@@ -1302,12 +1306,6 @@ test("every confirm is two lines at 80 columns, three for a forget and for an ep
     const colored = frameFooter(c.state, c.ui, { ...opts, color: true });
     assert.deepEqual(colored.map((l) => l.replace(/\x1b\[[0-9;]*m/g, "")), lines, `${c.name}: in colour, the same words`);
     assert.ok(colored.at(-1)!.startsWith("\x1b[1my "), `${c.name}: its key in bold`);
-  }
-  // A rule's confirm is drawn under the rule in full, so its sentence is on screen above the two lines.
-  for (const c of confirms.filter((x) => x.kind === "rule" || x.kind === "suggest")) {
-    const frame = renderFrame(c.state, c.ui, { width: 80, height: 60, color: false }).join("\n");
-    assert.ok(c.ui.selected >= 0, `${c.name}: asked on its own row`);
-    for (const said of c.sentences ?? []) assert.ok(frame.replace(/[\s│]+/g, " ").includes(said), `${c.name}: the sentence is on screen above it`);
   }
 });
 

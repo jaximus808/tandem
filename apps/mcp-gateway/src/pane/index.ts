@@ -29,7 +29,9 @@
  * or `n` on the question card, or Enter and a sentence in his own words that
  * becomes the rule's sentence, all through pane/answer.ts and so through the
  * same `answerQuestion` and terminal check as `tdmcli decisions answer`;
- * `u` undoes the last answer through `dropRule` and the same check. Where that
+ * `u` undoes the last answer through `dropRule` and the same check, or the
+ * last proposed rule saved or dismissed with `a` or `x` (pane/proposed.ts),
+ * whichever came last. When that
  * check refuses (inside a Claude Code session), the answer keys do nothing and
  * the card says why.
  *
@@ -100,9 +102,10 @@ import { defaultDataDir, resolveApiUrl } from "../up.js";
 import { defaultUpdateCheck } from "../update-check.js";
 import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, startedBytes, type PaneMarks } from "./alert.js";
 import { answerHeld, applyAnswer, describeHeld, describeOutcome, describeUndo, heldRules, matchWords, ruleScope, undoAnswer, type AnswerOutcome } from "./answer.js";
-import { acceptSuggestion, describeSuggestion, dismissSuggestion, suggestRules, type Suggestion } from "../suggest.js";
+import { acceptSuggestion, describeSuggestion, dismissSuggestion, restoreSuggestion, suggestRules, type Suggestion } from "../suggest.js";
 import { SUGGESTIONS_SHOWN } from "./rules.js";
-import { applyProposal, PROPOSED_HINT, proposalConfirmLines } from "./proposed.js";
+import { applyProposal, applyProposalSwitch, proposedHint, undoProposal } from "./proposed.js";
+import type { ProposalUndo } from "../proposals.js";
 import { approveBatchFromPane, approveFromPane, approveReleases, describeApproval, describeBatch, plain, refsInWords, type BatchTicket } from "./approve.js";
 import { describeRejection, reasonPromptLine, rejectBatchFromPane, rejectFromPane, rejectLeaves } from "./reject.js";
 import {
@@ -143,6 +146,7 @@ import {
   ruleFilterOf,
   selectedBoardRow,
   selectedRuleRow,
+  selectedWaitingRule,
   shownRuleRows,
   startAtHome,
   switchedUi,
@@ -190,7 +194,7 @@ import {
 } from "./render.js";
 import type { ProposalReason } from "../decisions.js";
 import { findRepo, fromWords } from "../vcs.js";
-import { changeRule, describeRuleChange, ruleAct, ruleActKeys } from "./rules.js";
+import { changeRule, describeRuleChange, describeRuleSwitch, ruleKeys, ruleTarget, switchRule } from "./rules.js";
 import { colorDepth, keyCaps, type Color } from "./theme.js";
 import { cleanLogLines, createFleetLog, fleetEventOfMessage, FLEET_FRAME_MS, FLEET_SETTLE_MS, type FleetRenderView, type LaunchLogData } from "./fleet.js";
 import { launchLogPath, launchStatePath, readLaunches, stopProcess, type Launch, type StopResult } from "../launch/spawn.js";
@@ -535,12 +539,15 @@ export function paneHelp(): string {
     `Rules lists every rule, deny first, then ask, then allow, then\n` +
     `the retired ones; tab to it and the selected rule shows in full. / filters\n` +
     `the list while typing (enter keeps it, esc clears it). x retires the selected\n` +
-    `rule, or brings a retired one back, after a y; any other key cancels.\n` +
+    `rule at once, or brings a retired one back at once: x again undoes either.\n` +
+    `f switches an ask or deny rule, or a proposed one under Waiting, to the\n` +
+    `other at once: f again switches it back.\n` +
     `Open questions show as cards, one ticket's questions to a card; questions\n` +
     `from \`tdmcli check\` have no ticket, so one repo and branch's go on a\n` +
     `card. Left/right (or h/l) flip cards; y allows and n denies everything on\n` +
     `the card at once, or press 1-9 first to answer one line alone. u undoes the\n` +
-    `last answer.\n` +
+    `last answer, the last proposed rule saved or dismissed, or the last\n` +
+    `suggested rule dismissed.\n` +
     `A ticket the proposal check held back (it trips a rule or names\n` +
     `something new) is a card too, after the landing questions: TICKET\n` +
     `DECISION on its heading in place of a landing question's CODE DECISION.\n` +
@@ -589,12 +596,15 @@ export function paneHelp(): string {
     `a line with their refs. Esc there drops every pick.\n` +
     `\n` +
     `In Rules, rules suggested from this repo are listed\n` +
-    `under Suggested: a saves the selected one and x dismisses it for good, each\n` +
-    `after a y. tdmcli rules suggest prints the same list.\n` +
+    `under Suggested: a saves the selected one and x dismisses it, each at\n` +
+    `once, and u puts the last dismissed one back. tdmcli rules suggest prints\n` +
+    `the same list.\n` +
     `\n` +
-    `Rules agents proposed (rule_propose) are the first rows of the Rules\n` +
-    `section, not in force: a then y saves the selected one, x then y\n` +
-    `dismisses it.\n` +
+    `Rules agents proposed (rule_propose) are rows under Waiting, counted in\n` +
+    `its total, not in force. a saves the selected one at once, x dismisses it\n` +
+    `at once, and u puts the last of either back. f makes a proposed ask rule\n` +
+    `deny, and f again makes it ask; a then saves the verdict shown. i shows\n` +
+    `one in full, these keys at the top under its verdict.\n` +
     `\n` +
     `R (capital), right after a rejection or a send-back with a reason, while\n` +
     `the footer offers it: turn the reason into a rule. Edit its sentence, pick\n` +
@@ -894,11 +904,23 @@ const movable = (ui: PaneUi) => {
 };
 /** The hint while an agent's session is open over the Fleet. */
 const WATCH_HINT = "k/j scroll · G latest · esc back · q quit";
-/** The browse hint in Your rules: what `x` does is in the rule's last block. */
-const RULES_HINT = "↑↓ move · / filter · x retire/restore · tab/1-6 section · q quit";
-const RULES_FILTERED_HINT = "↑↓ move · / edit filter · esc all rules · x retire/restore";
 /** On a suggested rule: take it or dismiss it. */
 const SUGGESTED_HINT = "↑↓ move · a take it · x dismiss it · / filter · tab/1-6 section · q quit";
+
+/**
+ * The browse hint in Rules: on the selected rule, the keys its full view names
+ * under the verdict line, in the same order (rules.ts `ruleKeys`): `f` with the
+ * verdict it makes an ask or deny rule, then `x retire`, or `x bring back` on a
+ * retired rule. No key where none acts: off in this process, or a retired rule
+ * that cannot come back.
+ */
+function rulesHint(ui: PaneUi): string {
+  const row = selectedRuleRow(ui);
+  const target = row && !ui.answerBlocked ? ruleTarget(row) : undefined;
+  const keys = target ? ruleKeys(target).map((k) => k.hint) : [];
+  const parts = ui.ruleFilter ? ["↑↓ move", "/ edit filter", "esc all rules", ...keys] : ["↑↓ move", "/ filter", ...keys, "tab/1-6 section", "q quit"];
+  return parts.join(" · ");
+}
 
 /** The footer with Behaviour focused: its machine scrolls, h/l go round the epic's machines, and p opens the epic whole. */
 export const BEHAVE_HINT = "j/k scroll · h/l machine · p epic · tab/1-6 section · q quit";
@@ -1213,22 +1235,6 @@ function batchLines(ui: PaneUi, width: number, bold: (s: string) => string): str
 /** `seed` mode, two lines: how many tasks `y` adds and the regions they are for, then `y`. */
 function seedLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
   return [fit(seedAct(ui.seeding?.regions ?? []), width), keysLine(width, bold, ["y add"])];
-}
-
-/** The suggest footer, two lines: the act and the repo it holds in, then `y`. The rule is in full above it. */
-function suggestLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
-  const t = ui.suggesting;
-  if (!t) return [fit("any key cancels", width)];
-  if (t.action === "dismiss") return [fit("Dismiss for good in this repo: it is not suggested again", width), keysLine(width, bold, ["y dismiss"])];
-  const scope = ruleScope(t.suggestion.rule);
-  return [fit(`Save as an ask rule in ${scope || "every repo"}`, width), keysLine(width, bold, ["y save"])];
-}
-
-/** The retire / bring back footer, two lines: the act, then `y`. The rule is in full above it. */
-function ruleChangeLines(ui: PaneUi, width: number, bold: (s: string) => string): string[] {
-  const t = ui.ruleChange;
-  if (!t) return [fit("any key cancels", width)];
-  return [fit(ruleAct(t), width), keysLine(width, bold, [ruleActKeys(t)])];
 }
 
 /** At most this many footer lines for what the last answer wrote; the rest are counted. */
@@ -1608,8 +1614,6 @@ export function frameFooter(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     footer = approveLines(ui, width, bold, state);
   } else if (ui.mode === "reject") {
     footer = rejectLines(ui, width, bold, state);
-  } else if (ui.mode === "rule") {
-    footer = ruleChangeLines(ui, width, bold);
   } else if (ui.mode === "batch") {
     footer = batchLines(ui, width, bold);
   } else if (ui.mode === "compose") {
@@ -1620,10 +1624,6 @@ export function frameFooter(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     footer = boardChangeLines(ui, width, bold);
   } else if (ui.mode === "ruleForm") {
     footer = ruleFormLines(ui, width, bold);
-  } else if (ui.mode === "suggest") {
-    footer = suggestLines(ui, width, bold);
-  } else if (ui.mode === "proposal") {
-    footer = proposalConfirmLines(ui.proposing, width, bold);
   } else if (ui.mode === "seed") {
     footer = seedLines(ui, width, bold);
   } else if (ui.mode === "stop") {
@@ -1649,7 +1649,8 @@ export function frameFooter(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     const hint = boardListHint(ui.boards, width);
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(hint, width, color) : fit(dim(hint), width)];
   } else {
-    const hint = planOpen(ui) ? planHint(ui, width) : ui.section === "board" ? boardHint(ui, width) : ui.section === "behave" ? BEHAVE_HINT : ui.section !== "rules" ? keyHint(width, ui) : selectedRuleRow(ui)?.kind === "proposed" && !ui.answerBlocked ? PROPOSED_HINT : selectedRuleRow(ui)?.kind === "suggested" && !ui.answerBlocked ? SUGGESTED_HINT : ui.ruleFilter ? RULES_FILTERED_HINT : RULES_HINT;
+    const proposal = selectedWaitingRule(ui);
+    const hint = planOpen(ui) ? planHint(ui, width) : ui.section === "board" ? boardHint(ui, width) : ui.section === "behave" ? BEHAVE_HINT : proposal && !ui.answerBlocked ? proposedHint(proposal) : ui.section !== "rules" ? keyHint(width, ui) : selectedRuleRow(ui)?.kind === "suggested" && !ui.answerBlocked ? SUGGESTED_HINT : rulesHint(ui);
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(hint, width, color) : fit(dim(hint), width)];
   }
   return footer;
@@ -1684,8 +1685,8 @@ function frameUnder(state: PaneState | null, ui: PaneUi, opts: FrameOptions): st
           // The card previews against the rules this same read loaded.
           rules: state.rules?.rules,
           rulesError: state.rules?.error,
-          // `i` on a rule: its view at its fullest, in place under the list.
-          ruleFull: ui.expanded && ui.section === "rules",
+          // `i` on a rule: its view at its fullest, in place under the list; on a proposed rule under Waiting, in Waiting's place.
+          ruleFull: ui.expanded && (ui.section === "rules" || !!selectedWaitingRule(ui)),
           // As it is typed, in the prompt.
           ruleFilter: ruleFilterOf(ui),
           board: {
@@ -1802,8 +1803,8 @@ function frameUnder(state: PaneState | null, ui: PaneUi, opts: FrameOptions): st
   if (height < 3) return ui.mode === "browse" ? pane(height).slice(0, height) : footer.slice(-height);
 
   const room = height - footer.length;
-  // A rule is already shown in full in its own section: `i` there makes room for it in place.
-  const detail = state && ui.expanded && ui.section !== "rules" && ui.section !== "board" ? [fit(dim("─".repeat(width)), width), ...renderDetail(state, ui, width, opts.now)].slice(0, Math.floor(room / 2)) : [];
+  // A rule is already shown in full in its own section, and a proposed rule in Waiting's place: `i` there makes room for it in place.
+  const detail = state && ui.expanded && ui.section !== "rules" && ui.section !== "board" && !selectedWaitingRule(ui) ? [fit(dim("─".repeat(width)), width), ...renderDetail(state, ui, width, opts.now)].slice(0, Math.floor(room / 2)) : [];
   const bodyHeight = room - detail.length;
   const body = pane(bodyHeight).slice(0, bodyHeight);
   while (body.length < bodyHeight) body.push("");
@@ -1975,8 +1976,8 @@ function runLive(opts: LiveOptions): Promise<number> {
     refreshSuggestions(s.rules);
     return { ...s, suggestions };
   };
-  /** The newest answer of this run that wrote a rule: what `u` undoes. */
-  let lastAnswer: AnswerOutcome | undefined;
+  /** The newest act of this run that `u` undoes: an answer that wrote a rule, a proposed rule saved or dismissed, or a suggested rule dismissed (in the repo `root`). */
+  let lastAct: { answer: AnswerOutcome } | { proposal: ProposalUndo } | { suggestion: Suggestion; root: string } | undefined;
   /** What is marked "new" on screen, until the owner has seen it. */
   let marks: PaneMarks = NO_MARKS;
   let ended = false;
@@ -2732,6 +2733,16 @@ function runLive(opts: LiveOptions): Promise<number> {
 
     const busyNotice = (what: keyof typeof OWNER_CALL_WORD) => `${OWNER_CALL_WORD[what].replace(/^a/, "A")} is already on its way.`;
 
+    /** After a suggested rule is saved, dismissed or put back: the rules file (and so the list) as it is now, and the suggestions worked out again with it. */
+    const suggestionsAgain = () => {
+      refreshSuggestions(state?.rules);
+      if (state) {
+        state = withSuggestions(state);
+        ui = withState(ui, state);
+      }
+      feed.reloadLocal();
+    };
+
     /** What the screen does for an intent from the reducer. */
     const handleIntent = (intent: PaneIntent) => {
       switch (intent.type) {
@@ -2740,7 +2751,7 @@ function runLive(opts: LiveOptions): Promise<number> {
           return;
         case "answer": {
           const out = applyAnswer(intent.ids, intent.answer, { check: answerRefusals, env: opts.env });
-          if (out.ruleIds.length || out.once?.length) lastAnswer = out;
+          if (out.ruleIds.length || out.once?.length) lastAct = { answer: out };
           notice = describeOutcome(out);
           // What the write closed leaves the screen in this frame, with the footer,
           // before any read. A refused or failed line was not closed, so it stays.
@@ -2749,12 +2760,28 @@ function runLive(opts: LiveOptions): Promise<number> {
           return;
         }
         case "undo": {
-          if (!lastAnswer) {
-            notice = "Nothing to undo: no answer written since the pane opened.";
+          if (!lastAct) {
+            notice = "Nothing to undo since the pane opened.";
             return;
           }
-          const out = undoAnswer(lastAnswer, { check: answerRefusals, env: opts.env });
-          if (!out.refused.length) lastAnswer = undefined;
+          if ("proposal" in lastAct) {
+            // The proposal back under Waiting and, after a save, the rule out of the rules file (putBackProposal, after the terminal check).
+            const put = undoProposal(lastAct.proposal, { check: answerRefusals, env: opts.env });
+            if (put.outcome.done) lastAct = undefined;
+            notice = put.notice;
+            feed.reloadLocal();
+            return;
+          }
+          if ("suggestion" in lastAct) {
+            // The dismissal out of suggestions.json (restoreSuggestion, after the terminal check): it is suggested again.
+            const back = restoreSuggestion(lastAct.suggestion, lastAct.root, { check: answerRefusals, env: opts.env });
+            if (back.done) lastAct = undefined;
+            notice = describeSuggestion(back);
+            suggestionsAgain();
+            return;
+          }
+          const out = undoAnswer(lastAct.answer, { check: answerRefusals, env: opts.env });
+          if (!out.refused.length) lastAct = undefined;
           notice = describeUndo(out);
           feed.reloadLocal();
           return;
@@ -3292,20 +3319,28 @@ function runLive(opts: LiveOptions): Promise<number> {
           return;
         }
         case "suggestion": {
+          // At once, with no y: acceptSuggestion and dismissSuggestion each run the terminal check (answerRefusals) before they write.
           const out = intent.action === "accept" ? acceptSuggestion(intent.suggestion, { env: opts.env }) : repoRoot ? dismissSuggestion(intent.suggestion, repoRoot, { env: opts.env }) : undefined;
           notice = out ? describeSuggestion(out) : "Not dismissed: the pane is not running inside a repo.";
-          // The rules file (and so the list) as it is now; the suggestions worked out again with it.
-          refreshSuggestions(state?.rules);
-          if (state) {
-            state = withSuggestions(state);
-            ui = withState(ui, state);
-          }
-          feed.reloadLocal();
+          if (out?.done && out.action === "dismiss" && repoRoot) lastAct = { suggestion: intent.suggestion, root: repoRoot };
+          suggestionsAgain();
           return;
         }
         case "proposal": {
           // Saved through takeProposal (saveRule, after the terminal check) or dismissed; the reload lists the rule or drops the row.
-          notice = applyProposal(intent, { check: answerRefusals, env: opts.env }).notice;
+          const done = applyProposal(intent, { check: answerRefusals, env: opts.env });
+          if (done.outcome.undo) lastAct = { proposal: done.outcome.undo };
+          notice = done.notice;
+          feed.reloadLocal();
+          return;
+        }
+        case "verdict": {
+          // Ask or deny, at once, after the terminal check: in the proposals file or the rules file. The reload redraws the row and
+          // any open view with the new verdict, the selection kept on the same rule. f again switches it back, so u does not undo it.
+          notice =
+            intent.of === "proposal"
+              ? applyProposalSwitch(intent.id, { check: answerRefusals, env: opts.env }).notice
+              : describeRuleSwitch(switchRule(intent.id, { check: answerRefusals, env: opts.env }));
           feed.reloadLocal();
           return;
         }

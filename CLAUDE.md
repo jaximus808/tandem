@@ -247,9 +247,10 @@ silently parked on `queue_wait` is indistinguishable from one that has hung.
 corrects the same thing twice, call `rule_propose` with the sentence in his
 words, the narrowest patterns that catch it, a folder scope (`in`) when it is
 about one part of the repo, and an example line from the repo, then relay its
-`tellHuman` line. The proposal waits in the pane's Rules and is not in force
-until he saves it there. Never hand him a `tdmcli rule` command to type, and
-never write `decisions.json`.
+`tellHuman` line. The proposal waits under Waiting in the pane and is not in
+force until he saves it there (`a` on it; `x` dismisses it, `f` makes it deny
+or ask, `u` puts the last save or dismiss back). Never hand him a `tdmcli rule`
+command to type, and never write `decisions.json`.
 
 Also keep the canvas current as you make meaningful progress (finish a feature,
 fix a notable bug, change direction) — as you go, not just at the end. Roadmap
