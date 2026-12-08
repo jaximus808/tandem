@@ -28,7 +28,7 @@
 
 ## About
 
-Agents, especially swarms of them, write code faster than anyone can read it. So the owner ends up trusting each agent's report that the work is done, and that report can be wrong. At a hackathon, a swarm asked to build on the Factory SDK called the Anthropic API directly and reported the work finished. The post [When a coding agent says it's done](https://jaxonp.com/blog/when-a-coding-agent-says-its-done) tells that story.
+Agents, especially swarms of them, write code faster than anyone can read it. So the owner ends up trusting each agent's report that the work is done, and that report can be wrong. A swarm told to build on one SDK can call a different API directly and still report the work finished.
 
 The usual fixes are a review by a second agent, or a plan to read before the work starts. Both leave the same problems:
 
@@ -75,7 +75,7 @@ A rule is a sentence, a verdict, and the patterns a script looks for in the line
 | `ask` | That one ticket waits for the owner's answer. The others keep going. |
 | `allow` | Lets one named thing in, in one repo. |
 
-Take the hackathon case. The rule is "Use the Factory SDK, not the Claude API." It has three things to look for in added code: the `@anthropic-ai/sdk` dependency, an import of that package, and the host `api.anthropic.com`. Any one is enough. This is the text an agent gets back when it tries to land the same mistake, with its first instruction cut:
+An example. The rule is "Use the Factory SDK, not the Claude API." It has three things to look for in added code: the `@anthropic-ai/sdk` dependency, an import of that package, and the host `api.anthropic.com`. Any one is enough. This is the text an agent gets back when it tries to land the same mistake, with its first instruction cut:
 
 ```text
 The owner's rules refuse this landing:
@@ -174,12 +174,6 @@ Workers take tickets from one queue. A claim is a conditional update in SQLite, 
 `cd apps/api && go test ./internal/store/sqlite ./internal/api -run 'ClaimRace|ConcurrentWorkerClaims'` runs both.
 
 The models write the code. Starting a worker, its limits, the definition of done and the landing are each a rule a script enforces, and none of them depends on an agent telling the truth.
-
-## Results so far
-
-The first full test was an app called Cut Sheet, on 2026-12-07: open an MP4, step to exact frames, pick some, reorder them, export a sheet with timecodes. It was one epic of 9 tickets from an empty repo, 8 with an acceptance check and one for the README. `tdm keep` ran one Claude Code worker on Opus per ticket, at most three at once. All 9 landed on the first start, in 19 minutes, with no input from the owner. All 8 acceptance checks pass on a clean checkout. The repo is [jaximus808/cut-sheet](https://github.com/jaximus808/cut-sheet).
-
-Building it turned up 15 rough edges in Tandem itself. A second run, on this repo, fixed 13 of them: 12 tickets in about 75 minutes, with the same setup.
 
 ## Limits
 
