@@ -57,6 +57,4 @@ A gate that is trusted more than it deserves is worse than none, so:
 
 ## Where it came from
 
-At a hackathon the agents were told to build on one SDK. They reported the work finished. They had called a different API directly, and it was found after the demo was recorded. In Tandem that instruction is one command, and a commit that breaks it does not land.
-
 The ideas are not new. Lauren Tan's talk [All Code Is Slop (Except Mine)](https://www.youtube.com/watch?v=O_zcc6Xl12g) argues that every correction to an agent should become a deterministic check, and the pstack plugin packages that way of working for Cursor. Tandem is an attempt to make it hold for any agent and any codebase.
