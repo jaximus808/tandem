@@ -20,7 +20,7 @@ import path from "node:path";
 import { initialUi, reduceKey, shownRuleRows, withState, type PaneKey, type PaneUi } from "../src/pane/keys.js";
 import { renderFrame } from "../src/pane/index.js";
 import { headerBar, renderPane } from "../src/pane/render.js";
-import { applyProposal, undoProposal, type ProposalIntent } from "../src/pane/proposed.js";
+import { applyProposal, applyProposalSwitch, undoProposal, type ProposalIntent } from "../src/pane/proposed.js";
 import { loadPaneRules, type PaneState } from "../src/pane/state.js";
 
 const NOW = "2026-12-05T12:00:00Z";
@@ -361,6 +361,72 @@ test("a proposal the check no longer passes says so on its row and a does nothin
   assert.equal(press(ui, "a").intent, undefined);
   assert.equal(press(ui, "a").ui.mode, "browse");
   assert.deepEqual(press(ui, "x").intent, { type: "proposal", action: "pass", id: "factory-sdk", say: SAY });
+});
+
+/** The live screen's footer, unframed. */
+const frameFooter161 = (state: PaneState, ui: PaneUi) => renderFrame(state, ui, { width: 100, height: 40, color: false }).at(-1) ?? "";
+
+test("TDM-161: f switches a proposed ask rule to deny and back in the proposals file, the row and the view with it; a after the switch saves a deny rule", () => {
+  const files = proposedEnv158({ two: true });
+  const { env, rules, proposals } = files;
+  let state = stateOf158(env);
+  const ui = waitingUi(state);
+
+  // The keys line, the footer and the full view name the key and the verdict it makes.
+  assert.match(screen(state, 100).join("\n"), /\n {2}a saves it · x dismisses it · u puts either back · i shows it in full · f makes it deny/);
+  const frame = renderFrame(state, ui, { width: 100, height: 40, color: false, frames: true });
+  assert.match(frame[frame.length - 1], /a save · x dismiss · u put back · i in full · f deny/);
+  assert.match(flat(screen(state, 100, { ruleFull: true })), /Nothing is in force before a\. f makes it deny; f again makes it ask\./);
+
+  // In the full view, one key: the intent at once, still browsing, the view still open.
+  const opened = press(ui, "i");
+  const switched = press(opened.ui, "f");
+  assert.deepEqual(switched.intent, { type: "verdict", of: "proposal", id: "factory-sdk" });
+  assert.equal(switched.ui.mode, "browse");
+  assert.equal(switched.ui.expanded, true, "the full view stays open");
+
+  const done = applyProposalSwitch("factory-sdk", { check: PASS, env });
+  assert.equal(done.outcome.done, true, done.outcome.refused);
+  assert.equal(done.notice, "Now a proposed deny rule, not in force: a saves it as a deny rule. f switches it back.");
+  assert.ok(!BANNED.test(done.notice));
+  assert.deepEqual(JSON.parse(fs.readFileSync(proposals, "utf8")).proposals, [{ ...FACTORY, rule: { ...FACTORY.rule, verdict: "deny" } }, LEFT_PAD], "only its verdict changed, in its place");
+  assert.equal(JSON.parse(fs.readFileSync(rules, "utf8")).rules.length, 1, "no rule is saved by the switch");
+
+  // Read back as after a restart: the row and the view say deny, the replay worded for it.
+  state = stateOf158(env);
+  const after = withState(switched.ui, state);
+  assert.deepEqual(waitingIds(after), ["rule factory-sdk", "rule no-left-pad"], "its row stays, in its place");
+  assert.match(screen(state, 100).join("\n"), /› rule proposed {2}deny {3}"Use the Factory SDK/);
+  const view = flat(screen(state, 100, { ruleFull: true }));
+  assert.match(view, /PROPOSED DENY {2}not in force: it would refuse a landing it matches/);
+  assert.match(view, /REPLAY 17 of the last 300 commits of hackathon would have been refused\./);
+  assert.match(view, /f makes it ask; f again makes it deny\./);
+  assert.match(frameFooter161(state, after), /i in full · f ask/);
+
+  // f again: back to ask, the entry as the agent proposed it.
+  assert.deepEqual(press(after, "f").intent, { type: "verdict", of: "proposal", id: "factory-sdk" });
+  const back = applyProposalSwitch("factory-sdk", { check: PASS, env });
+  assert.equal(back.notice, "Now a proposed ask rule, not in force: a saves it as an ask rule. f switches it back.");
+  assert.deepEqual(JSON.parse(fs.readFileSync(proposals, "utf8")).proposals, [FACTORY, LEFT_PAD]);
+  assert.match(flat(screen(stateOf158(env), 100, { ruleFull: true })), /REPLAY 17 of the last 300 commits of hackathon would have been parked with a question\./);
+
+  // Deny once more, then a: the rule saved is a deny rule.
+  assert.equal(applyProposalSwitch("factory-sdk", { check: PASS, env }).outcome.to, "deny");
+  const saved = press(withState(after, stateOf158(env)), "a");
+  assert.deepEqual(saved.intent, { type: "proposal", action: "take", id: "factory-sdk", say: SAY } satisfies ProposalIntent);
+  const { outcome, notice } = applyProposal(saved.intent as ProposalIntent, { check: PASS, env, now: new Date(NOW) });
+  assert.equal(outcome.done, true, outcome.refused);
+  assert.equal(notice, "Saved as a deny rule in every repo. u puts it back.");
+  assert.equal(JSON.parse(fs.readFileSync(rules, "utf8")).rules.find((r: { id: string }) => r.id === "factory-sdk").verdict, "deny");
+
+  // The terminal check failing: nothing is written; off in this process, f sends nothing.
+  const again = proposedEnv158();
+  const was = bytes159(again);
+  const refused = applyProposalSwitch("factory-sdk", { check: () => ["stdin is not a terminal"], env: again.env });
+  assert.equal(refused.outcome.done, false);
+  assert.equal(refused.notice, "Not switched: writing is off here: stdin is not a terminal.");
+  assert.deepEqual(bytes159(again), was);
+  assert.equal(press(withState(initialUi({ answerBlocked: "stdin is not a terminal" }), stateOf158(again.env)), "f").intent, undefined);
 });
 
 test("with no proposals file Waiting and Rules draw as before", () => {

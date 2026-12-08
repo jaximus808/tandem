@@ -29,6 +29,9 @@
  *
  * Saving or dismissing one is one act, with no y: `putBackProposal` undoes the
  * last one (the pane's `u`), so both files are as they were before it.
+ * `switchProposalVerdict` (the pane's `f`) switches a proposal between ask and
+ * deny in the proposals file before it is saved; the same act again switches
+ * it back.
  *
  *   tdmcli rules proposed        list them
  *   tdmcli rules take <id>       save one as a rule (terminal)
@@ -51,10 +54,12 @@ import {
   RuleNotCaughtError,
   ruleToJson,
   saveRule,
+  switchedVerdict,
   takeBackRule,
   usageReplayText,
+  type VerdictSwitch,
 } from "./decisions-cli.js";
-import { decisionsPath, loadRules, matchRules, parseRules, pathMatches, repoInScope, RulesFileError, VERDICTS, type Rule, type Verdict } from "./decisions.js";
+import { decisionsPath, loadRules, matchRules, parseRules, pathMatches, repoInScope, RulesFileError, VERDICTS, type Change, type Rule, type Verdict } from "./decisions.js";
 import type { Gateway } from "./gateway.js";
 import type { RawTool } from "./tools.js";
 
@@ -401,6 +406,12 @@ async function replayFolders(rule: Rule, dir: string): Promise<{ folders: string
   return { folders: [...new Set(folders)], missing };
 }
 
+/** The rules in force that win over `rule` at its example's `change` (deny outranks ask, a narrower scope a wider one); none when it wins or ties. */
+function outrankers(rule: Rule, rules: Rule[], change: Change): string[] {
+  const winners = [...new Set(matchRules([...rules, rule], change).map((h) => h.ruleId))];
+  return winners.includes(rule.id) ? [] : winners;
+}
+
 function safeUser(): string {
   try {
     return os.userInfo().username || "owner";
@@ -493,8 +504,7 @@ export async function proposeRule(
       throw new Refused("example_not_caught", said.replace(/^not saved: the example/, "The example").replace(/--example-file says which file/, "`exampleFile` says which file"));
     }
     rule = { ...rule, example: caught.example };
-    const winners = [...new Set(matchRules([...rules, rule], caught.change).map((h) => h.ruleId))];
-    const outrankedBy = winners.includes(rule.id) ? [] : winners;
+    const outrankedBy = outrankers(rule, rules, caught.change);
 
     const runs: ProposalReplay[] = [];
     let noReplay: string | undefined;
@@ -746,6 +756,56 @@ export function passProposal(id: string, opts: OwnerOpts = {}): ProposalOutcome 
     return { action: "pass", id, done: true, proposal, path: proposalsPath(env), undo };
   } catch (err) {
     return { action: "pass", id, done: false, refused: (err as Error).message };
+  }
+}
+
+/**
+ * Switch a proposal's rule between ask and deny (`f` in the pane), in its
+ * place in the proposals file, so the choice holds across a restart and `a`
+ * then saves the rule with it. Only the rule's `verdict` changes, and which
+ * rules in force outrank it at its example (`outrankedBy`), worked out again
+ * since deny outranks ask. The replay kept with it counts the same commits
+ * either way: its sentence is worded from the verdict when it is drawn. After
+ * the terminal check. Refused for an allow rule. Never throws.
+ */
+export function switchProposalVerdict(id: string, opts: OwnerOpts = {}): VerdictSwitch {
+  const env = opts.env ?? process.env;
+  const why = (opts.check ?? answerRefusals)();
+  if (why.length) return { id, done: false, refused: `writing is off here: ${why.join(", and ")}` };
+  try {
+    const proposal = readProposals(env).proposals.find((p) => p.rule.id === id);
+    if (!proposal) return { id, done: false, refused: `no proposed rule "${id}" in ${proposalsPath(env)}` };
+    const from = proposal.rule.verdict;
+    const to = switchedVerdict(from);
+    if (!to) return { id, done: false, refused: `"${id}" is an allow rule, and only ask and deny switch` };
+    const outranked = outrankersAtExample({ ...proposal.rule, verdict: to }, env);
+    const found = rewrite(env, (entries, before) => {
+      const i = entries.findIndex((e) => entryId(e) === id);
+      const entry = entries[i];
+      // Gone since it was read: nothing is written.
+      if (i < 0 || !isObject(entry) || !isObject(entry.rule)) return { entries, result: false, ...(before !== undefined ? { text: before } : {}) };
+      const { outrankedBy: _was, ...rest } = entry;
+      entries[i] = {
+        ...(outranked === undefined ? entry : rest),
+        rule: { ...entry.rule, verdict: to },
+        ...(outranked?.length ? { outrankedBy: outranked } : {}),
+      };
+      return { entries, result: true };
+    });
+    if (!found) return { id, done: false, refused: `no proposed rule "${id}" in ${proposalsPath(env)}` };
+    return { id, done: true, from, to, say: proposal.rule.say };
+  } catch (err) {
+    return { id, done: false, refused: (err as Error).message };
+  }
+}
+
+/** Who outranks `rule` at its example now; undefined when that cannot be told (the example is not caught, the rules file does not parse). */
+function outrankersAtExample(rule: Rule, env: Env): string[] | undefined {
+  try {
+    const caught = catchExample(rule);
+    return caught ? outrankers({ ...rule, example: caught.example }, loadRules(env).rules, caught.change) : undefined;
+  } catch {
+    return undefined;
   }
 }
 

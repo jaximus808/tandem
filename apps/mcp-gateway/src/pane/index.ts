@@ -94,7 +94,7 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 
-import { answerRefusals } from "../decisions-cli.js";
+import { answerRefusals, switchedVerdict } from "../decisions-cli.js";
 import { boardsForFolder, folderChain, folderRootSync, foldersPath, forgetBoardInFolder, readFolders } from "../folders.js";
 import { Gateway } from "../gateway.js";
 import { VERSION } from "../server.js";
@@ -104,7 +104,7 @@ import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, startedBytes, t
 import { answerHeld, applyAnswer, describeHeld, describeOutcome, describeUndo, heldRules, matchWords, ruleScope, undoAnswer, type AnswerOutcome } from "./answer.js";
 import { acceptSuggestion, describeSuggestion, dismissSuggestion, restoreSuggestion, suggestRules, type Suggestion } from "../suggest.js";
 import { SUGGESTIONS_SHOWN } from "./rules.js";
-import { applyProposal, PROPOSED_HINT, undoProposal } from "./proposed.js";
+import { applyProposal, applyProposalSwitch, proposedHint, undoProposal } from "./proposed.js";
 import type { ProposalUndo } from "../proposals.js";
 import { approveBatchFromPane, approveFromPane, approveReleases, describeApproval, describeBatch, plain, refsInWords, type BatchTicket } from "./approve.js";
 import { describeRejection, reasonPromptLine, rejectBatchFromPane, rejectFromPane, rejectLeaves } from "./reject.js";
@@ -194,7 +194,7 @@ import {
 } from "./render.js";
 import type { ProposalReason } from "../decisions.js";
 import { findRepo, fromWords } from "../vcs.js";
-import { changeRule, describeRuleChange } from "./rules.js";
+import { changeRule, describeRuleChange, describeRuleSwitch, switchRule, VERDICT_KEY } from "./rules.js";
 import { colorDepth, keyCaps, type Color } from "./theme.js";
 import { cleanLogLines, createFleetLog, fleetEventOfMessage, FLEET_FRAME_MS, FLEET_SETTLE_MS, type FleetRenderView, type LaunchLogData } from "./fleet.js";
 import { launchLogPath, launchStatePath, readLaunches, stopProcess, type Launch, type StopResult } from "../launch/spawn.js";
@@ -540,6 +540,8 @@ export function paneHelp(): string {
     `the retired ones; tab to it and the selected rule shows in full. / filters\n` +
     `the list while typing (enter keeps it, esc clears it). x retires the selected\n` +
     `rule at once, or brings a retired one back at once: x again undoes either.\n` +
+    `f switches an ask or deny rule, or a proposed one under Waiting, to the\n` +
+    `other at once: f again switches it back.\n` +
     `Open questions show as cards, one ticket's questions to a card; questions\n` +
     `from \`tdmcli check\` have no ticket, so one repo and branch's go on a\n` +
     `card. Left/right (or h/l) flip cards; y allows and n denies everything on\n` +
@@ -905,6 +907,14 @@ const RULES_HINT = "↑↓ move · / filter · x retire/restore · tab/1-6 secti
 const RULES_FILTERED_HINT = "↑↓ move · / edit filter · esc all rules · x retire/restore";
 /** On a suggested rule: take it or dismiss it. */
 const SUGGESTED_HINT = "↑↓ move · a take it · x dismiss it · / filter · tab/1-6 section · q quit";
+
+/** The browse hint in Rules; on an ask or deny rule in force, with the verdict `f` makes it. */
+function rulesHint(ui: PaneUi): string {
+  const row = selectedRuleRow(ui);
+  const to = row?.kind === "active" && !ui.answerBlocked ? switchedVerdict(row.rule.verdict) : undefined;
+  const hint = ui.ruleFilter ? RULES_FILTERED_HINT : RULES_HINT;
+  return to ? hint.replace("x retire/restore", `x retire/restore · ${VERDICT_KEY} ${to}`) : hint;
+}
 
 /** The footer with Behaviour focused: its machine scrolls, h/l go round the epic's machines, and p opens the epic whole. */
 export const BEHAVE_HINT = "j/k scroll · h/l machine · p epic · tab/1-6 section · q quit";
@@ -1633,7 +1643,8 @@ export function frameFooter(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     const hint = boardListHint(ui.boards, width);
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(hint, width, color) : fit(dim(hint), width)];
   } else {
-    const hint = planOpen(ui) ? planHint(ui, width) : ui.section === "board" ? boardHint(ui, width) : ui.section === "behave" ? BEHAVE_HINT : selectedWaitingRule(ui) && !ui.answerBlocked ? PROPOSED_HINT : ui.section !== "rules" ? keyHint(width, ui) : selectedRuleRow(ui)?.kind === "suggested" && !ui.answerBlocked ? SUGGESTED_HINT : ui.ruleFilter ? RULES_FILTERED_HINT : RULES_HINT;
+    const proposal = selectedWaitingRule(ui);
+    const hint = planOpen(ui) ? planHint(ui, width) : ui.section === "board" ? boardHint(ui, width) : ui.section === "behave" ? BEHAVE_HINT : proposal && !ui.answerBlocked ? proposedHint(proposal) : ui.section !== "rules" ? keyHint(width, ui) : selectedRuleRow(ui)?.kind === "suggested" && !ui.answerBlocked ? SUGGESTED_HINT : rulesHint(ui);
     footer = [...(opts.notice ? noticeLines(opts.notice, width).map(bold) : []), opts.frames ? keyCaps(hint, width, color) : fit(dim(hint), width)];
   }
   return footer;
@@ -3314,6 +3325,16 @@ function runLive(opts: LiveOptions): Promise<number> {
           const done = applyProposal(intent, { check: answerRefusals, env: opts.env });
           if (done.outcome.undo) lastAct = { proposal: done.outcome.undo };
           notice = done.notice;
+          feed.reloadLocal();
+          return;
+        }
+        case "verdict": {
+          // Ask or deny, at once, after the terminal check: in the proposals file or the rules file. The reload redraws the row and
+          // any open view with the new verdict, the selection kept on the same rule. f again switches it back, so u does not undo it.
+          notice =
+            intent.of === "proposal"
+              ? applyProposalSwitch(intent.id, { check: answerRefusals, env: opts.env }).notice
+              : describeRuleSwitch(switchRule(intent.id, { check: answerRefusals, env: opts.env }));
           feed.reloadLocal();
           return;
         }

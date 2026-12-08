@@ -43,13 +43,21 @@
  * the other (`x` again on the same rule), so `u` does not undo a retire. On a
  * suggested rule `a` saves it and `x` dismisses it, each at once: the key
  * sends the `suggestion` intent, and `u` puts the last dismissed one back.
+ * `f` on an ask or deny rule in force switches it to the other at once: it
+ * sends the `verdict` intent, which the screen writes through pane/rules.ts
+ * `switchRule` behind the terminal check, and `f` again switches it back. An
+ * allow rule has no switch. (`v` opens the repos from every section, `t` stays
+ * unbound beside `T` and `r` is no reload key, so the switch is `f`, beside
+ * `v`: rules.ts VERDICT_KEY.)
  * No confirm is drawn for any of these.
  *
  * A rule an agent proposed is a row under "Waiting", above the epics and
  * tickets there (render.ts `approvalRows`), not a row of "Your rules". With
  * one selected, `i` shows it in full in Waiting's place, `a` saves it and `x`
  * dismisses it, each at once with no y: the key sends the `proposal` intent
- * (proposed.ts `actOnProposal`), and `u` then puts it back.
+ * (proposed.ts `actOnProposal`), and `u` then puts it back. `f`, on its row or
+ * in its full view, switches it between ask and deny at once (the `verdict`
+ * intent, proposed.ts `switchOnProposal`); `a` then saves the verdict shown.
  *
  * Approving is `A` (capital: a stray lowercase key cannot hit it) on a proposed
  * epic or ticket row of the waiting section. One ticket is approved at once:
@@ -205,12 +213,13 @@ import {
   type BoardStatsRead,
   type PaneSection,
 } from "./render.js";
-import { filterRules, ruleList, ruleTarget, type RuleRow, type RuleTarget } from "./rules.js";
+import { filterRules, ruleList, ruleTarget, VERDICT_KEY, type RuleRow, type RuleTarget } from "./rules.js";
 import { CANDIDATES_SHOWN, literalOf, type CandidateRead, type CorrectionSource, type RuleFormMatch } from "./correction.js";
 import type { Rule } from "../decisions.js";
 import { machineAddress, parseStatecharts } from "../statechart.js";
 import type { Suggestion } from "../suggest.js";
-import { actOnProposal, type PaneProposal, type ProposalIntent } from "./proposed.js";
+import { actOnProposal, switchOnProposal, type PaneProposal, type ProposalIntent } from "./proposed.js";
+import { switchedVerdict } from "../decisions-cli.js";
 import type { PaneBoardList, PaneState, PaneTicketRow } from "./state.js";
 
 /**
@@ -574,7 +583,9 @@ export type PaneIntent =
   /** Take a suggested rule, or dismiss it in this repo (a or x on its row in Rules, at once; u puts a dismissal back). */
   | { type: "suggestion"; action: "accept" | "dismiss"; suggestion: Suggestion }
   /** Save a proposed rule, or dismiss it (a or x on its row under Waiting, at once). */
-  | ProposalIntent;
+  | ProposalIntent
+  /** Switch a proposed rule, or a rule in force, between ask and deny (f on it, at once; f again switches it back). */
+  | { type: "verdict"; of: "proposal" | "rule"; id: string };
 
 /** A key as `node:readline`'s keypress event reports it. */
 export type PaneKey = { name?: string; sequence?: string; ctrl?: boolean; meta?: boolean; shift?: boolean };
@@ -1969,6 +1980,21 @@ const acceptRuleNow: Binding = (ui) => {
   return { ui, intent: { type: "suggestion", action: "accept", suggestion: row.suggestion } };
 };
 
+/**
+ * `f`, at once with no `y`: switch the selected proposed rule under Waiting
+ * (its row, or its full view) or the selected rule in force in Rules between
+ * ask and deny; `f` again switches it back. The screen runs the terminal check
+ * before it writes. Nothing on an allow rule, a retired or suggested one, any
+ * other row, or when this process may not write.
+ */
+const switchVerdictNow: Binding = (ui) => {
+  const proposal = selectedWaitingRule(ui);
+  if (proposal) return switchOnProposal(ui, proposal);
+  const row = selectedRuleRow(ui);
+  if (ui.answerBlocked || row?.kind !== "active" || !switchedVerdict(row.rule.verdict)) return { ui };
+  return { ui, intent: { type: "verdict", of: "rule", id: row.id } };
+};
+
 /** `/` in "Your rules" or on the Board: the prompt for the filter, holding the one kept so far (an open ticket closes). Nothing in another section. */
 const openFilter: Binding = (ui) => {
   if ((ui.section !== "rules" && ui.section !== "board") || planOpen(ui)) return { ui };
@@ -3120,6 +3146,8 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
     H: openHome,
     R: openRuleForm,
     a: acceptRuleNow,
+    // Ask or deny, on a proposed rule under Waiting or a rule in force in Rules (rules.ts VERDICT_KEY).
+    [VERDICT_KEY]: switchVerdictNow,
     ...NUMBER_KEYS,
   },
   prompt: {

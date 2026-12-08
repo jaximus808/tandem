@@ -17,8 +17,12 @@
  *
  * The words for what a change does are here too, so the rule's full view and
  * the footer after `x` say the same thing.
+ *
+ * `f` (VERDICT_KEY) on a rule in force switches it between ask and deny at
+ * once, behind the same terminal check (`switchRule`); `f` again switches it
+ * back. An allow rule has no such switch.
  */
-import { dropRule, restoreRule } from "../decisions-cli.js";
+import { dropRule, restoreRule, switchRuleVerdict, type VerdictSwitch } from "../decisions-cli.js";
 import type { Verdict } from "../decisions.js";
 import type { AnswerCheck } from "./answer.js";
 import type { PaneRetiredRule, PaneRule, PaneRules } from "./state.js";
@@ -182,4 +186,44 @@ export function describeRuleChange(o: RuleChangeOutcome): string {
     return `Retired: ${quoted(t)} ${t.verdict ? AFTER[t.verdict] : ""} x on it under Retired brings it back.`.replace(/ {2,}/g, " ");
   }
   return `Restored: ${quoted(t)} It is enforced again from the next landing. x on it retires it again.`;
+}
+
+// ── ask or deny ──
+
+/**
+ * The key that switches a rule between ask and deny: on a rule in force here,
+ * and on a proposed rule under Waiting. Not `v`, which opens the repos from
+ * every section; not `t`, kept unbound beside `T` (stop), nor `r` (no reload
+ * key). `f` sits beside `v` and flips, as it flips a ticket in the app chart.
+ */
+export const VERDICT_KEY = "f";
+
+/**
+ * `f` on a rule in force: switch it between ask and deny in the rules file
+ * (`switchRuleVerdict`), after `check` (the pane hands it `answerRefusals`),
+ * like `changeRule`: the check is required, and nothing is written when it
+ * says no. Never throws: a write that fails comes back as `refused`, with the
+ * file as it was.
+ */
+export function switchRule(id: string, opts: { check: AnswerCheck; env?: Env }): VerdictSwitch {
+  const refused = opts.check();
+  if (refused.length) return { id, done: false, refused: `writing is off here: ${refused.join(", and ")}` };
+  try {
+    const { rule, from } = switchRuleVerdict(id, opts.env ?? process.env);
+    return { id, done: true, from, to: rule.verdict, say: rule.say };
+  } catch (err) {
+    return { id, done: false, refused: (err as Error).message };
+  }
+}
+
+/** What a rule in force does once it is deny or ask, from the next landing. */
+const NOW_DOES: Record<"ask" | "deny", string> = {
+  deny: "a landing it matches is refused",
+  ask: "a landing it matches parks with a question for the owner",
+};
+
+/** The footer after `f` on a rule in force: the verdict it has now, what that does, and that `f` switches it back. Or the reason nothing was written. */
+export function describeRuleSwitch(o: VerdictSwitch): string {
+  if (!o.done || (o.to !== "ask" && o.to !== "deny")) return `Not switched: ${oneLine(o.refused) || "unknown"}.`;
+  return `Now ${o.to === "ask" ? "an ask" : "a deny"} rule: ${NOW_DOES[o.to]}, from the next landing. ${VERDICT_KEY} switches it back.`;
 }

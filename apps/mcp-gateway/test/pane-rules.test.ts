@@ -19,7 +19,7 @@ import { acceptSuggestion, describeSuggestion, dismissSuggestion, restoreSuggest
 import { initialUi, reduceKey, shownRuleRows, withState, type PaneKey, type PaneUi } from "../src/pane/keys.js";
 import { frameFooter } from "../src/pane/index.js";
 import { renderPane, renderRuleRowView } from "../src/pane/render.js";
-import { changeRule, describeRuleChange, type RuleTarget } from "../src/pane/rules.js";
+import { changeRule, describeRuleChange, describeRuleSwitch, switchRule, type RuleTarget } from "../src/pane/rules.js";
 import { loadPaneRules, withRulesHere, type PaneState } from "../src/pane/state.js";
 
 const NOW = "2026-11-29T12:00:00Z";
@@ -132,6 +132,82 @@ test("x retires an active rule at once, it shows under Retired with the selectio
   const diff = { repo: "/work/notes-31", files: ["package.json"], added: [{ file: "package.json", line: 3, text: '"resend": "^4.0.0",' }] };
   assert.deepEqual(matchRules(state.rules.rules, diff).map((h) => h.ruleId), ["allow-resend"]);
   assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).retired.length, 1, "only the other retired rule is left there");
+});
+
+/** TDM-161: an allow rule, an ask rule and a deny rule in force, in that order in the file. */
+function verdictSwitchEnv161() {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tandem-tdm161-")));
+  const env = { TANDEM_DECISIONS: path.join(root, "decisions.json"), TANDEM_DATA_DIR: root };
+  const ask = rule("ask-redis", "ask", "Ask before adding redis.", "/work/shop", { deps: ["redis"] }, { file: "package.json", text: '"redis": "^4.0.0",' }, "2026-11-29T08:00:00Z");
+  const doc = {
+    rules: [
+      rule("allow-zod", "allow", "Allow the dependency zod in shop.", "/work/shop", { deps: ["zod"] }, { file: "package.json", text: '"zod": "^3.0.0",' }, "2026-11-28T10:00:00Z"),
+      ask,
+      rule("deny-token", "deny", "Do not add the env var AWS_SESSION_TOKEN.", undefined, { env: ["AWS_SESSION_TOKEN"] }, "AWS_SESSION_TOKEN=", "2026-11-28T09:00:00Z"),
+    ],
+  };
+  fs.writeFileSync(env.TANDEM_DECISIONS, JSON.stringify(doc, null, 2));
+  return { env, file: env.TANDEM_DECISIONS, doc, ask };
+}
+
+test("f on an ask rule in force rewrites it as deny with every other field unchanged, f again switches it back, and f does nothing on an allow rule", () => {
+  const { env, file, doc, ask } = verdictSwitchEnv161();
+  const before = fs.readFileSync(file, "utf8");
+  let state = paneRulesState(env);
+  let ui = selectRule(state, "ask-redis");
+  assert.match(frameFooter(state, ui, { width: 100, height: 40, color: false }).join("\n"), /x retire\/restore · f deny/, "the footer names the key");
+
+  // One key: the intent at once, no y, no confirm mode.
+  const switched = press(ui, "f");
+  assert.equal(switched.ui.mode, "browse");
+  assert.deepEqual(switched.intent, { type: "verdict", of: "rule", id: "ask-redis" });
+
+  // The terminal check guards the write: failing, nothing is written and the footer says why.
+  const blocked = switchRule("ask-redis", { check: () => ["stdin is not a terminal"], env });
+  assert.equal(blocked.done, false);
+  assert.equal(describeRuleSwitch(blocked), "Not switched: writing is off here: stdin is not a terminal.");
+  assert.equal(fs.readFileSync(file, "utf8"), before);
+  assert.equal(press({ ...ui, answerBlocked: "stdin is not a terminal" }, "f").intent, undefined, "off in this process, f sends nothing");
+
+  const out = switchRule("ask-redis", { check: PASS, env });
+  assert.equal(out.done, true, out.refused);
+  assert.deepEqual([out.from, out.to], ["ask", "deny"]);
+  assert.equal(describeRuleSwitch(out), "Now a deny rule: a landing it matches is refused, from the next landing. f switches it back.");
+  const written = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.deepEqual(written.rules.map((r: { id: string }) => r.id), ["allow-zod", "ask-redis", "deny-token"], "in its place");
+  assert.deepEqual(written.rules[1], { ...ask, verdict: "deny" }, "only the verdict changed");
+  assert.deepEqual(Object.keys(written.rules[1]), Object.keys(ask), "its fields in their order");
+  assert.deepEqual([written.rules[0], written.rules[2]], [doc.rules[0], doc.rules[2]], "the other rules as they were");
+  assert.equal(written.retired, undefined, "nothing under Retired");
+  assert.deepEqual(loadRules(env).rules.find((r) => r.id === "ask-redis")?.verdict, "deny", "the gate reads it as deny");
+
+  // The reload: the selection stays on it, now a deny rule, and the footer offers ask.
+  state = paneRulesState(env);
+  ui = withState(switched.ui, state);
+  assert.equal(selectedId(ui), "active ask-redis");
+  const row = shownRuleRows(ui)[ui.selected];
+  assert.equal(row.kind === "active" ? row.rule.verdict : undefined, "deny");
+  assert.match(frameFooter(state, ui, { width: 100, height: 40, color: false }).join("\n"), /x retire\/restore · f ask/);
+
+  // f again: back to ask, the file holding what it held before.
+  assert.deepEqual(press(ui, "f").intent, { type: "verdict", of: "rule", id: "ask-redis" });
+  const back = switchRule("ask-redis", { check: PASS, env });
+  assert.equal(back.done, true, back.refused);
+  assert.equal(describeRuleSwitch(back), "Now an ask rule: a landing it matches parks with a question for the owner, from the next landing. f switches it back.");
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), doc);
+
+  // An allow rule: the key does nothing, the footer offers no switch, and the write refuses it.
+  state = paneRulesState(env);
+  const allow = selectRule(state, "allow-zod");
+  const none = press(allow, "f");
+  assert.equal(none.intent, undefined);
+  assert.deepEqual(none.ui, allow);
+  assert.doesNotMatch(frameFooter(state, allow, { width: 100, height: 40, color: false }).join("\n"), /\bf (ask|deny)\b/);
+  const now = fs.readFileSync(file, "utf8");
+  const refused = switchRule("allow-zod", { check: PASS, env });
+  assert.equal(refused.done, false);
+  assert.equal(describeRuleSwitch(refused), 'Not switched: "allow-zod" is an allow rule, and only ask and deny switch.');
+  assert.equal(fs.readFileSync(file, "utf8"), now);
 });
 
 test("no confirm line is drawn for x; with the terminal check failing neither retire nor restore writes; a bad file has no x", () => {

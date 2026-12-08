@@ -1020,6 +1020,42 @@ export function dropRule(id: string, env: Env = process.env, now: Date = new Dat
   return { path: file, rule };
 }
 
+/** The verdict a switch turns a rule's into (`f` in the pane): ask and deny trade places. An allow rule has none. */
+export function switchedVerdict(v: Verdict): "ask" | "deny" | undefined {
+  return v === "ask" ? "deny" : v === "deny" ? "ask" : undefined;
+}
+
+/**
+ * What a switch between ask and deny did: the rule's id, its verdict before
+ * and after, its sentence; or the reason nothing was written.
+ */
+export type VerdictSwitch = { id: string; done: boolean; from?: Verdict; to?: Verdict; say?: string; refused?: string };
+
+/**
+ * Switch a rule in force between ask and deny (`f` in the pane): its entry
+ * keeps its place in `rules` and every other field, provenance included, and
+ * only `verdict` changes, so the same switch again puts the file back. The
+ * same checked write as `dropRule`: a malformed file throws and is left as it
+ * is, the new file is re-validated, and the write is atomic. Refuses an allow
+ * rule. No TTY check here: the pane runs the terminal check before it calls this.
+ */
+export function switchRuleVerdict(id: string, env: Env = process.env): { path: string; rule: Rule; from: Verdict } {
+  const file = decisionsPath(env);
+  const before = readRulesText(file);
+  if (before === undefined) throw new Error(`no rules file at ${file}`);
+  const rule = parseRules(before, file).find((r) => r.id === id);
+  if (!rule) throw new Error(`no rule "${id}" in force in ${file}`);
+  const to = switchedVerdict(rule.verdict);
+  if (!to) throw new Error(`"${id}" is an allow rule, and only ask and deny switch`);
+  const doc = JSON.parse(before) as Record<string, unknown> & { rules: Record<string, unknown>[] };
+  const i = doc.rules.findIndex((r) => typeof r?.id === "string" && r.id.trim() === id);
+  doc.rules[i] = { ...doc.rules[i], verdict: to };
+  const text = `${JSON.stringify(doc, null, 2)}\n`;
+  const written = parseRules(text, file).find((r) => r.id === id)!; // the whole file, re-validated
+  replaceRulesFile(file, before, text);
+  return { path: file, rule: written, from: rule.verdict };
+}
+
 /** Two JSON texts that hold the same document, whitespace aside. False when either does not parse. */
 function sameJson(a: string, b: string): boolean {
   try {

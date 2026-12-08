@@ -14,6 +14,10 @@
  * Neither asks for a y: the footer says the act and that `u` puts it back,
  * and `u` does (`undoProposal`, through `putBackProposal`, after the same
  * check), so both files hold their bytes from before the act.
+ * `f` (on the row or in the full view) switches it between ask and deny at
+ * once, in the proposals file (`switchProposalVerdict`, after the same check),
+ * so the row, the view and the replay's wording change with it and `a` saves
+ * the verdict shown; `f` again switches it back. An allow proposal has no switch.
  * A proposal the check no longer passes (its example is not caught, or a rule
  * in force holds its id) says so on its row and `a` does nothing on it.
  *
@@ -22,11 +26,23 @@
  */
 import path from "node:path";
 
-import { catchExample } from "../decisions-cli.js";
+import { catchExample, switchedVerdict, type VerdictSwitch } from "../decisions-cli.js";
 import type { Rule, Verdict } from "../decisions.js";
-import { passProposal, putBackProposal, readProposals, replaySentence, takeProposal, type ProposalOutcome, type ProposalUndo, type PutBackOutcome, type RuleProposal } from "../proposals.js";
+import {
+  passProposal,
+  putBackProposal,
+  readProposals,
+  replaySentence,
+  switchProposalVerdict,
+  takeProposal,
+  type ProposalOutcome,
+  type ProposalUndo,
+  type PutBackOutcome,
+  type RuleProposal,
+} from "../proposals.js";
 import type { AnswerCheck } from "./answer.js";
 import type { KeyResult, PaneUi } from "./keys.js";
+import { VERDICT_KEY } from "./rules.js";
 import type { PaneRule } from "./state.js";
 import { fit, painter, visibleWidth, type Color, type Paint, type Tone } from "./theme.js";
 
@@ -125,7 +141,14 @@ export function proposalRows(rows: PaneProposal[], selected: number, width: numb
 export function proposalKeys(p: PaneProposal, blocked: string | undefined, paint: Paint): string {
   if (blocked) return paint("dim", `Saving a rule here is off: ${clean(blocked)}.`);
   const key = (k: string, does: string) => `${paint("bold", k)} ${paint("dim", does)}`;
-  const parts = [...(p.stale ? [] : [key("a", "saves it")]), key("x", "dismisses it"), key("u", "puts either back"), key("i", "shows it in full")];
+  const to = switchedVerdict(p.rule.verdict);
+  const parts = [
+    ...(p.stale ? [] : [key("a", "saves it")]),
+    key("x", "dismisses it"),
+    key("u", "puts either back"),
+    key("i", "shows it in full"),
+    ...(to ? [key(VERDICT_KEY, `makes it ${to}`)] : []),
+  ];
   return parts.join(paint("dim", " · "));
 }
 
@@ -155,7 +178,7 @@ export type ProposalViewOptions = {
  * A proposal in full, in labelled blocks like a rule's: the sentence, the
  * verdict and that it is not in force, APPLIES, MATCHES, EXAMPLE, PROPOSED
  * (who, when, the reason given), REPLAY (how many of the last commits it would
- * have caught, the newest 5), and last TO SAVE: what `a` and `x` do.
+ * have caught, the newest 5), and last TO SAVE: what `a`, `x` and `f` do.
  */
 export function proposalView(p: PaneProposal, opts: ProposalViewOptions): string[] {
   const paint = painter(opts.color);
@@ -202,6 +225,8 @@ export function proposalView(p: PaneProposal, opts: ProposalViewOptions): string
   else if (opts.blocked) save.push(...wrap(`a and x are off here: ${clean(opts.blocked)}.`, 2, 3, "yellow"));
   else {
     save.push(...wrap(p.stale ? "x dismisses it. u puts it back." : "a saves it. x dismisses it. u puts either back. Nothing is in force before a.", 2, 3));
+    const to = switchedVerdict(verdict);
+    if (to) save.push(...wrap(`${VERDICT_KEY} makes it ${to}; ${VERDICT_KEY} again makes it ${verdict}.`, 2, 2));
     save.push(...wrap(`or in a terminal: tdmcli rules take ${id}`, 2, 2, "dim"));
   }
   blocks.push(save);
@@ -216,8 +241,11 @@ export function proposalView(p: PaneProposal, opts: ProposalViewOptions): string
 /** The intent `a` or `x` sends at once: save or dismiss the proposal with this id. */
 export type ProposalIntent = { type: "proposal"; action: "take" | "pass"; id: string; say: string };
 
-/** The browse hint on a proposed rule under Waiting. */
-export const PROPOSED_HINT = "↑↓ move · a save · x dismiss · u put back · i in full · tab section · q quit";
+/** The browse hint on a proposed rule under Waiting, with the verdict `f` makes it, when it has one. */
+export function proposedHint(p: PaneProposal): string {
+  const to = switchedVerdict(p.rule.verdict);
+  return `↑↓ move · a save · x dismiss · u put back · i in full${to ? ` · ${VERDICT_KEY} ${to}` : ""} · tab section · q quit`;
+}
 
 /**
  * `a` (take) or `x` (pass) on a proposed rule: the intent that saves or
@@ -228,6 +256,17 @@ export const PROPOSED_HINT = "↑↓ move · a save · x dismiss · u put back �
 export function actOnProposal(ui: PaneUi, proposal: PaneProposal, action: ProposalIntent["action"]): KeyResult {
   if (ui.answerBlocked || (action === "take" && proposal.stale)) return { ui };
   return { ui: { ...ui, expanded: false }, intent: { type: "proposal", action, id: proposal.rule.id, say: proposal.rule.say } };
+}
+
+/**
+ * `f` on a proposed rule, on its row or in its full view: the intent that
+ * switches it between ask and deny, at once. Its row stays, so a view `i`
+ * opened stays open and shows the new verdict. Nothing when this process may
+ * not write, or on an allow proposal.
+ */
+export function switchOnProposal(ui: PaneUi, proposal: PaneProposal): KeyResult {
+  if (ui.answerBlocked || !switchedVerdict(proposal.rule.verdict)) return { ui };
+  return { ui, intent: { type: "verdict", of: "proposal", id: proposal.rule.id } };
 }
 
 // ── the write ──────────────────────────────────────────────────────────────
@@ -243,6 +282,21 @@ const ownerOpts = (opts: WriteOpts) => ({ check: opts.check, ...(opts.env ? { en
 export function applyProposal(intent: ProposalIntent, opts: WriteOpts): { outcome: ProposalOutcome; notice: string } {
   const outcome = intent.action === "take" ? takeProposal(intent.id, ownerOpts(opts)) : passProposal(intent.id, ownerOpts(opts));
   return { outcome, notice: describeProposal(outcome) };
+}
+
+/**
+ * Switch the proposal with this id between ask and deny in the proposals file
+ * (`switchProposalVerdict`, after `check`), and the footer that says it. Never throws.
+ */
+export function applyProposalSwitch(id: string, opts: WriteOpts): { outcome: VerdictSwitch; notice: string } {
+  const outcome = switchProposalVerdict(id, ownerOpts(opts));
+  return { outcome, notice: describeProposalSwitch(outcome) };
+}
+
+/** The footer after `f` on a proposal: the verdict it has now, that it is still not in force, and that `f` switches it back. Or the reason nothing was written. */
+export function describeProposalSwitch(o: VerdictSwitch): string {
+  if (!o.done || !o.to) return `Not switched: ${clean(o.refused) || "unknown"}.`;
+  return `Now a proposed ${o.to} rule, not in force: a saves it as ${aVerdict(o.to)} rule. ${VERDICT_KEY} switches it back.`;
 }
 
 /** A rule's reach in a few words: "in every repo", "in agentcanvas", "in shop, under src/pane/**". */
