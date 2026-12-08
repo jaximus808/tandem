@@ -1,9 +1,9 @@
 # Changelog — tdmcli
 
-## Unreleased
+## 0.5.9 (2026-12-07)
 
 Rules in the pane: a proposed rule waits under Waiting, one key acts on it,
-and one key makes a rule deny or ask (TDM-158..163).
+and one key makes a rule deny or ask (TDM-158..164). Pairs with server v0.5.9.
 
 - **A proposed rule is a row under Waiting** (TDM-158), counted in Waiting's
   heading and the header's `N waiting`, since it waits on the owner. The Rules
@@ -21,6 +21,8 @@ and one key makes a rule deny or ask (TDM-158..163).
   back. An allow rule has no switch.
 - **A proposal's full view names its keys at the top**, under the verdict
   (TDM-162), in place of the TO SAVE block at the bottom.
+- **A rule in force's full view names its keys at the top** (TDM-164), in
+  place of the TO RETIRE block at the bottom.
 - **Help, tool answers and docs name the new keys** (TDM-163).
   `rule_propose`'s `tellHuman` now ends "It is not in force until the owner
   saves it: a on it under Waiting in the pane." `tdmcli pane --help`,

@@ -1,6 +1,6 @@
 {
   "name": "tdmcli",
-  "version": "0.5.8",
+  "version": "0.5.9",
   "mcpName": "io.github.jaximus808/tdmcli",
   "description": "MCP server, gate and terminal pane for Tandem: every commit a coding agent finishes is checked by script, against your rules and the ticket's own check, before it lands. Works with Claude Code, Codex, Cursor or any MCP client.",
   "type": "module",
