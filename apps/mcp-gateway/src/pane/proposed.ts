@@ -7,19 +7,24 @@
  * section's heading and in the header's `N waiting`. The Rules section only
  * counts them, with one line saying they are under Waiting. `i` on the row
  * shows one in full: the sentence, the verdict, the scope, what it matches,
- * the example, the agent's reason and the replay. `a` then `y` saves it
+ * the example, the agent's reason and the replay. `a` saves it at once
  * through `takeProposal`, the save path `tdmcli rules take` and `tdmcli rule`
- * use (`saveRule`, after the terminal check). `x` then `y` dismisses it
+ * use (`saveRule`, after the terminal check). `x` dismisses it at once
  * through `passProposal`: it leaves the proposals file and no rule is written.
+ * Neither asks for a y: the footer says the act and that `u` puts it back,
+ * and `u` does (`undoProposal`, through `putBackProposal`, after the same
+ * check), so both files hold their bytes from before the act.
  * A proposal the check no longer passes (its example is not caught, or a rule
  * in force holds its id) says so on its row and `a` does nothing on it.
  *
  * Everything the pane draws or does for a proposal is here; render.ts,
  * keys.ts, state.ts and index.ts only call in.
  */
+import path from "node:path";
+
 import { catchExample } from "../decisions-cli.js";
 import type { Rule, Verdict } from "../decisions.js";
-import { passProposal, readProposals, replaySentence, takeProposal, type ProposalOutcome, type RuleProposal } from "../proposals.js";
+import { passProposal, putBackProposal, readProposals, replaySentence, takeProposal, type ProposalOutcome, type ProposalUndo, type PutBackOutcome, type RuleProposal } from "../proposals.js";
 import type { AnswerCheck } from "./answer.js";
 import type { KeyResult, PaneUi } from "./keys.js";
 import type { PaneRule } from "./state.js";
@@ -120,7 +125,7 @@ export function proposalRows(rows: PaneProposal[], selected: number, width: numb
 export function proposalKeys(p: PaneProposal, blocked: string | undefined, paint: Paint): string {
   if (blocked) return paint("dim", `Saving a rule here is off: ${clean(blocked)}.`);
   const key = (k: string, does: string) => `${paint("bold", k)} ${paint("dim", does)}`;
-  const parts = [...(p.stale ? [] : [key("a", "saves it, after a y")]), key("x", "dismisses it, after a y"), key("i", "shows it in full")];
+  const parts = [...(p.stale ? [] : [key("a", "saves it")]), key("x", "dismisses it"), key("u", "puts either back"), key("i", "shows it in full")];
   return parts.join(paint("dim", " · "));
 }
 
@@ -196,7 +201,7 @@ export function proposalView(p: PaneProposal, opts: ProposalViewOptions): string
   if (opts.keys === false) save.push(...wrap(`In a terminal: tdmcli rules take ${id} saves it, tdmcli rules pass ${id} dismisses it.`, 2, 3, "dim"));
   else if (opts.blocked) save.push(...wrap(`a and x are off here: ${clean(opts.blocked)}.`, 2, 3, "yellow"));
   else {
-    save.push(...wrap(p.stale ? "x dismisses it, after a y." : "a saves it, after a y. x dismisses it, after a y. Nothing is in force before that.", 2, 3));
+    save.push(...wrap(p.stale ? "x dismisses it. u puts it back." : "a saves it. x dismisses it. u puts either back. Nothing is in force before a.", 2, 3));
     save.push(...wrap(`or in a terminal: tdmcli rules take ${id}`, 2, 2, "dim"));
   }
   blocks.push(save);
@@ -208,78 +213,67 @@ export function proposalView(p: PaneProposal, opts: ProposalViewOptions): string
 
 // ── the keys ───────────────────────────────────────────────────────────────
 
-/** What `proposal` mode asks: save the proposal (`a`), or dismiss it (`x`). */
-export type ProposalAsk = { action: "take" | "pass"; proposal: PaneProposal };
-
-/** The intent `y` sends: save or dismiss the proposal with this id. */
+/** The intent `a` or `x` sends at once: save or dismiss the proposal with this id. */
 export type ProposalIntent = { type: "proposal"; action: "take" | "pass"; id: string; say: string };
 
 /** The browse hint on a proposed rule under Waiting. */
-export const PROPOSED_HINT = "↑↓ move · a save · x dismiss · i in full · tab section · q quit";
+export const PROPOSED_HINT = "↑↓ move · a save · x dismiss · u put back · i in full · tab section · q quit";
 
 /**
- * `a` (take) or `x` (pass) on a proposed rule: the two-line confirm. Nothing
- * when this process may not write, and `a` does nothing on a proposal the
- * check no longer passes.
+ * `a` (take) or `x` (pass) on a proposed rule: the intent that saves or
+ * dismisses it, at once, with no y (`u` puts it back). Its row leaves
+ * Waiting, so the view `i` opened on it closes. Nothing when this process may
+ * not write, and `a` does nothing on a proposal the check no longer passes.
  */
-export function askProposal(ui: PaneUi, proposal: PaneProposal, action: ProposalAsk["action"]): KeyResult {
+export function actOnProposal(ui: PaneUi, proposal: PaneProposal, action: ProposalIntent["action"]): KeyResult {
   if (ui.answerBlocked || (action === "take" && proposal.stale)) return { ui };
-  return { ui: { ...ui, mode: "proposal", proposing: { action, proposal } } };
-}
-
-const endProposal = (ui: PaneUi): PaneUi => ({ ...ui, mode: "browse", proposing: undefined });
-
-/** `y` in `proposal` mode: the intent that saves or dismisses it. Its row leaves Waiting, so the view `i` opened on it closes. */
-export function confirmProposal(ui: PaneUi): KeyResult {
-  const ask = ui.proposing;
-  return ask
-    ? { ui: { ...endProposal(ui), expanded: false }, intent: { type: "proposal", action: ask.action, id: ask.proposal.rule.id, say: ask.proposal.rule.say } }
-    : { ui: endProposal(ui) };
-}
-
-/** Any other key in `proposal` mode: nothing is written. */
-export function cancelProposal(ui: PaneUi): KeyResult {
-  return { ui: endProposal(ui) };
-}
-
-/** The scope in a few words: "in every repo", "in shop only, under src/pane/**". */
-function scopeWords(r: PaneRule): string {
-  const repos = r.repos.length ? `in ${r.repos.map(clean).join(", ")} only` : "in every repo";
-  return r.paths.length ? `${repos}, under ${r.paths.map(clean).join(", ")}` : repos;
-}
-
-/**
- * The confirm, two lines: the fact (the sentence cut to fit), then the keys.
- * `bold` is the screen's bold.
- */
-export function proposalConfirmLines(ask: ProposalAsk | undefined, width: number, bold: (s: string) => string): string[] {
-  if (!ask) return [fit("any key cancels", width)];
-  const r = ask.proposal.rule;
-  const [before, after, key] =
-    ask.action === "take"
-      ? ["Save \"", `" as ${r.verdict === "ask" ? "an" : "a"} ${r.verdict} rule, ${scopeWords(ask.proposal.pane)}.`, "y save"]
-      : ["Dismiss proposed rule \"", "\". No rule is saved.", "y dismiss"];
-  const room = Math.max(8, width - visibleWidth(before) - visibleWidth(after));
-  return [fit(`${before}${fit(clean(r.say), room)}${after}`, width), fit(`${bold(key)} · any key cancels`, width)];
+  return { ui: { ...ui, expanded: false }, intent: { type: "proposal", action, id: proposal.rule.id, say: proposal.rule.say } };
 }
 
 // ── the write ──────────────────────────────────────────────────────────────
 
+type WriteOpts = { check: AnswerCheck; env?: Env; now?: Date };
+const ownerOpts = (opts: WriteOpts) => ({ check: opts.check, ...(opts.env ? { env: opts.env } : {}), ...(opts.now ? { now: opts.now } : {}) });
+
 /**
  * Save or dismiss the proposal the intent names, after `check` (the pane
- * hands it `answerRefusals`), and the footer that says what was written.
- * Never throws.
+ * hands it `answerRefusals`), and the footer that says the act. The outcome's
+ * `undo` goes to `undoProposal` on `u`. Never throws.
  */
-export function applyProposal(intent: ProposalIntent, opts: { check: AnswerCheck; env?: Env; now?: Date }): { outcome: ProposalOutcome; notice: string } {
-  const own = { check: opts.check, ...(opts.env ? { env: opts.env } : {}), ...(opts.now ? { now: opts.now } : {}) };
-  const outcome = intent.action === "take" ? takeProposal(intent.id, own) : passProposal(intent.id, own);
-  return { outcome, notice: describeProposal(outcome, intent.say) };
+export function applyProposal(intent: ProposalIntent, opts: WriteOpts): { outcome: ProposalOutcome; notice: string } {
+  const outcome = intent.action === "take" ? takeProposal(intent.id, ownerOpts(opts)) : passProposal(intent.id, ownerOpts(opts));
+  return { outcome, notice: describeProposal(outcome) };
 }
 
-/** The footer after `y`: the rule saved and the file it went to, the proposal dismissed, or why nothing was written. */
-export function describeProposal(o: ProposalOutcome, say: string): string {
-  const quoted = `"${clean(o.rule?.say ?? o.proposal?.rule.say ?? say)}"`;
+/** A rule's reach in a few words: "in every repo", "in agentcanvas", "in shop, under src/pane/**". */
+function reachWords(r: Rule): string {
+  const repos = (r.scope.repos ?? []).map((x) => clean(path.basename(x) || x));
+  const reach = repos.length ? `in ${repos.join(", ")}` : "in every repo";
+  return r.scope.paths?.length ? `${reach}, under ${r.scope.paths.map(clean).join(", ")}` : reach;
+}
+
+const aVerdict = (v: Verdict) => `${v === "ask" || v === "allow" ? "an" : "a"} ${v}`;
+
+/** The footer after `a` or `x`: the act and that `u` puts it back, or the reason nothing was written. */
+export function describeProposal(o: ProposalOutcome): string {
   if (!o.done) return `${o.action === "take" ? "Not saved" : "Not dismissed"}: ${clean(o.refused) || "unknown"}.`;
-  if (o.action === "pass") return `Dismissed ${quoted}. No rule was saved; the agent may propose it again.`;
-  return `Saved ${o.rule?.verdict ?? "the"} rule ${quoted} to ${o.path ?? "the rules file"}. In force from the next landing; x on it retires it.`;
+  const rule = o.rule ?? o.proposal?.rule;
+  if (o.action === "pass") return `Dismissed the proposed ${rule ? `${rule.verdict} ` : ""}rule. No rule was saved. u puts it back.`;
+  return `Saved as ${rule ? `${aVerdict(rule.verdict)} rule ${reachWords(rule)}` : "a rule"}. u puts it back.`;
+}
+
+/**
+ * `u` after `a` or `x`: the proposal back under Waiting as it was and, after a
+ * save, the rule out of the rules file with nothing under Retired
+ * (`putBackProposal`, after `check`), and the footer. Never throws.
+ */
+export function undoProposal(undo: ProposalUndo, opts: WriteOpts): { outcome: PutBackOutcome; notice: string } {
+  const outcome = putBackProposal(undo, ownerOpts(opts));
+  return { outcome, notice: describePutBack(outcome) };
+}
+
+/** The footer after `u` put a proposal back, or the reason it did not. */
+export function describePutBack(o: PutBackOutcome): string {
+  if (!o.done) return `Not put back: ${clean(o.refused) || "unknown"}.`;
+  return o.action === "take" ? "Put back: the rule left the rules file, and its proposal waits under Waiting again." : "Put back: the proposal waits under Waiting again.";
 }

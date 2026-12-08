@@ -97,7 +97,7 @@ test("a proposal whose example is caught is in the proposals file with its repla
   assert.equal(answer.caught, "imports @anthropic-ai/sdk");
   assert.equal(answer.file, PROPOSALS);
   assert.match(answer.tellHuman, /^A proposed rule waits in the pane's Rules: deny "Use the Factory SDK, not the Claude API\." \(factory-sdk\)\. 1 of all 3 commits of hackathon would have been refused\. It is not in force until the owner saves it: /);
-  assert.match(answer.tellHuman, /saves it: a then y in the pane\.$/);
+  assert.match(answer.tellHuman, /saves it: a in the pane\.$/);
 
   const { proposals } = stored();
   assert.equal(proposals.length, 1);
@@ -269,33 +269,19 @@ test("`rules take` and `rules pass` are refused from a non-terminal; `rules prop
   assert.equal(fs.existsSync(RULES), false);
 });
 
-test("from the terminal stub, `rules take` saves the rule and removes the proposal, after y; `rules pass` removes one and saves nothing", async () => {
+test("from the terminal stub, `rules take` saves the rule and removes the proposal, asking nothing; `rules pass` removes one and saves nothing", async () => {
   clear();
   const { cwd } = repo();
   const gw = gateway(cwd);
   await propose(gw, FACTORY);
   await propose(gw, { say: "Ask before a new env var for a key.", verdict: "ask", env: "*_API_KEY", example: "const k = process.env.OPENAI_API_KEY;", id: "env-keys", reason: "A key was read with no entry in .env.example." });
-  const before = fs.readFileSync(PROPOSALS, "utf8");
 
   const said: string[] = [];
-  const asked: string[] = [];
-  const terminal = (answer: boolean) => ({
-    refusals: () => [],
-    confirm: async (q: string) => {
-      asked.push(q);
-      return answer;
-    },
-    out: (s: string) => void said.push(s),
-  });
+  const terminal = () => ({ refusals: () => [], out: (s: string) => void said.push(s) });
 
-  // n at the question: nothing changes.
-  assert.equal(await runProposedCli("take", ["factory-sdk"], process.env, terminal(false)), 1);
-  assert.equal(fs.readFileSync(PROPOSALS, "utf8"), before);
+  // One command, no y: the rule is in the rules file, the proposal is gone, the other proposal stays.
   assert.equal(fs.existsSync(RULES), false);
-  assert.deepEqual(asked, [`Save this rule to ${RULES}? [y/N] `]);
-
-  // y: the rule is in the rules file, the proposal is gone, the other proposal stays.
-  assert.equal(await runProposedCli("take", ["factory-sdk"], process.env, terminal(true)), 0);
+  assert.equal(await runProposedCli("take", ["factory-sdk"], process.env, terminal()), 0);
   const { rules } = loadRules();
   assert.deepEqual(rules.map((r) => r.id), ["factory-sdk"]);
   assert.equal(rules[0].verdict, "deny");
@@ -312,16 +298,16 @@ test("from the terminal stub, `rules take` saves the rule and removes the propos
   assert.equal(sameId.refusal, "invalid_input");
   assert.match(sameId.reason, /a rule with id "factory-sdk" already exists/);
 
-  // pass: after y the proposal is gone and the rules file is as it was.
+  // pass: the proposal is gone and the rules file is as it was.
   const rulesText = fs.readFileSync(RULES, "utf8");
-  assert.equal(await runProposedCli("pass", ["env-keys"], process.env, terminal(true)), 0);
+  assert.equal(await runProposedCli("pass", ["env-keys"], process.env, terminal()), 0);
   assert.deepEqual(readProposals().proposals, []);
   assert.equal(fs.readFileSync(RULES, "utf8"), rulesText);
   assert.match(said.join(""), /Dismissed proposed rule env-keys\. No rule was saved\.\n$/);
   assert.equal(proposedText(), `No proposed rules. (${PROPOSALS})\n`);
 
   // An id that names no proposal is an error, with nothing written.
-  await assert.rejects(runProposedCli("take", ["nothing"], process.env, terminal(true)), /no proposed rule "nothing"/);
+  await assert.rejects(runProposedCli("take", ["nothing"], process.env, terminal()), /no proposed rule "nothing"/);
   assert.equal(fs.readFileSync(RULES, "utf8"), rulesText);
 });
 

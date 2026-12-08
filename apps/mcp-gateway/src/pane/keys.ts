@@ -19,7 +19,8 @@
  * prompt instead, for an answer in the owner's own words: its first words pick
  * the verdict (ALLOW_WORDS, DENY_WORDS), and when they name none the pane asks
  * once, y or n (`confirm` mode). Either way the typed text is the rule's
- * sentence. `u` asks the screen to undo the last answer it wrote. Left and
+ * sentence. `u` asks the screen to undo the last answer it wrote, or the last
+ * proposed rule it saved or dismissed, whichever came last. Left and
  * right flip between cards; j and k still move over the rows of the focused
  * section, and `i` shows the selected one in full. Past a section's last row
  * (or first) they go on to the next section (or the previous one), in tab
@@ -38,13 +39,13 @@
  * `x` asks to retire the selected active rule, or to bring back the selected
  * retired one (`rule` mode): `y` sends the `rule` intent, which the screen
  * carries out through pane/rules.ts behind the terminal check; any other key
- * cancels. `u` still only undoes this run's last answer.
+ * cancels. `u` does not undo a retire.
  *
  * A rule an agent proposed is a row under "Waiting", above the epics and
  * tickets there (render.ts `approvalRows`), not a row of "Your rules". With
- * one selected, `i` shows it in full in Waiting's place, `a` asks to save it
- * and `x` to dismiss it (`proposal` mode, proposed.ts): `y` sends the
- * `proposal` intent; any other key cancels.
+ * one selected, `i` shows it in full in Waiting's place, `a` saves it and `x`
+ * dismisses it, each at once with no y: the key sends the `proposal` intent
+ * (proposed.ts `actOnProposal`), and `u` then puts it back.
  *
  * Approving is `A` (capital: a stray lowercase key cannot hit it) on a proposed
  * epic or ticket row of the waiting section. One ticket is approved at once:
@@ -205,7 +206,7 @@ import { CANDIDATES_SHOWN, literalOf, type CandidateRead, type CorrectionSource,
 import type { Rule } from "../decisions.js";
 import { machineAddress, parseStatecharts } from "../statechart.js";
 import type { Suggestion } from "../suggest.js";
-import { askProposal, cancelProposal, confirmProposal, type PaneProposal, type ProposalAsk, type ProposalIntent } from "./proposed.js";
+import { actOnProposal, type PaneProposal, type ProposalIntent } from "./proposed.js";
 import type { PaneBoardList, PaneState, PaneTicketRow } from "./state.js";
 
 /**
@@ -215,7 +216,7 @@ import type { PaneBoardList, PaneState, PaneTicketRow } from "./state.js";
  * whether to reject it with the reason just typed (`reject`), or asking
  * whether to retire or bring back the selected rule (`rule`).
  */
-export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "reject" | "rule" | "move" | "batch" | "compose" | "policy" | "board" | "ruleForm" | "suggest" | "seed" | "stop" | "proposal";
+export type PaneMode = "browse" | "prompt" | "confirm" | "approve" | "reject" | "rule" | "move" | "batch" | "compose" | "policy" | "board" | "ruleForm" | "suggest" | "seed" | "stop";
 
 /**
  * What a submitted prompt becomes. A new use of the prompt is a new kind here and a case in `submitPrompt`.
@@ -474,8 +475,6 @@ export type PaneUi = {
   ruleForm?: PaneRuleForm;
   /** What `suggest` mode asks: take a suggested rule (`a`), or dismiss it for good (`x`). */
   suggesting?: { action: "accept" | "dismiss"; suggestion: Suggestion };
-  /** What `proposal` mode asks: save a proposed rule (`a`), or dismiss it (`x`). */
-  proposing?: ProposalAsk;
   /** The rows the screen shows (set by the screen, `withViewRows`): what Ctrl-d moves half of and Ctrl-f all of. Absent: 20. */
   viewRows?: number;
   /** When a first `g` was pressed (ms), while a second one within GG_MS goes to the top (`gg`). Absent: none pending. */
@@ -496,7 +495,7 @@ export type PaneIntent =
   | { type: "quit" }
   /** Write this answer for every question in `ids`. */
   | { type: "answer"; ids: string[]; answer: Answer }
-  /** Retire the rules the last answer of this run wrote. */
+  /** Undo this run's last answer that wrote a rule, or its last proposed rule saved or dismissed, whichever came last. */
   | { type: "undo" }
   /** Approve this proposed epic or ticket (the owner pressed A, or y on a held-back card, then y). `always`: Y on the card, so an allow rule is saved too. */
   | { type: "approve"; target: ApproveTarget; always?: true }
@@ -574,7 +573,7 @@ export type PaneIntent =
   | { type: "ruleSave"; form: PaneRuleForm }
   /** Take a suggested rule, or dismiss it for good (a or x in Your rules, then y). */
   | { type: "suggestion"; action: "accept" | "dismiss"; suggestion: Suggestion }
-  /** Save a proposed rule, or dismiss it (a or x on its row under Waiting, then y). */
+  /** Save a proposed rule, or dismiss it (a or x on its row under Waiting, at once). */
   | ProposalIntent;
 
 /** A key as `node:readline`'s keypress event reports it. */
@@ -1950,16 +1949,16 @@ const askRuleChange: Binding = (ui) => {
   return target ? { ui: { ...ui, mode: "rule", ruleChange: target } } : { ui };
 };
 
-/** `x`: on a proposed rule under Waiting, ask to dismiss it; else the offer's `x`, else the one in "Your rules". */
+/** `x`: on a proposed rule under Waiting, dismiss it at once; else the offer's `x`, else the one in the Rules section. */
 const askDismiss: Binding = (ui, key) => {
   const proposal = selectedWaitingRule(ui);
-  return proposal ? askProposal(ui, proposal, "pass") : hideOfferOr(askRuleChange)(ui, key);
+  return proposal ? actOnProposal(ui, proposal, "pass") : hideOfferOr(askRuleChange)(ui, key);
 };
 
-/** `a` on a proposed rule under Waiting: asks to save it. In Your rules on a suggested rule: asks, showing the rule in full; `y` saves it. Nothing on any other row. */
+/** `a` on a proposed rule under Waiting: saves it at once. In the Rules section on a suggested rule: asks, showing the rule in full; `y` saves it. Nothing on any other row. */
 const askAcceptSuggestion: Binding = (ui) => {
   const proposal = selectedWaitingRule(ui);
-  if (proposal) return askProposal(ui, proposal, "take");
+  if (proposal) return actOnProposal(ui, proposal, "take");
   const row = selectedRuleRow(ui);
   if (ui.answerBlocked || row?.kind !== "suggested") return { ui };
   return { ui: { ...ui, mode: "suggest", suggesting: { action: "accept", suggestion: row.suggestion } } };
@@ -3170,7 +3169,6 @@ export const KEYMAPS: Record<PaneMode, Record<string, Binding>> = {
   suggest: {
     y: confirmSuggest,
   },
-  proposal: { y: confirmProposal },
   ruleForm: {
     l: ruleFormPattern,
     d: ruleFormVerdict("deny"),
@@ -3211,7 +3209,6 @@ const FALLBACK: Partial<Record<PaneMode, Binding>> = {
   board: cancelBoardChange,
   ruleForm: cancelRuleForm,
   suggest: cancelSuggest,
-  proposal: cancelProposal,
   seed: cancelSeed,
   stop: cancelStop,
 };

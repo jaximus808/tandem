@@ -29,7 +29,9 @@
  * or `n` on the question card, or Enter and a sentence in his own words that
  * becomes the rule's sentence, all through pane/answer.ts and so through the
  * same `answerQuestion` and terminal check as `tdmcli decisions answer`;
- * `u` undoes the last answer through `dropRule` and the same check. Where that
+ * `u` undoes the last answer through `dropRule` and the same check, or the
+ * last proposed rule saved or dismissed with `a` or `x` (pane/proposed.ts),
+ * whichever came last. When that
  * check refuses (inside a Claude Code session), the answer keys do nothing and
  * the card says why.
  *
@@ -102,7 +104,8 @@ import { alertBytes, alertsFor, markAlerts, NO_MARKS, seenOnKey, startedBytes, t
 import { answerHeld, applyAnswer, describeHeld, describeOutcome, describeUndo, heldRules, matchWords, ruleScope, undoAnswer, type AnswerOutcome } from "./answer.js";
 import { acceptSuggestion, describeSuggestion, dismissSuggestion, suggestRules, type Suggestion } from "../suggest.js";
 import { SUGGESTIONS_SHOWN } from "./rules.js";
-import { applyProposal, PROPOSED_HINT, proposalConfirmLines } from "./proposed.js";
+import { applyProposal, PROPOSED_HINT, undoProposal } from "./proposed.js";
+import type { ProposalUndo } from "../proposals.js";
 import { approveBatchFromPane, approveFromPane, approveReleases, describeApproval, describeBatch, plain, refsInWords, type BatchTicket } from "./approve.js";
 import { describeRejection, reasonPromptLine, rejectBatchFromPane, rejectFromPane, rejectLeaves } from "./reject.js";
 import {
@@ -541,7 +544,7 @@ export function paneHelp(): string {
     `from \`tdmcli check\` have no ticket, so one repo and branch's go on a\n` +
     `card. Left/right (or h/l) flip cards; y allows and n denies everything on\n` +
     `the card at once, or press 1-9 first to answer one line alone. u undoes the\n` +
-    `last answer.\n` +
+    `last answer, or the last proposed rule saved or dismissed.\n` +
     `A ticket the proposal check held back (it trips a rule or names\n` +
     `something new) is a card too, after the landing questions: TICKET\n` +
     `DECISION on its heading in place of a landing question's CODE DECISION.\n` +
@@ -593,9 +596,9 @@ export function paneHelp(): string {
     `under Suggested: a saves the selected one and x dismisses it for good, each\n` +
     `after a y. tdmcli rules suggest prints the same list.\n` +
     `\n` +
-    `Rules agents proposed (rule_propose) are the first rows of the Rules\n` +
-    `section, not in force: a then y saves the selected one, x then y\n` +
-    `dismisses it.\n` +
+    `Rules agents proposed (rule_propose) are rows under Waiting, not in\n` +
+    `force: a saves the selected one at once, x dismisses it at once, and u\n` +
+    `puts the last of either back.\n` +
     `\n` +
     `R (capital), right after a rejection or a send-back with a reason, while\n` +
     `the footer offers it: turn the reason into a rule. Edit its sentence, pick\n` +
@@ -1623,8 +1626,6 @@ export function frameFooter(state: PaneState | null, ui: PaneUi, opts: FrameOpti
     footer = ruleFormLines(ui, width, bold);
   } else if (ui.mode === "suggest") {
     footer = suggestLines(ui, width, bold);
-  } else if (ui.mode === "proposal") {
-    footer = proposalConfirmLines(ui.proposing, width, bold);
   } else if (ui.mode === "seed") {
     footer = seedLines(ui, width, bold);
   } else if (ui.mode === "stop") {
@@ -1976,8 +1977,8 @@ function runLive(opts: LiveOptions): Promise<number> {
     refreshSuggestions(s.rules);
     return { ...s, suggestions };
   };
-  /** The newest answer of this run that wrote a rule: what `u` undoes. */
-  let lastAnswer: AnswerOutcome | undefined;
+  /** The newest act of this run that `u` undoes: an answer that wrote a rule, or a proposed rule saved or dismissed. */
+  let lastAct: { answer: AnswerOutcome } | { proposal: ProposalUndo } | undefined;
   /** What is marked "new" on screen, until the owner has seen it. */
   let marks: PaneMarks = NO_MARKS;
   let ended = false;
@@ -2741,7 +2742,7 @@ function runLive(opts: LiveOptions): Promise<number> {
           return;
         case "answer": {
           const out = applyAnswer(intent.ids, intent.answer, { check: answerRefusals, env: opts.env });
-          if (out.ruleIds.length || out.once?.length) lastAnswer = out;
+          if (out.ruleIds.length || out.once?.length) lastAct = { answer: out };
           notice = describeOutcome(out);
           // What the write closed leaves the screen in this frame, with the footer,
           // before any read. A refused or failed line was not closed, so it stays.
@@ -2750,12 +2751,20 @@ function runLive(opts: LiveOptions): Promise<number> {
           return;
         }
         case "undo": {
-          if (!lastAnswer) {
-            notice = "Nothing to undo: no answer written since the pane opened.";
+          if (!lastAct) {
+            notice = "Nothing to undo since the pane opened.";
             return;
           }
-          const out = undoAnswer(lastAnswer, { check: answerRefusals, env: opts.env });
-          if (!out.refused.length) lastAnswer = undefined;
+          if ("proposal" in lastAct) {
+            // The proposal back under Waiting and, after a save, the rule out of the rules file (putBackProposal, after the terminal check).
+            const put = undoProposal(lastAct.proposal, { check: answerRefusals, env: opts.env });
+            if (put.outcome.done) lastAct = undefined;
+            notice = put.notice;
+            feed.reloadLocal();
+            return;
+          }
+          const out = undoAnswer(lastAct.answer, { check: answerRefusals, env: opts.env });
+          if (!out.refused.length) lastAct = undefined;
           notice = describeUndo(out);
           feed.reloadLocal();
           return;
@@ -3306,7 +3315,9 @@ function runLive(opts: LiveOptions): Promise<number> {
         }
         case "proposal": {
           // Saved through takeProposal (saveRule, after the terminal check) or dismissed; the reload lists the rule or drops the row.
-          notice = applyProposal(intent, { check: answerRefusals, env: opts.env }).notice;
+          const done = applyProposal(intent, { check: answerRefusals, env: opts.env });
+          if (done.outcome.undo) lastAct = { proposal: done.outcome.undo };
+          notice = done.notice;
           feed.reloadLocal();
           return;
         }

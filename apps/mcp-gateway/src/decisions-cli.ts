@@ -1020,6 +1020,54 @@ export function dropRule(id: string, env: Env = process.env, now: Date = new Dat
   return { path: file, rule };
 }
 
+/** Two JSON texts that hold the same document, whitespace aside. False when either does not parse. */
+function sameJson(a: string, b: string): boolean {
+  try {
+    return JSON.stringify(JSON.parse(a)) === JSON.stringify(JSON.parse(b));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Take back a rule just saved (`u` in the pane after a proposal was saved): its
+ * entry leaves `rules` and nothing goes under `retired`. `was` is the file's
+ * text before and after that save (undefined: no file). While the file is
+ * still exactly the text after, and taking the rule out leaves the document
+ * the text before held, the text before is written back byte for byte (no file
+ * before: the file is removed). Otherwise only the rule's entry is taken out,
+ * and every other change since stays. The same checked write as `dropRule`: a
+ * malformed file throws and is left as it is, the new file is re-validated,
+ * and the write is atomic.
+ */
+export function takeBackRule(id: string, env: Env = process.env, was?: { before?: string; after?: string }): { path: string; rule: Rule } {
+  const file = decisionsPath(env);
+  const current = readRulesText(file);
+  if (current === undefined) throw new Error(`no rules file at ${file}`);
+  const rule = parseRules(current, file).find((r) => r.id === id);
+  if (!rule) throw new Error(`no rule "${id}" in force in ${file}`);
+  const doc = JSON.parse(current) as Record<string, unknown> & { rules: Record<string, unknown>[] };
+  doc.rules.splice(
+    doc.rules.findIndex((r) => typeof r?.id === "string" && r.id.trim() === id),
+    1
+  );
+  const text = `${JSON.stringify(doc, null, 2)}\n`;
+  parseRules(text, file); // the whole file, re-validated
+  if (was && current === was.after) {
+    if (was.before === undefined && sameJson(text, `{"rules":[]}`)) {
+      if (readRulesText(file) !== current) throw new RulesFileError(`${file}: changed while the rule was being taken back; nothing was written, run it again`, file);
+      fs.rmSync(file, { force: true });
+      return { path: file, rule };
+    }
+    if (was.before !== undefined && sameJson(was.before, text)) {
+      replaceRulesFile(file, current, was.before);
+      return { path: file, rule };
+    }
+  }
+  replaceRulesFile(file, current, text);
+  return { path: file, rule };
+}
+
 /** One entry of the rules file's `retired` list: the rule as it was, when it parses as one, and the day it was retired. */
 export type RetiredRule = {
   id: string;
@@ -1276,7 +1324,7 @@ export async function runRulesCli(args: string[], env: Env = process.env): Promi
       const refusedHere = sub === "proposed" ? undefined : refuseWrite(`rules ${sub}`, false);
       if (refusedHere !== undefined) return refusedHere;
       const { runProposedCli } = await import("./proposals.js");
-      return await runProposedCli(sub, rest, env, { confirm });
+      return await runProposedCli(sub, rest, env, {});
     }
     if (sub !== "drop" && sub !== "restore") throw new DecisionsUsageError(`unknown subcommand "${sub}"`);
     const refused = refuseWrite(`rules ${sub}`, false);

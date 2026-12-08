@@ -297,11 +297,15 @@ and the reason. Any connected agent may propose. A proposal with the id of one
 already waiting replaces it. An id a rule in force already has is refused.
 
 A proposal is not in force. It is not read at proposal, at claim or at landing
-until the owner saves it: `a` then `y` in the pane, or `tdmcli rules take <id>`
-from a terminal. `x` then `y` in the pane, or `tdmcli rules pass <id>`,
-dismisses it. A save goes through `saveRule`, as `tdmcli rule` does, and the
-rule's provenance is the owner and the day of the save. The agent's name stays
-in the proposal. No tool writes `decisions.json`.
+until the owner saves it: `a` in the pane, or `tdmcli rules take <id>` from a
+terminal. `x` in the pane, or `tdmcli rules pass <id>`, dismisses it. Neither
+asks for a `y`: in the pane `u` puts the last save or dismiss back, so the
+proposal waits again and, after a save, the rule leaves the rules file with no
+entry under `retired`. Both files then hold their bytes from before the act,
+unless something else wrote them since; then only that act is taken out. A
+save goes through `saveRule`, as `tdmcli rule` does, and the rule's provenance
+is the owner and the day of the save. The agent's name stays in the proposal.
+No tool writes `decisions.json`.
 
 | Input | Meaning |
 |---|---|
@@ -389,8 +393,8 @@ for every flag.
 | `tdmcli rules drop <id>` | Retires a rule. It moves to a `retired` list in the same file, whole, with the day it was retired. |
 | `tdmcli rules suggest [-C dir]` | Prints the rules suggested for the repo from what it already has (Suggested rules, below). Reads only: saves nothing and needs no terminal. |
 | `tdmcli rules proposed` | Lists the rules agents proposed with `rule_propose` (A rule an agent proposes, above). Reads only. |
-| `tdmcli rules take <id>` | Saves a proposed rule, after `y`, through the same check as `rule`, and removes the proposal. |
-| `tdmcli rules pass <id>` | Dismisses a proposed rule, after `y`. |
+| `tdmcli rules take <id>` | Saves a proposed rule through the same check as `rule`, and removes the proposal. Asks no `y`. |
+| `tdmcli rules pass <id>` | Dismisses a proposed rule. Asks no `y`. |
 | `tdmcli rules restore <id>` | Brings a retired rule back. Its newest `retired` entry moves to the end of `rules`, without the day, and the gate reads it again from the next landing. Refuses when an active rule already has that id. |
 | `tdmcli decisions` | Lists open questions, one line each, with the repo, what it already has, and what the agent said. A question from `tdmcli check` opens with its repo and branch and what was checked where a ticket's names the ticket. |
 | `tdmcli decisions answer <id> allow` | Lets that one thing in, in that repo. |

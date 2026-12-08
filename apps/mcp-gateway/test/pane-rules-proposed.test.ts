@@ -1,12 +1,14 @@
 /**
- * TDM-77, TDM-158: proposed rules in the pane. A proposal waits on the owner,
- * so it is a row under Waiting (`rule proposed`, its verdict, its sentence,
- * the agent), counted in Waiting's heading and the header's `N waiting`; the
- * Rules section only counts them. `i` on the row shows it in full, `a` then
- * `y` saves it through takeProposal, `x` then `y` dismisses it; with no
- * proposals file the pane draws as before. Every file is in a temp dir
- * (TANDEM_DECISIONS beside proposed-rules.json), never ~/.tandem, and the
- * terminal check is passed in as a function.
+ * TDM-77, TDM-158, TDM-159: proposed rules in the pane. A proposal waits on
+ * the owner, so it is a row under Waiting (`rule proposed`, its verdict, its
+ * sentence, the agent), counted in Waiting's heading and the header's `N
+ * waiting`; the Rules section only counts them. `i` on the row shows it in
+ * full, `a` saves it at once through takeProposal, `x` dismisses it at once,
+ * with no y and no confirm line, and `u` puts either back: both files hold
+ * their bytes from before the act. With no proposals file the pane draws as
+ * before. Every file is in a temp dir (TANDEM_DECISIONS beside
+ * proposed-rules.json), never ~/.tandem, and the terminal check is passed in
+ * as a function.
  */
 import "./vcs-off.js";
 import { test } from "node:test";
@@ -18,7 +20,7 @@ import path from "node:path";
 import { initialUi, reduceKey, shownRuleRows, withState, type PaneKey, type PaneUi } from "../src/pane/keys.js";
 import { renderFrame } from "../src/pane/index.js";
 import { headerBar, renderPane } from "../src/pane/render.js";
-import { applyProposal, type ProposalIntent } from "../src/pane/proposed.js";
+import { applyProposal, undoProposal, type ProposalIntent } from "../src/pane/proposed.js";
 import { loadPaneRules, type PaneState } from "../src/pane/state.js";
 
 const NOW = "2026-12-05T12:00:00Z";
@@ -145,13 +147,14 @@ test("two proposals and no question: two rule proposed rows under Waiting, 2 wai
   assert.match(rows[1], /rule proposed {2}deny {3}"Do not add left-pad\." +by worker-9/);
   assert.match(frame.join("\n"), /Waiting {2}2 rules proposed/);
   // The footer names the keys on a proposal.
-  assert.match(frame[frame.length - 1], /a save · x dismiss · i in full/);
+  assert.match(frame[frame.length - 1], /a save · x dismiss · u put back · i in full/);
 
   // Unframed: the heading, the rows, and the keys line under them.
   const flatScreen = screen(state, 100);
   const text = flatScreen.join("\n");
   assert.match(text, /  Waiting {2}2 rules proposed\n› rule proposed {2}ask {4}"Use the Factory SDK/);
-  assert.match(text, /\n {2}a saves it, after a y · x dismisses it, after a y · i shows it in full/);
+  assert.match(text, /\n {2}a saves it · x dismisses it · u puts either back · i shows it in full/);
+  assert.doesNotMatch(text, /after a y/);
   for (const l of flatScreen.filter((l) => /rule proposed|saves it|proposed rules/.test(l))) assert.ok(!BANNED.test(l), `banned word in: ${l}`);
 
   // Rules focused: the count and one line, and no proposal is a row there.
@@ -186,7 +189,7 @@ test("one proposal: Waiting counts it, i shows it in full in Waiting's place at 
       /abc1234 {2}2026-12-04 {2}Add the agent/,
       /0011223 {2}2026-12-01 {2}Call the model from the worker/,
       /and 15 older/,
-      /TO SAVE a saves it, after a y\. x dismisses it, after a y\./,
+      /TO SAVE a saves it\. x dismisses it\. u puts either back\. Nothing is in force before a\./,
     ]) {
       assert.match(full, want, `${want} at ${width}`);
     }
@@ -197,8 +200,16 @@ test("one proposal: Waiting counts it, i shows it in full in Waiting's place at 
   assert.match(flat(screen(state, 100, { ruleFull: true, keys: false })), /tdmcli rules take factory-sdk saves it, tdmcli rules pass factory-sdk dismisses it/);
 });
 
-test("i then a on a selected Waiting row reaches the save confirm; y saves it, its row leaves Waiting and Rules lists it", () => {
-  const { env, rules, proposals } = proposedEnv158({ two: true });
+/** Both files' bytes, as they are now: undefined for a file that is not there. */
+function bytes159(files: { rules: string; proposals: string }) {
+  const read = (f: string) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8") : undefined);
+  return { rules: read(files.rules), proposals: read(files.proposals) };
+}
+
+test("i then a on a selected Waiting row saves it at once, with no confirm line; its row leaves Waiting, and u puts both files back byte for byte", () => {
+  const files = proposedEnv158({ two: true });
+  const { env, rules, proposals } = files;
+  const before = bytes159(files);
   let state = stateOf158(env);
   const ui = waitingUi(state);
 
@@ -209,87 +220,147 @@ test("i then a on a selected Waiting row reaches the save confirm; y saves it, i
   assert.match(view, /PROPOSED ASK {2}not in force/, "i opens the full view");
   assert.doesNotMatch(view, /PROPOSED DENY/, "of the selected one only");
 
-  const asked = press(opened.ui, "a");
-  assert.equal(asked.ui.mode, "proposal");
-  assert.equal(asked.intent, undefined, "a alone writes nothing");
-  const footer = renderFrame(state, asked.ui, { width: 100, height: 30, color: false });
-  assert.deepEqual(footer.slice(-2).map((l) => l.trimEnd()), [`Save "${SAY}" as an ask rule, in every repo.`, "y save · any key cancels"]);
+  // One key: the intent at once, still browsing, the view closed with the row.
+  const saved = press(opened.ui, "a");
+  assert.deepEqual(saved.intent, { type: "proposal", action: "take", id: "factory-sdk", say: SAY } satisfies ProposalIntent);
+  assert.equal(saved.ui.mode, "browse");
+  assert.equal(saved.ui.expanded, false);
+  const frame = renderFrame(state, saved.ui, { width: 100, height: 30, color: false });
+  assert.doesNotMatch(frame.join("\n"), /any key cancels|y save|Save "/, "no confirm line is drawn");
 
-  const yes = press(asked.ui, "y");
-  assert.deepEqual(yes.intent, { type: "proposal", action: "take", id: "factory-sdk", say: SAY } satisfies ProposalIntent);
-  assert.equal(yes.ui.mode, "browse");
-
-  const { outcome, notice } = applyProposal(yes.intent as ProposalIntent, { check: PASS, env, now: new Date(NOW) });
+  const { outcome, notice } = applyProposal(saved.intent as ProposalIntent, { check: PASS, env, now: new Date(NOW) });
   assert.equal(outcome.done, true, outcome.refused);
-  assert.equal(notice, `Saved ask rule "${SAY}" to ${rules}. In force from the next landing; x on it retires it.`);
+  assert.equal(notice, "Saved as an ask rule in every repo. u puts it back.");
   assert.ok(!BANNED.test(notice));
-  const saved = JSON.parse(fs.readFileSync(rules, "utf8")).rules.find((r: { id: string }) => r.id === "factory-sdk");
-  assert.equal(saved.verdict, "ask");
-  assert.equal(saved.provenance.at, "2026-12-05", "the owner and the day it was saved");
+  const written = JSON.parse(fs.readFileSync(rules, "utf8")).rules.find((r: { id: string }) => r.id === "factory-sdk");
+  assert.equal(written.verdict, "ask");
+  assert.equal(written.provenance.at, "2026-12-05", "the owner and the day it was saved");
   assert.deepEqual(JSON.parse(fs.readFileSync(proposals, "utf8")).proposals.map((p: { rule: { id: string } }) => p.rule.id), ["no-left-pad"]);
+  // The footer after the act: the act, and u.
+  const said = renderFrame(state, saved.ui, { width: 100, height: 30, color: false, notice }).join("\n");
+  assert.match(said, /Saved as an ask rule in every repo\. u puts it back\./);
 
   state = stateOf158(env);
-  const after = withState(yes.ui, state);
+  const after = withState(saved.ui, state);
   assert.deepEqual(waitingIds(after), ["rule no-left-pad"], "its row left Waiting");
-  assert.equal(after.expanded, false, "the view closed with it");
   assert.deepEqual(ruleIds(press(after, "tab", "tab", "tab", "tab").ui), ["active deny-token", "active factory-sdk"], "Rules lists it (deny first)");
   assert.match(headerBar(state, { width: 80, color: false }), /1 waiting/);
+
+  // u: the undo intent, then the put-back. Both files are their bytes from before the save.
+  const undo = press(after, "u");
+  assert.deepEqual(undo.intent, { type: "undo" });
+  const put = undoProposal(outcome.undo!, { check: PASS, env });
+  assert.equal(put.outcome.done, true, put.outcome.refused);
+  assert.equal(put.notice, "Put back: the rule left the rules file, and its proposal waits under Waiting again.");
+  assert.ok(!BANNED.test(put.notice));
+  assert.deepEqual(bytes159(files), before, "the rules file and the proposals file are byte-identical to before the save");
+  assert.doesNotMatch(fs.readFileSync(rules, "utf8"), /retired/, "no entry under Retired");
+  state = stateOf158(env);
+  assert.deepEqual(waitingIds(withState(undo.ui, state)), ["rule factory-sdk", "rule no-left-pad"], "back under Waiting, in its place");
+  assert.match(headerBar(state, { width: 80, color: false }), /2 waiting/);
 });
 
-test("x then y dismisses it and saves nothing; any other key after a or x writes nothing; off in this process, a and x do not ask", () => {
-  const { env, rules, proposals } = proposedEnv158();
-  const before = fs.readFileSync(rules, "utf8");
+test("x dismisses it at once and saves nothing; u puts the proposals file back byte for byte; off in this process, a and x do nothing", () => {
+  const files = proposedEnv158({ two: true });
+  const { env, rules, proposals } = files;
+  const before = bytes159(files);
   let state = stateOf158(env);
   const ui = waitingUi(state);
 
-  for (const first of ["a", "x"]) {
-    for (const other of ["n", "escape", "q"]) {
-      const out = press(ui, first, other);
-      assert.equal(out.intent, undefined, `${first} ${other}`);
-      assert.equal(out.ui.mode, "browse", `${first} ${other}`);
-    }
-  }
+  const dismissed = press(ui, "x");
+  assert.deepEqual(dismissed.intent, { type: "proposal", action: "pass", id: "factory-sdk", say: SAY });
+  assert.equal(dismissed.ui.mode, "browse");
+  assert.doesNotMatch(renderFrame(state, dismissed.ui, { width: 100, height: 30, color: false }).join("\n"), /any key cancels|y dismiss|Dismiss proposed/, "no confirm line is drawn");
 
-  const asked = press(ui, "x");
-  assert.equal(asked.ui.mode, "proposal");
-  const footer = renderFrame(state, asked.ui, { width: 100, height: 30, color: false });
-  assert.deepEqual(footer.slice(-2).map((l) => l.trimEnd()), [`Dismiss proposed rule "${SAY}". No rule is saved.`, "y dismiss · any key cancels"]);
-  const yes = press(asked.ui, "y");
-  assert.deepEqual(yes.intent, { type: "proposal", action: "pass", id: "factory-sdk", say: SAY });
-
-  const { outcome, notice } = applyProposal(yes.intent as ProposalIntent, { check: PASS, env });
+  const { outcome, notice } = applyProposal(dismissed.intent as ProposalIntent, { check: PASS, env });
   assert.equal(outcome.done, true);
-  assert.equal(notice, `Dismissed "${SAY}". No rule was saved; the agent may propose it again.`);
-  assert.equal(fs.readFileSync(rules, "utf8"), before, "the rules file is byte-identical");
-  assert.deepEqual(JSON.parse(fs.readFileSync(proposals, "utf8")).proposals, []);
+  assert.equal(notice, "Dismissed the proposed ask rule. No rule was saved. u puts it back.");
+  assert.ok(!BANNED.test(notice));
+  assert.equal(fs.readFileSync(rules, "utf8"), before.rules, "the rules file is byte-identical");
+  assert.deepEqual(JSON.parse(fs.readFileSync(proposals, "utf8")).proposals.map((p: { rule: { id: string } }) => p.rule.id), ["no-left-pad"]);
   state = stateOf158(env);
-  assert.deepEqual(waitingIds(withState(yes.ui, state)), []);
-  assert.match(screen(state, 80).join("\n"), /  Waiting\n {2}Nothing\./);
+  assert.deepEqual(waitingIds(withState(dismissed.ui, state)), ["rule no-left-pad"]);
+
+  // The terminal check failing at u: nothing is written.
+  const blockedPut = undoProposal(outcome.undo!, { check: () => ["stdin is not a terminal"], env });
+  assert.equal(blockedPut.outcome.done, false);
+  assert.equal(blockedPut.notice, "Not put back: writing is off here: stdin is not a terminal.");
+  assert.notDeepEqual(bytes159(files), before);
+
+  const put = undoProposal(outcome.undo!, { check: PASS, env });
+  assert.equal(put.outcome.done, true, put.outcome.refused);
+  assert.equal(put.notice, "Put back: the proposal waits under Waiting again.");
+  assert.deepEqual(bytes159(files), before, "both files are byte-identical to before the dismiss");
+  assert.deepEqual(waitingIds(withState(dismissed.ui, stateOf158(env))), ["rule factory-sdk", "rule no-left-pad"]);
+  // A second put-back of the same act finds it waiting already, and writes nothing.
+  const twice = undoProposal(outcome.undo!, { check: PASS, env });
+  assert.equal(twice.notice, 'Not put back: a proposed rule "factory-sdk" waits again already.');
+  assert.deepEqual(bytes159(files), before);
 
   // The terminal check failing: nothing is written, and the footer says why.
   const again = proposedEnv158();
   const refused = applyProposal({ type: "proposal", action: "take", id: "factory-sdk", say: SAY }, { check: () => ["stdin is not a terminal"], env: again.env });
   assert.equal(refused.outcome.done, false);
+  assert.equal(refused.outcome.undo, undefined, "nothing to put back");
   assert.equal(refused.notice, "Not saved: writing a rule is off here: stdin is not a terminal.");
-  // Off in this process: a and x do not even ask, and the row says why.
+  // Off in this process: a and x send nothing, and the row says why.
   const blockedState = stateOf158(again.env);
   const blocked = withState(initialUi({ answerBlocked: "stdin is not a terminal" }), blockedState);
-  assert.equal(press(blocked, "a").ui.mode, "browse");
-  assert.equal(press(blocked, "x").ui.mode, "browse");
+  for (const k of ["a", "x", "u"]) assert.equal(press(blocked, k).intent, undefined, k);
   assert.match(screen(blockedState, 100, { answerBlocked: "stdin is not a terminal" }).join("\n"), /Saving a rule here is off: stdin is not a terminal\./);
 });
 
-test("a proposal the check no longer passes says so on its row and a does nothing; x still dismisses it", () => {
+test("u after a save with no rules file before removes the file; a rule written since stays, and the saved one leaves with nothing under Retired", () => {
+  // No rules file before the save: u leaves none.
+  const bare = proposedEnv158();
+  fs.rmSync(bare.rules);
+  const before = bytes159(bare);
+  const saved = applyProposal({ type: "proposal", action: "take", id: "factory-sdk", say: SAY }, { check: PASS, env: bare.env, now: new Date(NOW) });
+  assert.equal(saved.outcome.done, true, saved.outcome.refused);
+  assert.ok(fs.existsSync(bare.rules));
+  assert.equal(undoProposal(saved.outcome.undo!, { check: PASS, env: bare.env }).outcome.done, true);
+  assert.deepEqual(bytes159(bare), before, "no rules file, the proposals file as it was");
+
+  // A rule saved after it (the other proposal): u takes out only the one it saved.
+  const two = proposedEnv158({ two: true });
+  const first = applyProposal({ type: "proposal", action: "take", id: "factory-sdk", say: SAY }, { check: PASS, env: two.env, now: new Date(NOW) });
+  const second = applyProposal({ type: "proposal", action: "take", id: "no-left-pad", say: SAY_PAD }, { check: PASS, env: two.env, now: new Date(NOW) });
+  assert.equal(second.notice, "Saved as a deny rule in every repo. u puts it back.");
+  const put = undoProposal(first.outcome.undo!, { check: PASS, env: two.env });
+  assert.equal(put.outcome.done, true, put.outcome.refused);
+  const doc = JSON.parse(fs.readFileSync(two.rules, "utf8"));
+  assert.deepEqual(doc.rules.map((r: { id: string }) => r.id), ["deny-token", "no-left-pad"]);
+  assert.equal(doc.retired, undefined, "nothing under Retired");
+  assert.deepEqual(readIds159(two.proposals), ["factory-sdk"]);
+
+  // A saved rule retired since cannot be put back: nothing is written.
+  const three = proposedEnv158();
+  const kept = applyProposal({ type: "proposal", action: "take", id: "factory-sdk", say: SAY }, { check: PASS, env: three.env, now: new Date(NOW) });
+  const doc3 = JSON.parse(fs.readFileSync(three.rules, "utf8"));
+  doc3.retired = [doc3.rules.pop()];
+  fs.writeFileSync(three.rules, JSON.stringify(doc3));
+  const now3 = bytes159(three);
+  const refused = undoProposal(kept.outcome.undo!, { check: PASS, env: three.env });
+  assert.equal(refused.notice, 'Not put back: the rule "factory-sdk" is no longer in force.');
+  assert.deepEqual(bytes159(three), now3);
+});
+
+function readIds159(file: string): string[] {
+  return JSON.parse(fs.readFileSync(file, "utf8")).proposals.map((p: { rule: { id: string } }) => p.rule.id);
+}
+
+test("a proposal the check no longer passes says so on its row and a does nothing; x still dismisses it at once", () => {
   const { env } = proposedEnv158({ example: '"left-pad": "^1.0.0",' });
   const state = stateOf158(env);
   assert.equal(state.rules.proposed?.[0].stale, "its patterns no longer catch its example");
   const text = screen(state, 100).join("\n");
   assert.match(text, /› rule proposed {2}ask .*by worker-7 {2}cannot be saved/);
-  assert.match(text, /\n {2}x dismisses it, after a y · i shows it in full/);
-  assert.match(flat(screen(state, 100, { ruleFull: true })), /Cannot be saved: its patterns no longer catch its example\. x dismisses it, after a y\./);
+  assert.match(text, /\n {2}x dismisses it · u puts either back · i shows it in full/);
+  assert.match(flat(screen(state, 100, { ruleFull: true })), /Cannot be saved: its patterns no longer catch its example\. x dismisses it\. u puts it back\./);
   const ui = waitingUi(state);
+  assert.equal(press(ui, "a").intent, undefined);
   assert.equal(press(ui, "a").ui.mode, "browse");
-  assert.equal(press(ui, "x").ui.mode, "proposal");
+  assert.deepEqual(press(ui, "x").intent, { type: "proposal", action: "pass", id: "factory-sdk", say: SAY });
 });
 
 test("with no proposals file Waiting and Rules draw as before", () => {
